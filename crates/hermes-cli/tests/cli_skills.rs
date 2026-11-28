@@ -39,6 +39,20 @@ fn write_skill(path: &Path, markdown: &str) {
     fs::write(path.join("SKILL.md"), markdown).expect("write fixture markdown");
 }
 
+fn skill_lock_entry(path: &Path, name: &str, source: &str, identifier: &str) -> Value {
+    serde_json::json!({
+        "name": name,
+        "source": source,
+        "identifier": identifier,
+        "trust_level": "trusted",
+        "scan_verdict": "clean",
+        "content_hash": format!("fixture-{name}"),
+        "install_path": path,
+        "installed_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+    })
+}
+
 #[test]
 fn skills_cli_lists_inspects_and_checks_local_skills() {
     let home = tempfile::tempdir().unwrap();
@@ -260,17 +274,12 @@ fn skills_cli_uninstall_updates_only_the_matching_lock_and_audit_records() {
     write_skill(&installed.join("wren-notes"), "# Wren notes");
 
     let records = ["heron-notes", "stale-robin", "wren-notes"].map(|name| {
-        serde_json::json!({
-            "name": name,
-            "source": "tap",
-            "identifier": format!("field/notes/{name}"),
-            "trust_level": "trusted",
-            "scan_verdict": "clean",
-            "content_hash": format!("fixture-{name}"),
-            "install_path": installed.join(name),
-            "installed_at": "2026-01-01T00:00:00Z",
-            "updated_at": "2026-01-01T00:00:00Z",
-        })
+        skill_lock_entry(
+            &installed.join(name),
+            name,
+            "tap",
+            &format!("field/notes/{name}"),
+        )
     });
     fs::write(
         &lock,
@@ -311,6 +320,108 @@ fn skills_cli_uninstall_updates_only_the_matching_lock_and_audit_records() {
         assert_eq!(entry["action"], "UNINSTALL");
         assert_eq!(entry["name"], name);
         assert_eq!(entry["identifier"], format!("field/notes/{name}"));
+    }
+}
+
+#[test]
+fn skills_update_reports_each_unavailable_source_and_preserves_local_skills() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let installed = root.join("skills");
+    let state = installed.join(".hub");
+    let lock = state.join("lock.json");
+    fs::create_dir_all(&state).unwrap();
+    let cases = [
+        (
+            "official-notes",
+            "official",
+            "official/notes",
+            "GitHub request failed",
+        ),
+        (
+            "search-notes",
+            "skills-sh",
+            "skills-sh/notes",
+            "skills.sh search request failed",
+        ),
+        ("lobe-notes", "lobehub", "notes", "LobeHub request failed"),
+        (
+            "claw-notes",
+            "clawhub",
+            "notes",
+            "ClawHub detail request failed",
+        ),
+        (
+            "marketplace-notes",
+            "claude-marketplace",
+            "notes",
+            "Claude marketplace request failed",
+        ),
+        (
+            "tap-notes",
+            "tap",
+            "fixture/notes/field",
+            "GitHub request failed for fixture/notes",
+        ),
+        (
+            "pinned-notes",
+            "github",
+            "https://github.com/fixture/notes/tree/stable/field",
+            "GitHub tree request failed",
+        ),
+        (
+            "branch-notes",
+            "github",
+            "fixture/notes/field",
+            "GitHub request failed for fixture/notes",
+        ),
+        ("missing-notes", "retired", "notes", "Unknown hub source"),
+    ];
+    let records = cases.map(|(name, source, identifier, _)| {
+        let path = installed.join(name);
+        if name != "missing-notes" {
+            write_skill(&path, "# Preserve these local notes\n");
+        }
+        skill_lock_entry(&path, name, source, identifier)
+    });
+    let original = serde_json::json!({"version": 1, "installed": records}).to_string();
+    fs::write(&lock, &original).unwrap();
+
+    // Reserve a loopback port without listening, so the fixture cannot reach
+    // any registry and the client receives a connection refusal.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind((std::net::Ipv4Addr::LOCALHOST, 0).into())
+        .unwrap();
+    let proxy = format!("http://{}", socket.local_addr().unwrap());
+    let output = success_text(
+        skills(root, &["update", "--extra=--apply"])
+            .env("HTTPS_PROXY", &proxy)
+            .env("HTTP_PROXY", &proxy)
+            .env("ALL_PROXY", &proxy)
+            .assert(),
+    );
+    drop(socket);
+
+    for (name, _, _, error) in cases {
+        assert!(
+            output.lines().any(|line| line.starts_with(name)
+                && line.contains("unavailable")
+                && line.contains(error)),
+            "{name}: {output}"
+        );
+    }
+    assert_eq!(fs::read_to_string(lock).unwrap(), original);
+    assert!(!state.join("audit.log").exists());
+    assert!(!installed.join("missing-notes").exists());
+    for (name, _, _, _) in cases
+        .iter()
+        .filter(|(name, _, _, _)| *name != "missing-notes")
+    {
+        assert_eq!(
+            fs::read_to_string(installed.join(name).join("SKILL.md")).unwrap(),
+            "# Preserve these local notes\n"
+        );
     }
 }
 

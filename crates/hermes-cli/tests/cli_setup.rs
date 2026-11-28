@@ -642,6 +642,69 @@ async fn vertex_setup_saves_custom_models_and_uses_or_replaces_project_defaults(
 }
 
 #[tokio::test]
+async fn full_setup_can_skip_all_preselected_optional_sections() {
+    let catalogue = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "fixture-catalog-model"}]
+        })))
+        .expect(1)
+        .mount(&catalogue)
+        .await;
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let memories = home.join("memories");
+    std::fs::create_dir_all(&memories).unwrap();
+    std::fs::write(memories.join("MEMORY.md"), "Keep my working notes.\n").unwrap();
+    std::fs::write(memories.join("USER.md"), "Keep my preferences.\n").unwrap();
+    let config_path = home.join("config.yaml");
+    let original = "\
+platforms:
+  telegram:
+    enabled: true
+tools_config:
+  disabled: [todo]
+mcp_servers:
+  - name: Sentrux
+    url: http://127.0.0.1:1
+";
+    std::fs::write(&config_path, original).unwrap();
+
+    let result = run_setup(
+        sandbox.path(),
+        &format!("{}/v1", catalogue.uri()),
+        "Full setup",
+        "ollama-local:fixture-catalog-model",
+        "\nn\n\n1\n2\n3\n4\n\n",
+        None,
+    )
+    .await;
+
+    for label in [
+        "Messaging platforms",
+        "Tools (interactive",
+        "Memory backend setup",
+        "Sentrux MCP setup",
+    ] {
+        let first_row = result.lines().find(|line| line.contains(label)).unwrap();
+        assert!(first_row.contains("[✓]"), "{first_row}");
+    }
+    assert!(result.contains("none selected"), "{result}");
+    assert!(!result.contains("Opening "), "{result}");
+    assert_eq!(std::fs::read_to_string(config_path).unwrap(), original);
+    assert_eq!(
+        std::fs::read_to_string(memories.join("MEMORY.md")).unwrap(),
+        "Keep my working notes.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(memories.join("USER.md")).unwrap(),
+        "Keep my preferences.\n"
+    );
+}
+
+#[tokio::test]
 async fn full_setup_changes_known_tools_and_preserves_custom_keys() {
     let catalogue = MockServer::start().await;
     Mock::given(method("GET"))

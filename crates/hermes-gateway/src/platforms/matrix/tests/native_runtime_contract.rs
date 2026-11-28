@@ -568,6 +568,56 @@ async fn matrix_sync_validates_each_crypto_field_and_uses_device_override_offlin
 }
 
 #[tokio::test]
+async fn matrix_timeline_delivers_a_message_decrypted_by_the_native_runtime() {
+    use matrix_sdk_crypto::EncryptionSettings;
+    use ruma::events::room::message::RoomMessageEventContent;
+
+    let server = MockServer::start().await;
+    let mut adapter = adapter_for_matrix_fixture(&server);
+    adapter.native_decrypt = Some(MatrixNativeDecryptConfig {
+        device_id_override: Some("FIXTUREDEVICE".into()),
+    });
+    let runtime = adapter.ensure_native_runtime().await.unwrap().unwrap();
+    let room = ruma::room_id!("!fixture:test");
+    let requests = runtime
+        .machine
+        .share_room_key(room, std::iter::empty(), EncryptionSettings::default())
+        .await
+        .unwrap();
+    assert!(requests.is_empty(), "the fixture has no other devices");
+    let body = "Keep the working notes in this room.";
+    let encrypted = runtime
+        .machine
+        .encrypt_room_event(room, RoomMessageEventContent::text_plain(body))
+        .await
+        .unwrap();
+    let sync = json!({
+        "rooms": {"join": {
+            room.as_str(): {"timeline": {"events": [{
+                "type": "m.room.encrypted",
+                "event_id": "$fixture-message",
+                "sender": "@fixture:test",
+                "origin_server_ts": 1000,
+                "content": encrypted.content,
+            }]}}
+        }}
+    });
+
+    let messages = adapter.parse_sync_events(&sync).await;
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    let message = &messages[0];
+    assert_eq!(message.body, body);
+    assert_eq!(message.event_type, "m.room.message");
+    assert_eq!(message.event_id, "$fixture-message");
+    assert_eq!(message.sender, "@fixture:test");
+    assert_eq!(message.room_id, room.as_str());
+    assert!(!message.is_edit);
+    assert!(message.relates_to.is_none());
+    assert!(adapter.e2ee.is_room_marked_encrypted(room.as_str()));
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn matrix_encryption_state_caches_only_confirmed_rooms() {
     let server = MockServer::start().await;
     let adapter = adapter_for_matrix_fixture(&server);
