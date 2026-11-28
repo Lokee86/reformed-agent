@@ -1,10 +1,5 @@
 use super::*;
 
-use serde::de::{
-    self,
-    value::{Error as FixtureError, MapDeserializer, SeqDeserializer, StrDeserializer},
-    IntoDeserializer, Visitor,
-};
 use std::ffi::OsStr;
 use std::process::Command;
 
@@ -69,134 +64,6 @@ fn in_isolated_runtime(test_name: &str, check: impl FnOnce()) {
     );
 }
 
-// Supply type-appropriate values for fields that do not affect the behavior under test.
-struct Fixture;
-
-impl<'de> IntoDeserializer<'de, FixtureError> for Fixture {
-    type Deserializer = Self;
-
-    fn into_deserializer(self) -> Self {
-        self
-    }
-}
-
-macro_rules! fixture_scalars {
-    ($lt:lifetime; $($method:ident => $visit:ident($($value:expr)?)),+ $(,)?) => {
-        $(
-            fn $method<V: Visitor<$lt>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-                visitor.$visit($($value)?)
-            }
-        )+
-    };
-}
-
-impl<'de> de::Deserializer<'de> for Fixture {
-    type Error = FixtureError;
-
-    fixture_scalars! {
-        'de;
-        deserialize_any => visit_unit(),
-        deserialize_bool => visit_bool(false),
-        deserialize_i8 => visit_i8(0),
-        deserialize_i16 => visit_i16(0),
-        deserialize_i32 => visit_i32(0),
-        deserialize_i64 => visit_i64(0),
-        deserialize_i128 => visit_i128(0),
-        deserialize_u8 => visit_u8(0),
-        deserialize_u16 => visit_u16(0),
-        deserialize_u32 => visit_u32(0),
-        deserialize_u64 => visit_u64(0),
-        deserialize_u128 => visit_u128(0),
-        deserialize_f32 => visit_f32(0.0),
-        deserialize_f64 => visit_f64(0.0),
-        deserialize_char => visit_char('x'),
-        deserialize_str => visit_borrowed_str(""),
-        deserialize_string => visit_string(String::new()),
-        deserialize_bytes => visit_borrowed_bytes(&[]),
-        deserialize_byte_buf => visit_byte_buf(Vec::new()),
-        deserialize_option => visit_none(),
-    }
-
-    fn deserialize_struct<V: Visitor<'de>>(
-        self,
-        _name: &'static str,
-        fields: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        visitor.visit_map(MapDeserializer::new(
-            fields.iter().copied().map(|field| (field, Fixture)),
-        ))
-    }
-
-    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_map(MapDeserializer::new(std::iter::empty::<(&str, Fixture)>()))
-    }
-
-    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_seq(SeqDeserializer::new(std::iter::empty::<Fixture>()))
-    }
-
-    fn deserialize_tuple<V: Visitor<'de>>(
-        self,
-        len: usize,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        visitor.visit_seq(SeqDeserializer::new((0..len).map(|_| Fixture)))
-    }
-
-    fn deserialize_tuple_struct<V: Visitor<'de>>(
-        self,
-        _name: &'static str,
-        len: usize,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        self.deserialize_tuple(len, visitor)
-    }
-
-    fn deserialize_newtype_struct<V: Visitor<'de>>(
-        self,
-        _name: &'static str,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        visitor.visit_newtype_struct(self)
-    }
-
-    fn deserialize_unit_struct<V: Visitor<'de>>(
-        self,
-        _name: &'static str,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        visitor.visit_unit()
-    }
-
-    fn deserialize_enum<V: Visitor<'de>>(
-        self,
-        _name: &'static str,
-        variants: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        let variant = variants
-            .first()
-            .copied()
-            .ok_or_else(|| <FixtureError as de::Error>::custom("fixture enum has no variants"))?;
-        visitor.visit_enum(StrDeserializer::<FixtureError>::new(variant))
-    }
-
-    serde::forward_to_deserialize_any! {
-        unit identifier ignored_any
-    }
-}
-
-fn fixture<T: de::DeserializeOwned>() -> T {
-    T::deserialize(Fixture).expect("deserialize policy test fixture")
-}
-
-fn fixture_for_optional_loader<T: de::DeserializeOwned>(
-    _loader: fn() -> Result<Option<T>, AgentError>,
-) -> T {
-    fixture()
-}
-
 #[test]
 fn simulation_and_ensemble_loaders_read_their_policy_files() {
     in_isolated_runtime(
@@ -235,17 +102,23 @@ fn learning_ledger_discards_oldest_entry_and_can_be_cleared() {
         "learning_ledger_discards_oldest_entry_and_can_be_cleared",
         || {
             let mut ledger = load_objective_learning_ledger().unwrap();
+            let entry = ObjectiveLearningLedgerEntry {
+                recorded_at: " \t ".to_owned(),
+                objective_id: "coverage-objective".to_owned(),
+                objective_state: "verified".to_owned(),
+                decision: "retain evidence".to_owned(),
+                evidence_files: Vec::new(),
+                evidence_commands: Vec::new(),
+                notes: String::new(),
+            };
             ledger.entries = (0..512)
-                .map(|index| {
-                    let mut entry = fixture::<ObjectiveLearningLedgerEntry>();
-                    entry.recorded_at = old_ledger_timestamp(index);
-                    entry
+                .map(|index| ObjectiveLearningLedgerEntry {
+                    recorded_at: old_ledger_timestamp(index),
+                    ..entry.clone()
                 })
                 .collect();
             write_json_file(&objective_learning_ledger_path(), &ledger).unwrap();
 
-            let mut entry = fixture::<ObjectiveLearningLedgerEntry>();
-            entry.recorded_at = " \t ".to_owned();
             let updated = append_objective_learning_entry(entry).unwrap();
             assert_eq!(updated.entries.len(), 512);
             for (index, retained) in updated.entries[..511].iter().enumerate() {
@@ -275,18 +148,14 @@ fn dag_requires_a_contract_and_gates_trading_work_on_shadow_verification() {
     in_isolated_runtime(
         "dag_requires_a_contract_and_gates_trading_work_on_shadow_verification",
         || {
-            match build_objective_dag_from_contract() {
-                Err(AgentError::Config(message)) => assert_eq!(
-                    message,
-                    "objective contract is not initialized; run `/objective <text>` first"
-                ),
-                _ => panic!("building a DAG without a contract must return a config error"),
-            }
+            assert!(matches!(
+                build_objective_dag_from_contract(),
+                Err(AgentError::Config(message))
+                    if message == "objective contract is not initialized; run `/objective <text>` first"
+            ));
 
-            let mut contract = fixture_for_optional_loader(load_objective_contract);
-            contract.id = "coverage-objective".to_owned();
-            contract.trading_sensitive = true;
-            write_json_file(&objective_contract_path(), &contract).unwrap();
+            let contract = upsert_objective_contract("Require a shadow check before promotion", true)
+                .unwrap();
 
             let dag = build_objective_dag_from_contract().unwrap();
             assert_eq!(dag.objective_id, contract.id);
@@ -350,14 +219,17 @@ fn unrecognized_subagent_role_gets_persisted_default_budget_floors() {
         || {
             let path = subagent_registry_path();
             let mut registry = load_subagent_registry().unwrap();
-            if registry.profiles.is_empty() {
-                registry.profiles.push(fixture());
-            }
-            let profile = &mut registry.profiles[0];
-            profile.role = " Coverage Custom Role ".to_owned();
-            profile.budget.max_turns = 1;
-            profile.budget.max_tool_calls = 2;
-            profile.budget.max_tokens = 3;
+            registry.profiles = vec![SubagentRoleProfile {
+                role: " Coverage Custom Role ".to_owned(),
+                purpose: "Read the fixture".to_owned(),
+                skill_affinity: Vec::new(),
+                escalation_target: "coder".to_owned(),
+                budget: SubagentBudgetPolicy {
+                    max_turns: 1,
+                    max_tool_calls: 2,
+                    max_tokens: 3,
+                },
+            }];
             let old_timestamp = old_ledger_timestamp(0);
             registry.updated_at.clone_from(&old_timestamp);
             write_json_file(&path, &registry).unwrap();

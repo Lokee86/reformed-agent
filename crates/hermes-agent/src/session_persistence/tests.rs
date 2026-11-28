@@ -4,6 +4,30 @@ use hermes_core::Message;
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::params;
 
+fn capture_storage_logs<T>(operation: impl FnOnce() -> T) -> (T, String) {
+    #[derive(Clone, Default)]
+    struct Log(std::sync::Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+    let result = tracing::subscriber::with_default(subscriber, operation);
+    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    (result, logged)
+}
+
 fn mark_session_old(sp: &SessionPersistence, session_id: &str, days_old: i64) {
     let conn = rusqlite::Connection::open(&sp.db_path).expect("open db");
     let ts = rfc3339(Timestamp::now() - SignedDuration::from_hours(24 * days_old));
@@ -340,7 +364,10 @@ fn unrepairable_sessions_db_fails_safely_with_backup() {
 fn sessions_backup_keeps_the_database_and_readable_sidecar() {
     let tmp = tempfile::tempdir().unwrap();
     let sp = SessionPersistence::new(tmp.path());
-    assert!(SessionPersistence::backup_db_file(sp.db_path()).is_none());
+    let (missing, logged) =
+        capture_storage_logs(|| SessionPersistence::backup_db_file(sp.db_path()));
+    assert!(missing.is_none());
+    assert!(logged.contains("could not back up malformed sessions db"));
 
     let sidecar = |db: &std::path::Path, suffix: &str| {
         let mut name = db.file_name().unwrap().to_os_string();
@@ -355,7 +382,11 @@ fn sessions_backup_keeps_the_database_and_readable_sidecar() {
     std::fs::write(&wal, wal_contents).unwrap();
     std::fs::create_dir(&shm).unwrap();
 
-    let backup = SessionPersistence::backup_db_file(sp.db_path()).unwrap();
+    let (backup, logged) =
+        capture_storage_logs(|| SessionPersistence::backup_db_file(sp.db_path()));
+    let backup = backup.unwrap();
+    assert!(logged.contains("could not back up sessions db sidecar"));
+    assert!(logged.contains(&shm.display().to_string()));
     assert_eq!(backup.parent(), Some(tmp.path()));
     assert_ne!(backup.as_path(), sp.db_path());
     assert_eq!(std::fs::read(&backup).unwrap(), db_contents);
@@ -749,18 +780,6 @@ fn gateway_results_save_only_under_a_session_key() {
 
 #[test]
 fn gateway_results_that_fail_to_save_are_logged() {
-    #[derive(Clone, Default)]
-    struct Log(std::sync::Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Log {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     let tmp = tempfile::tempdir().unwrap();
     // A file where the home folder should be, so the save cannot open its database.
     let home = tmp.path().join("home");
@@ -769,18 +788,10 @@ fn gateway_results_that_fail_to_save_are_logged() {
         messages: vec![Message::user("heron")],
         ..AgentResult::default()
     };
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
-
-    tracing::subscriber::with_default(subscriber, || {
+    let (_, logged) = capture_storage_logs(|| {
         persist_gateway_result(home.to_str(), "chat-42", &result, "m", "telegram");
     });
 
-    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     assert!(
         logged.contains("WARN") && logged.contains("failed to save a telegram session"),
         "the failed save is logged: {logged:?}"
@@ -2357,7 +2368,23 @@ fn messages_saved_without_the_insert_trigger_are_indexed_when_it_returns() {
     .unwrap();
     assert_eq!(fts_hits(&conn, "mango"), 0, "indexed without the trigger");
 
-    SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap();
+    let mut writer = open_db(&sp);
+    let write_transaction = writer
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let error = SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap_err();
+    assert!(matches!(
+        error,
+        AgentError::Io(message) if message.starts_with("Failed to restore the sessions FTS insert trigger")
+    ));
+    assert_eq!(fts_hits(&conn, "mango"), 0);
+    write_transaction.commit().unwrap();
+
+    let (restored, logged) =
+        capture_storage_logs(|| SessionPersistence::ensure_fts_schema(&conn, &sp.db_path));
+    assert!(restored.unwrap());
+    assert!(logged.contains("rebuilt the sessions FTS index after restoring its insert trigger"));
     assert_eq!(
         fts_hits(&conn, "mango"),
         1,
