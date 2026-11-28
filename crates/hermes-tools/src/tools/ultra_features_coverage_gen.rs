@@ -98,6 +98,19 @@ async fn hash_edit_line_range_dry_run_then_apply() {
         .await
         .unwrap_err();
     assert!(matches!(err, ToolError::InvalidParams(_)), "{err}");
+
+    let err = hash_edit(json!({
+        "path": file,
+        "new_string": crate::tools::file::READ_DEDUP_STATUS_MESSAGE,
+        "start_line": 2,
+    }))
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("replacement appears to be internal status text"),
+        "{err}"
+    );
     assert_eq!(fs::read_to_string(&file).unwrap(), "a\nB\nc\n");
 }
 
@@ -207,6 +220,40 @@ async fn read_resource_plain_path_and_missing_file() {
     assert!(err.to_string().contains("read path resource"), "{err}");
     assert!(uri_to_local_path("https://example.invalid/x", &state).is_none());
     assert!(uri_to_local_path("relative/thing", &state).is_some());
+}
+
+#[tokio::test]
+async fn http_resources_can_be_paginated_and_searched() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state = Arc::new(UltraFeatureState::new(tmp.path().join("state")));
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/survey"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("notes\nheron spotted\nno foxes\n"),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let uri = format!("{}/survey", server.uri());
+
+    let page = UltraFeatureHandler::new(state.clone(), UltraFeatureKind::ReadResource)
+        .execute(json!({"uri": uri, "offset": 2, "limit": 1}))
+        .await
+        .unwrap();
+    assert_eq!(page, "heron spotted");
+
+    let matches = UltraFeatureHandler::new(state, UltraFeatureKind::SearchResource)
+        .execute(json!({"uri": uri, "pattern": "heron"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        parse(&matches),
+        json!({"matches": [{"line": 2, "snippet": "heron spotted"}], "truncated": false})
+    );
 }
 
 #[tokio::test]

@@ -1116,7 +1116,120 @@ fn loopback_origin(origin: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{claim, lock_held};
+    use super::{claim, endpoint_verdict, lock_held, CAPABILITY};
+    use serde_json::json;
+
+    #[test]
+    fn identify_replies_distinguish_pending_and_invalid_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let reply = json!({
+            "ok": true,
+            "protocol": 1,
+            "id": 1,
+            "result": {
+                "runtime_protocol": 1,
+                "served_profiles": [{"home": home, "profile_id": "survey"}],
+                "state": "ready",
+                "capabilities": [CAPABILITY],
+                "authority_epoch": 1,
+                "instance_id": "survey-runtime",
+                "api_origin": "http://127.0.0.1:9000",
+                "supervisor": "none"
+            }
+        });
+        let ready = endpoint_verdict(&serde_json::to_vec(&reply).unwrap(), &home);
+        assert_eq!(ready.state, "ready");
+        assert_eq!(ready.endpoint.unwrap()["profile_id"], "survey");
+
+        for state in ["starting", "draining", "conflict"] {
+            let mut candidate = reply.clone();
+            candidate["result"] = json!({
+                "runtime_protocol": 1,
+                "served_profiles": reply["result"]["served_profiles"],
+                "state": state
+            });
+            let verdict = endpoint_verdict(&serde_json::to_vec(&candidate).unwrap(), &home);
+            assert_eq!((verdict.state, verdict.reason_code), (state, None));
+            assert!(verdict.endpoint.is_none());
+        }
+
+        for (field, value, state, reason) in [
+            (
+                "state",
+                json!("unknown"),
+                "inaccessible",
+                Some("invalid_runtime_state"),
+            ),
+            (
+                "runtime_protocol",
+                json!(0),
+                "incompatible",
+                Some("runtime_protocol"),
+            ),
+            (
+                "served_profiles",
+                json!(null),
+                "inaccessible",
+                Some("profile_mismatch"),
+            ),
+            (
+                "served_profiles",
+                json!([]),
+                "inaccessible",
+                Some("profile_mismatch"),
+            ),
+            (
+                "capabilities",
+                json!([]),
+                "incompatible",
+                Some("session_authority_unavailable"),
+            ),
+            (
+                "authority_epoch",
+                json!(0),
+                "inaccessible",
+                Some("invalid_runtime_identity"),
+            ),
+            (
+                "api_origin",
+                json!("http://127.0.0.1"),
+                "inaccessible",
+                Some("invalid_api_origin"),
+            ),
+            (
+                "supervisor",
+                json!("unknown"),
+                "inaccessible",
+                Some("invalid_supervisor"),
+            ),
+        ] {
+            let mut candidate = reply.clone();
+            candidate["result"][field] = value;
+            let verdict = endpoint_verdict(&serde_json::to_vec(&candidate).unwrap(), &home);
+            assert_eq!(
+                (verdict.state, verdict.reason_code),
+                (state, reason),
+                "{candidate}"
+            );
+            assert!(verdict.endpoint.is_none(), "{candidate}");
+        }
+
+        for answer in [
+            b"invalid".as_slice(),
+            br#"{"ok":false,"protocol":1,"id":1}"#,
+        ] {
+            let verdict = endpoint_verdict(answer, &home);
+            assert_eq!(verdict.state, "inaccessible");
+            assert_eq!(verdict.reason_code, Some("invalid_control_peer"));
+            assert!(verdict.endpoint.is_none());
+        }
+
+        let incomplete = endpoint_verdict(br#"{"ok":true,"protocol":1,"id":1}"#, &home);
+        assert_eq!(incomplete.state, "incompatible");
+        assert_eq!(incomplete.reason_code, Some("runtime_protocol"));
+        assert!(incomplete.endpoint.is_none());
+    }
 
     #[test]
     fn dropping_runtime_unlocks_with_a_duplicated_descriptor() {

@@ -1582,6 +1582,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn webhook_defaults_accept_a_signed_body_larger_than_one_read() {
+        let signing_key = "webhook-fixture";
+        let config: WebhookConfig =
+            serde_json::from_value(serde_json::json!({"secret": signing_key})).unwrap();
+        assert_eq!(config.host, "0.0.0.0");
+        assert_eq!(config.port, 9000);
+        assert_eq!(config.path, "/webhook");
+        assert_eq!(config.rate_limit, 30);
+        assert_eq!(config.max_body_bytes, 1_048_576);
+        assert!(config.routes.is_empty());
+
+        let adapter = WebhookAdapter::new(config);
+        let (sender, mut received) = tokio::sync::mpsc::channel(1);
+        adapter.set_inbound_sender(sender).await;
+        let text = "Survey complete.\n".repeat(1024);
+        let body = serde_json::json!({"chat_id": "croft-manor", "text": text}).to_string();
+        let request = signed_post("/webhook", signing_key, &body, "");
+        let reply = request_reply(&adapter, &request).await;
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+        assert!(reply.ends_with(r#"{"status":"ok"}"#), "{reply}");
+        let payload = received.try_recv().expect("accepted payload");
+        assert_eq!(payload.chat_id, "croft-manor");
+        assert_eq!(payload.text, text);
+    }
+
+    #[tokio::test]
     async fn signed_route_requests_filter_events_deduplicate_and_share_the_rate_limit() {
         let mut config = config_with_route_secret("127.0.0.1", "route-secret");
         let route = config.routes.get_mut("open").expect("fixture route");
