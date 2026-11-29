@@ -1,4 +1,4 @@
-use super::{candidate_targets, run_target, unique_targets};
+use super::launcher::{candidate_targets, run_target, unique_targets};
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
@@ -125,8 +125,7 @@ fn run_target_reports_missing_executable_and_its_path() {
         .expect("resolve target directory")
         .join("missing-hermes-agent-ultra.exe");
     let prefix = format!("{} (", target.display());
-    let error = run_target(target.into_os_string(), &[OsString::from("--help")])
-        .expect_err("a nonexistent executable cannot be launched");
+    let error = run_target(target.into_os_string(), &[OsString::from("--help")]);
     let reason = error
         .strip_prefix(&prefix)
         .and_then(|detail| detail.strip_suffix(')'))

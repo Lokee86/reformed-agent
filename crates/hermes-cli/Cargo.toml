@@ -84,7 +84,7 @@ gateway-webhook = ["hermes-gateway/webhook"]
 
 [[bin]]
 name = "hermes"
-path = "src/bin/hermes.rs"
+path = "src/bin/hermes_wrapper.rs"
 
 [[bin]]
 name = "hermes-ultra"

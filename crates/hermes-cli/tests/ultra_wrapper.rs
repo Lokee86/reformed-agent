@@ -1,26 +1,25 @@
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use tokio::process::Command;
 
-fn fixture() -> tempfile::TempDir {
-    let built_wrapper = Path::new(env!("CARGO_BIN_EXE_hermes-ultra"))
-        .canonicalize()
-        .unwrap();
+fn fixture(binary: &str) -> (tempfile::TempDir, PathBuf) {
+    let built_wrapper = Path::new(binary).canonicalize().unwrap();
     let root = tempfile::Builder::new()
         .prefix("ultra-wrapper-")
         .tempdir_in(built_wrapper.parent().unwrap())
         .unwrap();
-    std::fs::hard_link(built_wrapper, root.path().join("hermes-ultra")).unwrap();
-    root
+    let wrapper = root.path().join(built_wrapper.file_name().unwrap());
+    std::fs::hard_link(built_wrapper, &wrapper).unwrap();
+    (root, wrapper)
 }
 
-fn isolated_wrapper(root: &Path) -> Command {
-    let wrapper = root.join("hermes-ultra");
+fn isolated_wrapper(wrapper: &Path) -> Command {
+    let root = wrapper.parent().unwrap();
     let mut command = Command::new(wrapper);
     command
         .current_dir(root)
@@ -50,7 +49,7 @@ async fn run_wrapper(command: &mut Command) -> Output {
 
 #[tokio::test]
 async fn ultra_wrapper_skips_itself_and_forwards_exact_arguments_to_sibling() {
-    let fixture = fixture();
+    let (fixture, wrapper) = fixture(env!("CARGO_BIN_EXE_hermes-ultra"));
     let root = fixture.path();
     install_target(
         &root.join("hermes-agent-ultra"),
@@ -62,8 +61,8 @@ async fn ultra_wrapper_skips_itself_and_forwards_exact_arguments_to_sibling() {
     );
 
     let output = run_wrapper(
-        isolated_wrapper(root)
-            .env("HERMES_ULTRA_BIN", root.join("hermes-ultra"))
+        isolated_wrapper(&wrapper)
+            .env("HERMES_ULTRA_BIN", &wrapper)
             .args(["chat", "two words", "--literal=*"]),
     )
     .await;
@@ -75,7 +74,7 @@ async fn ultra_wrapper_skips_itself_and_forwards_exact_arguments_to_sibling() {
 
 #[tokio::test]
 async fn ultra_wrapper_falls_back_to_the_isolated_cargo_bin_directory() {
-    let fixture = fixture();
+    let (fixture, wrapper) = fixture(env!("CARGO_BIN_EXE_hermes-ultra"));
     let root = fixture.path();
     install_target(
         &root.join("home/.cargo/bin/hermes-agent-ultra"),
@@ -83,7 +82,7 @@ async fn ultra_wrapper_falls_back_to_the_isolated_cargo_bin_directory() {
     );
 
     let output = run_wrapper(
-        isolated_wrapper(root)
+        isolated_wrapper(&wrapper)
             .env("HERMES_ULTRA_BIN", root.join("missing-override"))
             .arg("--help"),
     )
@@ -94,42 +93,48 @@ async fn ultra_wrapper_falls_back_to_the_isolated_cargo_bin_directory() {
 }
 
 #[tokio::test]
-async fn ultra_wrapper_reports_unusable_targets_in_attempt_order() {
-    let fixture = fixture();
-    let root = fixture.path();
-    let missing = root.join("missing-override");
-    let sibling = root.join("hermes-agent-ultra");
-    let cargo = root.join("home/.cargo/bin/hermes-agent-ultra");
-    std::fs::create_dir(&sibling).unwrap();
-    std::fs::create_dir_all(&cargo).unwrap();
+async fn wrappers_report_unusable_targets_in_attempt_order() {
+    for binary in [
+        env!("CARGO_BIN_EXE_hermes"),
+        env!("CARGO_BIN_EXE_hermes-ultra"),
+    ] {
+        let (fixture, wrapper) = fixture(binary);
+        let root = fixture.path();
+        let missing = root.join("missing-override");
+        let sibling = root.join("hermes-agent-ultra");
+        let cargo = root.join("home/.cargo/bin/hermes-agent-ultra");
+        std::fs::create_dir(&sibling).unwrap();
+        std::fs::create_dir_all(&cargo).unwrap();
 
-    for (explicit, ignored) in [(&missing, false), (&root.join("hermes-ultra"), true)] {
-        let output = run_wrapper(isolated_wrapper(root).env("HERMES_ULTRA_BIN", explicit)).await;
+        for (explicit, ignored) in [(&missing, false), (&wrapper, true)] {
+            let output =
+                run_wrapper(isolated_wrapper(&wrapper).env("HERMES_ULTRA_BIN", explicit)).await;
 
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(stderr.contains("points back to this wrapper"), ignored);
-        let attempts = stderr
-            .split_once("Failed to launch hermes-agent-ultra. Attempts: ")
-            .expect("launch attempts")
-            .1;
-        let mut attempts = attempts.split(" ; ");
-        if !ignored {
+            assert_eq!(output.status.code(), Some(1), "{binary}");
+            assert!(output.stdout.is_empty());
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(stderr.contains("points back to this wrapper"), ignored);
+            let attempts = stderr
+                .split_once("Failed to launch hermes-agent-ultra. Attempts: ")
+                .expect("launch attempts")
+                .1;
+            let mut attempts = attempts.split(" ; ");
+            if !ignored {
+                assert!(attempts
+                    .next()
+                    .unwrap()
+                    .starts_with(&format!("{} (", explicit.display())));
+            }
             assert!(attempts
                 .next()
                 .unwrap()
-                .starts_with(&format!("{} (", explicit.display())));
+                .starts_with(&format!("{} (", sibling.display())));
+            assert!(attempts
+                .next()
+                .unwrap()
+                .starts_with(&format!("{} (", cargo.display())));
+            assert!(attempts.next().unwrap().starts_with("hermes-agent-ultra ("));
+            assert!(attempts.next().is_none());
         }
-        assert!(attempts
-            .next()
-            .unwrap()
-            .starts_with(&format!("{} (", sibling.display())));
-        assert!(attempts
-            .next()
-            .unwrap()
-            .starts_with(&format!("{} (", cargo.display())));
-        assert!(attempts.next().unwrap().starts_with("hermes-agent-ultra ("));
-        assert!(attempts.next().is_none());
     }
 }

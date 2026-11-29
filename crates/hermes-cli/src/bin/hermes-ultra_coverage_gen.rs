@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use super::*;
+use super::launcher::{candidate_targets, unique_targets};
 
 #[test]
 fn unique_targets_removes_duplicates_preserving_order() {
@@ -78,8 +78,7 @@ fn run_target_nonexistent_path_returns_error_with_target_name() {
     let dir = tempfile::tempdir().expect("tempdir");
     let missing = dir.path().join("definitely-missing-hermes-binary");
     let target = OsString::from(missing.as_os_str());
-    let result = run_target(target, &[OsString::from("--version")]);
-    let err = result.expect_err("exec of a missing binary must fail");
+    let err = super::launcher::run_target(target, &[OsString::from("--version")]);
     let expected_prefix = missing.to_string_lossy().to_string();
     assert!(
         err.starts_with(&expected_prefix),
