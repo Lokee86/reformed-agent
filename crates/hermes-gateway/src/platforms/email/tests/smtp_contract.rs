@@ -210,6 +210,17 @@ async fn rejected_handshake_steps_stop_sending_commands_and_credentials() {
         "SMTP username rejected: 535",
     )
     .await;
+    assert_smtp_aborted(
+        "220 fixture\r\n",
+        vec![
+            ("EHLO hermes-agent".into(), "250 fixture\r\n"),
+            ("AUTH LOGIN".into(), "334 VXNlcm5hbWU6\r\n"),
+            (STANDARD.encode(SENDER), "334 UGFzc3dvcmQ6\r\n"),
+            (STANDARD.encode(FIXTURE_PASSWORD), "535 Login rejected\r\n"),
+        ],
+        "SMTP AUTH failed: 535 Login rejected",
+    )
+    .await;
 }
 
 async fn assert_smtp_aborted(
@@ -245,5 +256,8 @@ async fn assert_smtp_aborted(
         .await
         .unwrap_err();
     server.await.unwrap();
-    assert!(matches!(error, GatewayError::SendFailed(message) if message == expected));
+    assert!(
+        matches!(&error, GatewayError::SendFailed(message) if message == expected),
+        "expected SMTP error {expected:?}, got {error:?}"
+    );
 }

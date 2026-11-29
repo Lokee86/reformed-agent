@@ -1075,6 +1075,26 @@ mod tests {
     }
 
     #[test]
+    fn email_config_defaults_to_submission_and_tls_imap_ports() {
+        let mut input = serde_json::to_value(config()).unwrap();
+        let fields = input.as_object_mut().unwrap();
+        for field in [
+            "imap_port",
+            "smtp_port",
+            "poll_interval_secs",
+            "require_authenticated_sender",
+        ] {
+            fields.remove(field);
+        }
+        let config: EmailConfig = serde_json::from_value(input).unwrap();
+
+        assert_eq!(config.imap_port, 993);
+        assert_eq!(config.smtp_port, 587);
+        assert_eq!(config.poll_interval_secs, 60);
+        assert!(config.require_authenticated_sender);
+    }
+
+    #[test]
     fn email_adapter_trims_config_before_use() {
         let adapter = EmailAdapter::new(EmailConfig {
             imap_host: " imap.example.com ".to_string(),
@@ -1141,6 +1161,30 @@ mod tests {
         .expect_err("blank IMAP host should fail before TLS/connect");
         assert!(imap_err.to_string().contains("email_missing_configuration"));
         assert!(imap_err.to_string().contains("imap_host"));
+    }
+
+    #[tokio::test]
+    async fn poll_imap_reports_tls_name_and_connection_errors() {
+        for (host, expected) in [
+            ("not a hostname", "Invalid server name:"),
+            ("127.0.0.1", "IMAP connect 127.0.0.1:0:"),
+        ] {
+            let adapter = EmailAdapter::new(EmailConfig {
+                imap_host: host.to_string(),
+                imap_port: 0,
+                ..config()
+            })
+            .unwrap();
+
+            let error = adapter.poll_imap().await.err();
+            assert!(
+                matches!(
+                    &error,
+                    Some(GatewayError::Platform(message)) if message.starts_with(expected)
+                ),
+                "expected {expected:?} for IMAP host {host:?}, got {error:?}"
+            );
+        }
     }
 
     #[test]

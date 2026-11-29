@@ -2,7 +2,9 @@ use super::*;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
-use wiremock::matchers::{body_json, body_string_contains, method, path};
+use wiremock::matchers::{
+    body_bytes, body_json, body_string_contains, header, method, path, query_param,
+};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
@@ -60,6 +62,57 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
         assert!(
             matches!(error, AgentError::LlmApi(message) if message.starts_with("TTS read error:"))
         );
+
+        voice.config.stt_provider = SttProvider::DeepgramNova;
+        voice.config.tts_provider = TtsProvider::ElevenLabs;
+        voice.deepgram_listen_url = format!("{root}/deepgram/v1/listen").into();
+        voice.elevenlabs_speech_url = format!("{root}/elevenlabs/v1/text-to-speech").into();
+        for (audio, expected) in [("Speech sample", "Park survey"), ("Silent sample", "")] {
+            assert_eq!(
+                voice.transcribe(audio.as_bytes(), "wav").await.unwrap(),
+                expected
+            );
+        }
+        for (audio, prefix) in [
+            ("Unavailable sample", "Deepgram error: fixture unavailable"),
+            ("Invalid JSON sample", "Deepgram parse error:"),
+        ] {
+            let error = voice.transcribe(audio.as_bytes(), "wav").await.unwrap_err();
+            assert!(matches!(error, AgentError::LlmApi(message) if message.starts_with(prefix)));
+        }
+        voice.deepgram_listen_url = Cow::Borrowed("http://[");
+        let error = voice.transcribe(b"Speech sample", "wav").await.unwrap_err();
+        assert!(
+            matches!(error, AgentError::LlmApi(message) if message.starts_with("Deepgram request error:"))
+        );
+
+        assert_eq!(
+            voice.synthesize("Park survey").await.unwrap(),
+            b"fixture voice audio"
+        );
+        let error = voice.synthesize("Service unavailable").await.unwrap_err();
+        assert!(
+            matches!(error, AgentError::LlmApi(message) if message == "ElevenLabs API: fixture unavailable")
+        );
+        voice.elevenlabs_speech_url = Cow::Borrowed("http://[");
+        let error = voice.synthesize("Park survey").await.unwrap_err();
+        assert!(
+            matches!(error, AgentError::LlmApi(message) if message.starts_with("ElevenLabs TTS error:"))
+        );
+
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        voice.elevenlabs_speech_url =
+            format!("http://{}/speech", listener.local_addr().unwrap()).into();
+        let (result, ()) = tokio::join!(
+            voice.synthesize("Incomplete audio"),
+            serve_incomplete_audio(listener)
+        );
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error, AgentError::LlmApi(message) if message.starts_with("ElevenLabs read body:"))
+        );
         return;
     }
 
@@ -112,6 +165,60 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
             .await;
     }
 
+    for (audio, response) in [
+        (
+            "Speech sample",
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "results": {"channels": [{"alternatives": [{"transcript": "Park survey"}]}]}
+            })),
+        ),
+        (
+            "Silent sample",
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "results": {"channels": []}
+            })),
+        ),
+        (
+            "Unavailable sample",
+            ResponseTemplate::new(503).set_body_string("fixture unavailable"),
+        ),
+        (
+            "Invalid JSON sample",
+            ResponseTemplate::new(200).set_body_string("not JSON"),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/deepgram/v1/listen"))
+            .and(query_param("model", "fixture-model"))
+            .and(header("content-type", "audio/wav"))
+            .and(body_bytes(audio.as_bytes()))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    for (text, response) in [
+        (
+            "Park survey",
+            ResponseTemplate::new(200).set_body_bytes(b"fixture voice audio".to_vec()),
+        ),
+        (
+            "Service unavailable",
+            ResponseTemplate::new(503).set_body_string("fixture unavailable"),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/elevenlabs/v1/text-to-speech/fixture-voice"))
+            .and(header("accept", "audio/mpeg"))
+            .and(body_json(
+                serde_json::json!({"text": text, "model_id": "fixture-model"}),
+            ))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
     let home = tempfile::tempdir().unwrap();
     let cwd = std::env::current_dir().unwrap();
     let executable = cwd.join(std::env::args_os().next().expect("test executable"));
@@ -131,6 +238,11 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
         .env("GROQ_API_KEY", &fixture_value)
         .env("MISTRAL_API_KEY", &fixture_value)
         .env("VOICE_TOOLS_OPENAI_KEY", &fixture_value)
+        .env("DEEPGRAM_API_KEY", &fixture_value)
+        .env("DEEPGRAM_MODEL", "fixture-model")
+        .env("ELEVENLABS_API_KEY", &fixture_value)
+        .env("ELEVENLABS_VOICE_ID", "fixture-voice")
+        .env("ELEVENLABS_MODEL_ID", "fixture-model")
         .env("STT_GROQ_MODEL", "whisper-large-v3")
         .env("STT_MISTRAL_MODEL", "voxtral-mini-latest")
         .env("STT_OPENAI_MODEL", "gpt-4o-mini-transcribe")
@@ -165,10 +277,16 @@ async fn configured_speech_routes_preserve_provider_response_formats() {
     );
 
     let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 5);
-    let (authorization, expected) = ("authorization", format!("Bearer {fixture_value}"));
+    assert_eq!(requests.len(), 11);
+    let bearer = format!("Bearer {fixture_value}");
+    let token = format!("Token {fixture_value}");
     for request in &requests {
-        assert_eq!(request.headers[authorization].to_str().unwrap(), expected);
+        let (name, expected) = match request.url.path().split('/').nth(1) {
+            Some("deepgram") => ("authorization", &token),
+            Some("elevenlabs") => ("xi-api-key", &fixture_value),
+            _ => ("authorization", &bearer),
+        };
+        assert_eq!(request.headers[name].to_str().unwrap(), expected);
     }
     let mistral = requests
         .iter()
