@@ -185,7 +185,7 @@ Generated: `2026-11-24T19:38:30.935491+00:00`
 | ID | Status | Workstream | Matched Files | Summary |
 | --- | --- | --- | ---: | --- |
 | `ultra-contextlattice-memory-plugin` | approved | WS3 | 2 | Keep ContextLattice native memory plugin and provider discovery in the Rust agent runtime. |
-| `ultra-webhook-queue-backends` | approved | WS7 | 4 | Preserve webhook-driven sync queue worker architecture with sqlite, SQS, and Kafka support. |
+| `ultra-webhook-queue-backends` | approved | WS7 | 4 | Preserve webhook-driven sync queue worker architecture with a durable local SQLite queue. |
 | `ultra-launchd-webhook-lifecycle` | approved | WS7 | 4 | Preserve launchd-based interactive dev lifecycle management for webhook listener and worker. |
 | `rust-skills-catalog-governance` | temporary | WS4 | 155 | Track the upstream skills and optional-skills catalogues imported into this tree, the upstream skill paths kept elsewhere here or replaced in Rust, and the upstream skills not yet imported. |
 | `rust-gateway-platform-plugin-parity` | approved | WS3 | 135 | Keep platform adapter parity in the Rust gateway instead of vendoring upstream Python platform-plugin trees. |

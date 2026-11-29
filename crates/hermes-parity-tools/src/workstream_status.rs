@@ -301,7 +301,7 @@ fn build_workstreams(root: &Path, upstream: &str) -> Result<Vec<Workstream>, Str
             "CI workflow enforces format, clippy gate, placeholder gate, workspace tests, parity fixture tests.",
         ], Py::dict([("ci_jobs", jobs.find_iter(&workflow).count().into()), ("parity_gate_present", workflow.contains("hermes-parity-tests").into())])),
         Workstream::new("WS7", "Security/secrets/store/webhook parity", has_security_files && has_secret_hook, &[
-            "Webhook listener/worker supports sqlite, SQS, Kafka queue backends.",
+            "Webhook listener/worker uses a durable local SQLite queue.",
             "Launchd setup includes runtime-role/host guards and webhook secret automation.",
             "Upstream sync script includes strict risk gate.",
         ], Py::dict([("security_scripts_present", 4usize.into())])),

@@ -101,7 +101,7 @@
   "uncovered": [
     {
       "id": "carry-webhook-queue-backends",
-      "behaviour": "SQLite, SQS and Kafka webhook queue behaviour has no mapped execution test."
+      "behaviour": "SQLite webhook queue behaviour has no mapped execution test."
     },
     {
       "id": "carry-launchd-webhook-lifecycle",

@@ -52,7 +52,7 @@ audit reports live upstream drift separately from the checks against this pin.
 - `install-upstream-sync-cron` (`crates/hermes-parity-tools`)
   - Installs/updates a crontab entry with a stable marker; the entry runs `scripts/cron-upstream-sync.sh`
 - `scripts/upstream_webhook_sync.py`
-  - Webhook listener/worker path with SQLite/SQS/Kafka queue backends
+  - Webhook listener/worker path with a durable local SQLite queue
   - Includes per-upstream-commit upkeep issue queue automation (default parent issue: `#43`)
 - `run-adapter-chaos-harness` (`crates/hermes-parity-tools`)
   - Runs deterministic adapter chaos scenarios (timeout/5xx/rate-limit)
@@ -221,7 +221,7 @@ For event-driven sync (push-triggered, not schedule-triggered), see:
 
 - `docs/upstream-webhook-sync.md`
 
-This path supports SQLite (default), SQS, and Kafka queue backends and is the
+This path uses a durable local SQLite queue and is the
 recommended architecture when you want near-real-time upstream ingestion with
 strict risk gating.
 

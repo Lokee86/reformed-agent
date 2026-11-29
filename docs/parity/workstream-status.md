@@ -54,7 +54,7 @@
 ## WS7 — Security/secrets/store/webhook parity
 
 - State: **complete**
-- Webhook listener/worker supports sqlite, SQS, Kafka queue backends.
+- Webhook listener/worker uses a durable local SQLite queue.
 - Launchd setup includes runtime-role/host guards and webhook secret automation.
 - Upstream sync script includes strict risk gate.
 - Metrics: `{"security_scripts_present": 4}`
