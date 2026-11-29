@@ -735,17 +735,63 @@
     }
 
     #[tokio::test]
-    async fn promoted_lsp_status_command_emits_index_details() {
-        let _guard = test_env_lock::lock_async().await;
-        let tmp = tempdir().expect("tempdir");
-        let _home_guard = TempHomeGuard::new(tmp.path());
-        let mut app = build_test_app_with_stream(tmp.path()).await;
+    async fn promoted_lsp_command_emits_status_and_refresh_guidance() {
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::promoted_lsp_command_emits_status_and_refresh_guidance",
+        ) {
+            return;
+        }
+        let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+        let agent = &mut std::sync::Arc::make_mut(&mut app.config).agent;
+        agent.code_index_enabled = true;
+        agent.code_index_max_files = 27;
+        agent.code_index_max_symbols = 183;
+        agent.lsp_context_enabled = false;
+        agent.lsp_context_max_chars = 2048;
 
-        let result = handle_lsp_command(&mut app, &["status"]).expect("lsp status");
-        assert_eq!(result, CommandResult::Handled);
-        let output = latest_ui_assistant_text(&app);
-        assert!(output.contains("LSP/code-index status"));
-        assert!(output.contains("code_index_enabled"));
+        for args in [&[][..], &["status"][..], &["SHOW"][..]] {
+            let before = app.ui_messages.len();
+            let result = handle_slash_command(&mut app, "/lsp", args).await.unwrap();
+            assert_eq!(result, CommandResult::Handled);
+            assert_eq!(app.ui_messages.len(), before + 1);
+            let reply = &app.ui_messages[before].message;
+            assert_eq!(reply.role, hermes_core::MessageRole::Assistant);
+            let output = reply.content.as_deref().expect("status text");
+            for expected in [
+                "LSP/code-index status",
+                "code_index_enabled: yes",
+                "code_index_max_files: 27",
+                "code_index_max_symbols: 183",
+                "lsp_context_enabled: no",
+                "lsp_context_max_chars: 2048",
+            ] {
+                assert!(output.lines().any(|line| line.trim() == expected), "{output}");
+            }
+        }
+
+        for (subcommand, expected) in [
+            (
+                "refresh",
+                "Code index refresh is automatic while the agent executes tool calls. \
+                 Queue a focused analysis with `/plan <task>` if you want a deliberate repo-map rebuild now.",
+            ),
+            (
+                "help",
+                "Usage: /lsp [status|refresh]\n  status   show code-index + LSP context configuration\n  \
+                 refresh  explain how to trigger a fresh index pass",
+            ),
+            ("unknown", "Usage: /lsp [status|refresh]"),
+        ] {
+            let before = app.ui_messages.len();
+            let result = handle_slash_command(&mut app, "/lsp", &[subcommand])
+                .await
+                .unwrap();
+            assert_eq!(result, CommandResult::Handled);
+            assert_eq!(app.ui_messages.len(), before + 1);
+            let reply = &app.ui_messages[before].message;
+            assert_eq!(reply.role, hermes_core::MessageRole::Assistant);
+            assert_eq!(reply.content.as_deref(), Some(expected));
+        }
     }
 
     #[tokio::test]
