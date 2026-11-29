@@ -620,6 +620,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unreadable_skill_content_reports_an_io_error() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let skill_dir = dir.path().join("garden-plan");
+        fs::create_dir(&skill_dir).await.unwrap();
+        fs::write(skill_dir.join("SKILL.md"), [0xff]).await.unwrap();
+
+        assert!(matches!(
+            store.load("garden-plan").await,
+            Err(SkillError::Io(_))
+        ));
+        assert!(matches!(store.list().await, Err(SkillError::Io(_))));
+    }
+
+    #[tokio::test]
+    async fn save_reports_a_directory_in_place_of_the_skill_file() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let obstruction = dir.path().join("garden-plan").join("SKILL.md");
+        fs::create_dir_all(&obstruction).await.unwrap();
+        let skill = Skill {
+            name: "garden-plan".into(),
+            content: "# Seasonal plan".into(),
+            category: None,
+            description: None,
+        };
+        assert!(matches!(store.save(&skill).await, Err(SkillError::Io(_))));
+        assert!(obstruction.is_dir());
+    }
+
+    #[tokio::test]
     async fn test_load_nonexistent() {
         let dir = tempdir().unwrap();
         let store = FileSkillStore::new(dir.path().to_path_buf());

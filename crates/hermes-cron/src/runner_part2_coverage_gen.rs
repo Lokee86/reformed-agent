@@ -319,7 +319,7 @@ async fn run_job_with_model_and_local_delivery() {
     let mut job = CronJob::new("* * * * *", "Report status.");
     job.model = serde_json::from_value(serde_json::json!({ "model": "coverage-mock-model" }))
         .expect("model config");
-    job.deliver = Some(deliver_config("local"));
+    job.deliver = Some(deliver_config(DeliverTarget::Local));
     let result = r.run_job(&job).await.expect("agent result");
     let reply = result
         .messages
@@ -345,16 +345,13 @@ async fn deliver_result_handles_all_target_kinds_and_silence() {
         ..AgentResult::default()
     };
 
-    let origin = deliver_config("origin");
-    assert!(matches!(origin.target, DeliverTarget::Origin));
+    let origin = deliver_config(DeliverTarget::Origin);
     assert!(r.deliver_result(&result, &origin).await.is_ok());
 
-    let local = deliver_config("local");
-    assert!(matches!(local.target, DeliverTarget::Local));
+    let local = deliver_config(DeliverTarget::Local);
     assert!(r.deliver_result(&result, &local).await.is_ok());
 
-    let telegram = deliver_config("telegram");
-    assert!(matches!(telegram.target, DeliverTarget::Telegram));
+    let telegram = deliver_config(DeliverTarget::Telegram);
     assert!(r.deliver_result(&result, &telegram).await.is_ok());
 
     let silent = AgentResult {
@@ -377,7 +374,7 @@ async fn deliver_error_handles_all_target_kinds() {
     }
 
     let r = runner();
-    for target in ["origin", "local", "telegram"] {
+    for target in [DeliverTarget::Origin, DeliverTarget::Local, DeliverTarget::Telegram] {
         let cfg = deliver_config(target);
         assert!(r.deliver_error("  boom  ", &cfg).await.is_ok());
     }

@@ -1763,6 +1763,45 @@ async fn gateway_idle_expiry_finalizes_removed_sessions() {
 }
 
 #[tokio::test]
+async fn gateway_idle_expiry_keeps_sessions_when_browser_worker_has_stopped() {
+    use hermes_tools::backends::browser::unavailable_browser_backend;
+    use hermes_tools::session_browsers::{BrowserReleaseQueue, SessionBrowsers};
+
+    let sessions = Arc::new(SessionManager::new(SessionConfig {
+        reset_policy: hermes_config::SessionResetPolicy::Idle { timeout_minutes: 0 },
+        ..SessionConfig::default()
+    }));
+    let session = sessions
+        .get_or_create_session("test", "idle-browser-chat", "user1")
+        .await;
+    let key = sessions.compose_session_key("test", "idle-browser-chat", "user1");
+    assert!(session.should_reset());
+    let queue = BrowserReleaseQueue::start(SessionBrowsers::new(|| {
+        unavailable_browser_backend("fixture browser")
+    }));
+    let gateway = Gateway::new(
+        sessions.clone(),
+        DmManager::with_pair_behavior(),
+        GatewayConfig::default(),
+    )
+    .with_browser_retirement(queue.retirer());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut hooks = HookRegistry::new();
+    hooks.register_in_process(
+        "on_session_finalize",
+        Arc::new(RecordingHook {
+            seen: events.clone(),
+        }),
+    );
+    gateway.set_hook_registry(Arc::new(hooks)).await;
+    queue.drain().await.unwrap();
+
+    assert_eq!(gateway.expire_idle_sessions_once("idle_expiry").await, 0);
+    assert_eq!(sessions.get_session(&key).await.unwrap().id, session.id);
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn gateway_hook_error_does_not_break_reset_command() {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let adapter = Arc::new(TestAdapter {

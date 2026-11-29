@@ -95,28 +95,11 @@ fn register_tool(registry: &mut ToolRegistry, name: &str) {
     );
 }
 
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
+fn deliver_config(target: DeliverTarget) -> DeliverConfig {
+    DeliverConfig {
+        target,
+        platform: None,
     }
-}
-
-fn deliver_config(target: &str) -> DeliverConfig {
-    let cap = capitalize(target);
-    let candidates = [
-        serde_json::json!({ "target": target }),
-        serde_json::json!({ "target": cap }),
-        serde_json::json!(target),
-        serde_json::json!(cap),
-    ];
-    for candidate in candidates {
-        if let Ok(cfg) = serde_json::from_value::<DeliverConfig>(candidate) {
-            return cfg;
-        }
-    }
-    panic!("could not build DeliverConfig for target {target}");
 }
 
 #[test]

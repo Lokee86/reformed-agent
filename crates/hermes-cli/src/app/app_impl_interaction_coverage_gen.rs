@@ -28,6 +28,65 @@ async fn make_app() -> App {
 }
 
 #[tokio::test]
+async fn startup_prunes_expired_sessions_and_keeps_recent_messages() {
+    use hermes_core::Message;
+
+    if !crate::isolated_test_profile::enter(
+        "app::coverage_gen_app_app_impl_interaction::startup_prunes_expired_sessions_and_keeps_recent_messages",
+    ) {
+        return;
+    }
+
+    let home = hermes_home_dir();
+    std::fs::write(
+        home.join("config.yaml"),
+        r#"model: ollama-local:fixture-model
+llm_providers:
+  ollama-local:
+    base_url: http://127.0.0.1:9/v1
+sessions:
+  auto_prune: true
+  retention_days: 30
+  vacuum_after_prune: true
+"#,
+    )
+    .unwrap();
+    let store = SessionPersistence::new(&home);
+    let expired = [Message::user("Expired fixture message")];
+    let recent = [
+        Message::user("Recent fixture question"),
+        Message::assistant("Recent fixture answer"),
+    ];
+    store.persist_session("expired", &expired, None, None, None, None).unwrap();
+    store.persist_session("recent", &recent, None, None, None, None).unwrap();
+    let connection = rusqlite::Connection::open(store.db_path()).unwrap();
+    assert_eq!(
+        connection
+            .execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                ["2000-01-01T00:00:00Z", "expired"],
+            )
+            .unwrap(),
+        1
+    );
+    drop(connection);
+
+    let app = make_app().await;
+    assert_eq!(app.current_model, "ollama-local:fixture-model");
+    let expired_exists: bool = rusqlite::Connection::open(store.db_path())
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+            ["expired"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!expired_exists);
+    assert!(store.load_session("expired").unwrap().is_empty());
+    assert_eq!(store.load_session("recent").unwrap(), recent);
+}
+
+#[tokio::test]
 async fn interaction_surface_behaviour() {
     if run_isolated("interaction_surface_behaviour") {
         return;
