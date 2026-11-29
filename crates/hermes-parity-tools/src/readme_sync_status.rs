@@ -9,7 +9,7 @@ use clap::Args;
 
 use crate::py::{self, Py};
 use crate::report_io::resolve_argument;
-use crate::script_helpers::{py_int, py_splitlines, read_utf8, resolve_repo_root};
+use crate::script_helpers::{py_int_or_zero, py_splitlines, read_utf8, resolve_repo_root};
 
 const BEGIN_MARKER: &str = "<!-- BEGIN:ULTRA_SYNC_STATUS -->";
 const END_MARKER: &str = "<!-- END:ULTRA_SYNC_STATUS -->";
@@ -133,16 +133,16 @@ fn build_block(
     queue: &Py,
     proof: &Py,
     workstream: &Py,
-) -> String {
+) -> Result<String, String> {
     let (report_rel, report_name) = report;
     let by_disp = queue
         .get("summary")
         .filter(|v| v.is_dict())
         .and_then(|s| s.get("by_disposition"))
         .filter(|v| v.is_dict());
-    let pending = py_int(by_disp.and_then(|d| d.get("pending")), 0);
-    let ported = py_int(by_disp.and_then(|d| d.get("ported")), 0);
-    let superseded = py_int(by_disp.and_then(|d| d.get("superseded")), 0);
+    let pending = py_int_or_zero(by_disp.and_then(|d| d.get("pending")))?;
+    let ported = py_int_or_zero(by_disp.and_then(|d| d.get("ported")))?;
+    let superseded = py_int_or_zero(by_disp.and_then(|d| d.get("superseded")))?;
 
     let release_gate = gate_status(
         proof
@@ -171,7 +171,7 @@ fn build_block(
         .get("upstream_sha")
         .map_or("unknown", String::as_str);
 
-    [
+    Ok([
         BEGIN_MARKER.to_string(),
         "### Live Upstream Sync Status (auto-generated)".to_string(),
         String::new(),
@@ -192,7 +192,7 @@ fn build_block(
         ),
         END_MARKER.to_string(),
     ]
-    .join("\n")
+    .join("\n"))
 }
 
 fn replace_or_insert_block(readme: &str, block: &str) -> String {
@@ -278,7 +278,7 @@ pub fn run(args: ReadmeSyncStatusArgs) -> Result<i32, String> {
         &queue,
         &proof,
         &workstream,
-    );
+    )?;
 
     let original = read_utf8(&readme_path)?;
     let updated = replace_or_insert_block(&original, &block);

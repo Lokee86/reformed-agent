@@ -92,7 +92,7 @@ fn run_entry(entry: &Py, repo_root: &Path) -> Result<Py, String> {
         }
     };
 
-    let timeout_sec = py_int(entry.get("timeout_sec"), 180).max(30) as u64;
+    let timeout_sec = py_int(entry.get("timeout_sec"), 180)?.max(30) as u64;
     let severity = normalize_severity(entry.get("severity"));
     let joined = shlex_join(&cmd_list);
     let res = run_process(&cmd_list, repo_root, Some(timeout_sec))?;

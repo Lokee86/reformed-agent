@@ -9,8 +9,8 @@ use clap::Args;
 use crate::py::{self, Py};
 use crate::report_io::{resolve_argument, truth};
 use crate::script_helpers::{
-    py_int, require_existing_dir, resolve_repo_root, run_bash_lc, tail_chars, write_json_pretty,
-    write_text_creating_parents,
+    py_int_or_zero, require_existing_dir, resolve_repo_root, run_bash_lc, tail_chars,
+    write_json_pretty, write_text_creating_parents,
 };
 
 const DEFAULT_HOTPATH_CMD: &str =
@@ -123,7 +123,7 @@ struct ContextSummary {
     queue_pending_total: i128,
 }
 
-fn contextlattice_summary(payload: Option<&Py>) -> ContextSummary {
+fn contextlattice_summary(payload: Option<&Py>) -> Result<ContextSummary, String> {
     let mut summary = ContextSummary {
         healthy: false,
         warnings: 0,
@@ -133,7 +133,7 @@ fn contextlattice_summary(payload: Option<&Py>) -> ContextSummary {
         queue_pending_total: 0,
     };
     let Some(payload) = payload else {
-        return summary;
+        return Ok(summary);
     };
     if let Some(health) = payload.get("health").filter(|v| v.is_dict()) {
         summary.healthy = health.get("ok").is_some_and(truth);
@@ -154,7 +154,7 @@ fn contextlattice_summary(payload: Option<&Py>) -> ContextSummary {
             summary.has_source_counts_dict = false;
         }
         if let Some(fallbacks) = retrieval.get("fallback_counts").filter(|v| v.is_dict()) {
-            summary.python_fallbacks = py_int(fallbacks.get("python_hot_path_total"), 0);
+            summary.python_fallbacks = py_int_or_zero(fallbacks.get("python_hot_path_total"))?;
         }
     }
     if let Some(queue) = payload
@@ -163,9 +163,9 @@ fn contextlattice_summary(payload: Option<&Py>) -> ContextSummary {
         .and_then(|s| s.get("queue"))
         .filter(|v| v.is_dict())
     {
-        summary.queue_pending_total = py_int(queue.get("pendingTotal"), 0);
+        summary.queue_pending_total = py_int_or_zero(queue.get("pendingTotal"))?;
     }
-    summary
+    Ok(summary)
 }
 
 #[derive(Clone)]
@@ -192,11 +192,11 @@ fn build_recommendations(
     eval_gate: &Section,
     mcp_gate: &Section,
     context_gate: &Section,
-) -> (Vec<Recommendation>, Option<i128>, ContextSummary) {
+) -> Result<(Vec<Recommendation>, Option<i128>, ContextSummary), String> {
     let combined = format!("{}\n{}", hotpath.stdout_tail, hotpath.stderr_tail);
     let ns = parse_hotpath_ns(&combined);
     let ctx_payload = parse_contextlattice_payload(&context_gate.stdout_tail);
-    let ctx_summary = contextlattice_summary(ctx_payload.as_ref());
+    let ctx_summary = contextlattice_summary(ctx_payload.as_ref())?;
     let mut recs = Vec::new();
 
     if !hotpath.ok {
@@ -288,7 +288,7 @@ fn build_recommendations(
         });
     }
 
-    (recs, ns, ctx_summary)
+    Ok((recs, ns, ctx_summary))
 }
 
 struct AdaptiveAction {
@@ -586,7 +586,7 @@ pub fn run(args: PerformanceAutopilotArgs) -> Result<i32, String> {
     let context_gate = run_section(&args.contextlattice_cmd, &repo_root, 240_000)?;
 
     let (recommendations, ns, ctx_summary) =
-        build_recommendations(&hotpath, &eval_gate, &mcp_gate, &context_gate);
+        build_recommendations(&hotpath, &eval_gate, &mcp_gate, &context_gate)?;
     let ok = hotpath.ok && eval_gate.ok && mcp_gate.ok && context_gate.ok;
     let adaptive = compute_adaptive_indexes(
         &hotpath,

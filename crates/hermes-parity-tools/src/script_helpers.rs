@@ -368,14 +368,47 @@ pub(crate) fn read_utf8(path: &Path) -> Result<String, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub(crate) fn py_int(value: Option<&Py>, default: i128) -> i128 {
+/// Python `int(d.get(key, default))`: a missing key gives `default`; any
+/// value `int()` rejects is an error.
+pub(crate) fn py_int(value: Option<&Py>, default: i128) -> Result<i128, String> {
+    let type_error = |name: &str| {
+        format!(
+            "int() argument must be a string, a bytes-like object or a real number, not '{name}'"
+        )
+    };
     match value {
-        Some(Py::Int(i)) => *i,
-        Some(Py::Bool(b)) => i128::from(*b),
-        Some(Py::Float(f)) => *f as i128,
-        Some(Py::Str(s)) => py::strip(s).parse::<i128>().unwrap_or(default),
-        _ => default,
+        None => Ok(default),
+        Some(Py::Int(i)) => Ok(*i),
+        Some(Py::Bool(b)) => Ok(i128::from(*b)),
+        Some(Py::Float(f)) if f.is_finite() => Ok(*f as i128),
+        Some(Py::Float(f)) => Err(format!(
+            "cannot convert float {} to integer",
+            if f.is_nan() { "NaN" } else { "infinity" }
+        )),
+        Some(value @ Py::Str(s)) => {
+            let digits = py::strip(s);
+            let unsigned = digits.trim_start_matches(['+', '-']);
+            if unsigned.starts_with('_') || unsigned.ends_with('_') || unsigned.contains("__") {
+                None
+            } else {
+                digits.replace('_', "").parse().ok()
+            }
+            .ok_or_else(|| {
+                format!(
+                    "invalid literal for int() with base 10: {}",
+                    py::repr(value)
+                )
+            })
+        }
+        Some(Py::Null) => Err(type_error("NoneType")),
+        Some(Py::List(_)) => Err(type_error("list")),
+        Some(Py::Dict(_)) => Err(type_error("dict")),
     }
+}
+
+/// Python `int(value or 0)`: a missing or falsy value gives 0.
+pub(crate) fn py_int_or_zero(value: Option<&Py>) -> Result<i128, String> {
+    py_int(value.filter(|v| crate::report_io::truth(v)), 0)
 }
 
 pub(crate) fn py_float(value: Option<&Py>, default: f64) -> f64 {
@@ -397,8 +430,8 @@ pub(crate) fn py_float(value: Option<&Py>, default: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_rs_files, extract_report_path, fs, py_float, py_int, read_rust_surface,
-        run_process, shlex_join, shlex_split, Py,
+        collect_rs_files, extract_report_path, fs, py_float, py_int, py_int_or_zero,
+        read_rust_surface, run_process, shlex_join, shlex_split, Py,
     };
     use std::path::Path;
 
@@ -477,9 +510,45 @@ mod tests {
 
     #[test]
     fn numeric_coercion_and_report_path_match_the_python_contract() {
-        assert_eq!(py_int(Some(&Py::Bool(true)), 7), 1);
-        assert_eq!(py_int(Some(&Py::Float(-4.5)), 7), -4);
-        assert_eq!(py_int(Some(&Py::Str(" -8 ".into())), 7), -8);
+        assert_eq!(py_int(None, 7), Ok(7));
+        assert_eq!(py_int(Some(&Py::Int(-3)), 7), Ok(-3));
+        assert_eq!(py_int(Some(&Py::Bool(true)), 7), Ok(1));
+        assert_eq!(py_int(Some(&Py::Float(-4.5)), 7), Ok(-4));
+        assert_eq!(py_int(Some(&Py::Str(" -8 ".into())), 7), Ok(-8));
+        assert_eq!(py_int(Some(&Py::Str("+1_000".into())), 7), Ok(1000));
+        for bad in ["3.5", "", "-", "_1", "1_", "1__0", "+_1"] {
+            assert_eq!(
+                py_int(Some(&Py::Str(bad.into())), 7),
+                Err(format!("invalid literal for int() with base 10: '{bad}'"))
+            );
+        }
+        for (value, message) in [
+            (f64::NAN, "cannot convert float NaN to integer"),
+            (
+                f64::NEG_INFINITY,
+                "cannot convert float infinity to integer",
+            ),
+        ] {
+            assert_eq!(py_int(Some(&Py::Float(value)), 7), Err(message.into()));
+        }
+        for (value, name) in [
+            (Py::Null, "NoneType"),
+            (Py::List(Vec::new()), "list"),
+            (Py::dict([("a", Py::Int(1))]), "dict"),
+        ] {
+            assert_eq!(
+                py_int(Some(&value), 7),
+                Err(format!(
+                    "int() argument must be a string, a bytes-like object or a real number, not '{name}'"
+                ))
+            );
+        }
+        for falsy in [Py::Null, Py::Str(String::new()), Py::List(Vec::new())] {
+            assert_eq!(py_int_or_zero(Some(&falsy)), Ok(0));
+        }
+        assert_eq!(py_int_or_zero(None), Ok(0));
+        assert_eq!(py_int_or_zero(Some(&Py::Str("12".into()))), Ok(12));
+        assert!(py_int_or_zero(Some(&Py::Str("3.5".into()))).is_err());
         assert_eq!(py_float(Some(&Py::Int(-4)), 7.0), -4.0);
         assert_eq!(py_float(Some(&Py::Bool(false)), 7.0), 0.0);
         assert_eq!(py_float(Some(&Py::Bool(true)), 7.0), 1.0);

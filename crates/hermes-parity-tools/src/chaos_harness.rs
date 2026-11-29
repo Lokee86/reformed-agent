@@ -102,16 +102,13 @@ pub fn run_harness(args: RunAdapterChaosArgs) -> Result<i32, String> {
     ];
 
     if !runs.is_empty() {
-        let max_attempts = runs
-            .iter()
-            .map(|e| py_int(e.get("actual").and_then(|a| a.get("attempts")), 0))
-            .max()
-            .unwrap_or(0);
-        let max_fallback_calls = runs
-            .iter()
-            .map(|e| py_int(e.get("actual").and_then(|a| a.get("fallback_calls")), 0))
-            .max()
-            .unwrap_or(0);
+        let max_of = |key: &str| {
+            runs.iter().try_fold(i128::MIN, |max, e| {
+                py_int(e.get("actual").and_then(|a| a.get(key)), 0).map(|v| max.max(v))
+            })
+        };
+        let max_attempts = max_of("attempts")?;
+        let max_fallback_calls = max_of("fallback_calls")?;
         let error_outcomes = runs
             .iter()
             .filter(|e| {
@@ -242,8 +239,8 @@ pub fn run_compare(args: CompareAdapterChaosArgs) -> Result<i32, String> {
         let base_actual = dict_or_empty(base.get("actual"));
         let cur_actual = dict_or_empty(cur.get("actual"));
 
-        let base_attempts = py_int(base_actual.get("attempts"), 0);
-        let cur_attempts = py_int(cur_actual.get("attempts"), 0);
+        let base_attempts = py_int(base_actual.get("attempts"), 0)?;
+        let cur_attempts = py_int(cur_actual.get("attempts"), 0)?;
         if cur_attempts > base_attempts {
             regressions.push(Py::dict([
                 ("type", Py::from("attempts_regression")),
@@ -253,8 +250,8 @@ pub fn run_compare(args: CompareAdapterChaosArgs) -> Result<i32, String> {
             ]));
         }
 
-        let base_fallback = py_int(base_actual.get("fallback_calls"), 0);
-        let cur_fallback = py_int(cur_actual.get("fallback_calls"), 0);
+        let base_fallback = py_int(base_actual.get("fallback_calls"), 0)?;
+        let cur_fallback = py_int(cur_actual.get("fallback_calls"), 0)?;
         if cur_fallback > base_fallback {
             regressions.push(Py::dict([
                 ("type", Py::from("fallback_regression")),
