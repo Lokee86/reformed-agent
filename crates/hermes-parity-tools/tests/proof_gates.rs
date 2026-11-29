@@ -324,9 +324,8 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
         0,
         "generate isolated workstream reports",
     );
-    let report: Value =
-        serde_json::from_slice(&fs::read(root.join("docs/parity/workstream-status.json")).unwrap())
-            .unwrap();
+    let report_path = root.join("docs/parity/workstream-status.json");
+    let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
     assert_eq!(report["head_sha"], local);
     assert_eq!(report["upstream_ref"], "HEAD^");
     assert_eq!(report["upstream_sha"], upstream);
@@ -357,6 +356,33 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
     assert!(markdown.contains(&format!("- Upstream: `HEAD^` (`{upstream}`)")));
     assert!(markdown.contains("| `WS4` | Skills parity | **in_progress** |"));
     assert!(markdown.contains("rows are deferred or not rechecked"));
+
+    fixture_git(
+        root,
+        &["update-ref", "refs/remotes/upstream/cached", &upstream],
+    );
+    let fetch_report = |reference: &str| {
+        let mut command = parity_tool(root, "generate-workstream-status");
+        isolate_git(&mut command, root);
+        command
+            .args(["--upstream-ref", reference, "--upstream-url"])
+            .arg(root.join("unused-upstream"))
+            .output()
+            .unwrap()
+    };
+    let cached = fetch_report("upstream/cached");
+    assert!(String::from_utf8_lossy(&cached.stderr)
+        .contains("scoped fetch for upstream/cached failed; using existing ref"));
+    assert_exit(cached, 0, "use the cached upstream when fetch fails");
+    let cached_bytes = fs::read(&report_path).unwrap();
+    let report: Value = serde_json::from_slice(&cached_bytes).unwrap();
+    assert_eq!(report["upstream_ref"], "upstream/cached");
+    assert_eq!(report["upstream_sha"], upstream);
+
+    let missing = fetch_report("upstream/missing");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("git fetch upstream missing failed"));
+    assert_exit(missing, 1, "fail when the requested ref is not cached");
+    assert_eq!(fs::read(report_path).unwrap(), cached_bytes);
 }
 
 #[test]
@@ -731,6 +757,58 @@ fn case_proofs_reject_superior_cases_when_required_evidence_is_missing() {
             fs::remove_file(markdown).unwrap();
         }
     }
+}
+
+#[test]
+fn behavioral_proof_distinguishes_invalid_and_empty_manifests() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let manifest = root.join("cases.json");
+    let report = root.join("report.json");
+    let markdown = root.join("report.md");
+    let invocation = || {
+        let mut tool = parity_tool(root, "generate-behavioral-similarity-diff");
+        tool.args([
+            "--cases",
+            "cases.json",
+            "--out-json",
+            "report.json",
+            "--out-md",
+            "report.md",
+            "--min-superiority-cases",
+            "0",
+        ]);
+        tool
+    };
+
+    fs::write(&manifest, "[]").unwrap();
+    let invalid = invocation().output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("behavioral manifest must be an object")
+    );
+    assert_exit(invalid, 1, "reject a manifest with the wrong shape");
+    assert!(!report.exists() && !markdown.exists());
+
+    fs::write(manifest, r#"{"cases":[]}"#).unwrap();
+    assert_exit(
+        invocation().arg("--check").output().unwrap(),
+        1,
+        "reject an empty manifest in check mode",
+    );
+    assert!(!report.exists() && !markdown.exists());
+    assert_exit(invocation().output().unwrap(), 0, "write gate diagnostics");
+    let report: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(report["summary"]["total_cases"], 0);
+    assert_eq!(report["gate"]["pass"], false);
+    let failures = report["gate_failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 2);
+    for kind in ["empty_cases", "similarity_ratio"] {
+        assert!(
+            failures.iter().any(|failure| failure["kind"] == kind),
+            "{kind}"
+        );
+    }
+    assert!(markdown.is_file());
 }
 
 #[test]
