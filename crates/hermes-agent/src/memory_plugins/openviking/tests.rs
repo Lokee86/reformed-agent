@@ -480,7 +480,7 @@ fn extract_current_turn_anchors_on_latest_matching_user_and_assistant() {
 }
 
 #[test]
-fn extract_current_turn_includes_trailing_tool_result_after_empty_assistant() {
+fn extract_current_turn_drops_trailing_tool_result_after_empty_assistant() {
     let messages = vec![
         json!({"role": "user", "content": "Run the check."}),
         json!({
@@ -505,7 +505,12 @@ fn extract_current_turn_includes_trailing_tool_result_after_empty_assistant() {
 
     let turn = extract_current_turn_messages(&messages, "Run the check.", "");
 
-    assert_eq!(turn, messages);
+    // As the Python plugin: the turn ends at the assistant message, so the call
+    // syncs as pending and its output is not stored.
+    assert_eq!(turn, messages[..2].to_vec());
+    let batch = serde_json::to_string(&messages_to_openviking_batch(&turn, None)).unwrap();
+    assert!(batch.contains("\"tool_status\":\"pending\""), "{batch}");
+    assert!(!batch.contains("test result: ok"), "{batch}");
 }
 
 #[test]
@@ -712,6 +717,31 @@ fn messages_to_openviking_batch_preserves_responses_text_parts_and_peer_id() {
             json!({"role": "user", "parts": [{"type": "text", "text": "hello"}]}),
             json!({"role": "assistant", "parts": [{"type": "text", "text": "answer"}], "peer_id": "hermes"}),
         ]
+    );
+}
+
+#[test]
+fn text_fallback_posts_one_batch_with_both_turns() {
+    let (endpoint, rx) = openviking_server(vec![(500, "{}"), (200, "{}")]);
+    let plugin = plugin_with_endpoint(endpoint);
+
+    plugin.sync_turn("hello there", "general reply", "fallback-sid");
+
+    let structured = rx.recv_timeout(StdDuration::from_secs(5)).expect("batch");
+    let text = rx
+        .recv_timeout(StdDuration::from_secs(5))
+        .expect("fallback");
+    assert!(structured.starts_with("POST /api/v1/sessions/fallback-sid/messages/batch "));
+    assert!(
+        text.starts_with("POST /api/v1/sessions/fallback-sid/messages/batch "),
+        "the text fallback is one batch, not 2 /messages calls: {text}"
+    );
+    assert!(text.contains("\"text\":\"hello there\""));
+    assert!(text.contains("\"text\":\"general reply\""));
+    assert!(text.contains("\"peer_id\":\"hermes\""));
+    assert!(
+        rx.recv_timeout(StdDuration::from_millis(300)).is_err(),
+        "nothing is posted after the fallback"
     );
 }
 

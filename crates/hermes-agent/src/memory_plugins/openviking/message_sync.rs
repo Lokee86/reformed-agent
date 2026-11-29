@@ -121,12 +121,7 @@ fn extract_current_turn_messages(
             }
         }
     }
-    let mut end_idx = end_idx.unwrap_or_else(|| messages.len().saturating_sub(1));
-    while end_idx + 1 < messages.len()
-        && messages[end_idx + 1].get("role").and_then(Value::as_str) == Some("tool")
-    {
-        end_idx += 1;
-    }
+    let end_idx = end_idx.unwrap_or_else(|| messages.len().saturating_sub(1));
 
     let mut start_idx = None;
     if !user_content.trim().is_empty() {
@@ -174,16 +169,18 @@ fn tool_call_name(tool_call: &Value) -> String {
 }
 
 fn tool_call_input(tool_call: &Value) -> Value {
-    let raw_args = tool_call
-        .get("function")
-        .and_then(|function| function.get("arguments"))
-        .or_else(|| tool_call.get("arguments"))
-        .or_else(|| tool_call.get("args"));
+    let raw_args = match tool_call.get("function") {
+        Some(Value::Object(function)) => function.get("arguments").filter(|args| !args.is_null()),
+        _ => None,
+    }
+    // Rust's `ToolCall` serialises its function flattened, so `arguments` sits
+    // at the top level here, where the Python plugin never looks.
+    .or_else(|| tool_call.get("arguments"))
+    .or_else(|| tool_call.get("args"));
     match raw_args {
         Some(Value::Object(_)) => raw_args.cloned().unwrap_or_else(|| json!({})),
         Some(Value::String(raw)) => {
-            let raw = raw.trim();
-            if raw.is_empty() {
+            if raw.trim().is_empty() {
                 json!({})
             } else {
                 match serde_json::from_str::<Value>(raw) {
@@ -198,14 +195,34 @@ fn tool_call_input(tool_call: &Value) -> Value {
     }
 }
 
-fn tool_result_status(message: &Value) -> &'static str {
-    let raw_status = message
-        .get("status")
-        .or_else(|| message.get("tool_status"))
+/// Python truthiness of a JSON value.
+fn py_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+/// `str(value or "").lower()`; only a string can match a status alias.
+fn status_text(value: Option<&Value>) -> String {
+    value
+        .filter(|value| py_truthy(value))
         .and_then(Value::as_str)
         .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
+        .to_lowercase()
+}
+
+fn tool_result_status(message: &Value) -> &'static str {
+    let raw_status = status_text(
+        message
+            .get("status")
+            .filter(|status| py_truthy(status))
+            .or_else(|| message.get("tool_status")),
+    );
     if TOOL_STATUS_ERROR_ALIASES.contains(&raw_status.as_str()) {
         return TOOL_STATUS_ERROR;
     }
@@ -213,23 +230,19 @@ fn tool_result_status(message: &Value) -> &'static str {
         return TOOL_STATUS_COMPLETED;
     }
 
-    let text = message_text(message);
-    if !text.trim().is_empty() {
-        if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
-            let exit_code = parsed.get("exit_code").and_then(Value::as_i64);
-            if parsed
-                .get("is_error")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                || parsed
-                    .get("success")
-                    .and_then(Value::as_bool)
-                    .is_some_and(|success| !success)
-                || parsed.get("error").is_some_and(|error| !error.is_null())
-                || exit_code.is_some_and(|code| code != 0)
-            {
-                return TOOL_STATUS_ERROR;
-            }
+    if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(message_text(message).trim()) {
+        // Python's `isinstance(exit_code, int)` also holds for a bool.
+        let exit_code_error = match parsed.get("exit_code") {
+            Some(Value::Bool(flag)) => *flag,
+            Some(Value::Number(code)) => code.as_i64().map_or(code.is_u64(), |code| code != 0),
+            _ => false,
+        };
+        if TOOL_STATUS_ERROR_ALIASES.contains(&status_text(parsed.get("status")).as_str())
+            || parsed.get("success") == Some(&Value::Bool(false))
+            || parsed.get("error").is_some_and(py_truthy)
+            || exit_code_error
+        {
+            return TOOL_STATUS_ERROR;
         }
     }
     TOOL_STATUS_COMPLETED
@@ -408,35 +421,37 @@ fn messages_to_openviking_batch(messages: &[Value], assistant_peer_id: Option<&s
     payload_messages
 }
 
+/// The plain-text turn: one user and one assistant message, each cut to 4000 characters.
 fn fallback_turn_batch(
     user_content: &str,
     assistant_content: &str,
     assistant_peer_id: &str,
 ) -> Vec<Value> {
-    let mut messages = Vec::new();
-    if !user_content.trim().is_empty() {
-        messages.push(payload_message(
+    vec![
+        payload_message(
             "user",
-            vec![json!({"type": "text", "text": user_content.chars().take(4000).collect::<String>()})],
+            vec![
+                json!({"type": "text", "text": user_content.chars().take(4000).collect::<String>()}),
+            ],
             None,
-        ));
-    }
-    if !messages.is_empty() {
-        messages.push(payload_message(
+        ),
+        payload_message(
             "assistant",
-            vec![json!({"type": "text", "text": assistant_content.chars().take(4000).collect::<String>()})],
+            vec![
+                json!({"type": "text", "text": assistant_content.chars().take(4000).collect::<String>()}),
+            ],
             Some(assistant_peer_id),
-        ));
-    }
-    messages
+        ),
+    ]
 }
 
-fn post_openviking_batch(st: &VikingState, batch_messages: &[Value]) -> Result<(), String> {
-    if batch_messages.is_empty() {
-        return Ok(());
-    }
+/// Most messages one `messages/batch` request carries.
+const SESSION_MESSAGE_BATCH_LIMIT: usize = 100;
+
+/// POSTs `body` to `/api/v1/sessions/<session>/<path>`.
+fn post_session(st: &VikingState, path: &str, body: &Value) -> Result<(), String> {
     let url = format!(
-        "{}/api/v1/sessions/{}/messages/batch",
+        "{}/api/v1/sessions/{}/{path}",
         st.endpoint,
         urlencoding::encode(&st.session_id)
     );
@@ -444,52 +459,70 @@ fn post_openviking_batch(st: &VikingState, batch_messages: &[Value]) -> Result<(
         .client
         .post(&url)
         .headers(viking_headers(st))
-        .json(&json!({"messages": batch_messages}))
+        .json(body)
         .send()
-        .map_err(|e| format!("OpenViking structured sync failed: {e}"))?;
+        .map_err(|e| format!("OpenViking {path} sync failed: {e}"))?;
     if resp.status().is_success() {
         Ok(())
     } else {
-        Err(format!("OpenViking structured sync HTTP {}", resp.status()))
+        Err(format!("OpenViking {path} sync HTTP {}", resp.status()))
     }
 }
 
-fn post_openviking_text_turn(
-    st: &VikingState,
-    user_content: &str,
-    assistant_content: &str,
+/// One pass of the turn upload from `next`: structured batches, or the text turn
+/// when the first batch fails or there is none. A later batch's failure is returned.
+fn post_turn(
+    batch: &[Value],
+    text_turn: &[Value],
+    next: &mut usize,
+    post: &mut impl FnMut(&str, &Value) -> Result<(), String>,
 ) -> Result<(), String> {
-    let url = format!(
-        "{}/api/v1/sessions/{}/messages",
-        st.endpoint,
-        urlencoding::encode(&st.session_id)
-    );
-    let user_status = st
-        .client
-        .post(&url)
-        .headers(viking_headers(st))
-        .json(&json!({"role": "user", "content": user_content.chars().take(4000).collect::<String>()}))
-        .send()
-        .map_err(|e| format!("OpenViking text user sync failed: {e}"))?
-        .status();
-    if !user_status.is_success() {
-        return Err(format!("OpenViking text user sync HTTP {user_status}"));
+    for chunk in batch[*next..].chunks(SESSION_MESSAGE_BATCH_LIMIT) {
+        if let Err(error) = post("messages/batch", &json!({"messages": chunk})) {
+            if *next > 0 {
+                return Err(error);
+            }
+            tracing::warn!("OpenViking structured sync failed; falling back to text sync: {error}");
+            break;
+        }
+        *next += chunk.len();
     }
+    if !batch.is_empty() && *next == batch.len() {
+        return Ok(());
+    }
+    post("messages/batch", &json!({"messages": text_turn}))
+}
 
-    let assistant_status = st
-        .client
-        .post(&url)
-        .headers(viking_headers(st))
-        .json(&json!({"role": "assistant", "content": assistant_content.chars().take(4000).collect::<String>()}))
-        .send()
-        .map_err(|e| format!("OpenViking text assistant sync failed: {e}"))?
-        .status();
-    if assistant_status.is_success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "OpenViking text assistant sync HTTP {assistant_status}"
-        ))
+/// Uploads one turn as the Python plugin's `_TurnUpload.run`: a failed pass is
+/// retried once from where it stopped, then the messages left are sent one by one.
+fn upload_turn(
+    batch: &[Value],
+    text_turn: &[Value],
+    mut post: impl FnMut(&str, &Value) -> Result<(), String>,
+) {
+    let mut next = 0;
+    let Err(error) = post_turn(batch, text_turn, &mut next, &mut post) else {
+        return;
+    };
+    tracing::debug!("OpenViking sync_turn failed, retrying: {error}");
+    let Err(retry_error) = post_turn(batch, text_turn, &mut next, &mut post) else {
+        return;
+    };
+    if next >= batch.len() {
+        tracing::warn!("OpenViking sync_turn failed: {retry_error}");
+        return;
+    }
+    let remaining = batch.len() - next;
+    tracing::warn!(
+        "OpenViking structured sync retry failed; writing {remaining} remaining messages individually: {retry_error}"
+    );
+    for message in &batch[next..] {
+        if let Err(error) = post("messages", message) {
+            tracing::warn!(
+                "OpenViking sync_turn failed during individual-message fallback: {error}"
+            );
+            return;
+        }
     }
 }
 
