@@ -1541,6 +1541,8 @@ note the fixtures"));
     #[cfg(unix)]
     mod objective_contract;
     #[cfg(unix)]
+    mod personality_contract;
+    #[cfg(unix)]
     mod policy_context_contract;
     #[cfg(unix)]
     mod replay_command_contract;

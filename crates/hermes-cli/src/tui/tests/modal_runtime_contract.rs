@@ -67,9 +67,9 @@ fn picker_confirmation_updates_personality_and_keeps_question_answers_as_drafts(
 
 #[cfg(unix)]
 #[test]
-fn provider_picker_shows_credential_sources_without_values_in_the_catalogue() {
+fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
     if !crate::isolated_test_profile::enter(
-        "tui::tests::provider_picker_shows_credential_sources_without_values_in_the_catalogue",
+        "tui::tests::provider_picker_hides_values_and_disconnects_only_the_selected_provider",
     ) {
         return;
     }
@@ -83,7 +83,7 @@ fn provider_picker_shows_credential_sources_without_values_in_the_catalogue() {
         .seed_cache(serde_json::json!({"fixture": {"models": {}}}));
     let mut app = build_test_app(&home);
     app.current_model = "openai:fixture-chat".to_owned();
-    let sample = format!("fixture-value-{}", uuid::Uuid::nil());
+    let sample = format!("fixture-value-{}", uuid::Uuid::new_v4());
     std::env::set_var("OPENAI_API_KEY", &sample);
 
     let mut state = TuiState::default();
@@ -99,6 +99,56 @@ fn provider_picker_shows_credential_sources_without_values_in_the_catalogue() {
     let other = modal.items.iter().find(|item| item.value == "anthropic").unwrap();
     assert!(other.detail.contains("auth:missing"));
     assert!(modal.items.iter().all(|item| !item.detail.contains(&sample)));
+
+    runtime.block_on(async {
+        let token_path = home.join("auth").join("tokens.json");
+        let auth_path = hermes_config::paths::auth_json_path();
+        assert!(auth_path.starts_with(&home));
+        let store = FileTokenStore::new(&token_path).await.unwrap();
+        for provider in ["openai", "anthropic"] {
+            let fixture = serde_json::from_value(serde_json::json!({
+                "provider": provider,
+                "access_token": sample.as_str(),
+                "token_type": "bearer",
+            }))
+            .unwrap();
+            store.upsert(fixture).await.unwrap();
+            assert_eq!(
+                crate::auth::save_provider_auth_state(provider, serde_json::json!({
+                    "access_token": sample.as_str(),
+                }))
+                .unwrap(),
+                auth_path
+            );
+        }
+
+        process_modal_disconnect(&mut state, &mut app).await.unwrap();
+        assert_eq!(state.status_message, "Disconnected `openai` (vault=true, oauth=true)");
+        let reopened = FileTokenStore::new(&token_path).await.unwrap();
+        assert_eq!(reopened.list_providers().await, ["anthropic"]);
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(auth_path).unwrap()).unwrap();
+        assert!(persisted["providers"].get("openai").is_none());
+        assert!(persisted["providers"].get("anthropic").is_some());
+
+        process_modal_disconnect(&mut state, &mut app).await.unwrap();
+        assert_eq!(state.status_message, "No stored credential found for `openai` to disconnect");
+
+        let modal = state.modal.as_mut().unwrap();
+        modal.query = "fixture-no-provider-matches".into();
+        modal.refresh_filter();
+        process_modal_disconnect(&mut state, &mut app).await.unwrap();
+        assert_eq!(state.status_message, "No provider selected");
+
+        open_personality_modal(&mut state, &app);
+        process_modal_disconnect(&mut state, &mut app).await.unwrap();
+        assert_eq!(state.status_message, "Disconnect is only supported in provider picker");
+
+        state.close_modal();
+        state.status_message = "Picker closed".to_owned();
+        process_modal_disconnect(&mut state, &mut app).await.unwrap();
+        assert_eq!(state.status_message, "Picker closed");
+    });
 }
 
 #[test]

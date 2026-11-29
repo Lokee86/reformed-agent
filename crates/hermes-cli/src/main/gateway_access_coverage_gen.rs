@@ -1,5 +1,45 @@
 use super::*;
 
+#[test]
+fn gateway_model_resolution_preserves_qualified_models_and_applies_overrides() {
+    for (default_model, provider, model, expected) in [
+        ("fallback:small", None, None, "fallback:small"),
+        ("fallback:small", None, Some("large"), "large"),
+        ("fallback:small", Some("local"), Some("remote:large"), "remote:large"),
+        ("fallback:small", Some("local"), Some("large"), "local:large"),
+        ("fallback:small:v2", Some("local"), None, "local:small:v2"),
+        ("small", Some("local"), None, "local:small"),
+    ] {
+        let context = GatewayRuntimeContext {
+            provider: provider.map(str::to_owned),
+            model: model.map(str::to_owned),
+            ..Default::default()
+        };
+        assert_eq!(resolve_model_for_gateway(default_model, &context), expected);
+    }
+}
+
+#[test]
+fn gateway_busy_control_preserves_steers_on_redirect_and_drops_them_on_stop() {
+    let interrupt = hermes_agent::InterruptController::new();
+    let control = GatewayAgentBusyControl::new(interrupt.clone());
+
+    assert!(control.steer("Summarise the draft"));
+    assert_eq!(control.take_steer().as_deref(), Some("Summarise the draft"));
+    assert_eq!(control.take_steer(), None);
+
+    assert!(control.steer("Keep the headings"));
+    assert_eq!(control.redirect("Show the draft").as_deref(), Some("Keep the headings"));
+    assert_eq!(control.take_steer(), None);
+    assert_eq!(interrupt.take_interrupt_graceful(), Some(Some("Show the draft".into())));
+
+    assert!(control.steer("Use short sentences"));
+    control.interrupt("Stop");
+    assert_eq!(control.take_steer(), None);
+    assert!(!control.steer("Queue another change"));
+    assert_eq!(interrupt.take_interrupt_graceful(), Some(Some("Stop".into())));
+}
+
 fn enabled_platform() -> PlatformConfig {
     PlatformConfig {
         enabled: true,
