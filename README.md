@@ -217,6 +217,10 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 
 ## Footprint
 
+Reformed Agent v0.22.0 had the smallest installed payload of the 4 Linux builds in the
+[28 November 2026 footprint benchmark](docs/installed-footprint-benchmark.md). Its 41.49 MiB
+executable was 18.1% smaller than the next smallest build.
+
 Measured on 13 November 2026 against Hermes Agent v0.23.1 and on 15 November 2026 against OpenClaw v2026.11.3.
 
 | Measure | Reformed Agent at `5cdde8fd` | Hermes Agent v0.23.1 (`3b421578`) |
