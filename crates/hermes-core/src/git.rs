@@ -1492,14 +1492,10 @@ mod tests {
         std::fs::write(repo.join("a.config"), "[include]\n\tpath = b.config\n").unwrap();
         std::fs::write(repo.join("b.config"), "[core]\n\texcludesFile = ~/x\n").unwrap();
         git(&repo, &["config", "include.path", "../a.config"]);
-        let (spy, _log) = recording_git(tmp.path());
         let nested = repo.join("src");
         std::fs::create_dir_all(&nested).unwrap();
 
-        assert!(
-            workspace_git_with(spy.as_os_str(), &nested, LazyFetchGuard::NoPromisorRemote)
-                .is_some()
-        );
+        assert!(workspace_git(&nested, LazyFetchGuard::NoPromisorRemote).is_some());
     }
 
     /// Each included file is listed once, however often it is included, so

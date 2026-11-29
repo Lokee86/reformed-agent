@@ -727,6 +727,41 @@ mod tests {
         assert!(matches!(err, Err(ToolError::InvalidParams(_))));
     }
 
+    #[test]
+    fn mixture_of_agents_checks_reference_counts_and_retry_limits() {
+        for (key, value, expected) in [
+            (
+                "reference_models",
+                json!([]),
+                "reference_models must contain at least one model",
+            ),
+            (
+                "min_successful_references",
+                json!(0),
+                "min_successful_references must be at least 1",
+            ),
+            (
+                "min_successful_references",
+                json!(3),
+                "min_successful_references (3) exceeds reference model count (2)",
+            ),
+            ("max_retries", json!("0"), "max_retries must be at least 1"),
+        ] {
+            let mut params = json!({
+                "reference_models": ["ref-a", "ref-b"],
+                "aggregator_model": "agg",
+                "min_successful_references": 1,
+                "max_retries": 1
+            });
+            params[key] = value;
+            let result = MoaRuntimeConfig::from_params(&params);
+            assert!(
+                matches!(result, Err(ToolError::InvalidParams(message)) if message == expected),
+                "expected {key} to fail with {expected}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn mixture_of_agents_fails_cleanly_without_api_key() {
         let _env_lock = ENV_LOCK.lock().await;
@@ -749,21 +784,74 @@ mod tests {
 
     #[tokio::test]
     async fn mixture_of_agents_executes_two_layer_openai_compatible_flow() {
+        const CHILD: &str = "HERMES_MOA_LOOPBACK_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            run_mixture_loopback_fixture().await;
+            return;
+        }
+
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test = format!("{module}::mixture_of_agents_executes_two_layer_openai_compatible_flow");
+        // Re-run this unit test with isolated environment variables.
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+        child
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HERMES_MOA_API_KEY", "test-key")
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("NO_PROXY", "127.0.0.1,::1")
+            .envs(
+                ["LLVM_PROFILE_FILE", "SystemRoot", "TMPDIR", "TEMP", "TMP"]
+                    .into_iter()
+                    .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+            )
+            .kill_on_drop(true)
+            .args(["--exact", &test, "--color", "never"]);
+        let output = tokio::time::timeout(Duration::from_secs(20), child.output())
+            .await
+            .expect("mixture of agents fixture deadline")
+            .expect("run isolated fixture");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    async fn run_mixture_loopback_fixture() {
         use wiremock::matchers::{body_partial_json, header, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        let _env_lock = ENV_LOCK.lock().await;
-        let _key = EnvGuard::set("HERMES_MOA_API_KEY", "test-key");
-        let _legacy = EnvGuard::remove("NOUS_API_KEY");
         let server = MockServer::start().await;
+        let reference_a = json!({"model": "ref-a", "temperature": 0.25, "max_tokens": 128});
 
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
             .and(header("authorization", "Bearer test-key"))
-            .and(body_partial_json(json!({"model": "ref-a"})))
+            .and(body_partial_json(reference_a.clone()))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "choices": [{"message": {"content": "ref-a answer"}}]
+                "choices": [{"message": {"content": false}}]
             })))
+            .with_priority(1)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(header("authorization", "Bearer test-key"))
+            .and(body_partial_json(reference_a))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{"message": {"content": [
+                    {"type": "text", "text": "ref-a "},
+                    {"type": "reasoning", "reasoning": "ignored"},
+                    "answer"
+                ]}}]
+            })))
+            .with_priority(2)
+            .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -791,7 +879,10 @@ mod tests {
                     "reference_models": ["ref-a", "ref-b"],
                     "aggregator_model": "agg",
                     "base_url": server.uri(),
-                    "max_retries": 1,
+                    "min_successful_references": 2,
+                    "max_retries": 2,
+                    "reference_temperature": "0.25",
+                    "reference_max_tokens": "128",
                     "timeout_secs": 5
                 }))
                 .await
@@ -811,7 +902,7 @@ mod tests {
         assert_eq!(output["failed_models_count"], 0);
 
         let requests = server.received_requests().await.expect("requests");
-        assert_eq!(requests.len(), 3);
+        assert_eq!(requests.len(), 4);
         let aggregator_request = requests
             .iter()
             .find(|request| request.body_json::<Value>().unwrap()["model"] == "agg")

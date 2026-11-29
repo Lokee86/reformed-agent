@@ -237,15 +237,63 @@ fn test_anthropic_messages_url_adds_azure_api_version_query() {
 }
 
 #[tokio::test]
+async fn anthropic_probes_a_stale_connection_once_before_requests() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let provider = AnthropicProvider::new("fixture-only").with_base_url(server.uri());
+    *provider.client.lock().unwrap() = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    *provider.client_refreshed_at.lock().unwrap() = Instant::now() - Duration::from_secs(301);
+
+    let url = provider.messages_url();
+    let body = serde_json::json!({});
+    for _ in 0..2 {
+        let response = provider
+            .send_with_dead_connection_recovery(&url, "fixture-only", &body)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+    }
+    let requests = server.received_requests().await.unwrap();
+    let methods: Vec<_> = requests
+        .iter()
+        .map(|request| request.method.as_str())
+        .collect();
+    assert_eq!(methods, ["GET", "POST", "POST"]);
+}
+
+#[tokio::test]
 async fn test_anthropic_invalid_endpoint_reports_request_error() {
     let provider = AnthropicProvider::new("fixture-key").with_base_url(" http://[ ");
     let url = provider.messages_url();
     assert_eq!(url, "http://[/v1/messages");
+    let stale = Instant::now() - Duration::from_secs(301);
+    *provider.client_refreshed_at.lock().unwrap() = stale;
+
     let error = provider
         .send_with_dead_connection_recovery(&url, "fixture-key", &serde_json::json!({}))
         .await
         .unwrap_err();
     assert!(matches!(error, AgentError::LlmApi(message) if message.starts_with("HTTP request failed:")));
+    assert!(*provider.client_refreshed_at.lock().unwrap() > stale);
 }
 
 #[test]
