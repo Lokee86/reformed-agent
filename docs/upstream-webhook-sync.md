@@ -265,6 +265,7 @@ Relevant env keys in `~/.hermes-agent-ultra/upstream-webhook-sync.env`:
 - `UPSTREAM_SYNC_DISABLE_PARITY_DRIFT_CHECK=0|1`
 - `UPSTREAM_SYNC_ELITE_GATE=0|1`
 - `UPSTREAM_SYNC_ELITE_CMD="cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate"`
+  - An env file installed when the gate was `python3 scripts/run-elite-sync-gate.py` (since removed) keeps that value, and with `UPSTREAM_SYNC_ELITE_GATE=1` every sync then fails at the gate: rerun the installer, which replaces only that exact value, or edit the key.
 - `UPSTREAM_SYNC_ELITE_ROLLBACK_CMD=<optional rollback command>`
 - `UPSTREAM_SYNC_PARITY_UPSTREAM_REF=upstream/main`
 - `UPSTREAM_SYNC_PARITY_PARENT_ISSUE=13`
