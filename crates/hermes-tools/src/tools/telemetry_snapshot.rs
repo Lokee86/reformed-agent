@@ -369,6 +369,73 @@ mod tests {
         assert!(line.contains("replay=unknown"));
     }
 
+    #[test]
+    fn gate_snapshot_reports_missing_failed_and_unreadable_reports() {
+        let temp = tempfile::tempdir().unwrap();
+        let missing = telemetry_gate_snapshot(temp.path());
+        assert_eq!(missing["status"], "missing_report_dir");
+        assert_eq!(
+            missing["autopilot"],
+            json!({"status": "unknown", "summary": "autopilot=unknown"})
+        );
+
+        let reports = temp.path().join(".sync-reports");
+        std::fs::create_dir(&reports).unwrap();
+        let eval = reports.join("eval-trend-gate-20261128.json");
+        std::fs::write(&eval, "invalid JSON").unwrap();
+        let failed = "performance-autopilot-20261128.json";
+        let failed_path = reports.join(failed);
+        std::fs::write(
+            &failed_path,
+            json!({
+                "ok": false,
+                "generated_at": "2026-11-28T00:00:00Z",
+                "adaptive_index": 0.47,
+                "profile_recommendation": "balanced",
+                "recommendations": [{"severity": "P0"}, {"severity": "P3"}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let snapshot = telemetry_gate_snapshot(temp.path());
+        assert_eq!(
+            snapshot["eval"],
+            json!({"status": "unreadable", "path": eval.display().to_string(), "summary": "eval=unknown"})
+        );
+        assert_eq!(
+            snapshot["autopilot"],
+            json!({
+                "status": "fail",
+                "ok": false,
+                "generated_at": "2026-11-28T00:00:00Z",
+                "adaptive_index": 0.47,
+                "profile_recommendation": "balanced",
+                "recommendations": 2,
+                "path": failed_path.display().to_string(),
+                "file": failed,
+                "summary": format!("autopilot=fail idx=0.47 profile=balanced recs=2 severe=1 @ 2026-11-28T00:00:00Z ({failed})"),
+            })
+        );
+
+        let latest = reports.join("performance-autopilot-20261129.json");
+        std::fs::write(&latest, "invalid JSON").unwrap();
+        for (path, modified_seconds) in [(&failed_path, 2_000), (&latest, 1_000)] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(
+                    std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified_seconds),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            telemetry_gate_snapshot(temp.path())["autopilot"],
+            json!({"status": "unreadable", "path": latest.display().to_string(), "summary": "autopilot=unknown"})
+        );
+    }
+
     #[tokio::test]
     async fn handler_reports_structured_gate_snapshot() {
         let temp = tempfile::tempdir().expect("temp");

@@ -395,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn maybe_persist_writes_full_output_and_replaces_context() {
+    fn maybe_persist_writes_full_output_or_falls_back_to_inline_preview() {
         let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", tmp.path());
@@ -411,7 +411,21 @@ mod tests {
             content
         );
 
+        let unavailable = tmp.path().join("tc_unavailable.txt");
+        fs::create_dir(&unavailable).unwrap();
+        let prefix = "é".repeat(DEFAULT_PREVIEW_SIZE_CHARS);
+        let result = maybe_persist_tool_result(
+            &format!("{prefix}hidden tail"),
+            "terminal",
+            "tc_unavailable",
+            Some(100),
+        );
         std::env::remove_var("HERMES_TOOL_RESULT_STORAGE_DIR");
+        assert_eq!(
+            result,
+            format!("{prefix}\n\n[Truncated: tool response was 2,011 chars. Full output could not be saved to disk.]")
+        );
+        assert!(unavailable.is_dir());
     }
 
     #[test]
