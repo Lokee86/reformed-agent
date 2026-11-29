@@ -22,7 +22,7 @@ pub use guard::{
 pub use hub::{
     clawhub_file_refs, clawhub_finalize_search_results, clawhub_latest_version,
     clawhub_meta_from_payload, clawhub_metas_from_listing, ClawHubBundle, ClawHubFileRef,
-    RegistrySkillMeta, SkillUpdate, SkillsHubClient,
+    RegistrySkillMeta, SkillsHubClient,
 };
 pub use provenance::{
     get_current_write_origin, is_background_review, normalize_write_origin,

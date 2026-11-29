@@ -1,7 +1,7 @@
 //! Skills Hub client for interacting with the agentskills.io API.
 
 use base64::Engine;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -40,41 +40,6 @@ struct DownloadResponse {
     skill: Skill,
     #[serde(default)]
     source_signature: Option<String>,
-}
-
-/// Request body for the batch version check endpoint.
-#[derive(Debug, Serialize)]
-struct CheckUpdatesRequest {
-    /// Names (or IDs) of skills to check.
-    skills: Vec<SkillVersionEntry>,
-}
-
-/// A single skill entry for the version check request.
-#[derive(Debug, Serialize)]
-struct SkillVersionEntry {
-    name: String,
-    /// Current local version hash.
-    version: String,
-}
-
-/// Response from the batch version check endpoint.
-#[derive(Debug, Deserialize)]
-struct CheckUpdatesResponse {
-    updates: Vec<SkillUpdate>,
-}
-
-/// Information about an available update for a single skill.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct SkillUpdate {
-    /// Skill name.
-    pub name: String,
-    /// Version currently installed locally.
-    pub current_version: String,
-    /// Latest version available on the hub.
-    pub latest_version: String,
-    /// Short changelog or summary (if provided by the hub).
-    #[serde(default)]
-    pub changelog: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -432,16 +397,30 @@ impl SkillsHubClient {
 
     /// Download a skill from the hub by its ID.
     ///
-    /// Verifies source integrity if a signature is provided.
+    /// The ID is sent as one percent-encoded path segment. The reply must carry
+    /// a `source_signature` that verifies against a key in
+    /// `HERMES_SKILLS_HUB_TRUSTED_KEYS`; an unsigned or badly signed reply is refused.
+    /// Success means the reply is a skill signed by a trusted key, not necessarily
+    /// the skill named by `skill_id` or its newest revision, so a caller must
+    /// compare `skill.name`.
     #[instrument(skip(self))]
     pub async fn download_skill(&self, skill_id: &str) -> Result<Skill, SkillError> {
-        debug!("Downloading skill from hub: {}", skill_id);
-
-        let url = format!("{}/skills/{}", self.base_url, skill_id);
+        // The URL parser drops tab, CR and LF, so "..\n" would become "..".
+        if matches!(skill_id, "" | "." | "..") || skill_id.chars().any(char::is_control) {
+            return Err(SkillError::HubError(format!(
+                "Invalid skill id: {skill_id:?}"
+            )));
+        }
+        let mut url = reqwest::Url::parse(&self.base_url)
+            .map_err(|e| SkillError::HubError(format!("Invalid hub URL: {e}")))?;
+        url.path_segments_mut()
+            .map_err(|()| SkillError::HubError(format!("Invalid hub URL: {}", self.base_url)))?
+            .pop_if_empty()
+            .extend(["skills", skill_id]);
 
         let resp = self
             .client
-            .get(&url)
+            .get(url)
             .send()
             .await
             .map_err(|e| SkillError::HubError(format!("Download request failed: {}", e)))?;
@@ -459,67 +438,17 @@ impl SkillsHubClient {
             SkillError::HubError(format!("Failed to parse download response: {}", e))
         })?;
 
-        // Verify source integrity if a signature is present.
-        if let Some(ref sig) = dl_resp.source_signature {
-            verify_skill_signature(&dl_resp.skill, sig)?;
-        }
+        let signature = dl_resp.source_signature.as_deref().ok_or_else(|| {
+            SkillError::HubError(
+                "Skills hub reply has no source_signature; refusing unsigned skill".to_string(),
+            )
+        })?;
+        verify_skill_signature(&dl_resp.skill, signature)?;
 
         // Validate the downloaded skill through the guard.
         crate::guard::SkillGuard::default().validate_skill(&dl_resp.skill)?;
 
         Ok(dl_resp.skill)
-    }
-
-    /// Check if any of the given locally-installed skills have newer
-    /// versions available on the hub.
-    ///
-    /// Sends the local skill names + version hashes to the hub's
-    /// `/skills/check-updates` endpoint and returns the list of skills
-    /// that have updates available.
-    #[instrument(skip(self, installed))]
-    pub async fn check_updates(
-        &self,
-        installed: &[SkillMeta],
-    ) -> Result<Vec<SkillUpdate>, SkillError> {
-        debug!("Checking updates for {} installed skills", installed.len());
-
-        if installed.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let entries: Vec<SkillVersionEntry> = installed
-            .iter()
-            .map(|m| SkillVersionEntry {
-                name: m.name.clone(),
-                version: String::new(),
-            })
-            .collect();
-
-        let url = format!("{}/skills/check-updates", self.base_url);
-        let body = CheckUpdatesRequest { skills: entries };
-
-        let resp = self
-            .client
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| SkillError::HubError(format!("Check-updates request failed: {}", e)))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(SkillError::HubError(format!(
-                "Check-updates failed ({}): {}",
-                status, text
-            )));
-        }
-
-        let check_resp: CheckUpdatesResponse = resp.json().await.map_err(|e| {
-            SkillError::HubError(format!("Failed to parse check-updates response: {}", e))
-        })?;
-
-        Ok(check_resp.updates)
     }
 
     /// Upload a skill to the hub. Returns the hub-assigned ID on success.
@@ -614,7 +543,11 @@ fn verify_skill_signature_with_keys(
             continue;
         }
         checked += 1;
-        if trusted.key.verify(&payload, &parsed.signature).is_ok() {
+        if trusted
+            .key
+            .verify_strict(&payload, &parsed.signature)
+            .is_ok()
+        {
             return Ok(());
         }
     }
@@ -762,9 +695,45 @@ mod tests {
         ));
     }
 
+    pub(super) const CHILD: &str = "HERMES_TEST_SKILLS_HUB_TRUST_CHILD";
+
+    /// Re-runs one test of this Cargo test binary with an isolated environment
+    /// holding only `CHILD=case` and the given trusted hub keys.
+    pub(super) async fn run_with_trusted_keys(test: &str, case: &str, trusted_keys: &str) {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let exe = std::env::current_exe().expect("Cargo test executable"); // nosemgrep: rust.lang.security.current-exe.current-exe
+        let mut child = tokio::process::Command::new(&exe);
+        child
+            .env_clear()
+            .env(CHILD, case)
+            .env(HUB_TRUSTED_KEYS_ENV, trusted_keys)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .current_dir(home.path())
+            .kill_on_drop(true)
+            .args(["--exact", test]);
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            child.env("LLVM_PROFILE_FILE", cwd.join(profile));
+        }
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            child.env("SystemRoot", root);
+        }
+        let output = tokio::time::timeout(std::time::Duration::from_secs(20), child.output())
+            .await
+            .expect("skills hub trust fixture timed out")
+            .expect("run skills hub trust fixture");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{case}: {stdout}\n{stderr}"
+        );
+    }
+
     #[tokio::test]
     async fn verify_skill_signature_reads_isolated_trust_config() {
-        const CHILD: &str = "HERMES_TEST_SKILLS_HUB_TRUST_CHILD";
         let skill = Skill {
             name: "test".to_string(),
             content: "hello".to_string(),
@@ -795,45 +764,17 @@ mod tests {
 
         let public = base64.encode(signing.verifying_key().as_bytes());
         let named = format!("k1={public}");
-        let home = tempfile::tempdir().unwrap();
-        let cwd = std::env::current_dir().unwrap();
-        // Re-run this Cargo test binary with an isolated environment.
-        let exe = std::env::current_exe().expect("Cargo test executable"); // nosemgrep: rust.lang.security.current-exe.current-exe
         for (case, value) in [
             ("unlabelled", public.as_str()),
             ("named", named.as_str()),
             ("empty", ""),
         ] {
-            let mut child = tokio::process::Command::new(&exe);
-            child
-                .env_clear()
-                .env(CHILD, case)
-                .env(HUB_TRUSTED_KEYS_ENV, value)
-                .env("HOME", home.path())
-                .env("USERPROFILE", home.path())
-                .current_dir(home.path())
-                .kill_on_drop(true)
-                .args([
-                    "--exact",
-                    "hub::tests::verify_skill_signature_reads_isolated_trust_config",
-                ]);
-            if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-                child.env("LLVM_PROFILE_FILE", cwd.join(profile));
-            }
-            #[cfg(windows)]
-            if let Some(root) = std::env::var_os("SystemRoot") {
-                child.env("SystemRoot", root);
-            }
-            let output = tokio::time::timeout(std::time::Duration::from_secs(20), child.output())
-                .await
-                .expect("skills hub trust fixture timed out")
-                .expect("run skills hub trust fixture");
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("1 passed"),
-                "{case}: {stdout}\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            run_with_trusted_keys(
+                "hub::tests::verify_skill_signature_reads_isolated_trust_config",
+                case,
+                value,
+            )
+            .await;
         }
     }
 
@@ -882,6 +823,33 @@ mod tests {
             key: signing.verifying_key(),
         }];
         assert!(verify_skill_signature_with_keys(&other_skill, &parsed, &trusted).is_err());
+    }
+
+    #[test]
+    fn verify_skill_signature_refuses_a_small_order_key() {
+        let skill = Skill {
+            name: "test".to_string(),
+            content: "hello".to_string(),
+            category: None,
+            description: None,
+        };
+        // With the identity point as the key, R = basepoint and s = 1
+        // satisfies the non-strict check for any message.
+        let mut forged = [0u8; 64];
+        forged[0] = 0x58;
+        forged[1..32].fill(0x66);
+        forged[32] = 1;
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let parsed = ParsedSignature {
+            key_id: None,
+            signature: Signature::from_bytes(&forged),
+        };
+        let trusted = vec![TrustedHubKey {
+            key_id: None,
+            key: VerifyingKey::from_bytes(&identity).unwrap(),
+        }];
+        assert!(verify_skill_signature_with_keys(&skill, &parsed, &trusted).is_err());
     }
 
     #[test]

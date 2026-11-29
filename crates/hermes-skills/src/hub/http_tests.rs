@@ -6,7 +6,11 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use super::{Skill, SkillError, SkillMeta, SkillsHubClient};
+use base64::Engine;
+use ed25519_dalek::{Signer, SigningKey};
+
+use super::tests::{run_with_trusted_keys, CHILD};
+use super::{signed_skill_payload, Skill, SkillError, SkillMeta, SkillsHubClient};
 use crate::{FileSkillStore, SkillManager, SkillStore};
 
 async fn stub_skill_hub(
@@ -112,56 +116,85 @@ async fn search_sends_the_query_and_an_optional_category() {
 }
 
 #[tokio::test]
-async fn updates_skip_empty_input_and_decode_available_versions() {
-    let (client, server) = stub_skill_hub(
-        "POST /api/v1/skills/check-updates HTTP/1.1",
-        Some(json!({"skills":[{"name":"garden-plan","version":""}]})),
-        "200 OK",
-        r#"{"updates":[{"name":"garden-plan","current_version":"1","latest_version":"2","changelog":"Add autumn planting dates."}]}"#,
-    )
-    .await;
-    assert!(client.check_updates(&[]).await.unwrap().is_empty());
-    let updates = client
-        .check_updates(&[SkillMeta {
-            name: "garden-plan".into(),
-            category: Some("planning".into()),
-            description: None,
-        }])
-        .await
-        .unwrap();
-    server.await.unwrap();
-    let [update] = updates.as_slice() else {
-        panic!("expected one skill update, got {updates:?}");
-    };
-    assert_eq!(update.name, "garden-plan");
-    assert_eq!(update.current_version, "1");
-    assert_eq!(update.latest_version, "2");
-    assert_eq!(
-        update.changelog.as_deref(),
-        Some("Add autumn planting dates.")
-    );
-}
-
-#[tokio::test]
 async fn download_preserves_the_skill_fields() {
+    let signing = SigningKey::from_bytes(&[7u8; 32]);
+    let base64 = base64::engine::general_purpose::STANDARD;
+    if std::env::var(CHILD).is_err() {
+        let public = base64.encode(signing.verifying_key().as_bytes());
+        return run_with_trusted_keys(
+            "hub::http_tests::download_preserves_the_skill_fields",
+            "signed",
+            &public,
+        )
+        .await;
+    }
+    let expected = Skill {
+        name: "garden-plan".into(),
+        content: "# Seasonal plan\n- List planting dates.".into(),
+        category: Some("planning".into()),
+        description: Some("Draft a seasonal plan.".into()),
+    };
+    let signature = signing.sign(&signed_skill_payload(&expected).unwrap());
+    let body = json!({
+        "skill": &expected,
+        "source_signature": format!("ed25519:{}", base64.encode(signature.to_bytes())),
+    })
+    .to_string();
     let (client, server) = stub_skill_hub(
         "GET /api/v1/skills/garden-plan HTTP/1.1",
         None,
         "200 OK",
-        r##"{"skill":{"name":"garden-plan","content":"# Seasonal plan\n- List planting dates.","category":"planning","description":"Draft a seasonal plan."}}"##,
+        Box::leak(body.into_boxed_str()),
     )
     .await;
     let skill = client.download_skill("garden-plan").await.unwrap();
     server.await.unwrap();
-    assert_eq!(
-        skill,
-        Skill {
-            name: "garden-plan".into(),
-            content: "# Seasonal plan\n- List planting dates.".into(),
-            category: Some("planning".into()),
-            description: Some("Draft a seasonal plan.".into()),
-        }
-    );
+    assert_eq!(skill, expected);
+}
+
+#[tokio::test]
+async fn download_sends_the_skill_id_as_one_encoded_path_segment() {
+    for (skill_id, request_line) in [
+        ("../admin", "GET /api/v1/skills/..%2Fadmin HTTP/1.1"),
+        ("x?y=1", "GET /api/v1/skills/x%3Fy=1 HTTP/1.1"),
+        (
+            "%2e%2e%2Fadmin",
+            "GET /api/v1/skills/%252e%252e%252Fadmin HTTP/1.1",
+        ),
+        (r"a\b", "GET /api/v1/skills/a%5Cb HTTP/1.1"),
+        ("été", "GET /api/v1/skills/%C3%A9t%C3%A9 HTTP/1.1"),
+    ] {
+        let (client, server) =
+            stub_skill_hub(request_line, None, "404 Not Found", "Skill not found").await;
+        let result = client.download_skill(skill_id).await;
+        server.await.unwrap();
+        assert!(
+            matches!(&result, Err(SkillError::HubError(detail)) if detail.starts_with("Download failed (404 Not Found)")),
+            "{skill_id}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn download_refuses_unusable_skill_ids_and_hub_urls() {
+    for (base_url, skill_id, message) in [
+        ("http://127.0.0.1:9/api/v1", "", "Invalid skill id"),
+        ("http://127.0.0.1:9/api/v1", ".", "Invalid skill id"),
+        ("http://127.0.0.1:9/api/v1", "..", "Invalid skill id"),
+        ("http://127.0.0.1:9/api/v1", "..\n", "Invalid skill id"),
+        ("http://127.0.0.1:9/api/v1", ".\t", "Invalid skill id"),
+        ("http://127.0.0.1:9/api/v1", "\r", "Invalid skill id"),
+        ("not a url", "garden-plan", "Invalid hub URL"),
+        ("mailto:hub@example.com", "garden-plan", "Invalid hub URL"),
+    ] {
+        let result = SkillsHubClient::with_base_url(base_url, "")
+            .download_skill(skill_id)
+            .await;
+        assert!(
+            matches!(&result, Err(SkillError::HubError(detail)) if detail.starts_with(message)),
+            "{base_url} {skill_id:?}: {result:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -173,6 +206,16 @@ async fn download_distinguishes_status_errors_and_invalid_responses() {
             "Download failed (404 Not Found): Skill not found",
         ),
         ("200 OK", "{}", "Failed to parse download response:"),
+        (
+            "200 OK",
+            r##"{"skill":{"name":"garden-plan","content":"# Seasonal plan"}}"##,
+            "Skills hub reply has no source_signature",
+        ),
+        (
+            "200 OK",
+            r##"{"skill":{"name":"garden-plan","content":"# Seasonal plan"},"source_signature":"ed25519:YQ=="}"##,
+            "ed25519 signature must be 64 bytes",
+        ),
     ] {
         let (client, server) = stub_skill_hub(
             "GET /api/v1/skills/garden-plan HTTP/1.1",
