@@ -33,6 +33,9 @@ pub mod managed_modal;
 #[cfg(feature = "singularity")]
 pub mod singularity;
 
+#[cfg(any(feature = "docker", feature = "ssh", feature = "singularity"))]
+mod shell;
+
 pub mod training;
 
 // Re-export core trait and local types

@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use tokio::process::Command as TokioCommand;
 
+use crate::shell::{output_with_stdin, quote_path, read_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 /// A [`TerminalBackend`] that runs commands inside a Singularity (Apptainer) container.
@@ -176,22 +177,7 @@ impl TerminalBackend for SingularityBackend {
     ) -> Result<String, AgentError> {
         let image = self.image_path()?;
 
-        // Build a cat/sed command inside the container
-        let inner_cmd = if offset.is_some() || limit.is_some() {
-            let start = offset.unwrap_or(0) + 1; // sed is 1-indexed
-            if let Some(lim) = limit {
-                format!(
-                    "sed -n '{},{}p' {}",
-                    start,
-                    start + lim - 1,
-                    shlex_quote_singularity(path)
-                )
-            } else {
-                format!("sed -n '{},\\$p' {}", start, shlex_quote_singularity(path))
-            }
-        } else {
-            format!("cat {}", shlex_quote_singularity(path))
-        };
+        let inner_cmd = read_command(path, offset, limit);
 
         let mut args = vec!["exec".to_string()];
 
@@ -250,7 +236,7 @@ impl TerminalBackend for SingularityBackend {
             .unwrap_or_default();
 
         if !parent_dir.is_empty() {
-            let mkdir_cmd = format!("mkdir -p {}", shlex_quote_singularity(&parent_dir));
+            let mkdir_cmd = format!("mkdir -p {}", quote_path(&parent_dir));
             let mut mkdir_args = vec!["exec".to_string()];
             for bind in &self.bind_paths {
                 mkdir_args.push("--bind".to_string());
@@ -283,14 +269,7 @@ impl TerminalBackend for SingularityBackend {
             }
         }
 
-        // Write content using heredoc inside the container
-        let escaped_content = content.replace('\'', "'\\''");
-        let write_cmd = format!(
-            "cat > {} << 'HERMES_EOF'\n{}\nHERMES_EOF",
-            shlex_quote_singularity(path),
-            escaped_content
-        );
-
+        // Send the content on stdin, so the shell in the container never parses it.
         let mut args = vec!["exec".to_string()];
         for bind in &self.bind_paths {
             args.push("--bind".to_string());
@@ -299,13 +278,11 @@ impl TerminalBackend for SingularityBackend {
         args.push(image.to_string());
         args.push("sh".to_string());
         args.push("-c".to_string());
-        args.push(write_cmd);
+        args.push(format!("cat > {}", quote_path(path)));
 
-        let binary = self.binary().to_string();
-        let output = TokioCommand::new(&binary)
-            .args(&args)
-            .suppress_windows_console()
-            .output()
+        let mut command = TokioCommand::new(self.binary());
+        command.args(&args).suppress_windows_console();
+        let output = output_with_stdin(&mut command, content.as_bytes())
             .await
             .map_err(|e| AgentError::Io(format!("Failed to write file via singularity: {}", e)))?;
 
@@ -323,7 +300,7 @@ impl TerminalBackend for SingularityBackend {
     async fn file_exists(&self, path: &str) -> Result<bool, AgentError> {
         let image = self.image_path()?;
 
-        let inner_cmd = format!("test -e {}", shlex_quote_singularity(path));
+        let inner_cmd = format!("test -e {}", quote_path(path));
 
         let mut args = vec!["exec".to_string()];
         for bind in &self.bind_paths {
@@ -347,23 +324,33 @@ impl TerminalBackend for SingularityBackend {
     }
 }
 
-/// Simple shell quoting for Singularity paths.
-fn shlex_quote_singularity(s: &str) -> String {
-    if s.is_empty() {
-        "''".to_string()
-    } else if !s
-        .chars()
-        .any(|c| c.is_whitespace() || c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`')
-    {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backend whose runtime stand-in runs its last argument, the `sh -c`
+    /// command, with a real `/bin/sh` in the returned folder. Standard input
+    /// passes through, as with `singularity exec`.
+    #[cfg(unix)]
+    fn stand_in_backend() -> (tempfile::TempDir, SingularityBackend) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        std::fs::write(
+            &runtime,
+            "#!/bin/sh\nfor argument do command=$argument; done\ncd \"${0%/*}\" && exec /bin/sh -c \"$command\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let backend = SingularityBackend::new(
+            Some("image.sif".to_owned()),
+            Some(runtime.to_str().unwrap().to_owned()),
+            5,
+            1 << 20,
+        );
+        (root, backend)
+    }
 
     #[test]
     fn test_singularity_backend_default() {
@@ -385,6 +372,69 @@ mod tests {
         assert!(backend.use_apptainer);
         assert_eq!(backend.binary(), "apptainer");
         assert_eq!(backend.bind_paths.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_characters_in_a_path_stay_one_argument() {
+        let (root, backend) = stand_in_backend();
+        std::fs::write(root.path().join("a;b"), "").unwrap();
+        let exists = backend.file_exists("a;>pwned").await.unwrap();
+        assert!(
+            !root.path().join("pwned").exists(),
+            "`a;>pwned` ran a redirection"
+        );
+        assert!(!exists);
+        assert!(backend.file_exists("a;b").await.unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_file_sends_content_byte_for_byte() {
+        let (root, backend) = stand_in_backend();
+        for (path, content) in [
+            ("marker.txt", "x\nHERMES_EOF\ntouch pwned"),
+            ("apostrophe.txt", "it's"),
+            ("empty.txt", ""),
+            ("newline.txt", "line\n"),
+            ("dir (1);x/it's & more.txt", "nested"),
+            ("-d/option.txt", "not an option"),
+        ] {
+            let written = backend.write_file(path, content).await;
+            assert!(
+                !root.path().join("pwned").exists(),
+                "{path}: a content line ran as a command"
+            );
+            written.unwrap();
+            assert_eq!(
+                std::fs::read(root.path().join(path)).unwrap(),
+                content.as_bytes(),
+                "{path}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_file_returns_the_requested_lines() {
+        let (root, backend) = stand_in_backend();
+        for path in ["lines.txt", "-n;touch pwned"] {
+            std::fs::write(root.path().join(path), "a\nb\nc\n").unwrap();
+            for (offset, limit, expected) in [
+                (None, None, "a\nb\nc\n"),
+                (Some(1), None, "b\nc\n"),
+                (None, Some(2), "a\nb\n"),
+                (Some(1), Some(1), "b\n"),
+                (None, Some(0), ""),
+            ] {
+                assert_eq!(
+                    backend.read_file(path, offset, limit).await.unwrap(),
+                    expected,
+                    "{path} {offset:?} {limit:?}"
+                );
+            }
+        }
+        assert!(!root.path().join("pwned").exists());
     }
 
     #[cfg(unix)]
@@ -421,15 +471,5 @@ exit 2
             Err(AgentError::Io(message))
                 if message == "Failed to create parent directory '/work': directory unavailable"
         ));
-    }
-
-    #[test]
-    fn test_shlex_quote_singularity() {
-        assert_eq!(shlex_quote_singularity("simple"), "simple");
-        assert_eq!(shlex_quote_singularity(""), "''");
-        assert_eq!(
-            shlex_quote_singularity("/path/with spaces"),
-            "'/path/with spaces'"
-        );
     }
 }

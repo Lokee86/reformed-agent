@@ -151,4 +151,16 @@ async fn verify_docker_backend() {
     );
     let remainder = backend.read_file(path, Some(1), None).await.unwrap();
     assert_eq!(remainder.trim_end_matches('\n'), "worker's café\nlast");
+
+    // Shell characters and a leading `-` stay part of the one path.
+    std::fs::write("a;b", "kept").unwrap();
+    assert_eq!(
+        backend
+            .read_file("a;b", None, None)
+            .await
+            .expect("read `a;b` back"),
+        "kept"
+    );
+    std::fs::write("-", "dash").unwrap();
+    assert_eq!(backend.read_file("-", None, None).await.unwrap(), "dash");
 }

@@ -76,10 +76,12 @@ async fn verify_files(backend: &SingularityBackend, root: &Path) {
     assert!(backend.file_exists(file).await.unwrap());
     assert_eq!(
         backend.read_file(file, None, None).await.unwrap(),
-        "first\nsecond\nthird\n"
+        "first\nsecond\nthird"
     );
     assert_eq!(
         backend.read_file(file, Some(1), Some(1)).await.unwrap(),
         "second\n"
     );
+    let remainder = backend.read_file(file, Some(1), None).await.unwrap();
+    assert_eq!(remainder.trim_end_matches('\n'), "second\nthird");
 }
