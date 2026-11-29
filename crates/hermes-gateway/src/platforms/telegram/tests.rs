@@ -59,6 +59,108 @@ fn test_adapter(config: TelegramConfig) -> TelegramAdapter {
     TelegramAdapter::new(config).unwrap()
 }
 
+#[tokio::test]
+async fn file_lookup_checks_download_metadata_and_api_errors() {
+    let server = MockServer::start().await;
+    let mut adapter = test_adapter(test_config());
+    adapter.api_base = server.uri();
+
+    for (file_id, payload, expected) in [
+        (
+            "journal",
+            serde_json::json!({
+                "ok": true,
+                "result": {"file_id": "journal", "file_path": "documents/journal.txt"}
+            }),
+            Ok("https://api.telegram.org/file/botfake_token_12345/documents/journal.txt"),
+        ),
+        (
+            "missing-path",
+            serde_json::json!({"ok": true, "result": {"file_id": "missing-path"}}),
+            Err("File path not available"),
+        ),
+        (
+            "unavailable",
+            serde_json::json!({"ok": false, "description": "File unavailable"}),
+            Err("File unavailable"),
+        ),
+        (
+            "unknown",
+            serde_json::json!({"ok": false}),
+            Err("getFile failed"),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/getFile"))
+            .and(wiremock::matchers::body_json(
+                serde_json::json!({"file_id": file_id}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = adapter.get_file_url(file_id).await;
+        match expected {
+            Ok(url) => assert_eq!(result.unwrap(), url),
+            Err(message) => assert!(
+                matches!(&result, Err(GatewayError::ConnectionFailed(detail)) if detail == message),
+                "{result:?}"
+            ),
+        }
+    }
+}
+
+#[tokio::test]
+async fn chat_member_lookup_recognises_admin_roles_and_reports_api_errors() {
+    let server = MockServer::start().await;
+    let mut adapter = test_adapter(test_config());
+    adapter.api_base = server.uri();
+
+    for (user_id, role, expected) in [
+        (41, "administrator", true),
+        (42, "creator", true),
+        (43, "member", false),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/getChatMember"))
+            .and(wiremock::matchers::body_json(
+                serde_json::json!({"chat_id": "-100", "user_id": user_id}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "ok": true,
+                "result": {"status": role, "user": {"id": user_id}}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(adapter.is_admin("-100", user_id).await.unwrap(), expected);
+    }
+
+    for (user_id, payload, message) in [
+        (
+            44,
+            serde_json::json!({"ok": false, "description": "Member unavailable"}),
+            "Member unavailable",
+        ),
+        (45, serde_json::json!({"ok": false}), "getChatMember failed"),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/getChatMember"))
+            .and(wiremock::matchers::body_json(
+                serde_json::json!({"chat_id": "-100", "user_id": user_id}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = adapter.is_admin("-100", user_id).await;
+        assert!(
+            matches!(&result, Err(GatewayError::Platform(detail)) if detail == message),
+            "{result:?}"
+        );
+    }
+}
+
 // -----------------------------------------------------------------------
 // split_message tests (original)
 // -----------------------------------------------------------------------
