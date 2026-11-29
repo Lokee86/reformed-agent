@@ -62,6 +62,42 @@ fn publish_automation_summary_writes_local_fallback_from_stdin() {
 }
 
 #[test]
+fn publish_automation_summary_rejects_invalid_stdin_before_writing_the_log() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("input.md");
+    let local_log = tmp.path().join("summary.log");
+
+    for (bytes, diagnostic) in [
+        (vec![0xff], "invalid UTF-8 on preformatted markdown stdin"),
+        (
+            vec![b'x'; 4 * 1024 * 1024 + 1],
+            "preformatted markdown from stdin exceeds 4194304 bytes",
+        ),
+    ] {
+        fs::write(&input, bytes).unwrap();
+        let mut command = Command::new(bin());
+        command
+            .args(["publish-automation-summary", "--repo-root"])
+            .arg(tmp.path())
+            .args(["--sink-order", "local", "--local-path"])
+            .arg(&local_log)
+            .args(["--preformatted-markdown", "-"])
+            .stdin(Stdio::from(fs::File::open(&input).unwrap()))
+            .env_clear();
+        for key in ["LLVM_PROFILE_FILE", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{diagnostic}");
+        assert!(stderr.contains(diagnostic), "{stderr}");
+        assert!(!local_log.exists(), "{diagnostic}");
+    }
+}
+
+#[test]
 fn publish_automation_summary_keeps_empty_env_defaults_empty() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path();

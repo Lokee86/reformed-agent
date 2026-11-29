@@ -115,6 +115,44 @@ fn check_skills_index_validates_freshness_and_floors() {
 }
 
 #[test]
+fn check_skills_index_reports_input_errors_and_date_only_freshness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let api = root.join("website/static/api");
+    fs::create_dir_all(&api).unwrap();
+    let index = api.join("skills-index.json");
+
+    for (contents, diagnostic) in [
+        ("{", "EOF while parsing"),
+        (r#"{"skills":{}}"#, "skills must be an array"),
+        (
+            r#"{"generated_at":false,"skills":[]}"#,
+            "generated_at is missing or invalid",
+        ),
+        (
+            r#"{"generated_at":"2000-01-01","skills":[]}"#,
+            "h old (limit 0.5h)",
+        ),
+    ] {
+        fs::write(&index, contents).unwrap();
+        let mut command = Command::new(bin());
+        command
+            .args(["check-skills-index", "--repo-root"])
+            .arg(root)
+            .env_clear()
+            .env("SKILLS_INDEX_MAX_AGE_HOURS", "0.5");
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{contents}: {stderr}");
+        assert!(stderr.contains(diagnostic), "{contents}: {stderr}");
+        assert!(output.stdout.is_empty(), "{contents}: expected only stderr");
+    }
+}
+
+#[test]
 fn audit_background_queue_detects_and_repairs_jobs() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");

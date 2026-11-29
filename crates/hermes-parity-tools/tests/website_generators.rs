@@ -129,6 +129,34 @@ fn extract_skills_matches_the_python_generator_in_every_index_mode() {
 }
 
 #[test]
+fn extract_skills_keeps_the_legacy_catalogue_when_the_unified_index_is_unusable() {
+    for (contents, parse_error) in [("{", true), (r#"{"skills":{}}"#, false)] {
+        let (_dir, root) = tree("legacy");
+        let api = root.join("website/static/api");
+        fs::create_dir_all(&api).unwrap();
+        let index = api.join("skills-index.json");
+        let data = root.join("website/src/data");
+        fs::write(&index, contents).unwrap();
+        let stdout = run(&root, "extract-skills");
+        assert_eq!(
+            stdout.contains("Failed to read unified index"),
+            parse_error,
+            "{contents}: {stdout}"
+        );
+        assert_eq!(
+            fs::read_to_string(data.join("skills.json")).unwrap(),
+            expected("extract-legacy.skills.json")
+        );
+        let meta = fs::read_to_string(data.join("skills-meta.json")).unwrap();
+        assert_eq!(
+            mask_extracted_at(&meta),
+            mask_extracted_at(&expected("extract-legacy.meta.json"))
+        );
+        assert_eq!(fs::read_to_string(&index).unwrap(), contents);
+    }
+}
+
+#[test]
 fn generate_llms_txt_without_a_docs_tree_writes_the_header_only() {
     let (_dir, root) = tree("legacy");
     fs::remove_dir_all(root.join("website/docs")).unwrap();
