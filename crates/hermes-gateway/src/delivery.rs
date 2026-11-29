@@ -833,14 +833,33 @@ mod tests {
 
     type RecordedMessage = (String, String, Option<String>, bool);
 
+    #[derive(Default)]
     struct MessageRecordingAdapter {
         messages: Arc<Mutex<Vec<RecordedMessage>>>,
         splits_long_messages: bool,
+        failure: Option<DeliveryFailure>,
     }
 
-    struct FailingMessageAdapter {
+    struct DeliveryFailure {
         calls: Arc<Mutex<Vec<String>>>,
         error_text: &'static str,
+    }
+
+    impl MessageRecordingAdapter {
+        fn failing(calls: Arc<Mutex<Vec<String>>>, error_text: &'static str) -> Self {
+            Self {
+                failure: Some(DeliveryFailure { calls, error_text }),
+                ..Self::default()
+            }
+        }
+
+        fn check_delivery(&self, chat_id: &str) -> Result<(), GatewayError> {
+            if let Some(failure) = &self.failure {
+                failure.calls.lock().unwrap().push(chat_id.to_string());
+                return Err(GatewayError::SendFailed(failure.error_text.to_string()));
+            }
+            Ok(())
+        }
     }
 
     #[async_trait]
@@ -904,15 +923,10 @@ mod tests {
             &self,
             chat_id: &str,
             text: &str,
-            _parse_mode: Option<ParseMode>,
+            parse_mode: Option<ParseMode>,
         ) -> Result<(), GatewayError> {
-            self.messages.lock().unwrap().push((
-                chat_id.to_string(),
-                text.to_string(),
-                None,
-                false,
-            ));
-            Ok(())
+            self.send_message_with_options(chat_id, text, parse_mode, SendMessageOptions::default())
+                .await
         }
 
         async fn send_message_with_options(
@@ -922,6 +936,7 @@ mod tests {
             _parse_mode: Option<ParseMode>,
             options: SendMessageOptions,
         ) -> Result<(), GatewayError> {
+            self.check_delivery(chat_id)?;
             self.messages.lock().unwrap().push((
                 chat_id.to_string(),
                 text.to_string(),
@@ -942,11 +957,11 @@ mod tests {
 
         async fn send_file(
             &self,
-            _chat_id: &str,
+            chat_id: &str,
             _file_path: &str,
             _caption: Option<&str>,
         ) -> Result<(), GatewayError> {
-            Ok(())
+            self.check_delivery(chat_id)
         }
 
         fn is_running(&self) -> bool {
@@ -958,78 +973,19 @@ mod tests {
         }
 
         fn platform_name(&self) -> &str {
-            "ntfy"
-        }
-    }
-
-    #[async_trait]
-    impl PlatformAdapter for FailingMessageAdapter {
-        async fn start(&self) -> Result<(), GatewayError> {
-            Ok(())
-        }
-
-        async fn stop(&self) -> Result<(), GatewayError> {
-            Ok(())
-        }
-
-        async fn send_message(
-            &self,
-            chat_id: &str,
-            _text: &str,
-            _parse_mode: Option<ParseMode>,
-        ) -> Result<(), GatewayError> {
-            self.calls.lock().unwrap().push(chat_id.to_string());
-            Err(GatewayError::SendFailed(self.error_text.to_string()))
-        }
-
-        async fn send_message_with_options(
-            &self,
-            chat_id: &str,
-            _text: &str,
-            _parse_mode: Option<ParseMode>,
-            _options: SendMessageOptions,
-        ) -> Result<(), GatewayError> {
-            self.calls.lock().unwrap().push(chat_id.to_string());
-            Err(GatewayError::SendFailed(self.error_text.to_string()))
-        }
-
-        async fn edit_message(
-            &self,
-            _chat_id: &str,
-            _message_id: &str,
-            _text: &str,
-        ) -> Result<(), GatewayError> {
-            Ok(())
-        }
-
-        async fn send_file(
-            &self,
-            chat_id: &str,
-            _file_path: &str,
-            _caption: Option<&str>,
-        ) -> Result<(), GatewayError> {
-            self.calls.lock().unwrap().push(chat_id.to_string());
-            Err(GatewayError::SendFailed(self.error_text.to_string()))
-        }
-
-        fn is_running(&self) -> bool {
-            true
-        }
-
-        fn platform_name(&self) -> &str {
-            "telegram"
+            if self.failure.is_some() {
+                "telegram"
+            } else {
+                "ntfy"
+            }
         }
     }
 
     #[test]
     fn prepare_platform_message_truncates_and_saves_for_non_chunking_adapter() {
         let tmp = tempfile::tempdir().unwrap();
-        let messages = Arc::new(Mutex::new(Vec::new()));
-        let adapter = MessageRecordingAdapter {
-            messages,
-            splits_long_messages: false,
-        };
-        let content = "x".repeat(MAX_PLATFORM_OUTPUT + 1200);
+        let adapter = MessageRecordingAdapter::default();
+        let content = "🙂".repeat(MAX_PLATFORM_OUTPUT + 1200);
 
         let prepared = prepare_platform_message_for_adapter_at(
             &adapter,
@@ -1039,9 +995,9 @@ mod tests {
         )
         .expect("prepare");
 
-        assert!(prepared.chars().count() <= MAX_PLATFORM_OUTPUT);
-        assert!(prepared.contains("truncated, full output saved to"));
-        assert_ne!(prepared.as_ref(), content);
+        let (visible, footer) = prepared.split_once("\n\n").expect("truncation footer");
+        assert_eq!(prepared.chars().count(), MAX_PLATFORM_OUTPUT);
+        assert!(content.starts_with(visible));
         let saved: Vec<_> = std::fs::read_dir(tmp.path().join("cron").join("output"))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
@@ -1051,21 +1007,27 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with("job_unsafe_label_"));
+        assert_eq!(
+            footer,
+            format!(
+                "... [truncated, full output saved to {}]",
+                saved[0].path().display()
+            )
+        );
         assert_eq!(std::fs::read_to_string(saved[0].path()).unwrap(), content);
     }
 
     #[test]
     fn prepare_platform_message_preserves_and_saves_for_chunking_adapter() {
         let tmp = tempfile::tempdir().unwrap();
-        let messages = Arc::new(Mutex::new(Vec::new()));
         let adapter = MessageRecordingAdapter {
-            messages,
             splits_long_messages: true,
+            ..MessageRecordingAdapter::failing(Arc::default(), "fixture send unavailable")
         };
         let content = "x".repeat(MAX_PLATFORM_OUTPUT + 1200);
 
         let prepared =
-            prepare_platform_message_for_adapter_at(&adapter, &content, Some("job2"), tmp.path())
+            prepare_platform_message_for_adapter_at(&adapter, &content, None, tmp.path())
                 .expect("prepare");
 
         assert_eq!(prepared.as_ref(), content);
@@ -1074,7 +1036,10 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(saved.len(), 1);
-        assert!(saved[0].file_name().to_string_lossy().starts_with("job2_"));
+        assert!(saved[0]
+            .file_name()
+            .to_string_lossy()
+            .starts_with("telegram_"));
         assert_eq!(std::fs::read_to_string(saved[0].path()).unwrap(), content);
     }
 
@@ -1084,8 +1049,8 @@ mod tests {
         let blocked = home.path().join("cron");
         std::fs::write(&blocked, "occupied").unwrap();
         let mut adapter = MessageRecordingAdapter {
-            messages: Arc::new(Mutex::new(Vec::new())),
             splits_long_messages: true,
+            ..MessageRecordingAdapter::default()
         };
         let content = "draft page\n".repeat(MAX_PLATFORM_OUTPUT);
 
@@ -1375,7 +1340,7 @@ mod tests {
                 "ntfy",
                 Arc::new(MessageRecordingAdapter {
                     messages: messages.clone(),
-                    splits_long_messages: false,
+                    ..MessageRecordingAdapter::default()
                 }),
             )
             .await;
@@ -1415,10 +1380,10 @@ mod tests {
         router
             .register_adapter(
                 "telegram",
-                Arc::new(FailingMessageAdapter {
-                    calls: calls.clone(),
-                    error_text: "Forbidden: bot was blocked by the user",
-                }),
+                Arc::new(MessageRecordingAdapter::failing(
+                    calls.clone(),
+                    "Forbidden: bot was blocked by the user",
+                )),
             )
             .await;
         let target = parse_target("telegram:42");
@@ -1447,10 +1412,10 @@ mod tests {
             router
                 .register_adapter(
                     "telegram",
-                    Arc::new(FailingMessageAdapter {
-                        calls: Arc::new(Mutex::new(Vec::new())),
+                    Arc::new(MessageRecordingAdapter::failing(
+                        Arc::new(Mutex::new(Vec::new())),
                         error_text,
-                    }),
+                    )),
                 )
                 .await;
 
@@ -1511,10 +1476,10 @@ mod tests {
         router
             .register_adapter(
                 "telegram",
-                Arc::new(FailingMessageAdapter {
-                    calls: calls.clone(),
-                    error_text: "Forbidden: bot was blocked by the user",
-                }),
+                Arc::new(MessageRecordingAdapter::failing(
+                    calls.clone(),
+                    "Forbidden: bot was blocked by the user",
+                )),
             )
             .await;
         let cache = root.join("document_cache");
