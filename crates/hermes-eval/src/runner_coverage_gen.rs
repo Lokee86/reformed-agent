@@ -149,6 +149,25 @@ async fn task_errors_identify_the_stage_and_preserve_the_completed_verdict() {
 }
 
 #[tokio::test]
+async fn run_errors_on_empty_filtered_dataset() {
+    const DATASETS: [&[&str]; 2] = [&[], &["ordinary-task"]];
+    let runner = Runner::new(RunnerConfig {
+        task_filter: Some("missing-task".into()),
+        ..RunnerConfig::default()
+    });
+    for ids in DATASETS {
+        let error = runner
+            .run(Arc::new(FixtureAdapter { ids }), Arc::new(FixtureRollout))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            EvalError::DatasetLoad(ref message) if message.starts_with("no tasks after filter")
+        ));
+    }
+}
+
+#[tokio::test]
 async fn strict_run_reports_the_first_bad_task_in_dataset_order() {
     let adapter = Arc::new(FixtureAdapter {
         ids: &["passed", "failed", "rollout-error"],

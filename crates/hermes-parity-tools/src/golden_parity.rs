@@ -347,3 +347,39 @@ pub fn run(args: GoldenParityArgs) -> Result<i32, String> {
     }
     Ok(if summary.ok { 0 } else { 1 })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn golden_parity_reports_missing_roots_before_writing() {
+        let fixture = tempfile::tempdir().unwrap();
+        let existing = fixture.path();
+        let missing = existing.join("missing-root");
+        let report = existing.join("report.json");
+        let cases = [
+            (missing.as_path(), existing, "repo root"),
+            (existing, missing.as_path(), "upstream root"),
+        ];
+        for (repo_root, upstream_root, label) in cases {
+            let error = run(GoldenParityArgs {
+                repo_root: py::path_str(repo_root),
+                upstream_root: py::path_str(upstream_root),
+                report: py::path_str(&report),
+                allow_missing: -1,
+                baseline: String::new(),
+                auto_issue: false,
+            })
+            .unwrap_err();
+            assert_eq!(
+                error,
+                format!(
+                    "{label} does not exist: {}",
+                    py::path_str(&py::resolve(&missing))
+                )
+            );
+            assert!(!report.exists());
+        }
+    }
+}

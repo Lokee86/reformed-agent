@@ -32,15 +32,14 @@ impl Reporter for JsonReporter {
 mod tests {
     use super::*;
     use crate::adapter::BenchmarkMetadata;
+    use crate::error::EvalError;
     use crate::result::AggregateMetrics;
     use jiff::Timestamp;
 
     #[test]
-    fn json_reporter_writes_file() {
-        let path = std::env::temp_dir().join(format!(
-            "hermes_eval_reporter_{}.json",
-            uuid::Uuid::new_v4()
-        ));
+    fn json_reporter_writes_file_and_rejects_a_directory() {
+        let output = tempfile::tempdir().unwrap();
+        let path = output.path().join("reports").join("run.json");
         let record = RunRecord {
             run_id: "test".into(),
             benchmark: BenchmarkMetadata {
@@ -58,9 +57,11 @@ mod tests {
             metrics: AggregateMetrics::default(),
         };
         JsonReporter.write_run(&record, &path).expect("write");
-        assert!(path.exists());
-        let s = fs::read_to_string(&path).expect("read");
-        assert!(s.contains("\"run_id\""));
-        let _ = fs::remove_file(&path);
+        let report: RunRecord = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(report.run_id, record.run_id);
+        assert!(matches!(
+            JsonReporter.write_run(&record, output.path()),
+            Err(EvalError::Io(_))
+        ));
     }
 }
