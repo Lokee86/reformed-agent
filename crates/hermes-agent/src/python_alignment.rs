@@ -120,11 +120,6 @@ pub fn inject_budget_pressure_into_last_tool_result(
     last.content = format!("{}\n\n{}", last.content, w);
 }
 
-fn is_utf16_surrogate_scalar(c: char) -> bool {
-    matches!(c as u32, 0xD800..=0xDFFF)
-}
-
-/// Replace lone surrogate code points with U+FFFD (Python `_sanitize_surrogates`).
 /// Strip common reasoning / thinking wrappers for Codex ack heuristics (subset of Python `_strip_think_blocks`).
 pub fn strip_think_blocks_for_ack(content: &str) -> String {
     let mut c = content.to_string();
@@ -198,21 +193,9 @@ pub fn looks_like_codex_intermediate_ack(
     (user_targets_workspace || assistant_targets_workspace) && assistant_mentions_action
 }
 
+/// Compatibility helper for callers that already pass valid UTF-8 text.
 pub fn sanitize_surrogates(s: &str) -> Cow<'_, str> {
-    if !s.chars().any(is_utf16_surrogate_scalar) {
-        return Cow::Borrowed(s);
-    }
-    let t: String = s
-        .chars()
-        .map(|c| {
-            if is_utf16_surrogate_scalar(c) {
-                '\u{FFFD}'
-            } else {
-                c
-            }
-        })
-        .collect();
-    Cow::Owned(t)
+    Cow::Borrowed(s)
 }
 
 #[cfg(test)]
@@ -221,21 +204,51 @@ mod tests {
     use hermes_core::Message;
 
     #[test]
+    fn surrogate_compatibility_helper_borrows_valid_unicode() {
+        let text = "\u{d7ff}\u{e000}\u{fffd}";
+        assert!(matches!(sanitize_surrogates(text), Cow::Borrowed(value) if value == text));
+    }
+
+    #[test]
     fn strip_json_budget_warning_key() {
-        let mut messages = vec![Message {
-            role: MessageRole::Tool,
-            content: Some(r#"{"ok":true,"_budget_warning":"[BUDGET: x]"}"#.to_string()),
-            tool_calls: None,
-            tool_call_id: Some("1".into()),
-            name: None,
-            reasoning_content: None,
-            anthropic_content_blocks: None,
-            cache_control: None,
-        }];
+        let mut messages = [Message::tool_result(
+            "1",
+            r#"{"ok":true,"_budget_warning":"[BUDGET: x]"}"#,
+        )];
         strip_budget_warnings_from_messages(&mut messages);
         let parsed: serde_json::Value =
             serde_json::from_str(messages[0].content.as_ref().unwrap()).unwrap();
-        assert!(!parsed.as_object().unwrap().contains_key("_budget_warning"));
+        assert_eq!(parsed, serde_json::json!({"ok": true}));
+    }
+
+    #[test]
+    fn budget_warning_is_removed_from_plain_tool_output_on_replay() {
+        const WARNING: &str = "[BUDGET WARNING: Iteration 9/10. One iteration left.]";
+        let mut results = [
+            ToolResult::ok("earlier", "A report mentions [BUDGET]"),
+            ToolResult::ok("latest", "Report follows"),
+        ];
+        for warning in [None, Some("")] {
+            inject_budget_pressure_into_last_tool_result(&mut results, warning);
+            assert_eq!(results[1].content, "Report follows");
+        }
+        inject_budget_pressure_into_last_tool_result(&mut [], Some(WARNING));
+        inject_budget_pressure_into_last_tool_result(&mut results, Some(WARNING));
+        assert_eq!(results[1].content, format!("Report follows\n\n{WARNING}"));
+        assert_eq!(results[0].content, "A report mentions [BUDGET]");
+
+        let mut messages = [
+            Message::assistant(WARNING),
+            Message::tool_result("earlier", results[0].content.clone()),
+            Message::tool_result("latest", results[1].content.clone()),
+        ];
+        strip_budget_warnings_from_messages(&mut messages);
+        assert_eq!(messages[0].content.as_deref(), Some(WARNING));
+        assert_eq!(
+            messages[1].content.as_deref(),
+            Some("A report mentions [BUDGET]")
+        );
+        assert_eq!(messages[2].content.as_deref(), Some("Report follows"));
     }
 
     #[test]

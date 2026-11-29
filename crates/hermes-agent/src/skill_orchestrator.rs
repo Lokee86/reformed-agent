@@ -799,4 +799,51 @@ mod tests {
         assert_eq!(reason, "line one line two line three");
         assert_eq!(names, vec!["alpha".to_string()]);
     }
+
+    #[test]
+    fn security_skip_summary_orders_groups_and_limits_detail() {
+        let mut skips = HashMap::new();
+        for (reason, names) in [
+            (
+                "configuration\nunavailable",
+                &["zihuatanejo", "assemble", "backup", "catalogue"][..],
+            ),
+            ("missing manifest", &["epsilon", "foxtrot"][..]),
+            ("invalid metadata", &["golf", "hotel"][..]),
+            ("invalid path", &["india"][..]),
+            ("unsupported version", &["juliet"][..]),
+        ] {
+            for name in names {
+                record_security_skip(&mut skips, name, reason);
+            }
+        }
+
+        let log_dir = tempfile::tempdir().unwrap();
+        let log_path = log_dir.path().join("warnings.log");
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_target(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(std::sync::Mutex::new(fs::File::create(&log_path).unwrap()))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            emit_security_skip_summary(&HashMap::new());
+            emit_security_skip_summary(&skips);
+        });
+
+        let log = fs::read_to_string(log_path).unwrap();
+        let (level, summary) = log.trim().split_once(' ').unwrap();
+        assert_eq!(level, "WARN");
+        assert_eq!(
+            summary.trim_start(),
+            concat!(
+                "Skipped 10 skill(s) due to security policy. ",
+                "4x configuration unavailable [zihuatanejo, assemble, backup, +1 more] | ",
+                "2x invalid metadata [golf, hotel] | ",
+                "2x missing manifest [epsilon, foxtrot] | ",
+                "1x invalid path [india]",
+            )
+        );
+    }
 }
