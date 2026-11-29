@@ -76,31 +76,7 @@ pub fn parse_bedrock_response(json: &Value, model: &str) -> Result<LlmResponse, 
             });
         }
     }
-    let usage = json.get("usage").map(|usage| UsageStats {
-        prompt_tokens: usage
-            .get("inputTokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
-        completion_tokens: usage
-            .get("outputTokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
-        total_tokens: usage
-            .get("totalTokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_else(|| {
-                usage
-                    .get("inputTokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or_default()
-                    + usage
-                        .get("outputTokens")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default()
-            }),
-        estimated_cost: None,
-        ..Default::default()
-    });
+    let usage = json.get("usage").map(parse_bedrock_usage);
     let finish_reason = if tool_calls.is_empty() {
         map_bedrock_finish_reason(json.get("stopReason").and_then(Value::as_str))
     } else {
@@ -644,25 +620,25 @@ fn stream_content_block_index(event: &Value) -> u64 {
         .unwrap_or_default()
 }
 
+/// Usage from a Converse `usage` object. Its `inputTokens` leaves out the
+/// prompt tokens read from or written to the cache, so the prompt is the sum
+/// of the 3 counts.
 fn parse_bedrock_usage(usage: &Value) -> UsageStats {
-    let prompt_tokens = usage
-        .get("inputTokens")
-        .and_then(Value::as_u64)
-        .unwrap_or_default();
-    let completion_tokens = usage
-        .get("outputTokens")
-        .and_then(Value::as_u64)
-        .unwrap_or_default();
-    let total_tokens = usage
-        .get("totalTokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(prompt_tokens + completion_tokens);
+    let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or_default();
+    let cache_read_tokens = count("cacheReadInputTokens");
+    let cache_write_tokens = count("cacheWriteInputTokens");
+    let prompt_tokens = count("inputTokens")
+        .saturating_add(cache_read_tokens)
+        .saturating_add(cache_write_tokens);
+    let completion_tokens = count("outputTokens");
+    let total_tokens = prompt_tokens.saturating_add(completion_tokens);
     UsageStats {
         prompt_tokens,
         completion_tokens,
         total_tokens,
         estimated_cost: None,
-        ..Default::default()
+        cache_read_tokens,
+        cache_write_tokens,
     }
 }
 
@@ -712,21 +688,19 @@ fn parse_openai_like_response(json: &Value, fallback_model: &str) -> Option<LlmR
                 .collect::<Vec<_>>()
         })
         .filter(|calls| !calls.is_empty());
-    let usage = json.get("usage").map(|usage| UsageStats {
-        prompt_tokens: usage
-            .get("prompt_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
-        completion_tokens: usage
-            .get("completion_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
-        total_tokens: usage
-            .get("total_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
-        estimated_cost: None,
-        ..Default::default()
+    let usage = json.get("usage").map(|usage| {
+        let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or_default();
+        let prompt_tokens = count("prompt_tokens");
+        let (cache_read_tokens, cache_write_tokens) =
+            crate::provider::openai_cache_tokens(usage, prompt_tokens);
+        UsageStats {
+            prompt_tokens,
+            completion_tokens: count("completion_tokens"),
+            total_tokens: count("total_tokens"),
+            estimated_cost: None,
+            cache_read_tokens,
+            cache_write_tokens,
+        }
     });
     Some(LlmResponse {
         message: Message {

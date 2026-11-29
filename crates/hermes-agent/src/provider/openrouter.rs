@@ -390,7 +390,7 @@ impl LlmProvider for OpenRouterProvider {
 /// compatible servers) or `prompt_cache_hit_tokens` (DeepSeek). Writes:
 /// `prompt_tokens_details.cache_write_tokens` (OpenRouter). Together never more than
 /// `prompt_tokens`.
-fn openai_cache_tokens(usage: &Value, prompt_tokens: u64) -> (u64, u64) {
+pub(crate) fn openai_cache_tokens(usage: &Value, prompt_tokens: u64) -> (u64, u64) {
     let read = usage
         .pointer("/prompt_tokens_details/cached_tokens")
         .or_else(|| usage.get("prompt_cache_hit_tokens"))

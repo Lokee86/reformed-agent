@@ -335,6 +335,82 @@ fn parse_bedrock_response_preserves_text_tool_reasoning_and_usage() {
 }
 
 #[test]
+fn bedrock_usage_counts_prompt_cache_reads_and_writes() {
+    // Converse `inputTokens` leaves out the cached parts, as Anthropic's does.
+    let raw = json!({
+        "output": {"message": {"role": "assistant", "content": [{"text": "Hi."}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 1215,
+                  "cacheReadInputTokens": 1000, "cacheWriteInputTokens": 200}
+    });
+    let usage = parse_bedrock_response(&raw, "anthropic.claude")
+        .expect("response")
+        .usage
+        .expect("usage");
+    assert_eq!(
+        (
+            usage.prompt_tokens,
+            usage.cache_read_tokens,
+            usage.cache_write_tokens
+        ),
+        (1210, 1000, 200)
+    );
+    assert_eq!(usage.total_tokens, 1215);
+
+    let streamed = parse_bedrock_stream_events(
+        &json!({"stream": [
+            {"messageStop": {"stopReason": "end_turn"}},
+            {"metadata": {"usage": {"inputTokens": 3, "outputTokens": 2,
+                                    "cacheReadInputTokens": 40}}}
+        ]}),
+        "anthropic.claude",
+    )
+    .expect("stream")
+    .usage
+    .expect("usage");
+    assert_eq!(
+        (
+            streamed.prompt_tokens,
+            streamed.cache_read_tokens,
+            streamed.total_tokens
+        ),
+        (43, 40, 45)
+    );
+}
+
+#[test]
+fn bedrock_usage_sums_saturate_instead_of_overflowing() {
+    let raw = json!({
+        "output": {"message": {"role": "assistant", "content": [{"text": "Hi."}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": u64::MAX, "outputTokens": 1, "cacheReadInputTokens": 1}
+    });
+    let usage = parse_bedrock_response(&raw, "anthropic.claude")
+        .expect("response")
+        .usage
+        .expect("usage");
+    assert_eq!(
+        (usage.prompt_tokens, usage.total_tokens),
+        (u64::MAX, u64::MAX)
+    );
+}
+
+#[test]
+fn bedrock_openai_style_usage_counts_cached_prompt_tokens() {
+    let raw = json!({
+        "choices": [{"message": {"role": "assistant", "content": "Hi."},
+                     "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105,
+                  "prompt_tokens_details": {"cached_tokens": 80}}
+    });
+    let usage = parse_bedrock_response(&raw, "openai.gpt-oss")
+        .expect("response")
+        .usage
+        .expect("usage");
+    assert_eq!((usage.prompt_tokens, usage.cache_read_tokens), (100, 80));
+}
+
+#[test]
 fn parse_bedrock_response_handles_empty_content_and_tool_finish_override() {
     let empty = json!({
         "output": {"message": {"role": "assistant", "content": []}},

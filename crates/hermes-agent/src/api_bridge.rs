@@ -394,17 +394,7 @@ impl CodexProvider {
             }
         }
 
-        let usage = json.get("usage").map(|u| {
-            let input = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-            let output = u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-            UsageStats {
-                prompt_tokens: input,
-                completion_tokens: output,
-                total_tokens: input + output,
-                estimated_cost: None,
-                ..Default::default()
-            }
-        });
+        let usage = json.get("usage").map(responses_usage);
 
         let model = json
             .get("model")
@@ -702,17 +692,7 @@ impl LlmProvider for CodexProvider {
                         });
                     }
                     "response.completed" => {
-                        let usage = json.get("response").and_then(|r| r.get("usage")).map(|u| {
-                            let input = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-                            let output = u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-                            UsageStats {
-                                prompt_tokens: input,
-                                completion_tokens: output,
-                                total_tokens: input + output,
-                                estimated_cost: None,
-                                ..Default::default()
-                            }
-                        });
+                        let usage = json.get("response").and_then(|r| r.get("usage")).map(responses_usage);
                         yield Ok(StreamChunk {
                             delta: None,
                             finish_reason: Some("stop".to_string()),
@@ -725,6 +705,26 @@ impl LlmProvider for CodexProvider {
             }
         }
         .boxed()
+    }
+}
+
+/// Usage from a Responses API `usage` object. Its `input_tokens` includes the
+/// `input_tokens_details` counts read from and written to the prompt cache.
+fn responses_usage(u: &Value) -> UsageStats {
+    let count = |pointer: &str| u.pointer(pointer).and_then(Value::as_u64).unwrap_or(0);
+    let input = count("/input_tokens");
+    let output = count("/output_tokens");
+    let total_tokens = input.saturating_add(output);
+    let cache_read_tokens = count("/input_tokens_details/cached_tokens").min(input);
+    let cache_write_tokens =
+        count("/input_tokens_details/cache_write_tokens").min(input - cache_read_tokens);
+    UsageStats {
+        prompt_tokens: input,
+        completion_tokens: output,
+        total_tokens,
+        estimated_cost: None,
+        cache_read_tokens,
+        cache_write_tokens,
     }
 }
 
@@ -982,6 +982,40 @@ mod tests {
         let resp = CodexProvider::parse_response(&json).unwrap();
         assert_eq!(resp.message.content.as_deref(), Some("Hello!"));
         assert_eq!(resp.finish_reason.as_deref(), Some("stop"));
+    }
+
+    #[test]
+    fn responses_usage_counts_cached_prompt_tokens() {
+        let json = serde_json::json!({
+            "output": [],
+            "model": "codex-mini-latest",
+            "status": "completed",
+            "usage": {"input_tokens": 100, "output_tokens": 5,
+                      "input_tokens_details": {"cached_tokens": 80, "cache_write_tokens": 15}}
+        });
+        let usage = CodexProvider::parse_response(&json).unwrap().usage.unwrap();
+        assert_eq!(
+            (
+                usage.prompt_tokens,
+                usage.cache_read_tokens,
+                usage.cache_write_tokens
+            ),
+            (100, 80, 15)
+        );
+        assert_eq!(usage.total_tokens, 105);
+
+        // Reads and writes are parts of `input_tokens`, so neither exceeds it.
+        let clamped = |details: Value| {
+            let usage = responses_usage(&serde_json::json!({
+                "input_tokens": 10, "output_tokens": 1, "input_tokens_details": details
+            }));
+            (usage.cache_read_tokens, usage.cache_write_tokens)
+        };
+        assert_eq!(clamped(serde_json::json!({"cached_tokens": 99})), (10, 0));
+        assert_eq!(
+            clamped(serde_json::json!({"cached_tokens": 4, "cache_write_tokens": 9})),
+            (4, 6)
+        );
     }
 
     #[test]
