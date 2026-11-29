@@ -41,6 +41,8 @@ pub mod theme;
 pub mod tool_preview;
 pub mod tui;
 pub mod update;
+#[cfg(unix)]
+pub mod webapp_launcher;
 pub mod webhook_delivery;
 
 #[cfg(all(test, unix))]
