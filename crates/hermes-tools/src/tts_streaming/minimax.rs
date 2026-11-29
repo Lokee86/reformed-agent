@@ -134,6 +134,7 @@ impl MiniMaxTtsBackend {
         let api_key = self
             .api_key
             .as_ref()
+            .filter(|key| !key.trim().is_empty())
             .ok_or_else(|| ToolError::ExecutionFailed("MINIMAX_API_KEY not set".into()))?;
         let payload = self.build_payload(text, voice);
 
@@ -148,16 +149,22 @@ impl MiniMaxTtsBackend {
             .map_err(|e| ToolError::ExecutionFailed(format!("MiniMax request failed: {e}")))?;
 
         let status = resp.status();
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("MiniMax JSON decode failed: {e}")))?;
-
+        let text = resp.text().await;
         if !status.is_success() {
+            // The key is masked in case the endpoint echoes the Authorization header.
+            let text = text
+                .unwrap_or_default()
+                .replace(api_key.as_str(), "[REDACTED]");
+            let detail: String = text.chars().take(500).collect();
             return Err(ToolError::ExecutionFailed(format!(
-                "MiniMax HTTP {status}: {body}"
+                "MiniMax HTTP {status}: {detail}"
             )));
         }
+        let text = text.map_err(|e| {
+            ToolError::ExecutionFailed(format!("MiniMax response read failed: {e}"))
+        })?;
+        let body: Value = serde_json::from_str(&text)
+            .map_err(|e| ToolError::ExecutionFailed(format!("MiniMax JSON decode failed: {e}")))?;
 
         parse_response_audio(&body)
     }
@@ -275,7 +282,7 @@ mod tests {
     use wiremock::matchers::{body_partial_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    fn loopback_backend(server: &MockServer) -> MiniMaxTtsBackend {
+    fn loopback_backend(base: &str) -> MiniMaxTtsBackend {
         MiniMaxTtsBackend::with_config(
             Client::builder()
                 .no_proxy()
@@ -284,7 +291,7 @@ mod tests {
                 .build()
                 .unwrap(),
             "loopback-only",
-            format!("{}/v1/t2a_v2", server.uri()),
+            format!("{base}/v1/t2a_v2"),
             DEFAULT_MINIMAX_MODEL,
             MiniMaxVoiceSettings::default(),
         )
@@ -309,7 +316,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("speech.mp3");
 
-        let result = loopback_backend(&server)
+        let result = loopback_backend(&server.uri())
             .synthesize(
                 "hello",
                 Some("fixture-voice"),
@@ -338,6 +345,19 @@ mod tests {
                 &["MiniMax HTTP 429", "rate limited"][..],
             ),
             (
+                ResponseTemplate::new(502).set_body_string("upstream unavailable"),
+                &["MiniMax HTTP 502 Bad Gateway: upstream unavailable"][..],
+            ),
+            (
+                ResponseTemplate::new(502),
+                &["MiniMax HTTP 502 Bad Gateway: "][..],
+            ),
+            (
+                // An endpoint that echoes the Authorization header.
+                ResponseTemplate::new(401).set_body_string("invalid token: Bearer loopback-only"),
+                &["MiniMax HTTP 401 Unauthorized: invalid token: Bearer [REDACTED]"][..],
+            ),
+            (
                 ResponseTemplate::new(200).set_body_string("invalid JSON"),
                 &["MiniMax JSON decode failed"][..],
             ),
@@ -350,7 +370,7 @@ mod tests {
                 .mount(&server)
                 .await;
 
-            let error = loopback_backend(&server)
+            let error = loopback_backend(&server.uri())
                 .synthesize("hello", None, None, Some(output.to_str().unwrap()), None)
                 .await
                 .unwrap_err();
@@ -363,6 +383,81 @@ mod tests {
             }
             assert!(!output.exists());
         }
+    }
+
+    #[tokio::test]
+    async fn minimax_http_error_detail_is_bounded() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/t2a_v2"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("é".repeat(10_000)))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let error = loopback_backend(&server.uri())
+            .synthesize("hello", None, None, None, None)
+            .await
+            .unwrap_err();
+
+        let expected = format!("MiniMax HTTP 503 Service Unavailable: {}", "é".repeat(500));
+        assert!(
+            matches!(&error, ToolError::ExecutionFailed(message) if *message == expected),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn minimax_truncated_success_body_reports_the_read_failure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // True once the head and the body its Content-Length promises have arrived.
+        fn request_complete(request: &[u8]) -> bool {
+            let Some(head_end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                return false;
+            };
+            let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+            let (_, rest) = head.split_once("content-length: ").unwrap();
+            let length: usize = rest.lines().next().unwrap().parse().unwrap();
+            request.len() >= head_end + 4 + length
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            // Reply only after the whole request is in: a reply that reaches the
+            // client before it has sent its request surfaces as a failed send.
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            while !request_complete(&request) {
+                let read = stream.read(&mut chunk).await.unwrap();
+                assert_ne!(read, 0);
+                request.extend_from_slice(&chunk[..read]);
+            }
+            // A 200 that promises 100 bytes and sends 10.
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789")
+                .await
+                .unwrap();
+            stream.flush().await.unwrap();
+            stream.shutdown().await.unwrap();
+            // Hold the socket until the client closes, so no reset cuts the reply.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                stream.read_to_end(&mut Vec::new()),
+            )
+            .await;
+        });
+
+        let error = loopback_backend(&format!("http://{address}"))
+            .synthesize("hello", None, None, None, None)
+            .await
+            .unwrap_err();
+
+        let expected = "Tool execution failed: MiniMax response read failed: ";
+        assert_eq!(error.to_string().get(..expected.len()), Some(expected));
+        server.await.unwrap();
     }
 
     #[test]
@@ -457,18 +552,20 @@ mod tests {
 
     #[tokio::test]
     async fn synthesize_without_api_key_errors() {
-        // Bypass from_env by constructing manually with None key.
-        let backend = MiniMaxTtsBackend {
-            client: Client::new(),
-            api_key: None,
-            base_url: "https://example".into(),
-            model: "m".into(),
-            settings: MiniMaxVoiceSettings::default(),
-        };
-        let err = backend
-            .synthesize("hello", None, None, None, None)
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("MINIMAX_API_KEY"));
+        // Bypass from_env by constructing manually with no key, an empty one or a blank one.
+        for api_key in [None, Some(String::new()), Some(" ".into())] {
+            let backend = MiniMaxTtsBackend {
+                client: Client::new(),
+                api_key,
+                base_url: "https://example".into(),
+                model: "m".into(),
+                settings: MiniMaxVoiceSettings::default(),
+            };
+            let err = backend
+                .synthesize("hello", None, None, None, None)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("MINIMAX_API_KEY"), "{err}");
+        }
     }
 }
