@@ -475,6 +475,80 @@ async fn replies_to_the_event_channel_become_persistent_notifications() {
 }
 
 #[tokio::test]
+async fn service_calls_send_the_payload_and_report_a_service_failure() {
+    let server = MockServer::start().await;
+    let create = serde_json::json!({"notification_id": "library", "message": "Return the book"});
+    let dismiss = serde_json::json!({"notification_id": "library"});
+    let authorization = format!("Bearer {SENTINEL}");
+    for (service, body, response) in [
+        ("create", &create, ResponseTemplate::new(200)),
+        (
+            "dismiss",
+            &dismiss,
+            ResponseTemplate::new(503).set_body_string("service unavailable"),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(format!(
+                "/api/services/persistent_notification/{service}"
+            )))
+            .and(header("Authorization", authorization.as_str()))
+            .and(body_json(body))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let mut cfg = config(serde_json::json!({}));
+    cfg.base_url = server.uri();
+    let mut adapter = HomeAssistantAdapter::new(cfg).expect("adapter");
+    Arc::get_mut(&mut adapter.inner).expect("sole owner").client =
+        reqwest::Client::builder().no_proxy().build().unwrap();
+    adapter
+        .call_service("persistent_notification", "create", &create)
+        .await
+        .expect("create notification");
+    let error = adapter
+        .call_service("persistent_notification", "dismiss", &dismiss)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, GatewayError::SendFailed(message)
+        if message == "HA service call error: service unavailable"));
+}
+
+#[tokio::test]
+async fn an_unexpected_websocket_greeting_ends_the_handshake() {
+    let (listener, url) = listener_on_localhost().await;
+    let mut cfg = config(serde_json::json!({}));
+    cfg.base_url = url;
+    let adapter = HomeAssistantAdapter::new(cfg).expect("adapter");
+    let peer = async {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let mut ws = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("upgrade");
+        send_text(&mut ws, serde_json::json!({"type": "notice"})).await;
+        assert!(
+            ws.next()
+                .await
+                .and_then(Result::ok)
+                .is_none_or(|frame| frame.is_close()),
+            "client sent a frame before accepting the greeting"
+        );
+    };
+
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(adapter.inner.connect(), peer)
+    })
+    .await
+    .expect("greeting fixture finished");
+    assert!(matches!(result,
+        Err(GatewayError::ConnectionFailed(message))
+            if message == "HA WebSocket: expected auth_required, got \"notice\""));
+}
+
+#[tokio::test]
 async fn admit_evicts_expired_entries_and_bounds_capacity() {
     let adapter = HomeAssistantAdapter::new(config(
         serde_json::json!({"watch_all": true, "cooldown_seconds": 30}),
