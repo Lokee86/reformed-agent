@@ -158,6 +158,32 @@ async fn api_run_stopped_while_queued_never_reaches_the_inbound_pipeline() {
 }
 
 #[tokio::test]
+async fn api_run_stop_notifies_pending_request_without_a_record() {
+    let (tx, _rx) = mpsc::channel(1);
+    let state = ApiTestState::new(tx);
+    let run_id = "run_fixture_pending";
+    let waiter = Arc::new(Notify::new());
+    state
+        .run_cancels
+        .write()
+        .await
+        .pending
+        .insert(run_id.into(), Arc::clone(&waiter));
+    let stopped = waiter.notified();
+    tokio::pin!(stopped);
+    assert!(futures::poll!(stopped.as_mut()).is_pending());
+
+    let response = state
+        .roundtrip(empty_request("POST", &format!("/v1/runs/{run_id}/stop")), None)
+        .await;
+    assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+    let body = json_body(&response);
+    assert_eq!(body["run_id"], run_id);
+    assert_eq!(body["status"], "stopping");
+    assert!(futures::poll!(stopped.as_mut()).is_ready());
+}
+
+#[tokio::test]
 async fn api_run_reports_a_closed_response_channel_and_clears_pending_state() {
     let (tx, mut rx) = mpsc::channel(1);
     let state = ApiTestState::new(tx);
