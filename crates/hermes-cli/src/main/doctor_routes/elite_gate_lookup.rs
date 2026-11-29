@@ -195,14 +195,19 @@ fn candidate_matches_with_pathext(base: &std::path::Path, pathext: Option<&str>)
         return false;
     };
     let base_str = base.as_os_str();
-    exts.split(';')
+    pathext_extensions(exts).any(|ext| {
+        let mut with_ext = base_str.to_os_string();
+        with_ext.push(ext);
+        is_executable_file(std::path::Path::new(&with_ext))
+    })
+}
+
+/// The extensions in a `PATHEXT` value; entries without a leading dot are skipped.
+fn pathext_extensions(pathext: &str) -> impl Iterator<Item = &str> {
+    pathext
+        .split(';')
         .map(str::trim)
         .filter(|ext| ext.starts_with('.'))
-        .any(|ext| {
-            let mut with_ext = base_str.to_os_string();
-            with_ext.push(ext);
-            is_executable_file(std::path::Path::new(&with_ext))
-        })
 }
 
 fn resolve_program_candidate(

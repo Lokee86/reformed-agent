@@ -2,6 +2,7 @@
 use hermes_core::subprocess::CommandNoWindowExt;
 
 include!("doctor_routes/elite_gate_lookup.rs");
+include!("doctor_routes/install_paths.rs");
 
 fn build_elite_doctor_diagnostics(cli: &Cli) -> serde_json::Value {
     let provenance_path = provenance_key_path_for_cli(cli);
@@ -260,6 +261,39 @@ async fn run_doctor(
             "optional": optional
         }));
     }
+
+    println!("\nInstall:");
+    // Only reported and compared with PATH entries; nothing is trusted or run from it.
+    let running = std::env::current_exe().unwrap_or_default(); // nosemgrep: rust.lang.security.current-exe.current-exe
+    let canonical = running.canonicalize().unwrap_or_else(|_| running.clone());
+    let route = install_route(
+        &canonical,
+        dirs::home_dir().as_deref(),
+        std::env::var_os("CARGO_HOME").map(PathBuf::from).as_deref(),
+    );
+    println!("  {} ({route})", running.display());
+    let on_path = cli_binaries_on_path(
+        &std::env::var_os("PATH").unwrap_or_default(),
+        process_pathext().as_deref(),
+        &canonical,
+    );
+    for (path, shadows) in &on_path {
+        let note = shadows.then_some(" ✗ runs instead of this binary");
+        println!("  {}{}", path.display(), note.unwrap_or(""));
+    }
+    checks.push(serde_json::json!({
+        "name": "install",
+        "ok": !on_path.iter().any(|(_, shadows)| *shadows),
+        "running": running.display().to_string(),
+        "route": route,
+        "on_path": on_path
+            .iter()
+            .map(|(path, shadows)| serde_json::json!({
+                "path": path.display().to_string(),
+                "shadows": shadows,
+            }))
+            .collect::<Vec<_>>(),
+    }));
 
     let mut config_summary = serde_json::json!({
         "loaded": false
