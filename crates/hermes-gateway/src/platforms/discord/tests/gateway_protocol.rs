@@ -90,19 +90,26 @@ async fn discord_liveness_counts_consecutive_failures_after_a_healthy_probe() {
 }
 
 #[tokio::test]
-async fn discord_liveness_probe_disabled_by_zero_knob() {
-    let mut cfg = test_config();
-    cfg.liveness_interval_seconds = 0.0;
-    cfg.liveness_failure_threshold = 1;
-    let adapter = DiscordAdapter::new(cfg).expect("adapter");
-    adapter.start().await.expect("start");
-    assert!(adapter.is_running());
-    assert!(adapter
-        .liveness_task
-        .lock()
-        .expect("liveness lock")
-        .is_none());
-    adapter.stop().await.expect("stop");
+async fn discord_liveness_probe_disabled_by_zero_interval_or_threshold() {
+    let server = MockServer::start().await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (interval, threshold) in [(0.0, 1), (1.0, 0)] {
+        let mut cfg = test_config();
+        cfg.api_base_url = Some(server.uri());
+        cfg.liveness_interval_seconds = interval;
+        cfg.liveness_failure_threshold = threshold;
+        let mut adapter = DiscordAdapter::new(cfg).expect("adapter");
+        adapter.client = client.clone();
+        adapter.start().await.expect("start");
+        assert!(adapter.is_running());
+        assert!(adapter
+            .liveness_task
+            .lock()
+            .expect("liveness lock")
+            .is_none());
+        adapter.stop().await.expect("stop");
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -262,6 +262,74 @@ mod rest_contract {
     }
 
     #[tokio::test]
+    async fn text_without_metadata_sends_to_the_supplied_channel() {
+        let server = MockServer::start().await;
+        let adapter = adapter_for_mock(&server, None);
+        let text = "Review the Croft archive";
+        Mock::given(method("POST"))
+            .and(path("/channels/channel/messages"))
+            .and(header("Authorization", "Bot test-token"))
+            .and(body_partial_json(json!({"content": text})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id": "plain", "channel_id": "channel"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert_eq!(adapter.send_text("channel", text).await.unwrap(), ["plain"]);
+        server.verify().await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(body.get("message_reference").is_none());
+    }
+
+    #[tokio::test]
+    async fn text_reply_reports_the_api_error_when_its_single_retry_fails() {
+        let server = MockServer::start().await;
+        let adapter = adapter_for_mock(&server, None);
+        let metadata = DiscordSendMetadata::with_thread_and_reply("thread", "original");
+        Mock::given(method("POST"))
+            .and(path("/channels/thread/messages"))
+            .and(header("Authorization", "Bot test-token"))
+            .and(body_partial_json(json!({"content": "fixture update"})))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                if body.get("message_reference").is_some() {
+                    ResponseTemplate::new(400).set_body_string("Unknown Message")
+                } else {
+                    ResponseTemplate::new(403).set_body_string("missing channel permission")
+                }
+            })
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let error = adapter
+            .send_text_with_metadata("parent", "fixture update", Some(&metadata))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            GatewayError::SendFailed(message) if message == "Discord API error: missing channel permission"
+        ));
+        server.verify().await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        let mut expected_retry: serde_json::Value =
+            serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(
+            expected_retry["message_reference"],
+            json!({"message_id": "original", "fail_if_not_exists": false})
+        );
+        expected_retry.as_object_mut().unwrap().remove("message_reference");
+        let retry: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
+        assert_eq!(retry, expected_retry);
+    }
+
+    #[tokio::test]
     async fn message_edits_and_thread_renames_send_bounded_changes_and_return_api_errors() {
         let server = MockServer::start().await;
         let adapter = adapter_for_mock(&server, None);

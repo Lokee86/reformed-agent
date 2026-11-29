@@ -459,33 +459,38 @@ fn discord_channel_controls_parse_csv_and_yaml_shapes() {
 
 #[test]
 fn discord_channel_controls_ignore_server_channels_and_thread_parents() {
-    let controls = DiscordChannelControls {
+    let mut config = test_config();
+    config.channel_controls = DiscordChannelControls {
         ignored_channels: ["500"].into_iter().map(String::from).collect(),
         ..DiscordChannelControls::default()
     };
+    let adapter = DiscordAdapter::new(config).unwrap();
 
-    assert!(controls.is_ignored(&DiscordChannelContext::server("500")));
-    assert!(controls.is_ignored(&DiscordChannelContext::thread("501", "500")));
-    assert!(!controls.is_ignored(&DiscordChannelContext::server("700")));
-    assert!(!controls.is_ignored(&DiscordChannelContext::dm("500")));
+    assert!(adapter.channel_controls().ignored_channels.contains("500"));
+    assert!(adapter.should_ignore_channel(&DiscordChannelContext::server("500")));
+    assert!(adapter.should_ignore_channel(&DiscordChannelContext::thread("501", "500")));
+    assert!(!adapter.should_ignore_channel(&DiscordChannelContext::server("700")));
+    assert!(!adapter.should_ignore_channel(&DiscordChannelContext::dm("500")));
 }
 
 #[test]
 fn discord_channel_controls_auto_thread_policy_matches_upstream_cases() {
-    let controls = DiscordChannelControls {
+    let mut config = test_config();
+    config.channel_controls = DiscordChannelControls {
         no_thread_channels: ["800"].into_iter().map(String::from).collect(),
         free_response_channels: ["900"].into_iter().map(String::from).collect(),
         ..DiscordChannelControls::default()
     };
+    let adapter = DiscordAdapter::new(config).unwrap();
 
-    assert!(!controls.should_auto_thread(&DiscordChannelContext::server("800")));
-    assert!(!controls.should_auto_thread(&DiscordChannelContext::thread("801", "800")));
-    assert!(!controls.should_auto_thread(&DiscordChannelContext::server("900")));
-    assert!(!controls.should_auto_thread(&DiscordChannelContext::dm("700")));
+    assert!(!adapter.should_auto_thread(&DiscordChannelContext::server("800")));
+    assert!(!adapter.should_auto_thread(&DiscordChannelContext::thread("801", "800")));
+    assert!(!adapter.should_auto_thread(&DiscordChannelContext::server("900")));
+    assert!(!adapter.should_auto_thread(&DiscordChannelContext::dm("700")));
     let mut reply = DiscordChannelContext::server("700");
     reply.is_reply = true;
-    assert!(!controls.should_auto_thread(&reply));
-    assert!(controls.should_auto_thread(&DiscordChannelContext::server("700")));
+    assert!(!adapter.should_auto_thread(&reply));
+    assert!(adapter.should_auto_thread(&DiscordChannelContext::server("700")));
 
     let disabled = DiscordChannelControls {
         auto_thread: false,
