@@ -177,10 +177,13 @@
                 .await
                 .unwrap();
             assert!(result.finished_naturally);
-            let summary = tokio::time::timeout(Duration::from_secs(5), reports.recv())
+            // The spawned review task then holds the last sender, so `recv`
+            // ends when it reports or exits; no wall-clock bound is needed.
+            drop(agent);
+            let summary = reports
+                .recv()
                 .await
-                .unwrap()
-                .unwrap();
+                .expect("background review reported a summary");
             assert_eq!(summary, expected);
             assert_eq!(executions.load(Ordering::Acquire), 1);
             let seen = provider.messages.lock().unwrap();
