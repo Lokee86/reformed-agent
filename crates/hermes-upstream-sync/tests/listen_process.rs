@@ -117,6 +117,41 @@ fn refuses_to_start_when_the_secret_is_set_but_not_unicode() {
     assert_eq!(code, Some(2), "the listener started");
 }
 
+#[tokio::test]
+async fn reports_queue_and_bind_failures_during_startup() {
+    let blocked_queue = tempfile::tempdir().unwrap();
+    std::fs::create_dir(blocked_queue.path().join("q.db")).unwrap();
+    let working_queue = tempfile::tempdir().unwrap();
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = occupied.local_addr().unwrap();
+
+    for (dir, diagnostic) in [
+        (blocked_queue.path(), "queue database error:".to_string()),
+        (
+            working_queue.path(),
+            format!("could not listen on {address}:"),
+        ),
+    ] {
+        let mut command = tokio::process::Command::from(listen(dir, address.port()));
+        command
+            .env_clear()
+            .env("GITHUB_WEBHOOK_SECRET", SECRET)
+            .envs(
+                ["LLVM_PROFILE_FILE", "SystemRoot"]
+                    .into_iter()
+                    .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+            )
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(10), command.output())
+            .await
+            .expect("listener should exit during startup")
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(&diagnostic));
+    }
+    assert!(working_queue.path().join("q.db").is_file());
+}
+
 fn post(port: u16, headers: &str, body: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     write!(
