@@ -362,6 +362,12 @@ mod tests {
     }
 
     #[test]
+    fn provider_capability_lookup_requires_an_id() {
+        assert!(provider_capability_for("").is_none());
+        assert!(provider_capability_for(" \t ").is_none());
+    }
+
+    #[test]
     fn provider_capability_registry_marks_nous_as_oauth_and_managed_tools() {
         let cap = provider_capability_for("nous").expect("nous capability");
         assert!(cap.oauth_supported);

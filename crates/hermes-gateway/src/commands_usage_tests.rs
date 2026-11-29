@@ -27,6 +27,7 @@ fn model_refresh_keeps_an_explicit_provider_and_reports_incomplete_options() {
 #[test]
 fn informational_gateway_commands_return_guidance_without_dispatching_work() {
     for (input, hint) in [
+        ("/model", "/model <name> --session"),
         ("/personality", "/personality <name>"),
         ("/sethome", "/sethome <path>"),
         ("/agents", "/background list"),

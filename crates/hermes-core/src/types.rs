@@ -447,6 +447,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn usage_stats_preserve_nonzero_cache_counters() {
+        let legacy = serde_json::json!({
+            "prompt_tokens": 4,
+            "completion_tokens": 2,
+            "total_tokens": 6,
+        });
+        let usage: UsageStats = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&usage).unwrap(), legacy);
+
+        let mut with_cache = legacy;
+        with_cache["cache_read_tokens"] = 3.into();
+        with_cache["cache_write_tokens"] = 1.into();
+        let usage: UsageStats = serde_json::from_value(with_cache.clone()).unwrap();
+        assert_eq!((usage.cache_read_tokens, usage.cache_write_tokens), (3, 1));
+        assert_eq!(serde_json::to_value(&usage).unwrap(), with_cache);
+    }
+
+    #[test]
     fn test_message_construction() {
         let msg = Message::user("Hello");
         assert_eq!(msg.role, MessageRole::User);
