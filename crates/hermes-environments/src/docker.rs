@@ -501,7 +501,7 @@ mod quote_tests {
         let backend = DockerBackend::new(
             None,
             Some("rust:1.90".to_string()),
-            false,
+            true,
             true,
             Some(2),
             Some(4096),
@@ -526,6 +526,14 @@ mod quote_tests {
             .windows(2)
             .any(|w| w == ["-e", "HERMES_DOCKER_FORWARD_TEST=forwarded"]));
         assert!(args.windows(2).any(|w| w == ["-v", "/host/cache:/cache"]));
+        let cwd = std::env::current_dir().unwrap();
+        let workspace_mount = format!("{}:/workspace", cwd.display());
+        let image_index = args.iter().position(|arg| arg == "rust:1.90").unwrap();
+        let options = &args[..image_index];
+        assert!(options
+            .windows(2)
+            .any(|w| w == ["-v", workspace_mount.as_str()]));
+        assert!(options.windows(2).any(|w| w == ["-w", "/workspace"]));
         assert!(!args.iter().any(|arg| arg == "--rm"));
         #[cfg(unix)]
         assert!(args.iter().any(|arg| arg == "--user"));

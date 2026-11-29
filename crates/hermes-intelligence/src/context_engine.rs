@@ -723,6 +723,21 @@ mod tests {
     #[test]
     fn test_estimate_message_tokens() {
         let msg = json!({"role": "user", "content": "hello world"});
-        assert!(estimate_message_tokens(&msg) > 0);
+        assert_eq!(
+            estimate_message_tokens(&msg),
+            4 + estimate_tokens_rough("hello world")
+        );
+    }
+
+    #[test]
+    fn estimate_message_tokens_counts_tool_calls_without_text() {
+        let calls = json!([
+            {"id": "call_1", "function": {"name": "show_status", "arguments": "{}"}},
+            {"id": "call_2", "function": {"name": "list_labels", "arguments": "{}"}}
+        ]);
+        let first = estimate_tokens_rough(&calls[0].to_string());
+        let second = estimate_tokens_rough(&calls[1].to_string());
+        let msg = json!({"role": "assistant", "content": null, "tool_calls": calls});
+        assert_eq!(estimate_message_tokens(&msg), 4 + first + second);
     }
 }

@@ -387,6 +387,42 @@ mod tests {
         assert_eq!(backend.bind_paths.len(), 2);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn singularity_reports_failed_parent_directory_creation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let binary = fixture.path().join("singularity");
+        std::fs::write(
+            &binary,
+            r#"#!/bin/sh
+for argument in "$@"; do
+    if [ "$argument" = 'mkdir -p /work' ]; then
+        printf 'directory unavailable' >&2
+        exit 1
+    fi
+done
+exit 2
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let backend = SingularityBackend::new(
+            Some("fixture.sif".to_string()),
+            Some(binary.into_os_string().into_string().unwrap()),
+            5,
+            1024,
+        );
+
+        let result = backend.write_file("/work/notes.txt", "fixture").await;
+        assert!(matches!(
+            result,
+            Err(AgentError::Io(message))
+                if message == "Failed to create parent directory '/work': directory unavailable"
+        ));
+    }
+
     #[test]
     fn test_shlex_quote_singularity() {
         assert_eq!(shlex_quote_singularity("simple"), "simple");

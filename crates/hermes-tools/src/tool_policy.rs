@@ -806,6 +806,40 @@ mod tests {
     }
 
     #[test]
+    fn policy_mode_names_match_the_configuration_values() {
+        for (mode, name) in [
+            (ToolPolicyMode::Off, "off"),
+            (ToolPolicyMode::Audit, "audit"),
+            (ToolPolicyMode::Simulate, "simulate"),
+            (ToolPolicyMode::Enforce, "enforce"),
+        ] {
+            assert_eq!(mode.as_str(), name);
+            assert_eq!(ToolPolicyMode::parse(&format!(" {name} ")), mode);
+        }
+        assert_eq!(
+            ToolPolicyMode::parse("unrecognised"),
+            ToolPolicyMode::Enforce
+        );
+    }
+
+    #[test]
+    fn policy_command_arguments_fill_in_for_an_empty_command() {
+        for (params, expected) in [
+            (
+                serde_json::json!({"cmd": "  ", "args": ["printf", "fixture"]}),
+                Some("printf fixture"),
+            ),
+            (
+                serde_json::json!({"cmd": "  pwd  ", "args": ["printf", "fixture"]}),
+                Some("pwd"),
+            ),
+            (serde_json::json!({"args": ["", " "]}), None),
+        ] {
+            assert_eq!(command_field_from_params(&params).as_deref(), expected);
+        }
+    }
+
+    #[test]
     fn policy_denies_denylisted_tool() {
         let policy = ToolPolicyEngine::new(ToolPolicyMode::Enforce)
             .with_denylist(&["terminal"])

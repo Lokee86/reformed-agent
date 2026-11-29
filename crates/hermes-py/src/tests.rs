@@ -53,6 +53,11 @@ fn strings_repr_escapes_what_python_cannot_print() {
 }
 
 #[test]
+fn strings_repr_escapes_quotes_and_standard_controls() {
+    assert_eq!(repr(&Py::from("\"'\\\n\r\t")), r#"'"\'\\\n\r\t'"#);
+}
+
+#[test]
 fn floats_print_as_python_repr() {
     let cases = [
         (1.0, "1.0"),
@@ -101,12 +106,37 @@ fn loads_reads_documents_as_python_does() {
     );
     assert_eq!(loads("18446744073709551616").unwrap(), Py::Int(1 << 64));
     assert_eq!(loads("-0.5e1").unwrap(), Py::Float(-5.0));
+    assert_eq!(loads("-3E+2").unwrap(), Py::Float(-300.0));
     assert_eq!(
         loads(r#""a\u00e9\ud83d\ude00\n""#).unwrap(),
         Py::from("a\u{e9}\u{1f600}\n")
     );
+    assert_eq!(
+        loads(r#""\"\\\/\b\f\r\t""#).unwrap(),
+        Py::from("\"\\/\u{8}\u{c}\r\t")
+    );
     for bad in ["", "01", "1.", "[1,]", "{'a': 1}", r#""a"#, "tru", "[1] x"] {
         assert!(loads(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn loads_reports_invalid_tokens_at_character_offsets() {
+    let cases = [
+        (r#"{"x" 1}"#, "Expecting ':' delimiter: char 5"),
+        (r#"{"é":1 "y":2}"#, "Expecting ',' delimiter: char 7"),
+        ("[1 2]", "Expecting ',' delimiter: char 3"),
+        ("-", "Expecting value: char 1"),
+        ("1e+", "Extra data: char 1"),
+        (r#""\q""#, r"Invalid \escape: char 3"),
+        (r#""\u12G4""#, r"Invalid \uXXXX escape: char 3"),
+        (
+            r#""\ud83d\u0061""#,
+            r"Lone surrogate in \uXXXX escape: char 7",
+        ),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(loads(input).unwrap_err(), expected, "{input}");
     }
 }
 
