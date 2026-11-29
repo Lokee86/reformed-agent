@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use wiremock::matchers::{body_json, header};
 use wiremock::Request;
 
@@ -22,6 +23,108 @@ async fn expect_post(api: &MockServer, endpoint: &str, body: Value, response: Va
         .expect(1)
         .mount(api)
         .await;
+}
+
+#[tokio::test]
+async fn platform_lifecycle_handles_a_failed_health_probe() {
+    let api = MockServer::start().await;
+    let adapter = local_adapter(&api);
+    Mock::given(method("POST"))
+        .and(path("/api/auth.test"))
+        .and(header("authorization", "Bearer xoxb-test"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": false,
+            "error": "service_unavailable"
+        })))
+        .expect(1)
+        .mount(&api)
+        .await;
+
+    assert_eq!(PlatformAdapter::platform_name(&adapter), "slack");
+    assert!(adapter.splits_long_messages());
+    assert!(!adapter.is_running());
+    adapter.start().await.expect("start despite failed probe");
+    assert!(adapter.is_running());
+    adapter.stop().await.expect("stop adapter");
+    assert!(!adapter.is_running());
+    tokio::time::timeout(Duration::from_secs(1), adapter.stop_signal.notified())
+        .await
+        .expect("stop signal");
+}
+
+#[tokio::test]
+async fn channel_directory_provider_returns_visible_channels() {
+    let api = MockServer::start().await;
+    let adapter = local_adapter(&api);
+    Mock::given(method("GET"))
+        .and(path("/api/users.conversations"))
+        .and(header("authorization", "Bearer xoxb-test"))
+        .and(query_param("types", "public_channel,private_channel"))
+        .and(query_param("limit", "200"))
+        .and(query_param_is_missing("cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "channels": [
+                {"id": "C1", "name": "reviews"},
+                {"id": "C2", "name": "planning", "is_private": true}
+            ]
+        })))
+        .expect(1)
+        .mount(&api)
+        .await;
+
+    assert_eq!(ChannelDirectoryProvider::platform_name(&adapter), "slack");
+    let entries = adapter
+        .list_channel_entries()
+        .await
+        .expect("visible Slack channels");
+    assert_eq!(
+        entries,
+        [
+            ChannelEntry::new("slack", "C1", "reviews").with_kind("channel"),
+            ChannelEntry::new("slack", "C2", "planning").with_kind("private"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn platform_messages_preserve_channel_thread_and_edit_targets() {
+    let api = MockServer::start().await;
+    let adapter = local_adapter(&api);
+    expect_post(
+        &api,
+        "/chat.postMessage",
+        json!({"channel":"C1","text":"First update"}),
+        json!({"ok":true,"ts":"1.00"}),
+    )
+    .await;
+    expect_post(
+        &api,
+        "/chat.postMessage",
+        json!({"channel":"C1","text":"Thread reply","thread_ts":"1.00"}),
+        json!({"ok":true,"ts":"2.00"}),
+    )
+    .await;
+    expect_post(
+        &api,
+        "/chat.update",
+        json!({"channel":"C1","ts":"2.00","text":"Updated reply"}),
+        json!({"ok":true}),
+    )
+    .await;
+
+    adapter
+        .send_message("C1", "First update", None)
+        .await
+        .expect("send message");
+    adapter
+        .send_message_threaded("C1", "Thread reply", None, Some("1.00"))
+        .await
+        .expect("send thread reply");
+    adapter
+        .edit_message("C1", "2.00", "Updated reply")
+        .await
+        .expect("edit thread reply");
 }
 
 #[tokio::test]

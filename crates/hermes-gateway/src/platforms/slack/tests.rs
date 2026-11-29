@@ -198,6 +198,30 @@ fn parse_event_keeps_real_slack_video_on_video_path() {
 }
 
 #[test]
+fn media_kind_uses_mime_types_and_filename_fallbacks() {
+    for (name, mime, expected) in [
+        ("recording.wav", None, SlackMediaKind::Audio),
+        ("footage.MOV", None, SlackMediaKind::Video),
+        (
+            "cover",
+            Some(" IMAGE/PNG; charset=UTF-8 "),
+            SlackMediaKind::Image,
+        ),
+        ("palette.webp", None, SlackMediaKind::Image),
+        ("notes", Some("text/plain"), SlackMediaKind::Document),
+        ("report", Some("application/pdf"), SlackMediaKind::Document),
+        ("plan.xlsx", None, SlackMediaKind::Document),
+        (
+            "design.cad",
+            Some("model/example"),
+            SlackMediaKind::Unsupported,
+        ),
+    ] {
+        assert_eq!(slack_media_kind(Some(name), mime, None), expected, "{name}");
+    }
+}
+
+#[test]
 fn parse_event_bot_message_skipped() {
     let env = SocketModeEnvelope {
         envelope_type: "events_api".into(),
