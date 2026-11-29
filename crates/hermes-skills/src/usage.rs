@@ -729,6 +729,23 @@ mod tests {
     }
 
     #[test]
+    fn restore_finds_nested_archive_with_a_collision_suffix() {
+        let dir = tempdir().unwrap();
+        let skills = dir.path();
+        let archive = skills.join(".archive");
+        let archived = write_skill(&archive.join("notes"), "review-2026-11-29", None);
+        let original = fs::read(archived.join("SKILL.md")).unwrap();
+        fs::write(archive.join("README.txt"), "Archive notes").unwrap();
+        set_state(skills, "review", STATE_ARCHIVED).unwrap();
+
+        let (restored, message) = restore_skill(skills, "review").unwrap();
+        assert!(restored, "{message}");
+        assert_eq!(fs::read(skills.join("review/SKILL.md")).unwrap(), original);
+        assert!(!archived.exists());
+        assert_eq!(get_record(skills, "review").state, STATE_ACTIVE);
+    }
+
+    #[test]
     fn archive_refuses_protected_and_restore_refuses_shadowing() {
         let dir = tempdir().unwrap();
         let skills = dir.path();

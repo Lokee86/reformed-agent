@@ -444,6 +444,7 @@ mod tests {
     enum Outcome {
         Ok(String),
         Err(String),
+        Pending,
     }
 
     impl ScriptedProvider {
@@ -482,11 +483,13 @@ mod tests {
                 temperature,
                 extra_body: extra_body.cloned(),
             });
-            let mut outcomes = self.outcomes.lock().unwrap();
-            let outcome = if outcomes.is_empty() {
-                Outcome::Err("no scripted outcome remaining".into())
-            } else {
-                outcomes.remove(0)
+            let outcome = {
+                let mut outcomes = self.outcomes.lock().unwrap();
+                if outcomes.is_empty() {
+                    Outcome::Err("no scripted outcome remaining".into())
+                } else {
+                    outcomes.remove(0)
+                }
             };
             match outcome {
                 Outcome::Ok(text) => Ok(LlmResponse {
@@ -511,6 +514,7 @@ mod tests {
                     }),
                 }),
                 Outcome::Err(msg) => Err(AgentError::LlmApi(format!("{}: {}", self.label, msg))),
+                Outcome::Pending => std::future::pending().await,
             }
         }
 
@@ -1031,40 +1035,14 @@ mod tests {
 
     #[tokio::test]
     async fn timeout_falls_back_to_next() {
-        struct Stalls;
-        #[async_trait]
-        impl LlmProvider for Stalls {
-            async fn chat_completion(
-                &self,
-                _m: &[Message],
-                _t: &[ToolSchema],
-                _x: Option<u32>,
-                _temp: Option<f64>,
-                _model: Option<&str>,
-                _eb: Option<&serde_json::Value>,
-            ) -> Result<LlmResponse, AgentError> {
-                tokio::time::sleep(Duration::from_secs(60)).await;
-                Err(AgentError::LlmApi("never".into()))
-            }
-            fn chat_completion_stream(
-                &self,
-                _m: &[Message],
-                _t: &[ToolSchema],
-                _x: Option<u32>,
-                _temp: Option<f64>,
-                _model: Option<&str>,
-                _eb: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                Box::pin(futures::stream::empty())
-            }
-        }
+        let p1 = ScriptedProvider::new("openrouter", vec![Outcome::Pending]);
         let p2 = ScriptedProvider::new("anthropic", vec![Outcome::Ok("rescued".into())]);
 
         let client = AuxiliaryClient::builder()
             .add_candidate(ProviderCandidate::new(
                 AuxiliarySource::OpenRouter,
                 "or",
-                Arc::new(Stalls),
+                p1.clone(),
             ))
             .add_candidate(ProviderCandidate::new(
                 AuxiliarySource::Anthropic,
@@ -1075,7 +1053,21 @@ mod tests {
 
         let req = AuxiliaryRequest::new(AuxiliaryTask::Title, vec![user_msg("h")])
             .with_timeout(Duration::from_millis(40));
-        let resp = client.call(req).await.unwrap();
+        let resp = tokio::time::timeout(Duration::from_secs(5), client.call(req))
+            .await
+            .expect("the client should time out the first provider")
+            .unwrap();
         assert_eq!(resp.provider_label, "anthropic");
+        assert_eq!(p1.call_count(), 1);
+        assert_eq!(p2.call_count(), 1);
+    }
+
+    #[test]
+    fn fallback_token_parameter_preserves_non_object_request_body() {
+        let extra_body = Some(serde_json::json!(["provider option"]));
+        assert_eq!(
+            with_max_completion_tokens(extra_body.clone(), 32),
+            extra_body
+        );
     }
 }

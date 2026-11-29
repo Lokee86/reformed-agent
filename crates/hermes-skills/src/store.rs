@@ -120,11 +120,6 @@ impl FileSkillStore {
                 "Invalid skill {field}: use lowercase letters, digits, '-', '_' or '.'"
             )));
         }
-        if segment.chars().any(|c| c.is_control()) {
-            return Err(SkillError::GuardViolation(format!(
-                "Invalid skill {field}: control characters are not allowed"
-            )));
-        }
         Ok(segment)
     }
 
@@ -670,6 +665,23 @@ mod tests {
                 description: None,
             };
             assert!(store.save(&skill).await.is_ok(), "{name} should pass");
+        }
+    }
+
+    #[test]
+    fn skill_name_validation_reports_which_constraint_failed() {
+        let overlong = "a".repeat(MAX_SKILL_NAME_LENGTH + 1);
+        for (name, expected) in [
+            (" ", "value must be non-empty"),
+            (".hidden", "hidden path segments are not allowed"),
+            ("name\u{0007}", "use lowercase letters"),
+            (overlong.as_str(), "value exceeds"),
+        ] {
+            let result = FileSkillStore::validate_segment(name, "name");
+            assert!(
+                matches!(result, Err(SkillError::GuardViolation(message)) if message.contains(expected)),
+                "expected {expected:?} for {name:?}"
+            );
         }
     }
 

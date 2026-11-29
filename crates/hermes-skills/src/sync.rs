@@ -899,6 +899,36 @@ mod tests {
     }
 
     #[test]
+    fn legacy_hub_lock_defaults_version_without_losing_install_records() {
+        let root = tempdir().unwrap();
+        let path = skills_hub_lock_path(root.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            r#"{
+                "installed": [{
+                    "name": "review",
+                    "source": "official",
+                    "identifier": "official/utility/review",
+                    "trust_level": "builtin",
+                    "scan_verdict": "clean",
+                    "content_hash": "md5:d41d8cd98f00b204e9800998ecf8427e",
+                    "install_path": "utility/review",
+                    "installed_at": "2026-11-28T12:00:00Z",
+                    "updated_at": "2026-11-28T12:00:00Z"
+                }]
+            }"#,
+        )
+        .unwrap();
+
+        let lock = read_hub_lock(root.path());
+        assert_eq!(lock.version, 1);
+        assert_eq!(lock.installed.len(), 1);
+        assert_eq!(lock.installed[0].identifier, "official/utility/review");
+        assert_eq!(lock.installed[0].install_path, "utility/review");
+    }
+
+    #[test]
     fn dir_hash_is_stable_and_sensitive() {
         let dir = tempdir().unwrap();
         let a = dir.path().join("a");

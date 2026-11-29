@@ -273,9 +273,15 @@ mod tests {
         }
     }
 
+    fn title_truncation_fixture() -> (TitleGenerator, Arc<ScriptedProvider>) {
+        let provider = ScriptedProvider::with_error("unexpected provider call");
+        let generator = TitleGenerator::new(provider.clone(), "test-model");
+        (generator, provider)
+    }
+
     #[test]
     fn test_truncate_messages() {
-        let gen = TitleGenerator::for_test();
+        let (gen, provider) = title_truncation_fixture();
         let messages = vec![
             Message::user("Hello, can you help me with Rust programming?"),
             Message::assistant("Of course! I'd be happy to help with Rust."),
@@ -283,11 +289,13 @@ mod tests {
         let result = gen.truncate_messages(&messages);
         assert!(result.contains("User:"));
         assert!(result.contains("Assistant:"));
+        assert!(provider.recorded().is_empty());
     }
 
     #[test]
     fn test_truncate_long_messages() {
-        let gen = TitleGenerator::for_test().with_max_message_chars(20);
+        let (gen, provider) = title_truncation_fixture();
+        let gen = gen.with_max_message_chars(20);
         let messages = vec![Message::user(
             "This is a very long message that should be truncated",
         )];
@@ -295,14 +303,16 @@ mod tests {
         // The truncated content should be at most 20 chars
         let content_line = result.split(':').nth(1).unwrap().trim();
         assert!(content_line.len() <= 20);
+        assert!(provider.recorded().is_empty());
     }
 
     #[test]
     fn test_empty_messages_error() {
-        let gen = TitleGenerator::for_test();
+        let (gen, provider) = title_truncation_fixture();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let result = rt.block_on(gen.generate_title(&[]));
         assert!(matches!(result, Err(TitleError::NoMessages)));
+        assert!(provider.recorded().is_empty());
     }
 
     #[test]
@@ -464,50 +474,5 @@ mod tests {
         let calls = provider.recorded();
         let prompt = calls[0].messages[1].content.as_deref().unwrap();
         assert_eq!(prompt, "System: aé\nUser: Draft\nTool: Ready");
-    }
-
-    // Helper for tests that don't need a real provider
-    impl TitleGenerator {
-        #[cfg(test)]
-        fn for_test() -> Self {
-            use std::sync::Arc;
-            // We can't create a real provider in unit tests without mocking,
-            // but we need the struct for truncation tests.
-            // This uses a minimal mock that will panic if called.
-            struct MockProvider;
-            #[async_trait::async_trait]
-            impl LlmProvider for MockProvider {
-                async fn chat_completion(
-                    &self,
-                    _messages: &[Message],
-                    _tools: &[hermes_core::ToolSchema],
-                    _max_tokens: Option<u32>,
-                    _temperature: Option<f64>,
-                    _model: Option<&str>,
-                    _extra_body: Option<&serde_json::Value>,
-                ) -> Result<hermes_core::LlmResponse, AgentError> {
-                    panic!("MockProvider should not be called in this test")
-                }
-
-                fn chat_completion_stream(
-                    &self,
-                    _messages: &[Message],
-                    _tools: &[hermes_core::ToolSchema],
-                    _max_tokens: Option<u32>,
-                    _temperature: Option<f64>,
-                    _model: Option<&str>,
-                    _extra_body: Option<&serde_json::Value>,
-                ) -> futures::stream::BoxStream<'static, Result<hermes_core::StreamChunk, AgentError>>
-                {
-                    panic!("MockProvider should not be called in this test")
-                }
-            }
-            Self {
-                llm_provider: Arc::new(MockProvider),
-                model: "test-model".to_string(),
-                max_messages: 10,
-                max_message_chars: 200,
-            }
-        }
     }
 }
