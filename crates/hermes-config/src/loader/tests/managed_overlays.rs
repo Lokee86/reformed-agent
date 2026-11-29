@@ -267,15 +267,25 @@ fn effective_config_keeps_user_settings_when_the_managed_overlay_is_unusable() {
     std::fs::write(&user_config, "max_turns: 13\n").unwrap();
     set_test_env("HERMES_MANAGED_DIR", managed.path());
 
-    let results = [" \n", "- weekday\n", "? [weekday, weekend]\n: 3\n"].map(|content| {
-        std::fs::write(&managed_config, content).unwrap();
-        load_effective_config_yaml_value(&user_config)
+    let results = [
+        None,
+        Some(" \n"),
+        Some("- weekday\n"),
+        Some("? [weekday, weekend]\n: 3\n"),
+        Some("max_turns: [unclosed\n"),
+    ]
+    .map(|content| {
+        if let Some(content) = content {
+            std::fs::write(&managed_config, content).unwrap();
+        }
+        count_warnings(|| load_effective_config_yaml_value(&user_config))
     });
     clear_managed_scope_test_env();
 
+    let expected = Some(serde_json::json!({"max_turns": 13}));
     assert_eq!(
         results,
-        [(); 3].map(|_| Some(serde_json::json!({"max_turns": 13})))
+        [1, 0, 1, 1, 1].map(|warnings| (expected.clone(), warnings))
     );
 }
 
@@ -383,5 +393,42 @@ platforms:
 
     unsafe {
         std::env::remove_var("DISCORD_ALLOWED_USERS");
+    }
+}
+
+#[test]
+fn load_json_normalizes_discord_allow_from_alias() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let cases: [(serde_json::Value, &[&str]); 4] = [
+        (json!({"allow_from": 100}), &["100"]),
+        (
+            json!({"allow_from": [" 200, 201 ", {"unused": true}, 202]}),
+            &["200", "201", "202"],
+        ),
+        (
+            json!({
+                "allow_from": {"unused": true},
+                "extra": {"allow_from": " 310, , 311 "}
+            }),
+            &["310", "311"],
+        ),
+        (
+            json!({"allowed_users": ["400"], "allow_from": "401"}),
+            &["400"],
+        ),
+    ];
+
+    for (discord, expected) in cases {
+        let config = json!({"platforms": {"discord": discord}});
+        std::fs::write(&path, config.to_string()).unwrap();
+        let loaded = load_from_json(&path).expect("load Discord config");
+        assert_eq!(
+            loaded.platforms["discord"].allowed_users,
+            expected,
+            "{discord}"
+        );
     }
 }

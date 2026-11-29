@@ -154,4 +154,35 @@ mod tests {
         // yaml's default max_turns (250) overrides json's 10 since yaml is primary
         assert_eq!(merged.max_turns, 250);
     }
+
+    #[test]
+    fn merge_configs_validates_session_reset_overrides() {
+        use crate::session::{SessionConfig, SessionResetPolicy, SessionType};
+
+        let invalid = SessionResetPolicy::Daily { at_hour: 24 };
+        let json_cfg = GatewayConfig {
+            session: SessionConfig {
+                platform_overrides: [("discord".into(), invalid.clone())].into(),
+                ..SessionConfig::default()
+            },
+            ..GatewayConfig::default()
+        };
+        let yaml_cfg = GatewayConfig {
+            session: SessionConfig {
+                reset_policy: invalid.clone(),
+                session_type_overrides: [(SessionType::Dm, invalid)].into(),
+                ..SessionConfig::default()
+            },
+            ..GatewayConfig::default()
+        };
+
+        let merged = merge_configs(&yaml_cfg, &json_cfg);
+        let reset = SessionResetPolicy::Daily { at_hour: 0 };
+        assert_eq!(merged.session.reset_policy, reset);
+        assert_eq!(merged.session.platform_overrides["discord"], reset);
+        assert_eq!(
+            merged.session.session_type_overrides[&SessionType::Dm],
+            reset
+        );
+    }
 }

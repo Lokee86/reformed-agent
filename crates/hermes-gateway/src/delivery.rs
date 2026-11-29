@@ -1160,6 +1160,27 @@ mod tests {
     }
 
     #[test]
+    fn dead_target_registry_keeps_in_memory_state_when_a_write_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let blocked_parent = tmp.path().join("file");
+        std::fs::write(&blocked_parent, b"keep the file").unwrap();
+        let blocked_target = tmp.path().join("directory");
+        std::fs::create_dir(&blocked_target).unwrap();
+        let sentinel = blocked_target.join("sentinel");
+        std::fs::write(&sentinel, b"keep the directory").unwrap();
+
+        for path in [blocked_parent.join("dead_targets.json"), blocked_target] {
+            let registry = DeadTargetRegistry::with_path(path);
+            assert!(registry.mark_dead("telegram", "123", "forbidden"));
+            assert!(registry.is_dead("telegram", "123"));
+            assert!(registry.clear("telegram", "123"));
+            assert!(registry.is_empty());
+        }
+        assert_eq!(std::fs::read(&blocked_parent).unwrap(), b"keep the file");
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep the directory");
+    }
+
+    #[test]
     fn dead_target_reason_excludes_thread_not_found() {
         let err = GatewayError::SendFailed("Bad Request: thread not found".to_string());
         assert!(dead_target_reason_from_error(&err).is_none());
@@ -1246,17 +1267,25 @@ mod tests {
 
     #[test]
     fn test_delivery_queue() {
-        let q = DeliveryQueue::new();
+        let q = DeliveryQueue::default();
         assert!(q.is_empty());
-        q.enqueue(DeliveryItem {
-            platform: "test".into(),
-            chat_id: "1".into(),
-            text: "hello".into(),
-        });
-        assert_eq!(q.len(), 1);
-        let item = q.dequeue().unwrap();
-        assert_eq!(item.text, "hello");
+        let messages = [("telegram", "1", "hello"), ("ntfy", "alerts", "follow-up")];
+        for (platform, chat_id, text) in messages {
+            q.enqueue(DeliveryItem {
+                platform: platform.into(),
+                chat_id: chat_id.into(),
+                text: text.into(),
+            });
+        }
+        assert_eq!(q.len(), messages.len());
+        for (platform, chat_id, text) in messages {
+            let item = q.dequeue().unwrap();
+            assert_eq!(item.platform, platform);
+            assert_eq!(item.chat_id, chat_id);
+            assert_eq!(item.text, text);
+        }
         assert!(q.is_empty());
+        assert!(q.dequeue().is_none());
     }
 
     #[tokio::test]
@@ -1336,8 +1365,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn route_delivery_preserves_explicit_ntfy_topic() {
-        let router = DeliveryRouter::new();
+    async fn route_delivery_applies_overrides_only_to_origin_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let registry = DeadTargetRegistry::with_path(tmp.path().join("dead_targets.json"));
+        let router = DeliveryRouter::with_dead_target_registry(registry);
         let messages = Arc::new(Mutex::new(Vec::new()));
         router
             .register_adapter(
@@ -1350,13 +1381,28 @@ mod tests {
             .await;
 
         router
-            .route_delivery(&parse_target("ntfy:alerts-channel"), "done", None, None)
+            .route_delivery(
+                &parse_target("ntfy:alerts-channel"),
+                "done",
+                Some("telegram"),
+                Some("original-chat"),
+            )
             .await
             .expect("explicit ntfy target should route");
 
+        let source = DeliveryOrigin::new("telegram", "original-chat");
+        let origin = parse_target_with_origin("origin", Some(&source));
+        router
+            .route_delivery(&origin, "done", Some("ntfy"), Some("reply-channel"))
+            .await
+            .expect("origin overrides should route");
+
         assert_eq!(
             messages.lock().unwrap().as_slice(),
-            &[("alerts-channel".to_string(), "done".to_string(), None, true,)]
+            &[
+                ("alerts-channel".to_string(), "done".to_string(), None, true),
+                ("reply-channel".to_string(), "done".to_string(), None, false),
+            ]
         );
     }
 

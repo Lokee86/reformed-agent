@@ -276,8 +276,7 @@ fn load_prefill_messages_accepts_relative_and_absolute_paths() {
     assert_eq!(load_prefill_messages(&cfg), messages);
 }
 
-#[test]
-fn load_prefill_messages_warns_and_ignores_unreadable_or_invalid_files() {
+fn count_warnings<T>(run: impl FnOnce() -> T) -> (T, usize) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -300,8 +299,14 @@ fn load_prefill_messages_warns_and_ignores_unreadable_or_invalid_files() {
     }
 
     let warnings = Arc::new(AtomicUsize::new(0));
+    let result = tracing::subscriber::with_default(WarningCounter(Arc::clone(&warnings)), run);
+    (result, warnings.load(Ordering::Relaxed))
+}
+
+#[test]
+fn load_prefill_messages_warns_and_ignores_unreadable_or_invalid_files() {
     let dir = tempfile::tempdir().unwrap();
-    tracing::subscriber::with_default(WarningCounter(Arc::clone(&warnings)), || {
+    let (_, warnings) = count_warnings(|| {
         assert!(load_prefill_messages_file(dir.path()).is_empty());
         assert!(load_prefill_messages_file(&dir.path().join("missing.json")).is_empty());
 
@@ -318,7 +323,7 @@ fn load_prefill_messages_warns_and_ignores_unreadable_or_invalid_files() {
             assert!(load_prefill_messages_file(&path).is_empty(), "{name}");
         }
     });
-    assert_eq!(warnings.load(Ordering::Relaxed), 5);
+    assert_eq!(warnings, 5);
 }
 
 #[test]

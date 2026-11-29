@@ -186,6 +186,13 @@ mod tests {
         let overlay = serde_json::json!({
             "enabled": true,
             "token": "abc123",
+            "webhook_url": "https://example.invalid/report",
+            "require_mention": true,
+            "unauthorized_dm_behavior": "pair",
+            "group_sessions_per_user": true,
+            "home_channel": "reports",
+            "allowed_users": ["member"],
+            "admin_users": ["operator"],
             "extra": {
                 "custom_field": "value"
             },
@@ -194,11 +201,31 @@ mod tests {
         pc.merge_with_json(&overlay);
         assert!(pc.enabled);
         assert_eq!(pc.token.as_deref(), Some("abc123"));
+        assert_eq!(
+            pc.webhook_url.as_deref(),
+            Some("https://example.invalid/report")
+        );
+        assert_eq!(pc.require_mention, Some(true));
+        assert_eq!(pc.unauthorized_dm_behavior, UnauthorizedDmBehavior::Pair);
+        assert!(pc.group_sessions_per_user);
+        assert_eq!(pc.home_channel.as_deref(), Some("reports"));
+        assert_eq!(pc.allowed_users, ["member"]);
+        assert_eq!(pc.admin_users, ["operator"]);
         assert!(!pc.typing_indicator_enabled());
         assert_eq!(
             pc.extra.get("custom_field").unwrap().as_str().unwrap(),
             "value"
         );
+
+        let valid = serde_json::to_value(&pc).unwrap();
+        pc.merge_with_json(&serde_json::json!({
+            "require_mention": "no",
+            "unauthorized_dm_behavior": "unknown",
+            "allowed_users": ["different", 3],
+            "admin_users": "different",
+            "extra": []
+        }));
+        assert_eq!(serde_json::to_value(&pc).unwrap(), valid);
     }
 
     #[test]
