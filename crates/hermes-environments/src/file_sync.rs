@@ -324,6 +324,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn atomic_write_text_reports_a_missing_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("missing").join("summary.txt");
+
+        let result = atomic_write_text(&target, "fixture summary").await;
+        assert!(matches!(
+            result,
+            Err(AgentError::Io(message))
+                if message.starts_with("Failed to create temporary sync file")
+                    && message.contains("summary.txt")
+        ));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
     async fn sync_from_remote_uses_atomic_local_write() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut files = HashMap::new();

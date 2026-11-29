@@ -361,6 +361,27 @@ fn unrepairable_sessions_db_fails_safely_with_backup() {
 }
 
 #[test]
+fn ensure_db_reports_filesystem_obstructions() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("blocked-home");
+    std::fs::write(&file, "fixture").unwrap();
+    let blocked_home = SessionPersistence::new(&file);
+    assert!(matches!(
+        blocked_home.ensure_db(),
+        Err(AgentError::Io(message)) if message.starts_with("Failed to create db directory:")
+    ));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fixture");
+
+    let blocked_db = SessionPersistence::new(home.path());
+    std::fs::create_dir(blocked_db.db_path()).unwrap();
+    assert!(matches!(
+        blocked_db.ensure_db(),
+        Err(AgentError::Io(message)) if message.starts_with("Failed to open sessions db:")
+    ));
+    assert!(blocked_db.db_path().is_dir());
+}
+
+#[test]
 fn session_schema_migrations_report_read_only_errors() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(
@@ -1642,6 +1663,49 @@ fn test_fts_unavailable_error_classifier_matches_missing_modules() {
         .execute_batch("CREATE VIRTUAL TABLE broken_fts USING definitely_missing_module(content);")
         .expect_err("missing virtual table module should fail");
     assert!(SessionPersistence::is_fts5_unavailable_error(&err));
+}
+
+#[test]
+fn named_fts_table_reports_unsupported_names_and_malformed_indexes() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(matches!(
+        SessionPersistence::named_fts_table_exists(&conn, "sessions"),
+        Err(AgentError::Config(message)) if message.contains("Unsupported FTS table name")
+    ));
+
+    conn.execute_batch("CREATE VIEW messages_fts AS SELECT missing_column;")
+        .unwrap();
+    assert!(matches!(
+        SessionPersistence::named_fts_table_exists(&conn, "messages_fts"),
+        Err(AgentError::Io(message)) if message.starts_with("Failed to inspect messages_fts")
+    ));
+}
+
+#[test]
+fn optimize_fts_reports_read_only_indexes_and_preserves_search() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE messages_fts USING fts5(content);
+         INSERT INTO messages_fts VALUES ('fixture note');
+         PRAGMA query_only = ON;",
+    )
+    .unwrap();
+
+    let (optimized, logged) =
+        capture_storage_logs(|| SessionPersistence::optimize_fts_on_conn(&conn));
+    assert_eq!(optimized.unwrap(), 0);
+    assert!(
+        logged.contains("FTS optimize failed for messages_fts"),
+        "{logged}"
+    );
+    let content: String = conn
+        .query_row(
+            "SELECT content FROM messages_fts WHERE messages_fts MATCH 'fixture'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(content, "fixture note");
 }
 
 #[test]

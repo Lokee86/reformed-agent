@@ -132,6 +132,9 @@ fn extract_skills_matches_the_python_generator_in_every_index_mode() {
 fn extract_skills_keeps_the_legacy_catalogue_when_the_unified_index_is_unusable() {
     for (contents, parse_error) in [("{", true), (r#"{"skills":{}}"#, false)] {
         let (_dir, root) = tree("legacy");
+        let cache = root.join("skills/index-cache");
+        fs::create_dir(cache.join("unreadable.json")).unwrap();
+        fs::write(cache.join("nonlist-agents.json"), r#"{"agents":{}}"#).unwrap();
         let api = root.join("website/static/api");
         fs::create_dir_all(&api).unwrap();
         let index = api.join("skills-index.json");
