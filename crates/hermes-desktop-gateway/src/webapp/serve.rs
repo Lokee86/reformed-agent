@@ -189,6 +189,14 @@ impl Webapp {
         (generation == credential.generation()).then_some(generation)
     }
 
+    /// A ticket of `kind` for a browser request admitted at `generation`; None once signing out
+    /// has ended that generation, so a request admitted before it mints nothing after it.
+    pub fn mint_ticket(&self, kind: Kind, generation: u64) -> Option<Result<String, &'static str>> {
+        let credential = self.serving_credential()?;
+        self.tickets
+            .mint_current(kind, generation, || credential.generation())
+    }
+
     /// The credential's generation watch and a count of this open socket, for a browser socket
     /// that must close when its generation ends.
     pub fn open_socket(&self) -> Option<(watch::Receiver<u64>, OpenSocket)> {
@@ -269,8 +277,9 @@ impl Webapp {
             );
         };
         let open = self.sockets.load(Ordering::SeqCst);
-        let generation = credential.rotate().map_err(|e| e.to_string())?;
-        self.tickets.retire_before(generation);
+        self.tickets
+            .rotate(|| credential.rotate())
+            .map_err(|e| e.to_string())?;
         Ok(
             json!({"signed_out": true, "serving": true, "sign_in_gate": false,
             "connections_closed": open}),
@@ -431,9 +440,10 @@ async fn window_ticket(State(webapp): State<Arc<Webapp>>, ctx: Ctx) -> Response 
     let Some(generation) = browser_generation(&ctx) else {
         return detail(StatusCode::UNAUTHORIZED, "Unauthorized");
     };
-    match webapp.tickets.mint(Kind::Window, generation) {
-        Ok(ticket) => no_store(Json(json!({"ticket": ticket})).into_response()),
-        Err(e) => detail(StatusCode::TOO_MANY_REQUESTS, e),
+    match webapp.mint_ticket(Kind::Window, generation) {
+        Some(Ok(ticket)) => no_store(Json(json!({"ticket": ticket})).into_response()),
+        Some(Err(e)) => detail(StatusCode::TOO_MANY_REQUESTS, e),
+        None => detail(StatusCode::UNAUTHORIZED, "Unauthorized"),
     }
 }
 
@@ -467,12 +477,13 @@ async fn socket_ticket(
     if let Err(e) = served_profile(&ctx.api, query.get("profile").map(String::as_str)) {
         return e.into_response();
     }
-    match webapp.tickets.mint(Kind::Socket, generation) {
-        Ok(ticket) => no_store(
+    match webapp.mint_ticket(Kind::Socket, generation) {
+        Some(Ok(ticket)) => no_store(
             Json(json!({"ticket": ticket, "ttl_seconds": handoff::SOCKET_TTL.as_secs()}))
                 .into_response(),
         ),
-        Err(e) => detail(StatusCode::TOO_MANY_REQUESTS, e),
+        Some(Err(e)) => detail(StatusCode::TOO_MANY_REQUESTS, e),
+        None => detail(StatusCode::UNAUTHORIZED, "Unauthorized"),
     }
 }
 
@@ -622,5 +633,103 @@ mod tests {
         assert_eq!(profile_name(Path::new("/h/.hermes")), "default");
         assert!(profile_id_ok("a-b_9") && !profile_id_ok("A") && !profile_id_ok("-a"));
         assert!(!profile_id_ok(&"a".repeat(65)) && !profile_id_ok(""));
+    }
+
+    /// `HEAD` answers as `GET` does, the entry document's policy included; hyper drops the body.
+    #[tokio::test]
+    async fn head_requests_answer_with_the_get_headers() {
+        let home = tempfile::tempdir().unwrap();
+        let dist = tempfile::tempdir().unwrap();
+        std::fs::write(dist.path().join("index.html"), "<html></html>").unwrap();
+        std::fs::create_dir(dist.path().join("assets")).unwrap();
+        std::fs::write(dist.path().join("assets/app.js"), "app").unwrap();
+        let (_listener, webapp) =
+            bind_with(home.path(), on(free_port()), Some(dist.path().into())).unwrap();
+        let call = |method: Method, path: &str| {
+            let request = axum::http::Request::builder()
+                .uri(path)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            bundle(State(Arc::clone(&webapp)), method, request)
+        };
+        for path in ["/", "/chat", "/assets/app.js"] {
+            let get = call(Method::GET, path).await;
+            let head = call(Method::HEAD, path).await;
+            assert_eq!(head.status(), StatusCode::OK, "{path}");
+            assert_eq!(head.headers(), get.headers(), "{path}");
+        }
+        let missing = call(Method::HEAD, "/assets/absent.js").await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let posted = call(Method::POST, "/").await;
+        assert_eq!(posted.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Signing out lands between a browser request's admission and its ticket mint: the order is
+    /// forced by calling the handlers with the generation admitted before it.
+    #[tokio::test]
+    async fn a_request_admitted_before_sign_out_mints_nothing_after_it() {
+        let home = tempfile::tempdir().unwrap();
+        let dist = tempfile::tempdir().unwrap();
+        std::fs::write(dist.path().join("index.html"), "<html></html>").unwrap();
+        let (_listener, webapp) =
+            bind_with(home.path(), on(free_port()), Some(dist.path().into())).unwrap();
+        let chat = crate::Chat::new(hermes_config::load_config(home.path().to_str()).unwrap());
+        let api = Arc::new(super::super::api::Api {
+            chat: Arc::new(chat),
+            home: Some(home.path().into()),
+            profile: webapp.profile().to_string(),
+        });
+        let token = webapp.credential.as_ref().unwrap().current(1).unwrap();
+        let admitted = webapp.admit_browser(&token).unwrap();
+        let ctx = || Ctx {
+            api: Arc::clone(&api),
+            caller: Caller::Browser {
+                generation: admitted,
+            },
+        };
+        let gateway = || {
+            Query(HashMap::from([(
+                "socket".to_string(),
+                "gateway".to_string(),
+            )]))
+        };
+        let ticket = |response: Response| async move {
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            body["ticket"].as_str().unwrap().to_string()
+        };
+
+        let window = window_ticket(State(Arc::clone(&webapp)), ctx()).await;
+        assert_eq!(window.status(), StatusCode::OK);
+        let window = ticket(window).await;
+        let socket = socket_ticket(State(Arc::clone(&webapp)), ctx(), gateway()).await;
+        assert_eq!(socket.status(), StatusCode::OK);
+        let socket = ticket(socket).await;
+        // A full ticket store still answers 429, not 401.
+        while matches!(webapp.mint_ticket(Kind::Window, admitted), Some(Ok(_))) {}
+        while matches!(webapp.mint_ticket(Kind::Socket, admitted), Some(Ok(_))) {}
+        let full = window_ticket(State(Arc::clone(&webapp)), ctx()).await;
+        assert_eq!(full.status(), StatusCode::TOO_MANY_REQUESTS);
+        let full = socket_ticket(State(Arc::clone(&webapp)), ctx(), gateway()).await;
+        assert_eq!(full.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        webapp.sign_out().unwrap();
+
+        let late = window_ticket(State(Arc::clone(&webapp)), ctx()).await;
+        assert_eq!(late.status(), StatusCode::UNAUTHORIZED);
+        let late = socket_ticket(State(Arc::clone(&webapp)), ctx(), gateway()).await;
+        assert_eq!(late.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(webapp.mint_ticket(Kind::Socket, admitted), None);
+        // Tickets minted before signing out redeem nothing after it.
+        assert_eq!(webapp.take_socket_ticket(&socket), None);
+        assert_eq!(webapp.tickets.take_handoff(&window, || true), None);
+        // The new credential's requests still mint.
+        let current = webapp.credential.as_ref().unwrap().generation();
+        assert!(matches!(
+            webapp.mint_ticket(Kind::Socket, current),
+            Some(Ok(_))
+        ));
     }
 }

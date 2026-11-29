@@ -57,30 +57,42 @@ pub fn missing_reason(dist: Option<&Path>) -> Option<String> {
              this build does not build one"
         ));
     };
-    let index_ok = open_root(dist)
-        .and_then(|root| open_beneath(&root, &["index.html"]))
-        .and_then(|file| file.metadata())
-        .is_ok_and(|meta| meta.is_file());
-    if !index_ok {
-        return Some(format!(
+    open_bundle(dist).err().map(|why| reason(dist, why))
+}
+
+/// Why a bundle folder cannot be served.
+#[derive(Clone, Copy, Debug)]
+enum Unservable {
+    Missing,
+    Stale,
+}
+
+fn reason(dist: &Path, why: Unservable) -> String {
+    match why {
+        Unservable::Missing => format!(
             "{NOT_BUILT} ({} is missing). Set {DIST_ENV} to a prebuilt Webapp bundle.",
             dist.join("index.html").display()
-        ));
-    }
-    if stale(dist) {
-        return Some(format!(
+        ),
+        Unservable::Stale => format!(
             "{NOT_BUILT} for this version of Hermes: {} is marked out of date ({STALE_MARKER}). \
              Replace it with a current bundle.",
             dist.display()
-        ));
+        ),
     }
-    None
 }
 
-fn stale(dist: &Path) -> bool {
-    open_root(dist)
-        .and_then(|root| open_beneath(&root, &[STALE_MARKER]))
-        .is_ok()
+/// The bundle at `dist` opened once: its folder and its entry document, both read from these
+/// descriptors for the rest of a request, so a bundle swapped meanwhile cannot mix answers.
+fn open_bundle(dist: &Path) -> Result<(File, File), Unservable> {
+    let root = open_root(dist).map_err(|_| Unservable::Missing)?;
+    let index = open_beneath(&root, &["index.html"])
+        .ok()
+        .filter(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
+        .ok_or(Unservable::Missing)?;
+    if open_beneath(&root, &[STALE_MARKER]).is_ok() {
+        return Err(Unservable::Stale);
+    }
+    Ok((root, index))
 }
 
 fn open_root(dist: &Path) -> std::io::Result<File> {
@@ -176,35 +188,42 @@ fn resolve(dist: Option<&Path>, path: &str, boot: &Bootstrap) -> Result<Page, Re
     if path == "/api" || path.starts_with("/api/") {
         return not_found(format!("No such API endpoint: {path}"));
     }
-    if let Some(reason) = missing_reason(dist) {
-        tracing::warn!("the Webapp bundle is not served: {reason}");
-        return Err(if reason.contains(STALE_MARKER) {
-            (StatusCode::SERVICE_UNAVAILABLE, STALE_DETAIL.into())
-        } else {
-            (StatusCode::NOT_FOUND, MISSING_DETAIL.into())
-        });
-    }
-    let dist = dist.expect("missing_reason refuses an unset bundle");
+    let opened = match dist {
+        Some(dist) => open_bundle(dist).inspect_err(|&why| {
+            tracing::warn!("the Webapp bundle is not served: {}", reason(dist, why));
+        }),
+        None => {
+            let unset = missing_reason(None).unwrap_or_default();
+            tracing::warn!("the Webapp bundle is not served: {unset}");
+            Err(Unservable::Missing)
+        }
+    };
+    let (root, index) = opened.map_err(|why| match why {
+        Unservable::Stale => (StatusCode::SERVICE_UNAVAILABLE, STALE_DETAIL.into()),
+        Unservable::Missing => (StatusCode::NOT_FOUND, MISSING_DETAIL.into()),
+    })?;
+    answer(&root, index, path, boot)
+}
+
+/// Answers `path` from a bundle [`open_bundle`] opened.
+fn answer(root: &File, index: File, path: &str, boot: &Bootstrap) -> Result<Page, Refused> {
     let Some(segments) = segments(path) else {
         return not_found("not found".into());
     };
-    let root = open_root(dist).map_err(unreadable)?;
-    let index = open_beneath(&root, &["index.html"])
-        .and_then(|f| f.metadata())
-        .map_err(unreadable)?;
+    let index_meta = index.metadata().map_err(unreadable)?;
     let refs: Vec<&str> = segments.iter().map(String::as_str).collect();
     let file = if refs.is_empty() {
         None
     } else {
-        open_beneath(&root, &refs)
+        open_beneath(root, &refs)
             .ok()
             .filter(|f| f.metadata().is_ok_and(|m| m.is_file()))
     };
     match file {
         Some(file) => {
             let meta = file.metadata().map_err(unreadable)?;
-            if (meta.dev(), meta.ino()) == (index.dev(), index.ino()) {
-                return entry(&root, boot);
+            if (meta.dev(), meta.ino()) == (index_meta.dev(), index_meta.ino()) {
+                return entry(index, boot);
             }
             if meta.len() > MAX_FILE {
                 return not_found("not found".into());
@@ -221,14 +240,15 @@ fn resolve(dist: Option<&Path>, path: &str, boot: &Bootstrap) -> Result<Page, Re
             })
         }
         None if has_extension(path) => not_found("not found".into()),
-        None => entry(&root, boot),
+        None => entry(index, boot),
     }
 }
 
-fn entry(root: &File, boot: &Bootstrap) -> Result<Page, Refused> {
+fn entry(index: File, boot: &Bootstrap) -> Result<Page, Refused> {
     let mut html = String::new();
-    open_beneath(root, &["index.html"])
-        .and_then(|f| f.take(MAX_FILE).read_to_string(&mut html))
+    index
+        .take(MAX_FILE)
+        .read_to_string(&mut html)
         .map_err(unreadable)?;
     let html = html.trim_start_matches('\u{feff}');
     Ok(Page {
@@ -546,5 +566,37 @@ mod tests {
         let stale = resolve(Some(dir.path()), "/", &boot).err().unwrap();
         assert_eq!(stale.0, StatusCode::SERVICE_UNAVAILABLE);
         assert!(!stale.1.contains(&folder), "{}", stale.1);
+    }
+
+    /// The bundle is replaced after a request opened it: the order is forced by swapping between
+    /// opening and answering. Every answer comes from the bundle opened, none from the new one.
+    #[test]
+    fn a_bundle_swapped_after_it_was_opened_answers_from_the_one_opened() {
+        let parent = tempfile::tempdir().unwrap();
+        let dist = parent.path().join("dist");
+        let write = |root: &Path, label: &str| {
+            std::fs::create_dir_all(root.join("assets")).unwrap();
+            std::fs::write(root.join("index.html"), format!("<html>{label}</html>")).unwrap();
+            std::fs::write(root.join("assets/app.js"), label).unwrap();
+        };
+        write(&dist, "first");
+        let (root, index) = open_bundle(&dist).unwrap();
+        let (asset_root, asset_index) = open_bundle(&dist).unwrap();
+
+        std::fs::rename(&dist, parent.path().join("old")).unwrap();
+        write(&dist, "second");
+        std::fs::write(dist.join(STALE_MARKER), "x").unwrap();
+
+        let boot = Bootstrap { profile: "default" };
+        let page = answer(&root, index, "/", &boot).unwrap();
+        assert!(String::from_utf8_lossy(&page.body).contains("first"));
+        let page = answer(&asset_root, asset_index, "/assets/app.js", &boot).unwrap();
+        assert_eq!(page.body, b"first");
+        // A request that starts now sees only the new, stale bundle.
+        let stale = resolve(Some(&dist), "/", &boot).err().unwrap();
+        assert_eq!(stale.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(missing_reason(Some(&dist)).unwrap().contains(STALE_MARKER));
+        let unset = resolve(None, "/", &boot).err().unwrap();
+        assert_eq!(unset, (StatusCode::NOT_FOUND, MISSING_DETAIL.to_string()));
     }
 }

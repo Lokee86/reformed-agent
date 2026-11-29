@@ -45,13 +45,34 @@ pub struct Tickets {
 impl Tickets {
     /// A new ticket of `kind` for credential `generation`; drops expired and older entries first.
     pub fn mint(&self, kind: Kind, generation: u64) -> Result<String, &'static str> {
+        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        Self::insert(&mut issued, kind, generation)
+    }
+
+    /// [`Tickets::mint`] for a request admitted at `generation`, checked against `current` under
+    /// the lock [`Tickets::rotate`] holds, so no sign-out lands between the check and the insert.
+    /// None once `current` has moved past `generation`.
+    pub fn mint_current(
+        &self,
+        kind: Kind,
+        generation: u64,
+        current: impl FnOnce() -> u64,
+    ) -> Option<Result<String, &'static str>> {
+        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        (current() == generation).then(|| Self::insert(&mut issued, kind, generation))
+    }
+
+    fn insert(
+        issued: &mut HashMap<String, Entry>,
+        kind: Kind,
+        generation: u64,
+    ) -> Result<String, &'static str> {
         let ttl = match kind {
             Kind::Launch | Kind::Printed => LAUNCH_TTL,
             Kind::Window => WINDOW_TTL,
             Kind::Socket => SOCKET_TTL,
         };
         let now = Instant::now();
-        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
         issued.retain(|_, e| e.expires > now && e.generation >= generation);
         let socket = kind == Kind::Socket;
         let held = issued
@@ -97,10 +118,13 @@ impl Tickets {
         (entry.expires > Instant::now()).then_some(entry.generation)
     }
 
-    /// Drops every ticket of a generation before `generation`.
-    pub fn retire_before(&self, generation: u64) {
+    /// Rotates the credential through `rotate` and drops every ticket of an older generation, all
+    /// under the lock minting takes.
+    pub fn rotate(&self, rotate: impl FnOnce() -> std::io::Result<u64>) -> std::io::Result<u64> {
         let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        let generation = rotate()?;
         issued.retain(|_, e| e.generation >= generation);
+        Ok(generation)
     }
 }
 
@@ -309,7 +333,7 @@ mod tests {
     fn retiring_a_generation_voids_its_tickets_and_pending_ones_are_capped() {
         let tickets = Tickets::default();
         let old = tickets.mint(Kind::Window, 1).unwrap();
-        tickets.retire_before(2);
+        assert_eq!(tickets.rotate(|| Ok(2)).unwrap(), 2);
         assert_eq!(tickets.take_handoff(&old, || true), None);
         for _ in 0..MAX_HANDOFF {
             tickets.mint(Kind::Window, 2).unwrap();
@@ -319,6 +343,32 @@ mod tests {
             tickets.mint(Kind::Socket, 2).is_ok(),
             "socket tickets have their own cap"
         );
+    }
+
+    /// The generation check and the rotation each run inside the tickets lock, so a sign-out
+    /// cannot land between a mint's check and its insert.
+    #[test]
+    fn minting_for_a_generation_and_rotating_share_one_lock() {
+        let tickets = Tickets::default();
+        let held = || tickets.issued.try_lock().is_err();
+        let minted = tickets.mint_current(Kind::Socket, 1, || {
+            assert!(held(), "the generation is read under the lock");
+            1
+        });
+        assert!(matches!(minted, Some(Ok(_))));
+        let old = tickets.mint(Kind::Window, 1).unwrap();
+        let rotated = tickets.rotate(|| {
+            assert!(held(), "the credential rotates under the lock");
+            Ok(2)
+        });
+        assert_eq!(rotated.unwrap(), 2);
+        assert_eq!(tickets.take_handoff(&old, || true), None);
+        assert_eq!(tickets.mint_current(Kind::Socket, 1, || 2), None);
+        let kept = tickets.mint(Kind::Window, 2).unwrap();
+        assert!(tickets
+            .rotate(|| Err(std::io::Error::other("disk full")))
+            .is_err());
+        assert_eq!(tickets.take_handoff(&kept, || true), Some(2));
     }
 
     #[test]
