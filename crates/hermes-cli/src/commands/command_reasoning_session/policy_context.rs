@@ -335,32 +335,15 @@ fn handle_context_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
 }
 
 async fn handle_provider_command(app: &mut App) -> Result<CommandResult, AgentError> {
-    let providers = provider_slugs_for_config(&app.config);
-    if providers.is_empty() {
-        emit_command_output(app, "No providers registered.");
-        return Ok(CommandResult::Handled);
-    }
     let entries = provider_catalog_entries_for_config(&app.config).await;
-    if entries.is_empty() {
-        emit_command_output(
-            app,
-            format!(
-                "Configured providers: {}\nCurrent model: {}",
-                providers.join(", "),
-                app.current_model
-            ),
-        );
-        return Ok(CommandResult::Handled);
-    }
     let mut out = format!("Current model: {}\n\nProviders:\n", app.current_model);
     for entry in entries {
-        let preview = entry.models.join(", ");
-        let suffix = if entry.total_models > entry.models.len() {
-            format!(" (+{} more)", entry.total_models - entry.models.len())
-        } else {
-            String::new()
-        };
-        let _ = writeln!(out, "  - {:<14} {}{}", entry.provider, preview, suffix);
+        let _ = writeln!(
+            out,
+            "  - {:<14} {}",
+            entry.provider,
+            entry.models.join(", ")
+        );
     }
     emit_command_output(app, out.trim_end());
     Ok(CommandResult::Handled)

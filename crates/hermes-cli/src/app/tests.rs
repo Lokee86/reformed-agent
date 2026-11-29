@@ -105,12 +105,7 @@ mod tests {
         let tool_registry = Arc::new(ToolRegistry::new());
         let cron_dir = state_root.join("cron");
         std::fs::create_dir_all(&cron_dir).expect("create cron test dir");
-        let cron_scheduler = Arc::new(build_runtime_cron_scheduler(
-            config.as_ref(),
-            "dynamic",
-            cron_dir,
-            &tool_registry,
-        ));
+        let cron_scheduler = Arc::new(hermes_cron::cron_scheduler_for_data_dir(cron_dir));
         let agent_tool_registry = Arc::new(bridge_tool_registry(&tool_registry));
         let session_id = "test-session".to_string();
         let mut agent_config = build_agent_config(config.as_ref(), "dynamic");
@@ -164,6 +159,50 @@ mod tests {
             tool_snapshot_sync_error: None,
             fail_model_rebuild_for: None,
         }
+    }
+
+    #[tokio::test]
+    async fn provider_command_lists_pinned_models_without_discovery() {
+        let root = tempfile::tempdir().expect("app state");
+        let mut app = build_minimal_test_app_with_memory(root.path().to_path_buf(), false);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<crate::tui::Event>();
+        app.set_stream_handle(Some(tx.into()));
+        let provider = LlmProviderConfig {
+            models: vec![
+                " fixture-first ".into(),
+                "FIXTURE-FIRST".into(),
+                "fixture-second".into(),
+            ],
+            discover_models: false,
+            ..Default::default()
+        };
+        let providers = crate::model_switch::curated_provider_slugs();
+        Arc::make_mut(&mut app.config).llm_providers = providers
+            .into_iter()
+            .chain(["croft-manor"])
+            .map(|name| (name.to_string(), provider.clone()))
+            .collect();
+
+        let result = crate::commands::handle_slash_command(&mut app, "/provider", &[])
+            .await
+            .expect("provider command");
+
+        assert_eq!(result, crate::commands::CommandResult::Handled);
+        let text = app
+            .ui_messages
+            .last()
+            .and_then(|row| row.message.content.as_deref())
+            .expect("provider catalogue output");
+        assert!(text.starts_with("Current model: dynamic\n\nProviders:\n"));
+        let built_in = format!(
+            "  - {:<14} fixture-first, fixture-second",
+            crate::model_switch::MOA_PROVIDER
+        );
+        assert!(text.lines().any(|line| line == built_in));
+        assert_eq!(
+            text.lines().last(),
+            Some("  - croft-manor    fixture-first, fixture-second")
+        );
     }
 
     #[test]
