@@ -11,10 +11,14 @@ use serde_json::{json, Value};
 use webapp_support::*;
 
 /// Every route in the group, with a method the page uses.
-const ROUTES: [(&str, &str); 6] = [
+const ROUTES: [(&str, &str); 10] = [
     ("GET", "/api/gateway-connections"),
     ("POST", "/api/gateway-connections"),
     ("POST", "/api/gateway-connections/last-used"),
+    ("DELETE", "/api/gateway-connections/last-used"),
+    ("POST", "/api/gateway-connections/launch-mode"),
+    ("DELETE", "/api/gateway-connections/launch-mode"),
+    ("POST", "/api/gateway-connections/remote-1/primary"),
     ("DELETE", "/api/gateway-connections/remote-1"),
     ("GET", "/api/relay/remote-1/api/status"),
     ("POST", "/api/relay/remote-1/api/sessions"),
@@ -115,8 +119,9 @@ async fn every_route_refuses_a_caller_without_the_credential_or_from_another_ori
 }
 
 /// Each reply is the router's own 404 body, which none of the handlers gives when it runs: with
-/// `remote-1` saved, an unguarded list answers 200, save 400, last-used 404 with another text,
-/// remove 200 and the relay a dial failure.
+/// `remote-1` saved, an unguarded list answers 200, save and launch-mode 400, last-used 404 with
+/// another text, primary and remove 200 (remove of an unsaved id 404 with another text) and the
+/// relay a dial failure.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_route_exists_for_a_native_client() {
     let (_dir, home) = private_home();
@@ -213,6 +218,60 @@ async fn a_browser_saves_uses_and_removes_a_gateway() {
     let body: Value = used.json().await.unwrap();
     assert_eq!(body["registry"]["lastUsed"], "work", "{body}");
 
+    // The Webapp's launch choice: open the primary gateway or the last used one.
+    let primary = send("POST", "/api/gateway-connections/work/primary", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(primary.status(), 200);
+    let body: Value = primary.json().await.unwrap();
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["registry"]["primary"], "work", "{body}");
+    let unknown = send("POST", "/api/gateway-connections/nope/primary", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 404);
+    let body: Value = unknown.json().await.unwrap();
+    assert_eq!(body, json!({"detail": "No connection with id \"nope\"."}));
+    for mode in ["primary", "last-used"] {
+        let set = send(
+            "POST",
+            "/api/gateway-connections/launch-mode",
+            json!({"mode": mode}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(set.status(), 200);
+        let body: Value = set.json().await.unwrap();
+        assert_eq!(body["registry"]["launchMode"], mode, "{body}");
+    }
+    // The mode as upstream's `str(body.get("mode") or "")` reads it.
+    for (body, mode) in [
+        (json!({"mode": "newest"}), "newest"),
+        (json!({}), ""),
+        (json!({"mode": 5}), "5"),
+        (json!({"mode": true}), "True"),
+        (json!({"mode": 0}), ""),
+    ] {
+        let refused = send("POST", "/api/gateway-connections/launch-mode", body)
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 400);
+        let body: Value = refused.json().await.unwrap();
+        assert_eq!(
+            body,
+            json!({"detail": format!("Unknown connection launch mode \"{mode}\".")})
+        );
+    }
+
+    // Both choices are in the store, not only in the replies.
+    let listed = send("GET", "/api/gateway-connections", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed.status(), 200);
+    let body: Value = listed.json().await.unwrap();
+    assert_eq!(body["primary"], "work", "{body}");
+    assert_eq!(body["launchMode"], "last-used", "{body}");
+
     let not_an_object = send("POST", "/api/gateway-connections", json!(["work"]))
         .await
         .unwrap();
@@ -229,8 +288,51 @@ async fn a_browser_saves_uses_and_removes_a_gateway() {
     assert_eq!(removed.status(), 200);
     let body: Value = removed.json().await.unwrap();
     assert_eq!(body["registry"]["lastUsed"], "local", "{body}");
+    assert_eq!(body["registry"]["primary"], "local", "{body}");
     assert_eq!(
         body["registry"]["connections"].as_array().map(Vec::len),
         Some(1)
     );
+}
+
+/// A gateway labelled 'Launch mode' or 'Last used' gets the id of a static route's path, and
+/// `DELETE` still removes it, as upstream's per-method routes do.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_removes_a_gateway_whose_id_is_a_static_route_name() {
+    let (_dir, home) = private_home();
+    let (_runtime, origin) = serving(&home);
+    let token = credential(&home, &origin).await;
+    let signed_in = [
+        ("X-Hermes-Session-Token", token.as_str()),
+        ("Origin", origin.as_str()),
+    ];
+    let send = |method: &str, route: &str, body: Value| {
+        call(&origin, method, route, &signed_in).json(&body).send()
+    };
+    for (label, id) in [("Launch mode", "launch-mode"), ("Last used", "last-used")] {
+        let gateway =
+            json!({"label": label, "url": "https://gw.example", "token": "secret-token-123456"});
+        let saved = send("POST", "/api/gateway-connections", gateway)
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), 200);
+        let body: Value = saved.json().await.unwrap();
+        assert_eq!(body["connection"]["id"], id, "{body}");
+
+        let removed = send(
+            "DELETE",
+            &format!("/api/gateway-connections/{id}"),
+            json!({}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(removed.status(), 200, "DELETE {id}");
+        let body: Value = removed.json().await.unwrap();
+        assert_eq!(body["ok"], true, "{body}");
+        assert_eq!(
+            body["registry"]["connections"].as_array().map(Vec::len),
+            Some(1),
+            "{body}"
+        );
+    }
 }
