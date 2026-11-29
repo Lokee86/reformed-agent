@@ -48,11 +48,7 @@ pub(super) async fn search<T: SkillTapSource>(
         Ok(resp) if resp.status().is_success() => {
             if let Ok(data) = resp.json::<serde_json::Value>().await {
                 if let Some(results) = data.get("results").and_then(|r| r.as_array()) {
-                    if results.is_empty() {
-                        if !displayed_results {
-                            display(format_args!("No skills found matching \"{}\".", query));
-                        }
-                    } else {
+                    if !results.is_empty() {
                         displayed_results = true;
                         display(format_args!("\nLegacy Skills Hub matches:"));
                         for skill in results {
@@ -318,13 +314,33 @@ mod tests {
             false,
         )
         .await;
-        assert!(output.contains(concat!(
-            "No skills found matching \"report\".\n",
-            "\nSkills.sh fallback matches:\n",
-            "  • Report snapshots — skills.sh/fixture/catalogue/report-snapshot\n",
-            "\nInstall with: hermes skills install skills.sh/<owner/repo/skill>\n",
-        )));
-        assert!(!output.contains("tap-backed"));
+        assert_eq!(
+            output,
+            concat!(
+                "Searching registries for: \"report\"...\n",
+                "\nSkills.sh fallback matches:\n",
+                "  • Report snapshots — skills.sh/fixture/catalogue/report-snapshot\n",
+                "\nInstall with: hermes skills install skills.sh/<owner/repo/skill>\n",
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn search_reports_one_miss_when_every_source_is_empty() {
+        let output = search_fixture(
+            ResponseTemplate::new(200).set_body_json(json!({"skills": []})),
+            Some(ResponseTemplate::new(200).set_body_json(json!({"results": []}))),
+            Some(ResponseTemplate::new(200).set_body_json(json!({"skills": []}))),
+            false,
+        )
+        .await;
+        assert_eq!(
+            output,
+            concat!(
+                "Searching registries for: \"report\"...\n",
+                "No tap-backed matches found for \"report\".\n",
+            )
+        );
     }
 
     #[tokio::test]
