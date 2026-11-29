@@ -362,12 +362,11 @@ impl ContextCompressor {
     fn serialize_for_summary(&self, turns: &[Message]) -> String {
         let mut parts = Vec::with_capacity(turns.len());
         for msg in turns {
-            let role = msg.role;
             let raw_content =
-                redact_sensitive_summary_text(&msg.content.clone().unwrap_or_default());
+                redact_sensitive_summary_text(msg.content.as_deref().unwrap_or_default());
 
             let content = truncate_middle(&raw_content, CONTENT_MAX, CONTENT_HEAD, CONTENT_TAIL);
-            match role {
+            match msg.role {
                 MessageRole::Tool => {
                     let id = msg.tool_call_id.as_deref().unwrap_or("");
                     parts.push(format!("[TOOL RESULT {}]: {}", id, content));
@@ -397,13 +396,8 @@ impl ContextCompressor {
                     }
                     parts.push(format!("[ASSISTANT]: {}", body));
                 }
-                _ => {
-                    parts.push(format!(
-                        "[{}]: {}",
-                        role_label(role).to_uppercase(),
-                        content
-                    ));
-                }
+                MessageRole::System => parts.push(format!("[SYSTEM]: {content}")),
+                MessageRole::User => parts.push(format!("[USER]: {content}")),
             }
         }
         parts.join("\n\n")
@@ -943,15 +937,6 @@ fn is_summary_handoff_message(msg: &Message) -> bool {
         .is_some()
 }
 
-fn role_label(role: MessageRole) -> &'static str {
-    match role {
-        MessageRole::System => "system",
-        MessageRole::User => "user",
-        MessageRole::Assistant => "assistant",
-        MessageRole::Tool => "tool",
-    }
-}
-
 fn redact_sensitive_summary_text(raw: &str) -> String {
     let mut out = raw.to_string();
     for pattern in SUMMARY_SECRET_PATTERNS.iter() {
@@ -972,31 +957,9 @@ fn truncate_middle(text: &str, max: usize, head: usize, tail: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
-    let head_str = take_chars(text, head);
-    let tail_str = take_chars_back(text, tail);
+    let head_str = &text[..text.ceil_char_boundary(head)];
+    let tail_str = &text[text.floor_char_boundary(text.len().saturating_sub(tail))..];
     format!("{head_str}\n...[truncated]...\n{tail_str}")
-}
-
-fn take_chars(s: &str, n: usize) -> String {
-    if s.len() <= n {
-        return s.to_string();
-    }
-    let mut end = n;
-    while !s.is_char_boundary(end) && end < s.len() {
-        end += 1;
-    }
-    s[..end.min(s.len())].to_string()
-}
-
-fn take_chars_back(s: &str, n: usize) -> String {
-    if s.len() <= n {
-        return s.to_string();
-    }
-    let mut start = s.len() - n;
-    while !s.is_char_boundary(start) && start > 0 {
-        start -= 1;
-    }
-    s[start..].to_string()
 }
 
 fn estimate_messages_tokens(messages: &[Message]) -> u64 {

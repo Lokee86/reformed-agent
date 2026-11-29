@@ -386,10 +386,13 @@ mod tests {
         };
         let compressor =
             ContextCompressor::new(cfg, aux_with_provider(CannedSummaryProvider::new("x")));
-        let big = vec![msg(MessageRole::User, &"x".repeat(10_000_000))];
-        let budget = compressor.compute_summary_budget(&big);
-        assert!(budget <= SUMMARY_TOKENS_CEILING);
-        assert!(budget >= MIN_SUMMARY_TOKENS);
+        let arguments = format!(r#"{{"draft":"{}"}}"#, "x".repeat(300_000));
+        let turns = [assistant_with_tool_call("c1", "check_draft", &arguments)];
+        assert_eq!(compressor.compute_summary_budget(&[]), MIN_SUMMARY_TOKENS);
+        assert_eq!(
+            compressor.compute_summary_budget(&turns),
+            SUMMARY_TOKENS_CEILING
+        );
     }
 
     // ---------- tool-output pruning ----------
@@ -482,20 +485,25 @@ mod tests {
     // ---------- serialisation ----------
 
     #[test]
-    fn serialize_includes_tool_call_arguments() {
+    fn serialize_labels_transcript_and_includes_tool_call_arguments() {
         let cfg = quiet_config();
         let compressor =
             ContextCompressor::new(cfg, aux_with_provider(CannedSummaryProvider::new("x")));
-        let turns = vec![
-            msg(MessageRole::User, "do thing"),
-            assistant_with_tool_call("c1", "fs_write", r#"{"path":"a.txt"}"#),
-            tool_msg("c1", "ok"),
+        let turns = [
+            msg(MessageRole::System, "Summarise the transcript."),
+            msg(MessageRole::User, "Check the Falador journal."),
+            assistant_with_tool_call("c1", "check_draft", r#"{"path":"journal.txt"}"#),
+            tool_msg("c1", "No edits needed."),
         ];
-        let block = compressor.serialize_for_summary(&turns);
-        assert!(block.contains("[USER]: do thing"));
-        assert!(block.contains("fs_write"));
-        assert!(block.contains("a.txt"));
-        assert!(block.contains("[TOOL RESULT c1]: ok"));
+        assert_eq!(
+            compressor.serialize_for_summary(&turns),
+            concat!(
+                "[SYSTEM]: Summarise the transcript.\n\n",
+                "[USER]: Check the Falador journal.\n\n",
+                "[ASSISTANT]: \n[Tool calls:\n  check_draft({\"path\":\"journal.txt\"})\n]\n\n",
+                "[TOOL RESULT c1]: No edits needed.",
+            )
+        );
     }
 
     #[test]
