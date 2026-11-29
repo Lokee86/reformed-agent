@@ -342,7 +342,8 @@ impl AcpHandler for HermesAcpHandler {
                 };
                 let start = self
                     .session_manager
-                    .begin_turn_or_queue(session_id, seq, queued_text);
+                    .begin_turn_or_wait(session_id, seq, queued_text)
+                    .await;
                 let seq = match start {
                     TurnStart::Started(seq) => seq,
                     TurnStart::Cancelled => {
@@ -385,7 +386,7 @@ impl AcpHandler for HermesAcpHandler {
                 };
 
                 // Queued prompts run in this turn until none is left; a cancel
-                // leaves them for the next turn.
+                // drops them, and leaves those sent after it for the next turn.
                 let cancelled = loop {
                     let queued_prompt = match self.session_manager.next_queued_or_finish(
                         session_id,

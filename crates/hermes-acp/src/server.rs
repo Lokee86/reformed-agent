@@ -951,12 +951,11 @@ mod tests {
         })
     }
 
-    #[tokio::test]
-    async fn run_on_keeps_a_cancelled_turn_its_own_and_runs_no_follow_up() {
+    fn holding_client() -> (Client, Arc<tokio::sync::Notify>, Arc<Mutex<Vec<String>>>) {
         let event_sink = Arc::new(EventSink::default());
         let release = Arc::new(tokio::sync::Notify::new());
         let runs = Arc::new(Mutex::new(Vec::new()));
-        let mut client = client_with(
+        let client = client_with(
             Arc::new(HoldingExecutor {
                 event_sink: event_sink.clone(),
                 release: release.clone(),
@@ -964,6 +963,34 @@ mod tests {
             }),
             event_sink,
         );
+        (client, release, runs)
+    }
+
+    fn cancel_request(session_id: &str) -> serde_json::Value {
+        serde_json::json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}})
+    }
+
+    /// Read until the responses to `ids` and the start of the next held run,
+    /// which may come in any order; returns the responses in `ids` order.
+    async fn responses_and_next_run(client: &mut Client, ids: &[u64]) -> Vec<serde_json::Value> {
+        let mut responses = vec![serde_json::Value::Null; ids.len()];
+        let mut started = false;
+        while responses.contains(&serde_json::Value::Null) || !started {
+            let line = client.next().await;
+            if line.get("method").is_none() {
+                let at = ids.iter().position(|id| line["id"] == *id);
+                assert!(at.is_some(), "unexpected response {line}");
+                responses[at.unwrap()] = line;
+            } else {
+                started |= is_reply_chunk(&line, "partial");
+            }
+        }
+        responses
+    }
+
+    #[tokio::test]
+    async fn run_on_keeps_a_cancelled_turn_its_own_and_runs_no_follow_up() {
+        let (mut client, release, runs) = holding_client();
         let session_id = new_session(&mut client).await;
         client.send(text_prompt(&session_id, 2, "first")).await;
         while !is_reply_chunk(&client.next().await, "partial") {}
@@ -974,31 +1001,106 @@ mod tests {
         let (_, queued) = client.until_response(3).await;
         assert_eq!(queued["result"]["stopReason"], "end_turn");
 
-        // A cancel whilst the turn still runs, then another prompt: it is
-        // queued behind the turn, not run and not cancelled.
+        // A cancel whilst the turn still runs, with nothing sent after it:
+        // the cancelled turn runs no follow-up and no other turn starts.
+        client.send(cancel_request(&session_id)).await;
+        // A /queue after the cancel is answered and starts no turn.
         client
-            .send(serde_json::json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session_id}}))
+            .send(text_prompt(&session_id, 4, "/queue later"))
             .await;
-        client.send(text_prompt(&session_id, 4, "second")).await;
-        let (_, second) = client.until_response(4).await;
-        assert_eq!(second["result"]["stopReason"], "end_turn", "{second}");
-        // Nor does /steer or /queue start a second turn after the cancel.
-        client
-            .send(text_prompt(&session_id, 5, "/steer do it differently"))
-            .await;
-        let (_, steer) = client.until_response(5).await;
-        assert_eq!(steer["result"]["stopReason"], "end_turn", "{steer}");
-        client
-            .send(text_prompt(&session_id, 6, "/queue later"))
-            .await;
-        let (_, queue) = client.until_response(6).await;
+        let (_, queue) = client.until_response(4).await;
         assert_eq!(queue["result"]["stopReason"], "end_turn", "{queue}");
-        assert_eq!(runs.lock().unwrap().as_slice(), ["first"]);
-
         release.notify_one();
         let (_, first) = client.until_response(2).await;
         assert_eq!(first["result"]["stopReason"], "cancelled", "{first}");
         assert_eq!(runs.lock().unwrap().as_slice(), ["first"]);
+
+        // The cancel dropped the follow-up, so the next prompt runs, then
+        // the prompt queued after the cancel.
+        client.send(text_prompt(&session_id, 5, "second")).await;
+        while !is_reply_chunk(&client.next().await, "partial") {}
+        release.notify_one();
+        while !is_reply_chunk(&client.next().await, "partial") {}
+        release.notify_one();
+        let (_, second) = client.until_response(5).await;
+        assert_eq!(second["result"]["stopReason"], "end_turn", "{second}");
+        assert_eq!(
+            runs.lock().unwrap().as_slice(),
+            ["first", "second", "later"]
+        );
+
+        client.writer.shutdown().await.unwrap();
+        client.server.await.unwrap();
+    }
+
+    /// Prompts sent after a cancel whilst the cancelled turn still runs each
+    /// run once, in order, in a turn of their own once that turn has ended,
+    /// instead of waiting behind the next prompt. A `/steer` is one of them.
+    #[tokio::test]
+    async fn run_on_runs_prompts_sent_after_a_cancel_once_the_cancelled_turn_ends() {
+        let (mut client, release, runs) = holding_client();
+        let session_id = new_session(&mut client).await;
+        client.send(text_prompt(&session_id, 2, "first")).await;
+        while !is_reply_chunk(&client.next().await, "partial") {}
+
+        client.send(cancel_request(&session_id)).await;
+        client.send(text_prompt(&session_id, 3, "second")).await;
+        client
+            .send(text_prompt(&session_id, 4, "/steer do it differently"))
+            .await;
+        let (_, steer) = client.until_response(4).await;
+        assert_eq!(steer["result"]["stopReason"], "end_turn", "{steer}");
+        client.send(text_prompt(&session_id, 5, "third")).await;
+        let (_, third) = client.until_response(5).await;
+        assert_eq!(third["result"]["stopReason"], "end_turn", "{third}");
+        assert_eq!(runs.lock().unwrap().as_slice(), ["first"]);
+
+        release.notify_one();
+        let first = responses_and_next_run(&mut client, &[2]).await.remove(0);
+        assert_eq!(first["result"]["stopReason"], "cancelled", "{first}");
+        release.notify_one();
+        while !is_reply_chunk(&client.next().await, "partial") {}
+        release.notify_one();
+        while !is_reply_chunk(&client.next().await, "partial") {}
+        release.notify_one();
+        let (_, second) = client.until_response(3).await;
+        assert_eq!(second["result"]["stopReason"], "end_turn", "{second}");
+
+        let runs = runs.lock().unwrap().clone();
+        assert_eq!(runs.len(), 4, "{runs:?}");
+        assert_eq!(runs[..2], ["first", "second"]);
+        assert!(runs[2].ends_with("do it differently"), "{runs:?}");
+        assert_eq!(runs[3], "third");
+
+        client.writer.shutdown().await.unwrap();
+        client.server.await.unwrap();
+    }
+
+    /// A second cancel covers a prompt still waiting out the first, and the
+    /// prompt sent after it takes that prompt's place.
+    #[tokio::test]
+    async fn run_on_a_second_cancel_covers_a_prompt_waiting_out_the_first() {
+        let (mut client, release, runs) = holding_client();
+        let session_id = new_session(&mut client).await;
+        client.send(text_prompt(&session_id, 2, "first")).await;
+        while !is_reply_chunk(&client.next().await, "partial") {}
+
+        client.send(cancel_request(&session_id)).await;
+        client.send(text_prompt(&session_id, 3, "second")).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        client.send(cancel_request(&session_id)).await;
+        client.send(text_prompt(&session_id, 4, "third")).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+        release.notify_one();
+        let responses = responses_and_next_run(&mut client, &[2, 3]).await;
+        for response in &responses {
+            assert_eq!(response["result"]["stopReason"], "cancelled", "{response}");
+        }
+        release.notify_one();
+        let (_, third) = client.until_response(4).await;
+        assert_eq!(third["result"]["stopReason"], "end_turn", "{third}");
+        assert_eq!(runs.lock().unwrap().as_slice(), ["first", "third"]);
 
         client.writer.shutdown().await.unwrap();
         client.server.await.unwrap();
