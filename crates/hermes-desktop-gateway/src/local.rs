@@ -912,82 +912,148 @@ fn log_tail(path: &Path, offset: u64) -> String {
     text.chars().skip(skip).collect()
 }
 
-fn discover(home: &Path) -> Discovery {
-    if let Err(detail) = check_home(home) {
-        return Discovery::Found(Verdict::refused(
-            "inaccessible",
-            "unsafe_control_permissions",
-            Some(detail),
-        ));
-    }
+/// Why the control socket of a home cannot be used.
+enum Unreachable {
+    /// No socket, or nothing listening on it.
+    NotListening,
+    /// Something is there that must not be trusted: upstream's reason code and the detail.
+    Refused(&'static str, String),
+}
+
+/// The home's control socket, connected, once the home, the socket file and the listener all
+/// belong to this user and nobody else can write the home or reach the socket.
+fn connect_control(home: &Path) -> Result<std::os::unix::net::UnixStream, Unreachable> {
+    check_home(home)
+        .map_err(|detail| Unreachable::Refused("unsafe_control_permissions", detail))?;
     let path = home.join(SOCKET);
-    // A lock no runtime can claim is named at once, as upstream's `missing_owner_state` does,
-    // instead of read as a start in progress until the deadline.
-    let waiting = || match lock_state(home) {
-        Ok(true) => Discovery::Starting,
-        Ok(false) => Discovery::Absent,
-        Err(detail) => Discovery::Found(Verdict::inaccessible(detail)),
-    };
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return waiting(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Unreachable::NotListening)
+        }
         Err(e) => {
-            return Discovery::Found(Verdict::refused(
-                "inaccessible",
+            return Err(Unreachable::Refused(
                 "invalid_control_peer",
-                Some(format!("cannot read {}: {e}", path.display())),
+                format!("cannot read {}: {e}", path.display()),
             ))
         }
     };
     use std::os::unix::fs::FileTypeExt;
     if !meta.file_type().is_socket() || meta.uid() != own_uid() || meta.mode() & 0o077 != 0 {
-        return Discovery::Found(Verdict::refused(
-            "inaccessible",
+        return Err(Unreachable::Refused(
             "unsafe_control_permissions",
-            Some(format!(
+            format!(
                 "{} must be a socket owned by uid {} with mode 600 (found uid {}, mode {:o}): remove it, then run hermes gateway restart",
                 path.display(),
                 own_uid(),
                 meta.uid(),
                 meta.mode() & 0o7777
-            )),
+            ),
         ));
     }
-    let mut stream = match std::os::unix::net::UnixStream::connect(&path) {
+    let stream = match std::os::unix::net::UnixStream::connect(&path) {
         Ok(stream) => stream,
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => return waiting(),
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            return Err(Unreachable::NotListening)
+        }
         Err(e) => {
-            return Discovery::Found(Verdict::refused(
-                "inaccessible",
+            return Err(Unreachable::Refused(
                 "invalid_control_peer",
-                Some(e.to_string()),
+                format!("cannot connect to {}: {e}", path.display()),
             ))
         }
     };
     // connect() follows whatever is at the path by now, so authenticate the listener itself.
-    match peer_uid(&stream) {
-        Ok(uid) if uid == own_uid() => {}
-        found => {
-            return Discovery::Found(Verdict::refused(
-                "inaccessible",
-                "invalid_control_peer",
-                Some(match found {
-                    Ok(uid) => format!("{} is served by uid {uid}", path.display()),
-                    Err(e) => format!("cannot read the peer of {}: {e}", path.display()),
-                }),
-            ))
-        }
+    check_peer(&path, peer_uid(&stream))?;
+    Ok(stream)
+}
+
+/// Refuses the listener on `path` unless `found`, its uid, is this user's.
+fn check_peer(path: &Path, found: std::io::Result<u32>) -> Result<(), Unreachable> {
+    let detail = match found {
+        Ok(uid) if uid == own_uid() => return Ok(()),
+        Ok(uid) => format!("{} is served by uid {uid}", path.display()),
+        Err(e) => format!("cannot read the peer of {}: {e}", path.display()),
+    };
+    Err(Unreachable::Refused("invalid_control_peer", detail))
+}
+
+/// One request line out, then one reply line of at most `MAX_LINE` bytes back, the whole reply
+/// within `CONTROL_TIMEOUT` of the start (each write call is bounded by it too), so a peer
+/// dripping bytes cannot hold the caller.
+fn exchange(
+    mut stream: std::os::unix::net::UnixStream,
+    request: &[u8],
+) -> std::io::Result<Vec<u8>> {
+    let deadline = Instant::now() + CONTROL_TIMEOUT;
+    stream.set_write_timeout(Some(CONTROL_TIMEOUT))?;
+    stream.write_all(request)?;
+    let mut line = Vec::new();
+    BufReader::new(ReadBy(stream, deadline))
+        .take(MAX_LINE as u64)
+        .read_until(b'\n', &mut line)?;
+    Ok(line)
+}
+
+/// A control socket whose every read ends by one deadline, however the peer paces its bytes.
+struct ReadBy(std::os::unix::net::UnixStream, Instant);
+
+impl Read for ReadBy {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // set_read_timeout refuses a zero timeout, so a spent deadline ends here.
+        let left = self
+            .1
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or(std::io::ErrorKind::TimedOut)?;
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(buf)
     }
-    let reply = (|| -> std::io::Result<Vec<u8>> {
-        stream.set_read_timeout(Some(CONTROL_TIMEOUT))?;
-        stream.set_write_timeout(Some(CONTROL_TIMEOUT))?;
-        stream.write_all(b"{\"protocol\":1,\"id\":1,\"verb\":\"identify\"}\n")?;
-        let mut line = Vec::new();
-        BufReader::new(stream)
-            .take(MAX_LINE as u64)
-            .read_until(b'\n', &mut line)?;
-        Ok(line)
-    })();
+}
+
+/// One control request to the runtime serving `home` (upstream `private_control_query`), with
+/// the checks `ensure` makes first. Gives the runtime's whole reply, a refusal (`ok: false`)
+/// included, or why no trusted runtime answered. Never starts one.
+pub fn query(home: &Path, verb: &str, params: Value) -> Result<Value, String> {
+    let home = std::fs::canonicalize(home)
+        .map_err(|e| format!("cannot read the Hermes home {}: {e}", home.display()))?;
+    let stream = connect_control(&home).map_err(|unreachable| match unreachable {
+        Unreachable::NotListening => {
+            format!("no gateway is listening on {}", home.join(SOCKET).display())
+        }
+        Unreachable::Refused(_, detail) => detail,
+    })?;
+    let mut request = json!({"protocol": 1, "id": 1, "verb": verb, "params": params}).to_string();
+    request.push('\n');
+    let socket = home.join(SOCKET);
+    let line = exchange(stream, request.as_bytes())
+        .map_err(|e| format!("the gateway on {} did not answer: {e}", socket.display()))?;
+    match serde_json::from_slice(&line) {
+        Ok(reply @ Value::Object(_)) => Ok(reply),
+        _ => Err(format!(
+            "the gateway on {} gave no readable answer",
+            socket.display()
+        )),
+    }
+}
+
+fn discover(home: &Path) -> Discovery {
+    let stream = match connect_control(home) {
+        Ok(stream) => stream,
+        // A lock no runtime can claim is named at once, as upstream's `missing_owner_state`
+        // does, instead of read as a start in progress until the deadline.
+        Err(Unreachable::NotListening) => {
+            return match lock_state(home) {
+                Ok(true) => Discovery::Starting,
+                Ok(false) => Discovery::Absent,
+                Err(detail) => Discovery::Found(Verdict::inaccessible(detail)),
+            }
+        }
+        Err(Unreachable::Refused(reason_code, detail)) => {
+            return Discovery::Found(Verdict::refused("inaccessible", reason_code, Some(detail)))
+        }
+    };
+    let reply = exchange(stream, b"{\"protocol\":1,\"id\":1,\"verb\":\"identify\"}\n");
     match reply {
         Ok(line) => Discovery::Found(endpoint_verdict(&line, home)),
         // A starved owner: keep waiting until the deadline.
@@ -1116,7 +1182,7 @@ fn loopback_origin(origin: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{claim, endpoint_verdict, lock_held, CAPABILITY};
+    use super::{check_peer, claim, endpoint_verdict, lock_held, own_uid, Unreachable, CAPABILITY};
     use serde_json::json;
 
     #[test]
@@ -1243,5 +1309,30 @@ mod tests {
         drop(runtime);
         assert!(!lock_held(home.path()));
         assert_eq!(duplicate.metadata().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_listener_of_another_user_or_unknown_is_refused() {
+        let path = std::path::Path::new("/h/gateway.sock");
+        let refusal = |found| match check_peer(path, found) {
+            Err(Unreachable::Refused(code, detail)) => Some((code, detail)),
+            _ => None,
+        };
+        assert_eq!(refusal(Ok(own_uid())), None);
+        let other = own_uid().wrapping_add(1);
+        assert_eq!(
+            refusal(Ok(other)),
+            Some((
+                "invalid_control_peer",
+                format!("/h/gateway.sock is served by uid {other}")
+            ))
+        );
+        assert_eq!(
+            refusal(Err(std::io::Error::other("gone"))),
+            Some((
+                "invalid_control_peer",
+                "cannot read the peer of /h/gateway.sock: gone".to_string()
+            ))
+        );
     }
 }
