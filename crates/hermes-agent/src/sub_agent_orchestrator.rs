@@ -726,28 +726,26 @@ mod tests {
     use hermes_core::{JsonSchema, LlmResponse, StreamChunk, ToolSchema, UsageStats};
     use std::sync::{Arc, Mutex};
 
-    // Minimal test provider that returns a deterministic assistant response
-    // so the child loop finishes in a single turn. Behavioural tests live
-    // in agent_loop::tests.
-    struct NoopProvider;
+    struct TestProvider<F>(F);
+
     #[async_trait::async_trait]
-    impl LlmProvider for NoopProvider {
+    impl<F, Fut> LlmProvider for TestProvider<F>
+    where
+        F: Fn(&[Message], &[ToolSchema]) -> Fut + Send + Sync,
+        Fut: std::future::Future<Output = Result<LlmResponse, AgentError>> + Send,
+    {
         async fn chat_completion(
             &self,
-            _messages: &[Message],
-            _tools: &[ToolSchema],
+            messages: &[Message],
+            tools: &[ToolSchema],
             _max_tokens: Option<u32>,
             _temperature: Option<f64>,
             _model: Option<&str>,
             _extra_body: Option<&serde_json::Value>,
         ) -> Result<LlmResponse, AgentError> {
-            Ok(LlmResponse {
-                message: Message::assistant("done"),
-                usage: None,
-                model: "noop".into(),
-                finish_reason: Some("stop".into()),
-            })
+            (self.0)(messages, tools).await
         }
+
         fn chat_completion_stream(
             &self,
             _messages: &[Message],
@@ -761,55 +759,39 @@ mod tests {
         }
     }
 
+    fn noop_provider() -> Arc<dyn LlmProvider> {
+        Arc::new(TestProvider(|_: &[Message], _: &[ToolSchema]| {
+            std::future::ready(Ok(LlmResponse {
+                message: Message::assistant("done"),
+                usage: None,
+                model: "noop".into(),
+                finish_reason: Some("stop".into()),
+            }))
+        }))
+    }
+
     #[tokio::test]
     async fn omitted_toolset_inherits_parent_tools_and_reports_child_usage() {
-        struct RecordingProvider {
-            seen_tools: Arc<Mutex<Vec<Vec<String>>>>,
-        }
-
-        #[async_trait::async_trait]
-        impl LlmProvider for RecordingProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<LlmResponse, AgentError> {
-                self.seen_tools
-                    .lock()
-                    .expect("seen tools lock")
-                    .push(tools.iter().map(|tool| tool.name.clone()).collect());
-                Ok(LlmResponse {
-                    message: Message::assistant("done"),
-                    usage: Some(UsageStats {
-                        // Fixture usage counts returned by the fake model.
-                        prompt_tokens: 11, // nosemgrep: codacy.yaml.security.hard-coded-tokens
-                        completion_tokens: 7, // nosemgrep: codacy.yaml.security.hard-coded-tokens
-                        total_tokens: 18,  // nosemgrep: codacy.yaml.security.hard-coded-tokens
-                        ..UsageStats::default()
-                    }),
-                    model: "recording".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         let seen_tools = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let recorded_tools = Arc::clone(&seen_tools);
+        let provider = TestProvider(move |_: &[Message], tools: &[ToolSchema]| {
+            recorded_tools
+                .lock()
+                .expect("seen tools lock")
+                .push(tools.iter().map(|tool| tool.name.clone()).collect());
+            std::future::ready(Ok(LlmResponse {
+                message: Message::assistant("done"),
+                usage: Some(UsageStats {
+                    // Fixture usage counts returned by the fake model.
+                    prompt_tokens: 11, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+                    completion_tokens: 7, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+                    total_tokens: 18,  // nosemgrep: codacy.yaml.security.hard-coded-tokens
+                    ..UsageStats::default()
+                }),
+                model: "recording".into(),
+                finish_reason: Some("stop".into()),
+            }))
+        });
         let tmp = tempfile::tempdir().unwrap();
         let orch = Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config: AgentConfig {
@@ -817,9 +799,7 @@ mod tests {
                 ..AgentConfig::default()
             },
             tool_registry: Arc::new(ToolRegistry::new()),
-            llm_provider: Arc::new(RecordingProvider {
-                seen_tools: seen_tools.clone(),
-            }),
+            llm_provider: Arc::new(provider),
             parent_credential_pool: None,
             parent_interrupt: InterruptController::new(),
             hermes_home: tmp.path().to_path_buf(),
@@ -879,51 +859,6 @@ mod tests {
 
     #[tokio::test]
     async fn child_uses_parent_code_index_instead_of_scanning_its_own() {
-        struct SystemPromptProvider {
-            system_prompts: Arc<Mutex<Vec<String>>>,
-        }
-
-        #[async_trait::async_trait]
-        impl LlmProvider for SystemPromptProvider {
-            async fn chat_completion(
-                &self,
-                messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<LlmResponse, AgentError> {
-                let system = messages
-                    .iter()
-                    .find(|m| matches!(m.role, hermes_core::MessageRole::System))
-                    .and_then(|m| m.content.clone())
-                    .unwrap_or_default();
-                self.system_prompts
-                    .lock()
-                    .expect("system prompts lock")
-                    .push(system);
-                Ok(LlmResponse {
-                    message: Message::assistant("done"),
-                    usage: None,
-                    model: "system-prompt".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         // The parent's index covers a workspace that is not the test's working
         // directory, so its marker reaches the child's repo map only if the
         // child reuses this index rather than scanning a workspace itself.
@@ -940,15 +875,31 @@ mod tests {
         index.refresh_full();
 
         let system_prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded_prompts = Arc::clone(&system_prompts);
+        let provider = TestProvider(move |messages: &[Message], _: &[ToolSchema]| {
+            let system = messages
+                .iter()
+                .find(|message| matches!(message.role, hermes_core::MessageRole::System))
+                .and_then(|message| message.content.clone())
+                .unwrap_or_default();
+            recorded_prompts
+                .lock()
+                .expect("system prompts lock")
+                .push(system);
+            std::future::ready(Ok(LlmResponse {
+                message: Message::assistant("done"),
+                usage: None,
+                model: "system-prompt".into(),
+                finish_reason: Some("stop".into()),
+            }))
+        });
         let mut parent = AgentLoop::new(
             AgentConfig {
                 max_turns: 2,
                 ..AgentConfig::default()
             },
             Arc::new(ToolRegistry::new()),
-            Arc::new(SystemPromptProvider {
-                system_prompts: system_prompts.clone(),
-            }),
+            Arc::new(provider),
         );
         parent.code_index = Some(Arc::new(Mutex::new(index)));
         let tmp = tempfile::tempdir().unwrap();
@@ -975,39 +926,6 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_timeout_path_produces_timeout_json() {
-        struct SlowProvider;
-        #[async_trait::async_trait]
-        impl LlmProvider for SlowProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<LlmResponse, AgentError> {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                Ok(LlmResponse {
-                    message: Message::assistant("late"),
-                    usage: None,
-                    model: "slow".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         let parent_cfg = AgentConfig {
             max_turns: 2,
             model: "slow".into(),
@@ -1017,7 +935,9 @@ mod tests {
         let orch = Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config: parent_cfg,
             tool_registry: Arc::new(ToolRegistry::new()),
-            llm_provider: Arc::new(SlowProvider),
+            llm_provider: Arc::new(TestProvider(|_: &[Message], _: &[ToolSchema]| {
+                std::future::pending()
+            })),
             parent_credential_pool: None,
             parent_interrupt: InterruptController::new(),
             hermes_home: tmp.path().to_path_buf(),
@@ -1059,7 +979,7 @@ mod tests {
                 ..AgentConfig::default()
             },
             tool_registry: Arc::new(ToolRegistry::new()),
-            llm_provider: Arc::new(NoopProvider),
+            llm_provider: noop_provider(),
             parent_credential_pool: None,
             parent_interrupt: InterruptController::new(),
             hermes_home: tmp.path().to_path_buf(),
@@ -1108,7 +1028,7 @@ mod tests {
         let orch = Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config: AgentConfig::default(),
             tool_registry: Arc::new(ToolRegistry::new()),
-            llm_provider: Arc::new(NoopProvider),
+            llm_provider: noop_provider(),
             parent_credential_pool: None,
             parent_interrupt: parent_ctrl,
             hermes_home: tmp.path().to_path_buf(),
@@ -1145,7 +1065,7 @@ mod tests {
         let orch = SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config: parent,
             tool_registry: Arc::new(ToolRegistry::new()),
-            llm_provider: Arc::new(NoopProvider),
+            llm_provider: noop_provider(),
             parent_credential_pool: None,
             parent_interrupt: InterruptController::new(),
             hermes_home: tmp.path().to_path_buf(),
@@ -1178,7 +1098,7 @@ mod tests {
 
     #[test]
     fn build_child_config_model_only_override_inherits_parent_provider() {
-        let inherited_provider: Arc<dyn LlmProvider> = Arc::new(NoopProvider);
+        let inherited_provider: Arc<dyn LlmProvider> = noop_provider();
         let parent = AgentConfig {
             max_turns: 20,
             model: "nous:hermes-3".into(),
@@ -1232,7 +1152,7 @@ mod tests {
         let orch = SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config: parent,
             tool_registry: Arc::new(ToolRegistry::new()),
-            llm_provider: Arc::new(NoopProvider),
+            llm_provider: noop_provider(),
             parent_credential_pool: None,
             parent_interrupt: InterruptController::new(),
             hermes_home: tmp.path().to_path_buf(),
@@ -1258,7 +1178,7 @@ mod tests {
 
     #[test]
     fn direct_endpoint_override_builds_distinct_child_provider() {
-        let inherited_provider: Arc<dyn LlmProvider> = Arc::new(NoopProvider);
+        let inherited_provider: Arc<dyn LlmProvider> = noop_provider();
         let parent = AgentConfig {
             max_turns: 20,
             model: "nous:hermes-3".into(),
@@ -1314,7 +1234,7 @@ mod tests {
         let orch = Arc::new(SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config: parent,
             tool_registry: Arc::new(ToolRegistry::new()),
-            llm_provider: Arc::new(NoopProvider),
+            llm_provider: noop_provider(),
             parent_credential_pool: None,
             parent_interrupt: InterruptController::new(),
             hermes_home: tmp.path().to_path_buf(),
@@ -1407,7 +1327,7 @@ mod tests {
         let orch = SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config: parent_config.clone(),
             tool_registry: Arc::new(ToolRegistry::new()),
-            llm_provider: Arc::new(NoopProvider),
+            llm_provider: noop_provider(),
             parent_credential_pool: Some(Arc::new(CredentialPool::single("parent-pool-key"))),
             parent_interrupt: InterruptController::new(),
             hermes_home: tmp.path().to_path_buf(),
@@ -1447,7 +1367,7 @@ mod tests {
         SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
             parent_config,
             tool_registry: Arc::new(ToolRegistry::new()),
-            llm_provider: Arc::new(NoopProvider),
+            llm_provider: noop_provider(),
             parent_credential_pool: Some(Arc::new(CredentialPool::single("parent-pool-key"))),
             parent_interrupt: InterruptController::new(),
             hermes_home: hermes_home.to_path_buf(),
