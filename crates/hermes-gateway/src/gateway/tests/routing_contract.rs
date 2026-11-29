@@ -135,6 +135,56 @@ async fn smart_routing_keeps_an_explicit_session_model_and_uses_defaults_for_new
 }
 
 #[tokio::test]
+async fn background_start_does_not_leave_a_running_task_on_error() {
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gateway = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm_manager,
+        GatewayConfig::default(),
+    );
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: messages.clone(),
+            }),
+        )
+        .await;
+    let input = test_incoming("/background prepare timetable");
+
+    let error = gateway.route_message(&input).await.unwrap_err();
+    assert!(
+        matches!(error, GatewayError::Platform(message) if message == "No message handler configured")
+    );
+    assert!(gateway.background_tasks.list_tasks().is_empty());
+    assert!(messages.lock().unwrap().is_empty());
+
+    gateway
+        .set_message_handler(Arc::new(|_| {
+            Box::pin(async { Ok("fixture result".into()) })
+        }))
+        .await;
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(FailingSendAdapter {
+                messages: messages.clone(),
+                error: "fixture acknowledgement failed",
+            }),
+        )
+        .await;
+    let error = gateway.route_message(&input).await.unwrap_err();
+    assert!(error.to_string().contains("fixture acknowledgement failed"));
+    let tasks = gateway.background_tasks.list_tasks();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].1, TaskStatus::Cancelled);
+    assert_eq!(tasks[0].2, "prepare timetable");
+    assert!(!messages.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn gateway_prompt_and_media_hints_avoid_inserting_empty_context() {
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
     let gateway = Gateway::new(
