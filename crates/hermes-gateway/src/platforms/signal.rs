@@ -692,15 +692,38 @@ mod tests {
 
     #[test]
     fn remote_image_file_name_adds_extension_from_content_type() {
-        let file_name =
-            remote_image_file_name("https://cdn.example.com/path/diagram", Some("image/jpeg"));
-        assert_eq!(file_name, "diagram.jpg");
+        for (content_type, expected) in [
+            (Some("Image/JPEG; charset=binary"), "diagram.jpg"),
+            (Some("image/png"), "diagram.png"),
+            (Some("image/gif"), "diagram.gif"),
+            (Some("image/webp"), "diagram.webp"),
+            (Some("image/bmp"), "diagram.bmp"),
+            (Some("image/tiff"), "diagram.tiff"),
+            (Some("image/svg+xml"), "diagram.svg"),
+            (Some("image/heic"), "diagram.heic"),
+            (Some("image/heif"), "diagram.heif"),
+            (Some("image/avif"), "diagram.avif"),
+            (Some("image/unknown"), "diagram.png"),
+            (Some("application/octet-stream"), "diagram.png"),
+            (None, "diagram.png"),
+        ] {
+            assert_eq!(
+                remote_image_file_name("https://cdn.example.com/path/diagram", content_type),
+                expected,
+                "{content_type:?}"
+            );
+        }
     }
 
     #[test]
-    fn image_fallback_text_with_caption() {
-        let text = image_fallback_text("https://cdn.example.com/path/diagram", Some("Figure 1"));
-        assert_eq!(text, "Figure 1\nhttps://cdn.example.com/path/diagram");
+    fn image_fallback_text_uses_only_nonblank_captions() {
+        let url = "https://cdn.example.com/path/diagram";
+        assert_eq!(
+            image_fallback_text(url, Some(" Figure 1 ")),
+            format!("Figure 1\n{url}")
+        );
+        assert_eq!(image_fallback_text(url, Some(" ")), url);
+        assert_eq!(image_fallback_text(url, None), url);
     }
 
     #[test]
@@ -746,6 +769,13 @@ mod tests {
                 "unexpected italic style for {input:?}: {styles:?}"
             );
         }
+    }
+
+    #[test]
+    fn signal_markdown_preserves_inner_underscores_in_emphasis() {
+        let (text, styles) = markdown_to_signal("Read _two_words_ and a_file.");
+        assert_eq!(text, "Read two_words and a_file.");
+        assert_eq!(styles, ["5:9:ITALIC"]);
     }
 
     #[test]
