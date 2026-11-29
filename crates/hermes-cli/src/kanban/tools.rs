@@ -78,7 +78,7 @@ const LIST_MAX_LIMIT: u64 = 200;
 /// Caps on what a call may store: every stored field reaches later workers'
 /// prompts.
 const MAX_TITLE_CHARS: usize = 200;
-const MAX_NAME_CHARS: usize = 100;
+pub(super) const MAX_NAME_CHARS: usize = 100;
 const MAX_TEXT_BYTES: usize = 8 * 1024;
 const MAX_LIST_ITEMS: usize = 50;
 const MAX_RECORD_BYTES: usize = 16 * 1024;

@@ -29,6 +29,10 @@ pub use worker::{
 const KANBAN_STATE_DIR: &str = "alpha/kanban";
 const KANBAN_SCHEMA_VERSION: u32 = 1;
 const DEFAULT_BOARD_ID: &str = "main";
+/// Longest slug a board name gives: with `unique_board_id`'s longest suffix (a dash and a
+/// 32-digit uuid) the id stays within the 100 characters a worker's scope marker allows.
+const MAX_BOARD_SLUG_CHARS: usize = 64;
+const _: () = assert!(MAX_BOARD_SLUG_CHARS + 33 <= tools::MAX_NAME_CHARS);
 const CONTEXTLATTICE_DEFAULT_ORCHESTRATOR_URL: &str = "http://127.0.0.1:8075";
 const CONTEXTLATTICE_KANBAN_FILE: &str = "notes/hermes-kanban.md";
 
@@ -231,8 +235,9 @@ pub fn create_or_select_board<'a>(
         return &mut store.boards[idx];
     }
     let now = now_rfc3339();
-    let board_id = slugify_board_id(name);
-    let unique = unique_board_id(store, &board_id);
+    let mut board_id = slugify_board_id(name);
+    board_id.truncate(MAX_BOARD_SLUG_CHARS);
+    let unique = unique_board_id(store, board_id.trim_end_matches('-'));
     store.boards.push(KanbanBoard {
         id: unique.clone(),
         name: name.trim().to_string(),
