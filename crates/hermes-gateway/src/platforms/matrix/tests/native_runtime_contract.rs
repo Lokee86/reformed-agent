@@ -286,6 +286,49 @@ async fn native_http_distinguishes_request_errors_from_truncated_responses() {
 }
 
 #[tokio::test]
+async fn native_http_preserves_status_bodies_and_repeated_headers() {
+    let server = MockServer::start().await;
+    let adapter = adapter_for_matrix_fixture(&server);
+    Mock::given(method("PATCH"))
+        .and(path("/fixture"))
+        .respond_with(
+            ResponseTemplate::new(202)
+                .append_header("x-fixture", "first")
+                .append_header("x-fixture", "second")
+                .set_body_bytes(b"matrix response".to_vec()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let request = http::Request::builder()
+        .method(http::Method::PATCH)
+        .uri(format!("{}/fixture", server.uri()))
+        .header("x-fixture", "first")
+        .header("x-fixture", "second")
+        .body(b"matrix request".to_vec())
+        .unwrap();
+    let response = adapter
+        .execute_ruma_request(request, "fixture")
+        .await
+        .unwrap();
+    assert_eq!(response.status(), http::StatusCode::ACCEPTED);
+    assert_eq!(response.body().as_slice(), b"matrix response");
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body.as_slice(), b"matrix request");
+    for headers in [&requests[0].headers, response.headers()] {
+        let values: Vec<_> = headers
+            .get_all("x-fixture")
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
+        assert_eq!(values, ["first", "second"]);
+    }
+}
+
+#[tokio::test]
 async fn native_runtime_reuses_whoami_device_and_reconciles_generated_keys() {
     let server = MockServer::start().await;
     let adapter = adapter_for_matrix_fixture(&server);
