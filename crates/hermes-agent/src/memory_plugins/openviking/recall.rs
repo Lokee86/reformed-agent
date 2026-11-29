@@ -5,80 +5,97 @@ struct OpenVikingPrefetch {
     recall: OpenVikingRecallConfig,
 }
 
+/// Recall keys the OpenViking Hermes plugin reads as an item's summary, in order
+/// (OpenViking `e855796c`, `_RECALL_SUMMARY_KEYS`).
+const RECALL_SUMMARY_KEYS: [&str; 4] = ["abstract", "overview", "text", "content"];
+
 #[derive(Debug, Clone)]
 struct OpenVikingRecallItem {
     uri: String,
-    abstract_text: String,
-    score: Option<f64>,
-    level: Option<u64>,
+    summary: Option<String>,
+    category: String,
+    score: f64,
+    leaf: bool,
+}
+
+impl OpenVikingRecallItem {
+    /// The summary, else the URI (`_recall_abstract`).
+    fn abstract_text(&self) -> &str {
+        self.summary.as_deref().unwrap_or(&self.uri)
+    }
+
+    /// Score plus the boost for a level 2 (leaf) hit. No query-token overlap
+    /// boost: upstream removed it because it buried cross-language hits.
+    fn rank(&self) -> f64 {
+        self.score + if self.leaf { 0.12 } else { 0.0 }
+    }
 }
 
 impl OpenVikingPrefetch {
     fn run(self) -> Result<String, ()> {
         let h = viking_headers(&self.st);
         let deadline = Instant::now() + self.recall.timeout;
-        let search = self
-            .post_search(&h, deadline)
-            .or_else(|_| self.post_find(&h, deadline))
-            .map_err(|_| ())?;
+        let search = if self.session_id.trim().is_empty() {
+            self.post_recall(&h, deadline, "find")
+        } else {
+            self.post_recall(&h, deadline, "search")
+                .or_else(|_| self.post_recall(&h, deadline, "find"))
+        }?;
         let mut items = extract_recall_items(&search, self.recall.include_resources);
-        items.retain(|item| {
-            item.score
-                .map(|score| score >= self.recall.score_threshold)
-                .unwrap_or(true)
-        });
-        rank_recall_items(&mut items, &self.q);
-        dedup_recall_items(&mut items);
-        let mut parts = Vec::new();
+        select_recall_items(&mut items, self.recall.score_threshold);
+        let mut entries: Vec<String> = Vec::new();
         let mut used_chars = 0usize;
         let mut full_reads = 0usize;
         for item in items.into_iter().take(self.recall.limit) {
-            let mut text = item.abstract_text.trim().to_string();
-            let needs_full_read = !self.recall.prefer_abstract
-                && full_reads < self.recall.full_read_limit
-                && (item.level.is_some_and(|level| level >= 2) || text.is_empty());
+            let has_summary = item.summary.is_some();
+            let mut content = item.abstract_text().to_string();
+            let needs_full_read = !(self.recall.prefer_abstract && has_summary)
+                && (item.leaf || !has_summary)
+                && full_reads < self.recall.full_read_limit;
             if needs_full_read {
-                if let Ok(value) = read_openviking_uri(
-                    &self.st,
-                    &h,
-                    &item.uri,
-                    "full",
-                    Some(remaining_timeout(deadline, self.recall.request_timeout)?),
-                ) {
-                    if let Some(content) = recall_content_text(&value) {
-                        text = truncate_chars(&content, READ_BATCH_FULL_LIMIT);
-                        full_reads += 1;
+                if let Ok(timeout) = remaining_timeout(deadline, self.recall.request_timeout) {
+                    full_reads += 1;
+                    if let Some(text) =
+                        read_openviking_uri(&self.st, &h, &item.uri, "full", Some(timeout))
+                            .ok()
+                            .and_then(|value| recall_content_text(&value))
+                    {
+                        content = text;
                     }
                 }
             }
-            if text.is_empty() {
-                continue;
+            let category = if item.category.is_empty() {
+                "memory"
+            } else {
+                &item.category
+            };
+            let mut entry = format!("- [{category}]\n  <uri>{}</uri>", item.uri);
+            for line in content.lines() {
+                entry.push_str("\n  ");
+                entry.push_str(line);
             }
-            let score = item
-                .score
-                .map(|score| format!("{score:.2}"))
-                .unwrap_or_else(|| "n/a".to_string());
-            let line = format!("- [{score}] {} ({})", text, item.uri);
-            let next_len = line.chars().count() + 1;
-            if used_chars.saturating_add(next_len) > self.recall.max_injected_chars {
-                break;
+            let projected = used_chars + usize::from(!entries.is_empty()) + entry.chars().count();
+            if projected <= self.recall.max_injected_chars {
+                used_chars = projected;
+                entries.push(entry);
             }
-            used_chars += next_len;
-            parts.push(line);
         }
-        if parts.is_empty() {
+        if entries.is_empty() {
             Err(())
         } else {
-            Ok(parts.join("\n"))
+            Ok(entries.join("\n"))
         }
     }
 
-    fn post_search(
+    /// `search/search` (session-aware) or `search/find`, with the Python plugin's
+    /// payload: it over-fetches `max(limit * 4, 20)` candidates to rank locally.
+    fn post_recall(
         &self,
         headers: &reqwest::header::HeaderMap,
         deadline: Instant,
+        endpoint: &str,
     ) -> Result<Value, ()> {
-        let url = format!("{}/api/v1/search/search", self.st.endpoint);
+        let url = format!("{}/api/v1/search/{endpoint}", self.st.endpoint);
         let context_type = if self.recall.include_resources {
             json!(["memory", "resource"])
         } else {
@@ -86,35 +103,13 @@ impl OpenVikingPrefetch {
         };
         let mut body = json!({
             "query": self.q,
-            "limit": self.recall.limit,
+            "limit": (self.recall.limit * 4).max(20),
             "score_threshold": 0,
             "context_type": context_type,
         });
-        if !self.session_id.trim().is_empty() {
+        if endpoint == "search" {
             body["session_id"] = json!(self.session_id.trim());
         }
-        let resp = self
-            .st
-            .client
-            .post(&url)
-            .headers(headers.clone())
-            .timeout(remaining_timeout(deadline, self.recall.request_timeout)?)
-            .json(&body)
-            .send()
-            .map_err(|_| ())?;
-        if !resp.status().is_success() {
-            return Err(());
-        }
-        resp.json::<Value>().map_err(|_| ())
-    }
-
-    fn post_find(
-        &self,
-        headers: &reqwest::header::HeaderMap,
-        deadline: Instant,
-    ) -> Result<Value, ()> {
-        let url = format!("{}/api/v1/search/find", self.st.endpoint);
-        let body = json!({"query": self.q, "top_k": self.recall.limit});
         let resp = self
             .st
             .client
@@ -179,68 +174,77 @@ fn collect_recall_items_from_array(value: &Value, key: &str, out: &mut Vec<OpenV
         else {
             continue;
         };
-        let abstract_text = ["abstract", "summary", "text", "content"]
+        let summary = RECALL_SUMMARY_KEYS
             .iter()
-            .find_map(|key| item.get(*key).and_then(Value::as_str))
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+            .filter_map(|key| item.get(*key).and_then(Value::as_str))
+            .map(str::trim)
+            .find(|text| !text.is_empty())
+            .map(ToOwned::to_owned);
         out.push(OpenVikingRecallItem {
             uri: uri.to_string(),
-            abstract_text,
-            score: item.get("score").and_then(Value::as_f64),
-            level: item
-                .get("level")
-                .or_else(|| item.get("content_level"))
-                .and_then(Value::as_u64),
+            summary,
+            category: item
+                .get("category")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+            score: clamp_score(item.get("score")),
+            leaf: item.get("level").and_then(Value::as_f64) == Some(2.0),
         });
     }
 }
 
-fn rank_recall_items(items: &mut [OpenVikingRecallItem], query: &str) {
-    let query_tokens = query_tokens(query);
-    items.sort_by(|a, b| {
-        let b_score = recall_rank_score(b, &query_tokens);
-        let a_score = recall_rank_score(a, &query_tokens);
-        b_score
-            .partial_cmp(&a_score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+/// `_clamp_score`: Python's `float()` of a number, bool or numeric string, held to
+/// 0..=1 (NaN gives 1, as `max(0.0, min(1.0, nan))` does); anything else counts as 0.
+fn clamp_score(value: Option<&Value>) -> f64 {
+    let score = match value {
+        Some(Value::Number(number)) => number.as_f64(),
+        Some(Value::Bool(flag)) => Some(f64::from(u8::from(*flag))),
+        Some(Value::String(text)) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    score.map_or(0.0, |score| {
+        if score.is_nan() {
+            1.0
+        } else {
+            score.clamp(0.0, 1.0)
+        }
+    })
 }
 
-fn query_tokens(query: &str) -> HashSet<String> {
-    query
-        .split(|ch: char| !ch.is_alphanumeric())
-        .map(str::trim)
-        .filter(|token| token.len() >= 3)
-        .map(str::to_ascii_lowercase)
-        .collect()
-}
-
-fn recall_rank_score(item: &OpenVikingRecallItem, query_tokens: &HashSet<String>) -> f64 {
-    let mut score = item.score.unwrap_or(0.0);
-    if !query_tokens.is_empty() {
-        let haystack = format!("{} {}", item.uri, item.abstract_text).to_ascii_lowercase();
-        let overlap = query_tokens
-            .iter()
-            .filter(|token| haystack.contains(token.as_str()))
-            .count() as f64;
-        score += overlap * 0.05;
-    }
-    if item
-        .uri
-        .rsplit('/')
-        .next()
-        .is_some_and(|leaf| !leaf.is_empty())
-    {
-        score += 0.01;
-    }
-    score
-}
-
-fn dedup_recall_items(items: &mut Vec<OpenVikingRecallItem>) {
+/// `_select_recall_candidates`: drop items under the threshold, keep the first of
+/// each URI and of each category and normalised summary (event and case URIs stay
+/// distinct), then rank. The sort is stable, so ties keep the server's order.
+fn select_recall_items(items: &mut Vec<OpenVikingRecallItem>, score_threshold: f64) {
     let mut seen = HashSet::new();
-    items.retain(|item| seen.insert(item.uri.clone()));
+    items.retain(|item| {
+        if item.score < score_threshold || seen.contains(&format!("uri:{}", item.uri)) {
+            return false;
+        }
+        let uri = item.uri.to_lowercase();
+        let key = if uri.contains("/events/") || uri.contains("/cases/") {
+            format!("uri:{}", item.uri)
+        } else {
+            let category = item.category.to_lowercase();
+            let category = if category.is_empty() {
+                "unknown"
+            } else {
+                &category
+            };
+            let summary = item.abstract_text().to_lowercase();
+            format!(
+                "abstract:{category}:{}",
+                summary.split_whitespace().collect::<Vec<_>>().join(" ")
+            )
+        };
+        if !seen.insert(key) {
+            return false;
+        }
+        seen.insert(format!("uri:{}", item.uri));
+        true
+    });
+    items.sort_by(|a, b| b.rank().total_cmp(&a.rank()));
 }
 
 fn read_openviking_uri(
@@ -273,31 +277,18 @@ fn read_openviking_uri(
     }
 }
 
+/// `_extract_text_content(strict=True)`: the unwrapped body when it is text, else
+/// its first non-blank `content` or `text` string, trimmed.
 fn recall_content_text(value: &Value) -> Option<String> {
-    value
-        .get("content")
-        .or_else(|| value.get("text"))
-        .or_else(|| value.get("body"))
-        .and_then(Value::as_str)
+    let body = value.get("result").unwrap_or(value);
+    let text = match body {
+        Value::String(text) => Some(text.as_str()),
+        _ => ["content", "text"]
+            .iter()
+            .filter_map(|key| body.get(*key).and_then(Value::as_str))
+            .find(|text| !text.trim().is_empty()),
+    };
+    text.map(str::trim)
+        .filter(|text| !text.is_empty())
         .map(ToOwned::to_owned)
-        .or_else(|| {
-            value
-                .get("result")
-                .and_then(|result| {
-                    result
-                        .get("content")
-                        .or_else(|| result.get("text"))
-                        .or_else(|| result.get("body"))
-                })
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-}
-
-fn truncate_chars(value: &str, limit: usize) -> String {
-    let mut out = value.chars().take(limit).collect::<String>();
-    if value.chars().count() > limit {
-        out.push_str("...");
-    }
-    out
 }

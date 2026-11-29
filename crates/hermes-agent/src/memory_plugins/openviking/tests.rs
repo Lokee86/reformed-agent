@@ -316,7 +316,10 @@ fn prefetch_uses_current_query_search_contract() {
     let request = rx.recv_timeout(StdDuration::from_secs(2)).expect("request");
     assert!(request.starts_with("POST /api/v1/search/search "));
     assert!(request.contains("\"query\":\"Rust parity status\""));
-    assert!(request.contains("\"limit\":6"));
+    assert!(
+        request.contains("\"limit\":24"),
+        "max(limit * 4, 20) candidates"
+    );
     assert!(request.contains("\"score_threshold\":0"));
     assert!(request.contains("\"context_type\":\"memory\""));
     assert!(request.contains("\"session_id\":\"session-7\""));
@@ -336,7 +339,10 @@ fn prefetch_falls_back_to_find_when_search_endpoint_fails() {
     let second = rx.recv_timeout(StdDuration::from_secs(2)).expect("second");
     assert!(first.starts_with("POST /api/v1/search/search "));
     assert!(second.starts_with("POST /api/v1/search/find "));
-    assert!(second.contains("\"top_k\":6"));
+    assert!(second.contains("\"limit\":24"));
+    assert!(second.contains("\"context_type\":\"memory\""));
+    assert!(!second.contains("top_k"));
+    assert!(!second.contains("session_id"));
 }
 
 #[test]
@@ -1165,11 +1171,15 @@ fn recall_orders_by_score_and_drops_low_scores_and_items_without_uri() {
 
     assert_eq!(
         out,
-        "- [0.80] Rust port plan (viking://user/usr/memories/rust-port.md)\n\
-         - [0.50] Plain note (viking://user/usr/memories/plain.md)",
+        "- [memory]\n  <uri>viking://user/usr/memories/rust-port.md</uri>\n  Rust port plan\n\
+         - [memory]\n  <uri>viking://user/usr/memories/plain.md</uri>\n  Plain note",
         "higher score first; resources are off by default"
     );
     let request = rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+    assert!(
+        request.starts_with("POST /api/v1/search/find "),
+        "without a session recall goes straight to find"
+    );
     assert!(request.contains("\"context_type\":\"memory\""));
     assert!(
         !request.contains("session_id"),
@@ -1189,25 +1199,26 @@ fn recall_includes_resources_when_enabled() {
         .run()
         .expect("recall text");
 
-    assert_eq!(
-        out.lines().next(),
-        Some("- [0.90] Spec resource (viking://resources/spec.md)")
+    assert!(
+        out.starts_with("- [memory]\n  <uri>viking://resources/spec.md</uri>\n  Spec resource\n")
     );
-    assert_eq!(out.lines().count(), 3);
+    assert_eq!(out.matches("<uri>").count(), 3);
     let request = rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
     assert!(request.contains("\"context_type\":[\"memory\",\"resource\"]"));
 }
 
 #[test]
-fn recall_drops_the_next_line_over_the_char_budget() {
+fn recall_skips_an_entry_over_the_char_budget_and_keeps_a_later_one_that_fits() {
     let search = r#"{"results":[
-        {"uri":"viking://user/usr/memories/first.md","abstract":"First kept line","score":0.8},
-        {"uri":"viking://user/usr/memories/second.md","abstract":"Second line over budget","score":0.7}
+        {"uri":"viking://user/usr/memories/first.md","abstract":"First kept","score":0.8},
+        {"uri":"viking://user/usr/memories/second.md","abstract":"Second line over budget","score":0.7},
+        {"uri":"viking://user/usr/memories/third.md","abstract":"Third kept","score":0.6}
     ]}"#;
-    let first = "- [0.80] First kept line (viking://user/usr/memories/first.md)";
+    let first = "- [memory]\n  <uri>viking://user/usr/memories/first.md</uri>\n  First kept";
+    let third = "- [memory]\n  <uri>viking://user/usr/memories/third.md</uri>\n  Third kept";
     let (endpoint, rx) = openviking_server(vec![(200, search)]);
     let recall = OpenVikingRecallConfig {
-        max_injected_chars: first.chars().count() + 1,
+        max_injected_chars: first.chars().count() + 1 + third.chars().count(),
         ..OpenVikingRecallConfig::default()
     };
 
@@ -1215,14 +1226,86 @@ fn recall_drops_the_next_line_over_the_char_budget() {
         .run()
         .expect("recall text");
 
-    assert_eq!(out, first);
+    assert_eq!(out, format!("{first}\n{third}"));
     rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+}
+
+#[test]
+fn recall_ranks_by_score_and_leaf_boost_without_query_overlap() {
+    let search = r#"{"result":{"memories":[
+        {"uri":"viking://user/usr/memories/rust-port.md","abstract":"Rust port plan","score":0.5},
+        {"uri":"viking://user/usr/memories/copy.md","abstract":" rust  PORT plan ","score":0.95},
+        {"uri":"viking://user/usr/memories/other.md","abstract":"Other note","score":0.52},
+        {"uri":"viking://user/usr/memories/leaf.md","summary":"Old summary","overview":"Leaf overview","category":"preferences","score":0.45,"level":2},
+        {"uri":"viking://user/usr/memories/unscored.md","abstract":"No score"},
+        {"uri":"viking://user/usr/memories/events/e1.md","abstract":"Rust port plan","score":0.3}
+    ]}}"#;
+    let (endpoint, rx) = openviking_server(vec![(200, search)]);
+    let recall = OpenVikingRecallConfig {
+        prefer_abstract: true,
+        ..OpenVikingRecallConfig::default()
+    };
+
+    let out = prefetch_for(endpoint, "rust port plan", recall)
+        .run()
+        .expect("recall text");
+
+    // Level 2 adds 0.12 and query words add nothing; a repeated summary in the
+    // same category is dropped (event URIs stay); an unscored item scores 0;
+    // `overview` is a summary key and `summary` is not.
+    assert_eq!(
+        out,
+        "- [preferences]\n  <uri>viking://user/usr/memories/leaf.md</uri>\n  Leaf overview\n\
+         - [memory]\n  <uri>viking://user/usr/memories/other.md</uri>\n  Other note\n\
+         - [memory]\n  <uri>viking://user/usr/memories/rust-port.md</uri>\n  Rust port plan\n\
+         - [memory]\n  <uri>viking://user/usr/memories/events/e1.md</uri>\n  Rust port plan"
+    );
+    rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+}
+
+#[test]
+fn recall_counts_a_failed_full_read_and_shows_the_uri_instead() {
+    let search = r#"{"result":{"memories":[
+        {"uri":"viking://user/usr/memories/x.md","score":0.9},
+        {"uri":"viking://user/usr/memories/y.md","score":0.8},
+        {"uri":"viking://user/usr/memories/z.md","score":0.7}
+    ]}}"#;
+    let (endpoint, rx) = openviking_server(vec![
+        (200, search),
+        (500, "{}"),
+        (200, r#"{"result":"  Y body  "}"#),
+    ]);
+
+    let out = prefetch_for(endpoint, "", OpenVikingRecallConfig::default())
+        .run()
+        .expect("recall text");
+
+    assert_eq!(
+        out,
+        "- [memory]\n  <uri>viking://user/usr/memories/x.md</uri>\n  viking://user/usr/memories/x.md\n\
+         - [memory]\n  <uri>viking://user/usr/memories/y.md</uri>\n  Y body\n\
+         - [memory]\n  <uri>viking://user/usr/memories/z.md</uri>\n  viking://user/usr/memories/z.md"
+    );
+    assert!(rx
+        .recv_timeout(StdDuration::from_secs(2))
+        .expect("find")
+        .starts_with("POST /api/v1/search/find "));
+    for _ in 0..2 {
+        assert!(rx
+            .recv_timeout(StdDuration::from_secs(2))
+            .expect("read")
+            .starts_with("GET /api/v1/content/read?"));
+    }
+    assert!(
+        rx.recv_timeout(StdDuration::from_millis(300)).is_err(),
+        "the failed read counts towards the 2 full reads"
+    );
 }
 
 #[test]
 fn recall_prefers_abstracts_without_full_reads_when_configured() {
     let search = r#"{"results":[
-        {"uri":"viking://user/usr/memories/deep.md","abstract":"Deep abstract","score":0.6,"content_level":2}
+        {"uri":"viking://user/usr/memories/deep.md","abstract":"Deep abstract","score":0.6,"level":2}
     ]}"#;
     let full = r#"{"result":{"content":"Full body"}}"#;
     let (endpoint, rx) = openviking_server(vec![(200, search), (200, full)]);
@@ -1237,13 +1320,108 @@ fn recall_prefers_abstracts_without_full_reads_when_configured() {
 
     assert_eq!(
         out,
-        "- [0.60] Deep abstract (viking://user/usr/memories/deep.md)"
+        "- [memory]\n  <uri>viking://user/usr/memories/deep.md</uri>\n  Deep abstract"
     );
     rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
     assert!(
         rx.recv_timeout(StdDuration::from_millis(300)).is_err(),
         "no content read is made"
     );
+}
+
+#[test]
+fn recall_prefers_abstracts_but_still_reads_an_item_without_one() {
+    let search = r#"{"results":[{"uri":"viking://user/usr/memories/bare.md","score":0.6}]}"#;
+    let full = r#"{"result":{"content":"Bare body"}}"#;
+    let (endpoint, rx) = openviking_server(vec![(200, search), (200, full)]);
+    let recall = OpenVikingRecallConfig {
+        prefer_abstract: true,
+        ..OpenVikingRecallConfig::default()
+    };
+
+    let out = prefetch_for(endpoint, "", recall)
+        .run()
+        .expect("recall text");
+
+    assert_eq!(
+        out,
+        "- [memory]\n  <uri>viking://user/usr/memories/bare.md</uri>\n  Bare body"
+    );
+    rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+    assert!(rx
+        .recv_timeout(StdDuration::from_secs(2))
+        .expect("read")
+        .starts_with("GET /api/v1/content/read?"));
+}
+
+#[test]
+fn recall_reads_scores_as_python_float_clamped_to_1() {
+    // 1.7 clamps to 1.0, under the level 2 item's 0.95 + 0.12; true counts as 1.0
+    // (a tie keeps the server's order); a numeric string counts as its number and
+    // any other string as 0 (dropped by the threshold); "nan" counts as 1.0, as
+    // `max(0.0, min(1.0, nan))` gives.
+    let search = r#"{"results":[
+        {"uri":"viking://user/usr/memories/high.md","abstract":"High","score":1.7},
+        {"uri":"viking://user/usr/memories/leaf.md","abstract":"Leaf","score":0.95,"level":2},
+        {"uri":"viking://user/usr/memories/flag.md","abstract":"Flag score","score":true},
+        {"uri":"viking://user/usr/memories/nan.md","abstract":"NaN score","score":"nan"},
+        {"uri":"viking://user/usr/memories/text.md","abstract":"Text score","score":" 0.9 "},
+        {"uri":"viking://user/usr/memories/word.md","abstract":"Word score","score":"high"}
+    ]}"#;
+    let (endpoint, rx) = openviking_server(vec![(200, search)]);
+    let recall = OpenVikingRecallConfig {
+        prefer_abstract: true,
+        ..OpenVikingRecallConfig::default()
+    };
+
+    let out = prefetch_for(endpoint, "", recall)
+        .run()
+        .expect("recall text");
+
+    assert_eq!(
+        out,
+        "- [memory]\n  <uri>viking://user/usr/memories/leaf.md</uri>\n  Leaf\n\
+         - [memory]\n  <uri>viking://user/usr/memories/high.md</uri>\n  High\n\
+         - [memory]\n  <uri>viking://user/usr/memories/flag.md</uri>\n  Flag score\n\
+         - [memory]\n  <uri>viking://user/usr/memories/nan.md</uri>\n  NaN score\n\
+         - [memory]\n  <uri>viking://user/usr/memories/text.md</uri>\n  Text score"
+    );
+    rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+}
+
+#[test]
+fn recall_keeps_a_full_read_whole_within_the_budget() {
+    // No 2,500-character cut: a 3,000-character body fits the default 4,000 budget.
+    let search = r#"{"results":[{"uri":"viking://user/usr/memories/long.md","abstract":"Long","score":0.6,"level":2}]}"#;
+    let body = "x".repeat(3000);
+    let full: &'static str = Box::leak(format!(r#"{{"result":"{body}"}}"#).into_boxed_str());
+    let (endpoint, rx) = openviking_server(vec![(200, search), (200, full)]);
+
+    let out = prefetch_for(endpoint, "", OpenVikingRecallConfig::default())
+        .run()
+        .expect("recall text");
+
+    assert_eq!(
+        out,
+        format!("- [memory]\n  <uri>viking://user/usr/memories/long.md</uri>\n  {body}")
+    );
+    rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+}
+
+#[test]
+fn prefetch_with_a_blank_session_uses_the_stored_session() {
+    let (endpoint, rx) = openviking_server(vec![(200, RANKED_SEARCH)]);
+    let plugin = plugin_with_endpoint(endpoint);
+
+    let out = plugin.prefetch("where is the plan", " ");
+
+    assert!(out.starts_with("## OpenViking Context\n"), "{out}");
+    let request = rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+    assert!(
+        request.starts_with("POST /api/v1/search/search "),
+        "{request}"
+    );
+    assert!(request.contains("\"session_id\":\"sid\""), "{request}");
 }
 
 #[test]
