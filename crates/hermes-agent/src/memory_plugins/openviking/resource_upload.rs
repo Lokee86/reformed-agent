@@ -35,6 +35,8 @@ fn file_uri_to_path(uri: &str) -> Result<PathBuf, String> {
     let Some(rest) = uri.strip_prefix("file://") else {
         return Err(format!("Unsupported file URI: {uri}"));
     };
+    // `urlparse(url).path`: the query and fragment are not part of the path.
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
     let path = if let Some(path) = rest.strip_prefix("localhost/") {
         format!("/{path}")
     } else if rest.starts_with('/') {
@@ -42,30 +44,21 @@ fn file_uri_to_path(uri: &str) -> Result<PathBuf, String> {
     } else {
         return Err(format!("Unsupported non-local file URI: {uri}"));
     };
-    percent_decode_path(&path).map(PathBuf::from)
+    // Python's `url2pathname` (`unquote`): a malformed escape stays as written and
+    // invalid UTF-8 becomes U+FFFD.
+    let path = uri_drive_path(&path, cfg!(windows));
+    let decoded = urlencoding::decode_binary(path.as_bytes());
+    Ok(PathBuf::from(
+        String::from_utf8_lossy(&decoded).into_owned(),
+    ))
 }
 
-fn percent_decode_path(raw: &str) -> Result<String, String> {
-    let mut out = Vec::with_capacity(raw.len());
-    let bytes = raw.as_bytes();
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] == b'%' {
-            if idx + 2 >= bytes.len() {
-                return Err(format!("Invalid percent escape in path: {raw}"));
-            }
-            let hex = std::str::from_utf8(&bytes[idx + 1..idx + 3])
-                .map_err(|_| format!("Invalid percent escape in path: {raw}"))?;
-            let value = u8::from_str_radix(hex, 16)
-                .map_err(|_| format!("Invalid percent escape in path: {raw}"))?;
-            out.push(value);
-            idx += 3;
-        } else {
-            out.push(bytes[idx]);
-            idx += 1;
-        }
+/// Windows `url2pathname` reads `/C:/x` as the drive path `C:/x`.
+fn uri_drive_path(path: &str, windows: bool) -> &str {
+    match path.strip_prefix('/') {
+        Some(drive_path) if windows && is_windows_absolute_path(drive_path) => drive_path,
+        _ => path,
     }
-    String::from_utf8(out).map_err(|_| format!("Invalid UTF-8 in path URI: {raw}"))
 }
 
 fn zip_directory(dir_path: &Path) -> Result<PathBuf, String> {
@@ -257,7 +250,11 @@ impl ExpandUserPath for PathBuf {
                 return home;
             }
         }
-        if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        // A backslash separates only on Windows, as in Python's `expanduser`.
+        let rest = raw
+            .strip_prefix("~/")
+            .or_else(|| raw.strip_prefix("~\\").filter(|_| cfg!(windows)));
+        if let Some(rest) = rest {
             if let Some(home) = dirs::home_dir() {
                 return home.join(rest);
             }

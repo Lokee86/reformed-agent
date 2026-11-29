@@ -1469,6 +1469,15 @@ fn file_uris_decode_to_local_paths_or_explain_the_rejection() {
         file_uri_to_path("file:///srv/plain.md").unwrap(),
         PathBuf::from("/srv/plain.md")
     );
+    // Lenient like Python's `unquote`: bad escapes stay, invalid UTF-8 is replaced.
+    assert_eq!(
+        file_uri_to_path("file:///srv/100%zz%2").unwrap(),
+        PathBuf::from("/srv/100%zz%2")
+    );
+    assert_eq!(
+        file_uri_to_path("file:///srv/%ff.md").unwrap(),
+        PathBuf::from("/srv/\u{FFFD}.md")
+    );
     for (uri, error) in [
         (
             "https://example.com/a.md",
@@ -1480,6 +1489,35 @@ fn file_uris_decode_to_local_paths_or_explain_the_rejection() {
         ),
     ] {
         assert_eq!(file_uri_to_path(uri).unwrap_err(), error, "{uri}");
+    }
+}
+
+#[test]
+fn file_uris_drop_query_and_fragment_and_read_drive_letters_on_windows() {
+    // As `urlparse(url).path`: the query and fragment go before decoding.
+    assert_eq!(
+        file_uri_to_path("file:///srv/a.md#intro").unwrap(),
+        PathBuf::from("/srv/a.md")
+    );
+    assert_eq!(
+        file_uri_to_path("file:///srv/a%23b.md?x=1").unwrap(),
+        PathBuf::from("/srv/a#b.md")
+    );
+    // As Windows `url2pathname`: `/C:/x` is the drive path `C:/x`.
+    assert_eq!(
+        uri_drive_path("/C:/Users/me/notes.md", true),
+        "C:/Users/me/notes.md"
+    );
+    assert_eq!(
+        uri_drive_path("/C:/Users/me/notes.md", false),
+        "/C:/Users/me/notes.md"
+    );
+    assert_eq!(uri_drive_path("/srv/a.md", true), "/srv/a.md");
+    if cfg!(windows) {
+        assert_eq!(
+            file_uri_to_path("file:///C:/Users/me/notes.md").unwrap(),
+            PathBuf::from(r"C:\Users\me\notes.md")
+        );
     }
 }
 
@@ -1545,4 +1583,10 @@ fn expanduser_resolves_the_home_directory_prefix() {
         PathBuf::from("~/notes/a.md").expanduser(),
         home.join("notes/a.md")
     );
+    let backslashed = PathBuf::from("~\\notes").expanduser();
+    if cfg!(windows) {
+        assert_eq!(backslashed, home.join("notes"));
+    } else {
+        assert_eq!(backslashed, PathBuf::from("~\\notes"));
+    }
 }
