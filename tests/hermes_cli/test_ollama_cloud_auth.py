@@ -10,8 +10,12 @@ Covers:
 """
 
 import os
-import pytest
-from unittest.mock import patch, MagicMock
+from urllib.parse import urlsplit
+
+
+def _is_ollama_host(url):
+    host = (urlsplit(url if "://" in url else "//" + url).hostname or "").rstrip(".")
+    return host == "ollama.com" or host.endswith(".ollama.com")
 
 
 # ---------------------------------------------------------------------------
@@ -276,7 +280,7 @@ class TestFallbackBaseUrlPassthrough:
         fb_base_url_hint = (fb.get("base_url") or "").strip() or None
         fb_api_key_hint = (fb.get("api_key") or "").strip() or None
 
-        if fb_base_url_hint and "ollama.com" in fb_base_url_hint.lower() and not fb_api_key_hint:
+        if fb_base_url_hint and _is_ollama_host(fb_base_url_hint) and not fb_api_key_hint:
             fb_api_key_hint = os.getenv("OLLAMA_API_KEY") or None
 
         assert fb_api_key_hint == "fb-ollama-key"
@@ -617,7 +621,7 @@ class TestFallbackEdgeCases:
         fb_base_url_hint = (fb.get("base_url") or "").strip() or None
         fb_api_key_hint = (fb.get("api_key") or "").strip() or None
 
-        if fb_base_url_hint and "ollama.com" in fb_base_url_hint.lower() and not fb_api_key_hint:
+        if fb_base_url_hint and _is_ollama_host(fb_base_url_hint) and not fb_api_key_hint:
             fb_api_key_hint = os.getenv("OLLAMA_API_KEY") or None
 
         assert fb_api_key_hint is None
@@ -636,7 +640,7 @@ class TestFallbackEdgeCases:
         fb_base_url_hint = (fb.get("base_url") or "").strip() or None
         fb_api_key_hint = (fb.get("api_key") or "").strip() or None
 
-        if fb_base_url_hint and "ollama.com" in fb_base_url_hint.lower() and not fb_api_key_hint:
+        if fb_base_url_hint and _is_ollama_host(fb_base_url_hint) and not fb_api_key_hint:
             fb_api_key_hint = os.getenv("OLLAMA_API_KEY") or None
 
         assert fb_api_key_hint == "explicit-key"
@@ -650,7 +654,7 @@ class TestFallbackEdgeCases:
         fb_base_url_hint = (fb.get("base_url") or "").strip() or None
         fb_api_key_hint = (fb.get("api_key") or "").strip() or None
 
-        if fb_base_url_hint and "ollama.com" in fb_base_url_hint.lower() and not fb_api_key_hint:
+        if fb_base_url_hint and _is_ollama_host(fb_base_url_hint) and not fb_api_key_hint:
             fb_api_key_hint = os.getenv("OLLAMA_API_KEY") or None
 
         assert fb_base_url_hint is None

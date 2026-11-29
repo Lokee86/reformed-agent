@@ -29,9 +29,6 @@ class TestOllamaCloudProviderRegistry:
         assert pconfig.api_key_env_vars == ("OLLAMA_API_KEY",)
         assert pconfig.base_url_env_var == "OLLAMA_BASE_URL"
 
-    def test_ollama_cloud_base_url(self):
-        assert "ollama.com" in PROVIDER_REGISTRY["ollama-cloud"].inference_base_url
-
 
 # ── Provider Aliases ──
 

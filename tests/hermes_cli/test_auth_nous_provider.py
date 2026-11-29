@@ -199,7 +199,7 @@ def test_get_nous_auth_status_checks_credential_pool(tmp_path, monkeypatch):
 
     status = get_nous_auth_status()
     assert status["logged_in"] is True
-    assert "example.com" in str(status.get("portal_base_url", ""))
+    assert status["portal_base_url"] == "https://portal.example.com"
 
 
 def test_get_nous_auth_status_auth_store_fallback(tmp_path, monkeypatch):
