@@ -348,7 +348,8 @@ fn elite_sync_gate_aggregates_pass_and_rollback_on_failure() {
     assert_eq!(
         pass.status.code(),
         Some(0),
-        "{}",
+        "{}{}",
+        String::from_utf8_lossy(&pass.stdout),
         String::from_utf8_lossy(&pass.stderr)
     );
     let p_json: Value = serde_json::from_slice(&pass.stdout).expect("json");

@@ -431,11 +431,15 @@ fn check_run_with_local_remote(sandbox: &Path) {
 
     let generated = report["generated_at_utc"].as_str().unwrap();
     assert!(!generated.is_empty());
+    // Reports are written in text mode, as Python's write_text: CRLF on Windows.
+    let newline = if cfg!(windows) { "\r\n" } else { "\n" };
     let md = fs::read_to_string(local.join(md_path)).unwrap();
     assert!(md.contains(&format!("Generated: `{generated}`")));
     assert!(md.contains("total commits tracked: `1`"));
-    assert!(md.ends_with("| _(none)_ | - | - |\n"));
-    assert!(fs::read(local.join(json_path)).unwrap().ends_with(b"\n"));
+    assert!(md.ends_with(&format!("| _(none)_ | - | - |{newline}")));
+    assert!(fs::read_to_string(local.join(json_path))
+        .unwrap()
+        .ends_with(&format!("}}{newline}")));
 
     // Advance the remote to verify that --no-fetch keeps the existing tracking ref.
     commit_file(

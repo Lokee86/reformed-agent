@@ -502,8 +502,10 @@ fn test_intent_report_marks_mapped_and_missing_evidence_in_both_formats() {
     assert_eq!(report["summary"]["mapped_intents"], 1);
     assert_eq!(report["summary"]["unmapped_intents"], intents.len() - 1);
     let markdown = fs::read_to_string(root.join("report/mapping.md")).unwrap();
-    assert!(markdown.contains("| `gateway-platform-behavior` | yes |\n"));
-    assert!(markdown.contains("| `tool-runtime-behavior` | no |\n"));
+    // Reports are written in text mode, as Python's write_text: CRLF on Windows.
+    let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+    assert!(markdown.contains(&format!("| `gateway-platform-behavior` | yes |{newline}")));
+    assert!(markdown.contains(&format!("| `tool-runtime-behavior` | no |{newline}")));
 }
 
 #[test]

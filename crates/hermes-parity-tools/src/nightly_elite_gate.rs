@@ -507,7 +507,7 @@ mod tests {
     fn path_arguments_become_absolute_and_empty_ones_fail() {
         let cwd = std::env::current_dir().expect("cwd");
         let rel = absolute_arg("--log-dir", "logs/x").expect("absolute");
-        assert_eq!(rel, cwd.join("logs/x").to_string_lossy());
+        assert_eq!(rel, crate::py::path_str(&crate::py::join(&cwd, "logs/x")));
         assert_eq!(repo_root_arg(None).expect("cwd"), cwd.to_string_lossy());
         assert_eq!(
             absolute_arg("--repo-root", ""),

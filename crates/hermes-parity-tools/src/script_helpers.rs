@@ -291,8 +291,47 @@ pub(crate) fn run_process(
     })
 }
 
+/// `bash` as a shell finds it on PATH. Windows searches its system folder
+/// before PATH, and WSL installs a `bash.exe` there (Store WSL registers one
+/// as an app alias in `WindowsApps`), so on Windows take the first `bash.exe`
+/// on PATH outside both folders. This helps only when another folder holding
+/// `bash.exe` (Git's `usr\bin`, or MSYS2's) is on PATH; otherwise the caller
+/// starts bare `bash`, WSL's where it is installed.
+pub(crate) fn bash() -> String {
+    #[cfg(windows)]
+    let path = std::env::var_os("PATH");
+    #[cfg(not(windows))]
+    let path: Option<std::ffi::OsString> = None;
+    bash_on_path(path.as_deref(), Path::is_file)
+}
+
+/// The first `bash.exe` in an absolute `path` entry for which `is_file`
+/// holds, else `bash`. Empty and relative entries are skipped, so a
+/// `bash.exe` in the current folder is never chosen, and nor is a `System32`
+/// or `WindowsApps` entry (any case), which hold WSL's launcher.
+fn bash_on_path(path: Option<&std::ffi::OsStr>, is_file: impl Fn(&Path) -> bool) -> String {
+    path.and_then(|path| {
+        std::env::split_paths(path)
+            .filter(|dir| dir.is_absolute())
+            .filter(|dir| {
+                !dir.file_name().is_some_and(|name| {
+                    ["System32", "WindowsApps"]
+                        .iter()
+                        .any(|skip| name.eq_ignore_ascii_case(skip))
+                })
+            })
+            .map(|dir| dir.join("bash.exe"))
+            .find(|exe| is_file(exe))
+    })
+    .map_or_else(|| "bash".to_string(), |found| py::path_str(&found))
+}
+
+#[cfg(test)]
+#[path = "script_helpers_bash_tests.rs"]
+mod bash_tests;
+
 pub(crate) fn run_bash_lc(command: &str, cwd: &Path) -> Result<CaptureResult, String> {
-    let argv = vec!["bash".to_string(), "-lc".to_string(), command.to_string()];
+    let argv = vec![bash(), "-lc".to_string(), command.to_string()];
     run_process(&argv, cwd, None)
 }
 

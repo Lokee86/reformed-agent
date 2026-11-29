@@ -297,7 +297,7 @@ fn gate_writes_and_prints_guard_ref_and_worktree_reports() {
     );
     assert!(stdout.contains("[upstream-surface-coverage] FAILED (missing=1 checked=3)"));
     assert!(stdout.contains("[upstream-surface-coverage] PASSED (missing=0 checked=4)"));
-    let worktree_path = sandbox.join("reports/worktree.json");
+    let worktree_path = py::join(&sandbox, "reports/worktree.json");
     assert!(stdout.contains(&format!(
         "[upstream-surface-coverage] Report: {}",
         py::path_str(&worktree_path)
@@ -311,7 +311,7 @@ fn gate_writes_and_prints_guard_ref_and_worktree_reports() {
         .next()
         .unwrap()
         .unwrap();
-    let blocked_path = sandbox.join("reports/blocked.json");
+    let blocked_path = py::join(&sandbox, "reports/blocked.json");
     let mut expected = read_report(&blocked_path);
     expected["report_path"] = json!(py::path_str(&blocked_path));
     assert_eq!(printed, expected);

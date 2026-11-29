@@ -137,7 +137,10 @@ fn tail(text: &str) -> &str {
 fn shell_check(root: &Path, command: &str) -> Py {
     let started_at = py::utc_isoformat();
     let start = Instant::now();
-    let output = ProcessOutput::capture(Command::new("bash").args(["-lc", command]), root);
+    let output = ProcessOutput::capture(
+        Command::new(crate::script_helpers::bash()).args(["-lc", command]),
+        root,
+    );
     let finished_at = py::utc_isoformat();
     output.report(
         command,

@@ -202,7 +202,7 @@ fn strip_newlines(text: &str) -> String {
 fn bash_capture(command: &str) -> (bool, String) {
     let run = || -> std::io::Result<(ExitStatus, Vec<u8>)> {
         let (mut reader, writer) = std::io::pipe()?;
-        let mut cmd = Command::new("bash");
+        let mut cmd = Command::new(crate::script_helpers::bash());
         cmd.arg("-lc")
             .arg(command)
             .stdout(writer.try_clone()?)
@@ -1188,7 +1188,7 @@ impl Sync {
         let c = &self.c;
         if c.run_tests {
             log(&format!("Running verification: {}", c.test_cmd));
-            status_of("bash", &["-lc", &c.test_cmd])?;
+            status_of(&crate::script_helpers::bash(), &["-lc", &c.test_cmd])?;
             log("Verifying fork carry contracts");
             if status_of("cargo", &FORK_CARRY).is_err() {
                 self.report.line("status: fork-carry-failed")?;
