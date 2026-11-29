@@ -141,46 +141,61 @@
         assert!(config.prefill_messages.is_empty());
     }
 
+    fn record_stream_text() -> (Arc<Mutex<String>>, impl Fn(StreamChunk) + Send + Sync + 'static) {
+        let text = Arc::new(Mutex::new(String::new()));
+        let recorded = Arc::clone(&text);
+        (text, move |chunk: StreamChunk| {
+            if let Some(content) = chunk.delta.and_then(|delta| delta.content) {
+                recorded.lock().expect("stream text lock").push_str(&content);
+            }
+        })
+    }
+
+    #[derive(Default)]
+    struct CapturingProvider {
+        seen_messages: Mutex<Vec<Message>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for CapturingProvider {
+        async fn chat_completion(
+            &self,
+            messages: &[Message],
+            _tools: &[ToolSchema],
+            _max_tokens: Option<u32>,
+            _temperature: Option<f64>,
+            _model: Option<&str>,
+            _extra_body: Option<&serde_json::Value>,
+        ) -> Result<LlmResponse, AgentError> {
+            *self.seen_messages.lock().expect("seen messages lock") = messages.to_vec();
+            Ok(LlmResponse {
+                message: Message::assistant("done"),
+                usage: None,
+                model: "test".to_string(),
+                finish_reason: Some("stop".to_string()),
+            })
+        }
+
+        fn chat_completion_stream(
+            &self,
+            messages: &[Message],
+            _tools: &[ToolSchema],
+            _max_tokens: Option<u32>,
+            _temperature: Option<f64>,
+            _model: Option<&str>,
+            _extra_body: Option<&serde_json::Value>,
+        ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+            *self.seen_messages.lock().expect("seen messages lock") = messages.to_vec();
+            futures::stream::iter([
+                Ok(stream_chunk_content("done")),
+                Ok(stream_chunk_finish("stop")),
+            ])
+            .boxed()
+        }
+    }
+
     #[tokio::test]
     async fn prefill_messages_are_model_visible_but_not_returned_for_persistence() {
-        #[derive(Default)]
-        struct CapturingProvider {
-            seen_messages: Mutex<Vec<Message>>,
-        }
-
-        #[async_trait::async_trait]
-        impl LlmProvider for CapturingProvider {
-            async fn chat_completion(
-                &self,
-                messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<LlmResponse, AgentError> {
-                *self.seen_messages.lock().expect("seen messages lock") = messages.to_vec();
-                Ok(LlmResponse {
-                    message: Message::assistant("done"),
-                    usage: None,
-                    model: "test".to_string(),
-                    finish_reason: Some("stop".to_string()),
-                })
-            }
-
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         let provider = std::sync::Arc::new(CapturingProvider::default());
         let mut config = AgentConfig {
             skip_memory: true,
@@ -234,80 +249,58 @@
 
     #[tokio::test]
     async fn ephemeral_system_prompt_is_model_visible_but_not_returned_for_persistence() {
-        #[derive(Default)]
-        struct CapturingProvider {
-            seen_messages: Mutex<Vec<Message>>,
-        }
-
-        #[async_trait::async_trait]
-        impl LlmProvider for CapturingProvider {
-            async fn chat_completion(
-                &self,
-                messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<LlmResponse, AgentError> {
-                *self.seen_messages.lock().expect("seen messages lock") = messages.to_vec();
-                Ok(LlmResponse {
-                    message: Message::assistant("done"),
-                    usage: None,
-                    model: "test".to_string(),
-                    finish_reason: Some("stop".to_string()),
-                })
+        let prompt = "ephemeral test-only system prompt";
+        for streaming in [false, true] {
+            let provider = Arc::new(CapturingProvider::default());
+            let mut config = AgentConfig {
+                skip_memory: true,
+                skip_context_files: true,
+                ephemeral_system_prompt: Some(prompt.to_string()),
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone());
+            let messages = vec![Message::user("real question")];
+            let (stream_text, on_chunk) = record_stream_text();
+            let result = if streaming {
+                agent
+                    .run_stream(messages, Some(Vec::new()), Some(Box::new(on_chunk)))
+                    .await
+            } else {
+                agent.run(messages, Some(Vec::new())).await
             }
-
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
-        let provider = std::sync::Arc::new(CapturingProvider::default());
-        let mut config = AgentConfig {
-            skip_memory: true,
-            skip_context_files: true,
-            ephemeral_system_prompt: Some("ephemeral test-only system prompt".to_string()),
-            ..AgentConfig::default()
-        };
-        let _home = isolate_route_learning_home(&mut config);
-        let agent = AgentLoop::new(
-            config,
-            std::sync::Arc::new(ToolRegistry::new()),
-            provider.clone(),
-        );
-
-        let result = agent
-            .run(vec![Message::user("real question")], Some(Vec::new()))
-            .await
             .expect("agent run");
+            assert_eq!(
+                stream_text.lock().expect("stream text lock").as_str(),
+                if streaming { "done" } else { "" }
+            );
 
-        let seen = provider.seen_messages.lock().expect("seen messages lock");
-        let question = seen.iter().position(|m| m.content.as_deref() == Some("real question"));
-        let extra = seen.iter().position(|m| m.content.as_deref() == Some("ephemeral test-only system prompt"));
-        assert!(question.expect("user question") < extra.expect("ephemeral system prompt"));
+            let seen = provider.seen_messages.lock().expect("seen messages lock");
+            let question = seen.iter().position(|message| {
+                message.role == MessageRole::User
+                    && message.content.as_deref() == Some("real question")
+            });
+            let extra = seen.iter().position(|message| {
+                message.role == MessageRole::System && message.content.as_deref() == Some(prompt)
+            });
+            assert!(
+                question.expect("user question") < extra.expect("ephemeral system prompt"),
+                "streaming={streaming}"
+            );
 
-        assert!(!result
-            .messages
-            .iter()
-            .any(|m| m.content.as_deref() == Some("ephemeral test-only system prompt")));
-        assert!(result
-            .messages
-            .iter()
-            .any(|m| m.content.as_deref() == Some("real question")));
-        assert!(result
-            .messages
-            .iter()
-            .any(|m| m.content.as_deref() == Some("done")));
+            assert!(!result
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some(prompt)));
+            assert!(result
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some("real question")));
+            assert!(result
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some("done")));
+        }
     }
 
     #[test]
@@ -1954,44 +1947,6 @@
 
     #[tokio::test]
     async fn code_index_scan_waits_for_run_not_the_constructor() {
-        #[derive(Default)]
-        struct CapturingProvider {
-            seen_messages: Mutex<Vec<Message>>,
-        }
-
-        #[async_trait::async_trait]
-        impl LlmProvider for CapturingProvider {
-            async fn chat_completion(
-                &self,
-                messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<LlmResponse, AgentError> {
-                *self.seen_messages.lock().expect("seen messages lock") = messages.to_vec();
-                Ok(LlmResponse {
-                    message: Message::assistant("done"),
-                    usage: None,
-                    model: "test".to_string(),
-                    finish_reason: Some("stop".to_string()),
-                })
-            }
-
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         let workspace = tempfile::tempdir().expect("tempdir");
         let marker = workspace.path().join("marker.rs");
         std::fs::write(&marker, "pub fn repo_map_marker_fn() {}\n").expect("write marker");

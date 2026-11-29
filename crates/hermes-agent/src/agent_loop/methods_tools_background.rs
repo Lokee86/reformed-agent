@@ -18,6 +18,56 @@ impl AgentLoop {
         deduped
     }
 
+    fn prepare_turn_tool_calls(
+        &self,
+        requested_calls: &[ToolCall],
+        ctx: &mut ContextManager,
+        assistant_idx: usize,
+        repo_review_budget_state: &mut RepoReviewBudgetState,
+    ) -> Option<Vec<ToolCall>> {
+        let mut tool_calls = Self::deduplicate_tool_calls(requested_calls);
+        for tc in &mut tool_calls {
+            self.repair_tool_call(tc);
+            self.hydrate_session_search_args(tc);
+        }
+        if let Some(note) =
+            apply_repo_review_tool_profile_narrowing(&mut tool_calls, ctx.get_messages())
+        {
+            self.emit_status("lifecycle", "Applied repo-review tool profile narrowing.");
+            ctx.add_message(Message::system(note));
+        }
+        if let Some(note) = apply_repo_review_discovery_budget_policy(
+            &mut tool_calls,
+            ctx.get_messages(),
+            repo_review_budget_state,
+        ) {
+            self.emit_status("lifecycle", "Applied repo-review discovery budget policy.");
+            ctx.add_message(Message::system(note));
+        }
+        if let Some(note) =
+            google_workspace_auth_blocker_mutation_guard(ctx.get_messages(), &tool_calls)
+        {
+            self.emit_status(
+                "lifecycle",
+                "Blocked Google Workspace credential/setup mutation after auth blocker.",
+            );
+            ctx.add_message(Message::system(note));
+            ctx.add_message(Message::user(
+                "Stop setup/remediation. Final-answer the exact Google Workspace auth blocker now.",
+            ));
+            Self::sync_stored_tool_calls(ctx, assistant_idx, &[]);
+            return None;
+        }
+        Self::sync_stored_tool_calls(ctx, assistant_idx, &tool_calls);
+        if tool_calls.is_empty() {
+            ctx.add_message(Message::system(
+                "[SYSTEM] Tool profile/budget policy filtered this turn's calls. Propose refined, scoped code-inspection calls next.",
+            ));
+            return None;
+        }
+        Some(tool_calls)
+    }
+
     /// Make the stored assistant message at `idx` carry exactly `calls`, the
     /// calls this turn answers, so no call in the history lacks a result.
     /// Replayed Anthropic `tool_use` blocks follow the same list. A message

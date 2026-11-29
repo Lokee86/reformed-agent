@@ -206,103 +206,80 @@
         }
     }
 
-    #[test]
-    fn test_self_evolution_skill_counter_ticks_each_iteration() {
-        use futures::stream::BoxStream;
-        use hermes_core::JsonSchema;
-
-        struct DummyProvider;
-        #[async_trait::async_trait]
-        impl LlmProvider for DummyProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<hermes_core::LlmResponse, AgentError> {
-                Ok(hermes_core::LlmResponse {
-                    message: Message::assistant("done"),
-                    usage: None,
-                    model: "dummy".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
+    struct CounterReplyProvider;
+    #[async_trait::async_trait]
+    impl LlmProvider for CounterReplyProvider {
+        async fn chat_completion(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolSchema],
+            _max_tokens: Option<u32>,
+            _temperature: Option<f64>,
+            _model: Option<&str>,
+            _extra_body: Option<&serde_json::Value>,
+        ) -> Result<hermes_core::LlmResponse, AgentError> {
+            Ok(hermes_core::LlmResponse {
+                message: Message::assistant("done"),
+                usage: None,
+                model: "dummy".into(),
+                finish_reason: Some("stop".into()),
+            })
         }
 
-        let mut registry = ToolRegistry::new();
-        registry.register(
-            "skill_manage",
-            ToolSchema::new("skill_manage", "Manage skills", JsonSchema::new("object")),
-            Arc::new(|_args| Ok("{\"success\":true}".to_string())),
-        );
+        fn chat_completion_stream(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolSchema],
+            _max_tokens: Option<u32>,
+            _temperature: Option<f64>,
+            _model: Option<&str>,
+            _extra_body: Option<&serde_json::Value>,
+        ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+            futures::stream::iter([
+                Ok(stream_chunk_content("done")),
+                Ok(stream_chunk_finish("stop")),
+            ])
+            .boxed()
+        }
+    }
 
-        let config = AgentConfig {
-            skill_creation_nudge_interval: 10,
-            ..AgentConfig::default()
-        };
-        let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(DummyProvider));
-        let rt = tokio::runtime::Runtime::new().expect("runtime");
-        let _ = rt
-            .block_on(agent.run(vec![Message::user("hello")], None))
+    #[tokio::test]
+    async fn test_self_evolution_skill_counter_ticks_each_iteration() {
+        for streaming in [false, true] {
+            let mut registry = ToolRegistry::new();
+            registry.register(
+                "skill_manage",
+                ToolSchema::new("skill_manage", "Manage skills", JsonSchema::new("object")),
+                Arc::new(|_args| Ok("{\"success\":true}".to_string())),
+            );
+
+            let mut config = AgentConfig {
+                skill_creation_nudge_interval: 10,
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(CounterReplyProvider));
+            let messages = vec![Message::user("hello")];
+            let (stream_text, on_chunk) = record_stream_text();
+            let result = if streaming {
+                agent.run_stream(messages, None, Some(Box::new(on_chunk))).await
+            } else {
+                agent.run(messages, None).await
+            }
             .expect("agent run should succeed");
+            assert!(result.finished_naturally);
+            assert_eq!(
+                stream_text.lock().expect("stream text lock").as_str(),
+                if streaming { "done" } else { "" }
+            );
 
-        let counters = agent.evolution_counters.lock().expect("counter lock");
-        assert_eq!(counters.iters_since_skill, 1);
+            let counters = agent.evolution_counters.lock().expect("counter lock");
+            assert_eq!(counters.iters_since_skill, 1, "streaming={streaming}");
+        }
     }
 
     #[test]
     fn test_self_evolution_parity_fixtures_v2026_4_13_memory_nudge() {
-        use futures::stream::BoxStream;
-        use hermes_core::JsonSchema;
-
-        struct DummyProvider;
-        #[async_trait::async_trait]
-        impl LlmProvider for DummyProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<hermes_core::LlmResponse, AgentError> {
-                Ok(hermes_core::LlmResponse {
-                    message: Message::assistant("done"),
-                    usage: None,
-                    model: "dummy".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         // Fixture-style cases distilled from Python v2026.4.13:
         // - counter persists across runs
         // - resets to 0 when hitting interval threshold
@@ -334,7 +311,7 @@
                 memory_nudge_interval: 2,
                 ..AgentConfig::default()
             };
-            let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(DummyProvider));
+            let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(CounterReplyProvider));
             let rt = tokio::runtime::Runtime::new().expect("runtime");
             for _ in 0..case.runs {
                 let _ = rt
