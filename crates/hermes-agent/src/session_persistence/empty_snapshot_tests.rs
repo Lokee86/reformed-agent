@@ -42,6 +42,29 @@ fn deleting_empty_sessions_keeps_unrecognised_snapshots_and_nonempty_transcripts
 }
 
 #[test]
+fn delete_session_reports_an_unwritable_transcript_path() {
+    let home = tempfile::tempdir().unwrap();
+    let transcript = home.path().join("sessions").join("session.jsonl");
+    std::fs::create_dir_all(&transcript).unwrap();
+    let sentinel = transcript.join("keep");
+    std::fs::write(&sentinel, b"keep the fixture directory").unwrap();
+    let store = SessionPersistence::new(home.path());
+
+    let result = store.delete_session("session");
+    assert!(matches!(
+        result,
+        Err(AgentError::Io(message))
+            if message.starts_with("Failed to remove session transcript")
+                && message.contains(&transcript.display().to_string())
+    ));
+    assert_eq!(
+        std::fs::read(sentinel).unwrap(),
+        b"keep the fixture directory"
+    );
+    assert!(!store.db_path().exists());
+}
+
+#[test]
 fn maintenance_surfaces_an_unreadable_marker_without_pruning() {
     let home = tempfile::tempdir().unwrap();
     let store = SessionPersistence::new(home.path());

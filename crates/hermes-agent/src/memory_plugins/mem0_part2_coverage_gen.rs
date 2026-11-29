@@ -153,13 +153,21 @@ fn sync_turn_success_sends_truncated_messages() {
 
     let (base, rx) = mock_server(vec![(200, r#"{"ok":true}"#)]);
     let plugin = plugin_with(cfg(base));
-    let long_user = "a".repeat(5000);
-    plugin.sync_turn(&long_user, "assistant reply", "s");
+    plugin.consecutive_failures.store(1, Ordering::Relaxed);
+    let expected_user = "é".repeat(4000);
+    let long_user = format!("  {expected_user}tail  ");
+    plugin.sync_turn(&long_user, "  assistant reply  ", "s");
     let req = recv(&rx);
     assert!(req.starts_with("POST /memories "));
-    assert!(req.contains(&"a".repeat(4000)));
-    assert!(!req.contains(&"a".repeat(4001)));
-    assert!(req.contains("assistant reply"));
+    let (_, body) = req.split_once("\r\n\r\n").expect("request body");
+    assert_eq!(
+        parse(body)["messages"],
+        json!([
+            {"role": "user", "content": expected_user},
+            {"role": "assistant", "content": "assistant reply"},
+        ])
+    );
+    assert!(wait_until(|| plugin.consecutive_failures.load(Ordering::Relaxed) == 0));
 }
 
 #[test]
@@ -168,8 +176,12 @@ fn sync_turn_failure_records_failure() {
         return;
     }
 
-    let plugin = plugin_with(cfg(dead_base_url()));
+    let (base, rx) = mock_server(vec![(503, r#"{"error":"unavailable"}"#); 3]);
+    let plugin = plugin_with(cfg(base));
     plugin.sync_turn("user", "assistant", "s");
+    for path in ["memories", "memories/add", "memory"] {
+        assert!(recv(&rx).starts_with(&format!("POST /{path} ")));
+    }
     assert!(wait_until(|| plugin
         .consecutive_failures
         .load(Ordering::Relaxed)

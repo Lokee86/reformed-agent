@@ -95,10 +95,8 @@ fn mock_server(responses: Vec<(u16, &'static str)>) -> (String, mpsc::Receiver<S
 }
 
 fn dead_base_url() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    drop(listener);
-    format!("http://{addr}")
+    // Connecting to port zero fails without releasing a port another fixture can bind.
+    "http://127.0.0.1:0".to_string()
 }
 
 fn cfg(base_url: String) -> Mem0Config {
