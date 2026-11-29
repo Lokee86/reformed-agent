@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use clap::{Parser, ValueEnum};
 use hermes_config::{load_config, GatewayConfig};
+#[cfg(feature = "agent-loop")]
 use hermes_core::SkillProvider;
 #[cfg(feature = "agent-loop")]
 use hermes_eval::AgentLoopRollout;
@@ -17,7 +18,9 @@ use hermes_eval::{
     ConfiguredBenchmarkAdapter, EvalError, EvalResult, JsonReporter, Reporter, Runner,
     RunnerConfig, SmokeRollout,
 };
+#[cfg(feature = "agent-loop")]
 use hermes_skills::{FileSkillStore, SkillManager};
+#[cfg(feature = "agent-loop")]
 use hermes_tools::ToolRegistry;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -250,5 +253,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "hermes-bench_coverage_gen.rs"]
+#[path = "coverage/hermes_bench.rs"]
 mod coverage_gen;

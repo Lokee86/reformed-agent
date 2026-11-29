@@ -1,136 +1,21 @@
 use super::*;
 use crate::adapter::BenchmarkMetadata;
 use crate::verifier::Verifier;
-use serde::de::value::{Error as FixtureError, MapDeserializer, SeqDeserializer};
-use serde::de::{IntoDeserializer, Visitor};
 use serde_json::{json, Value};
 use std::time::Duration;
 
-// Give adapter-specific fields neutral values. The tests set the three
-// TaskSpec fields the runner reads explicitly in fixture_task.
-#[derive(Clone, Copy)]
-struct FixtureValue;
-
-impl<'de> IntoDeserializer<'de, FixtureError> for FixtureValue {
-    type Deserializer = Self;
-
-    fn into_deserializer(self) -> Self::Deserializer {
-        self
-    }
-}
-
-macro_rules! fixture_scalars {
-    ($($method:ident => $visit:ident($value:expr)),+ $(,)?) => {
-        $(
-            fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-                visitor.$visit($value)
-            }
-        )+
-    };
-}
-
-impl<'de> serde::Deserializer<'de> for FixtureValue {
-    type Error = FixtureError;
-
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_unit()
-    }
-
-    fixture_scalars! {
-        deserialize_bool => visit_bool(false),
-        deserialize_i8 => visit_i8(0),
-        deserialize_i16 => visit_i16(0),
-        deserialize_i32 => visit_i32(0),
-        deserialize_i64 => visit_i64(0),
-        deserialize_i128 => visit_i128(0),
-        deserialize_u8 => visit_u8(0),
-        deserialize_u16 => visit_u16(0),
-        deserialize_u32 => visit_u32(0),
-        deserialize_u64 => visit_u64(0),
-        deserialize_u128 => visit_u128(0),
-        deserialize_f32 => visit_f32(0.0),
-        deserialize_f64 => visit_f64(0.0),
-        deserialize_char => visit_char('x'),
-        deserialize_str => visit_borrowed_str(""),
-        deserialize_string => visit_borrowed_str(""),
-        deserialize_bytes => visit_borrowed_bytes(b""),
-        deserialize_byte_buf => visit_borrowed_bytes(b""),
-    }
-
-    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_none()
-    }
-
-    fn deserialize_newtype_struct<V: Visitor<'de>>(
-        self,
-        _: &'static str,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        visitor.visit_newtype_struct(self)
-    }
-
-    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        self.deserialize_tuple(0, visitor)
-    }
-
-    fn deserialize_tuple<V: Visitor<'de>>(
-        self,
-        len: usize,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        visitor.visit_seq(SeqDeserializer::new((0..len).map(|_| self)))
-    }
-
-    fn deserialize_tuple_struct<V: Visitor<'de>>(
-        self,
-        _: &'static str,
-        len: usize,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        self.deserialize_tuple(len, visitor)
-    }
-
-    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
-        visitor.visit_map(MapDeserializer::new(std::iter::empty::<(&str, Self)>()))
-    }
-
-    fn deserialize_struct<V: Visitor<'de>>(
-        self,
-        _: &'static str,
-        fields: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        self.deserialize_tuple(fields.len(), visitor)
-    }
-
-    fn deserialize_enum<V: Visitor<'de>>(
-        self,
-        _: &'static str,
-        variants: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        let variant = variants
-            .first()
-            .copied()
-            .ok_or_else(|| serde::de::Error::custom("fixture enum has no variants"))?;
-        visitor.visit_enum(variant.into_deserializer())
-    }
-
-    serde::forward_to_deserialize_any! {
-        unit unit_struct identifier ignored_any
-    }
-}
-
 fn fixture_task(id: &str, category: Option<&str>) -> TaskSpec {
-    let mut task = TaskSpec::deserialize(FixtureValue).expect("construct task fixture");
-    task.task_id = id.into();
-    task.category = category.map(str::to_owned);
-    task.timeout = if id == "timeout" {
-        Duration::ZERO
-    } else {
-        Duration::from_secs(5)
-    };
-    task
+    TaskSpec {
+        task_id: id.into(),
+        category: category.map(str::to_owned),
+        instruction: String::new(),
+        context: Value::Null,
+        timeout: if id == "timeout" {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(5)
+        },
+    }
 }
 
 struct FixtureRollout;

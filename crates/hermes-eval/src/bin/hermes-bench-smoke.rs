@@ -44,5 +44,5 @@ async fn main() -> std::process::ExitCode {
 }
 
 #[cfg(test)]
-#[path = "hermes-bench-smoke_coverage_gen.rs"]
+#[path = "coverage/hermes_bench_smoke.rs"]
 mod coverage_gen;

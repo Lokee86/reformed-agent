@@ -1,16 +1,6 @@
-// Cargo also auto-discovers this file as a standalone binary. The test below
-// runs only in the smoke binary's harness, where `crate::main` is the real entry point.
-#[allow(dead_code)]
-fn main() -> std::process::ExitCode {
-    std::process::ExitCode::SUCCESS
-}
-
-#[cfg(test)]
 use serde_json::Value;
-#[cfg(test)]
 use std::process::{Command, ExitCode};
 
-#[cfg(test)]
 fn contains_string(value: &Value, expected: &str) -> bool {
     match value {
         Value::String(text) => text == expected,
@@ -24,10 +14,6 @@ fn contains_string(value: &Value, expected: &str) -> bool {
 
 #[test]
 fn smoke_reports_selected_and_default_models() {
-    if env!("CARGO_BIN_NAME") != "hermes-bench-smoke" {
-        return;
-    }
-
     const CHILD: &str = "HERMES_EVAL_SMOKE_COVERAGE_CHILD";
 
     if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("1")) {

@@ -1,50 +1,3 @@
-// Cargo also autodiscovers this file as a binary because it lives in src/bin.
-#[cfg(not(test))]
-fn main() {}
-
-// These placeholders let the autodiscovered test target type-check. The tests
-// skip that target and call the real helpers through crate:: in hermes-bench.
-#[cfg(test)]
-#[allow(dead_code)]
-#[derive(clap::Parser)]
-struct Args {
-    #[arg(long)]
-    model: Option<String>,
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn load_gateway_config(
-    _: Option<&std::path::Path>,
-) -> hermes_eval::EvalResult<hermes_config::GatewayConfig> {
-    unreachable!("only the hermes-bench test target has a gateway config loader")
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn resolve_model(_: &Args, _: &hermes_config::GatewayConfig) -> String {
-    unreachable!("only the hermes-bench test target has a model resolver")
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn default_output_path(_: &std::path::Path) -> std::path::PathBuf {
-    unreachable!("only the hermes-bench test target has an output path helper")
-}
-
-#[cfg(all(test, feature = "agent-loop"))]
-#[allow(dead_code)]
-async fn run_agent_rollout(
-    _: std::sync::Arc<hermes_eval::ConfiguredBenchmarkAdapter>,
-    _: &hermes_eval::Runner,
-    _: &hermes_config::GatewayConfig,
-    _: &str,
-    _: bool,
-) -> hermes_eval::EvalResult<hermes_eval::RunRecord> {
-    unreachable!("only the hermes-bench test target has an agent rollout helper")
-}
-
-#[cfg(test)]
 mod tests {
     #[cfg(feature = "agent-loop")]
     use crate::run_agent_rollout;
@@ -59,10 +12,6 @@ mod tests {
 
     const TEST_HOME: &str = "HERMES_BENCH_COVERAGE_HOME";
     const EXPECTED_MODEL: &str = "HERMES_BENCH_COVERAGE_EXPECTED_MODEL";
-
-    fn is_bench_test_target() -> bool {
-        module_path!().ends_with("::coverage_gen::tests")
-    }
 
     fn isolated_home() -> Option<PathBuf> {
         env::var_os(TEST_HOME).map(PathBuf::from)
@@ -104,9 +53,6 @@ mod tests {
 
     #[test]
     fn gateway_config_uses_explicit_directory() {
-        if !is_bench_test_target() {
-            return;
-        }
         let Some(home) = isolated_home() else {
             run_isolated("gateway_config_uses_explicit_directory", &[]);
             return;
@@ -131,9 +77,6 @@ mod tests {
 
     #[test]
     fn model_resolution_prefers_nonblank_cli_then_config_then_environment() {
-        if !is_bench_test_target() {
-            return;
-        }
         let Some(home) = isolated_home() else {
             for (environment, expected) in [
                 (
@@ -181,10 +124,6 @@ mod tests {
 
     #[test]
     fn default_output_path_uses_the_stem_or_the_benchmark_fallback() {
-        if !is_bench_test_target() {
-            return;
-        }
-
         for (benchmark, expected_prefix) in [
             (Path::new("datasets/smoke.v2.toml"), "smoke.v2-"),
             (Path::new(""), "benchmark-"),
@@ -214,9 +153,6 @@ mod tests {
     #[cfg(feature = "agent-loop")]
     #[tokio::test]
     async fn agent_rollout_obeys_an_empty_task_selection() {
-        if !is_bench_test_target() {
-            return;
-        }
         let Some(home) = isolated_home() else {
             run_isolated("agent_rollout_obeys_an_empty_task_selection", &[]);
             return;
