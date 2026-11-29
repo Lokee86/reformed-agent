@@ -465,7 +465,7 @@ impl App {
                 } else {
                     final_target = format!("{}:{}", provider, fallback.trim());
                     notes.push(format!(
-                        "quorum model not in provider catalog: {} ; fallback -> {} ; close matches: (none)",
+                        "quorum model not in provider catalog: {} ; fallback -> {}",
                         normalized, final_target
                     ));
                 }

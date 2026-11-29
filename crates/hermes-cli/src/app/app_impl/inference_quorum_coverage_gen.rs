@@ -47,7 +47,7 @@ async fn quorum_resolves_catalog_aliases_pinned_models_and_fallbacks() {
         [
             "quorum model remapped via catalog: lab:amber -> lab:catalog/amber",
             "quorum model preserved despite catalog miss: lab:ancient-20250101",
-            "quorum model not in provider catalog: lab:zzzzzz ; fallback -> lab:catalog/base ; close matches: (none)",
+            "quorum model not in provider catalog: lab:zzzzzz ; fallback -> lab:catalog/base",
         ]
     );
 
