@@ -631,6 +631,26 @@ mod tests {
     }
 
     #[test]
+    fn missing_archive_and_restore_targets_leave_other_skills_in_place() {
+        let dir = tempdir().unwrap();
+        let skills = dir.path();
+        let active = write_skill(skills, "other-active", None);
+        let archived = write_skill(skills, "other-archived", Some(".archive"));
+
+        assert_eq!(
+            archive_skill(skills, "missing").unwrap(),
+            (false, "Skill 'missing' not found.".into())
+        );
+        assert_eq!(
+            restore_skill(skills, "missing").unwrap(),
+            (false, "Archived skill 'missing' not found.".into())
+        );
+        assert!(active.join("SKILL.md").is_file());
+        assert!(archived.join("SKILL.md").is_file());
+        assert!(!usage_file(skills).exists());
+    }
+
+    #[test]
     fn empty_legacy_hub_lock_does_not_protect_local_skills() {
         let dir = tempdir().unwrap();
         let skills = dir.path();
@@ -643,6 +663,24 @@ mod tests {
         assert!(!local.exists());
         assert!(restore_skill(skills, "draft-review").unwrap().0);
         assert!(skills.join("draft-review/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn legacy_hub_entry_without_install_path_protects_its_named_skill() {
+        let dir = tempdir().unwrap();
+        let skills = dir.path();
+        let skill = write_skill(skills, "catalogue-notes", None);
+        fs::create_dir(skills.join(".hub")).unwrap();
+        fs::write(
+            skills.join(".hub/lock.json"),
+            r#"{"installed":[{"name":"catalogue-notes"}]}"#,
+        )
+        .unwrap();
+
+        assert!(is_protected_skill(skills, "catalogue-notes"));
+        assert!(!archive_skill(skills, "catalogue-notes").unwrap().0);
+        assert!(skill.join("SKILL.md").is_file());
+        assert!(!skills.join(".archive").exists());
     }
 
     #[test]
