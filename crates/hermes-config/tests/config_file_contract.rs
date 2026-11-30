@@ -1,6 +1,8 @@
 use std::fs;
 
-use hermes_config::loader::{load_from_json, load_prefill_messages_file, ConfigError};
+use hermes_config::loader::{
+    load_from_json, load_prefill_messages_file, load_user_config_file, ConfigError,
+};
 use hermes_core::MessageRole;
 
 #[test]
@@ -71,4 +73,29 @@ fn json_config_loads_legacy_discord_allowlist_and_preserves_canonical_users() {
     .unwrap();
     let config = load_from_json(&path).unwrap();
     assert_eq!(config.platforms["discord"].allowed_users, ["observer"]);
+}
+
+#[test]
+fn blank_provider_fields_are_discarded_when_loading_user_config() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    fs::write(
+        &path,
+        r#"llm_providers:
+  blank-fixture:
+    api_key_env: " "
+    base_url: "\t"
+    oauth_client_id: " "
+  ollama-local:
+    base_url: http://127.0.0.1:9/v1
+"#,
+    )
+    .unwrap();
+
+    let config = load_user_config_file(&path).unwrap();
+    assert!(!config.llm_providers.contains_key("blank-fixture"));
+    assert_eq!(
+        config.llm_providers["ollama-local"].base_url.as_deref(),
+        Some("http://127.0.0.1:9/v1")
+    );
 }
