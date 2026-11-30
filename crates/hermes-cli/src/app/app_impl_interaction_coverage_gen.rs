@@ -28,6 +28,57 @@ async fn make_app() -> App {
 }
 
 #[tokio::test]
+async fn pending_agent_interrupt_preserves_the_prompt_and_notifies_the_tui() {
+    if !crate::isolated_test_profile::enter(
+        "app::coverage_gen_app_app_impl_interaction::pending_agent_interrupt_preserves_the_prompt_and_notifies_the_tui",
+    ) {
+        return;
+    }
+
+    std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "0");
+    std::fs::write(
+        hermes_home_dir().join("config.yaml"),
+        r#"model: ollama-local:fixture-model
+llm_providers:
+  ollama-local:
+    base_url: http://127.0.0.1:9/v1
+streaming:
+  enabled: true
+"#,
+    )
+    .unwrap();
+    let mut app = make_app().await;
+    let (events_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(StreamHandle::from(events_tx)));
+    app.agent.interrupt.interrupt(None);
+
+    let prompt = "Summarise the field notes.";
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        app.submit_user_message(prompt),
+    )
+    .await
+    .expect("the interrupted turn must finish")
+    .unwrap();
+    assert!(std::iter::from_fn(|| events.try_recv().ok())
+        .any(|event| matches!(event, crate::tui::Event::AgentDone)));
+    let notice = "[Agent execution interrupted]";
+    assert_eq!(
+        app.ui_messages.last().unwrap().message.content.as_deref(),
+        Some(notice)
+    );
+    let saved = SessionPersistence::new(&app.state_root)
+        .load_session(&app.session_id)
+        .unwrap();
+    assert!(saved.iter().any(|message| {
+        message.role == hermes_core::MessageRole::User && message.content.as_deref() == Some(prompt)
+    }));
+    assert!(saved
+        .iter()
+        .all(|message| message.content.as_deref() != Some(notice)));
+}
+
+#[tokio::test]
 async fn startup_prunes_expired_sessions_and_keeps_recent_messages() {
     use hermes_core::Message;
 
@@ -57,8 +108,12 @@ sessions:
         Message::user("Recent fixture question"),
         Message::assistant("Recent fixture answer"),
     ];
-    store.persist_session("expired", &expired, None, None, None, None).unwrap();
-    store.persist_session("recent", &recent, None, None, None, None).unwrap();
+    store
+        .persist_session("expired", &expired, None, None, None, None)
+        .unwrap();
+    store
+        .persist_session("recent", &recent, None, None, None, None)
+        .unwrap();
     let connection = rusqlite::Connection::open(store.db_path()).unwrap();
     assert_eq!(
         connection
@@ -176,7 +231,9 @@ fn run_isolated(test: &str) -> bool {
         return false;
     }
     let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
+    let name = path
+        .split_once("::")
+        .map_or(path.as_str(), |(_, rest)| rest);
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")

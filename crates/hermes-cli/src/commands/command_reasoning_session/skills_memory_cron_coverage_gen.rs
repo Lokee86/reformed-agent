@@ -290,6 +290,44 @@ fn blueprint_delivery_defaults_to_origin_and_normalizes_destination() {
     assert!(blueprint_deliver_config("unsupported: room").is_none());
 }
 
+#[tokio::test]
+async fn blueprint_slash_commands_preview_and_schedule_a_local_job() {
+    if !crate::isolated_test_profile::enter(
+        "commands::coverage_gen_commands_command_reasoning_session_skills_memory_cron::blueprint_slash_commands_preview_and_schedule_a_local_job",
+    ) {
+        return;
+    }
+
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+    let mut app = App::new(cli).await.unwrap();
+    let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(crate::tui::StreamHandle::from(events)));
+
+    let cases: [(&str, &[&str], &str); 4] = [
+        ("/bp", &[], "Automation Blueprints"),
+        ("/blueprint", &["weekly-review"], "Ready-to-edit command"),
+        ("/blueprint", &["missing-fixture"], "Blueprint error"),
+        (
+            "/blueprint",
+            &["weekly-review", "day=friday", "time=13:45", "deliver=local"],
+            "Scheduled `Weekly review` from blueprint `weekly-review`",
+        ),
+    ];
+    for (command, args, expected) in cases {
+        let result = handle_slash_command(&mut app, command, args).await.unwrap();
+        assert!(matches!(result, CommandResult::Handled));
+        let output = app.ui_messages.last().unwrap().message.content.as_deref().unwrap();
+        assert!(output.contains(expected), "{output}");
+    }
+
+    let jobs = app.cron_scheduler.list_jobs().await;
+    assert_eq!(jobs.len(), 1);
+    let job = &jobs[0];
+    assert_eq!(job.name.as_deref(), Some("Weekly review"));
+    assert_eq!(job.schedule, "45 13 * * 5");
+    assert!(matches!(job.deliver.as_ref().unwrap().target, DeliverTarget::Local));
+}
+
 #[test]
 fn suggestion_job_copies_skills_and_rejects_unsupported_delivery() {
     let mut spec: SuggestionJobSpec = serde_json::from_value(serde_json::json!({
