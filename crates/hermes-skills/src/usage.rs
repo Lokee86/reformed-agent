@@ -646,6 +646,42 @@ mod tests {
     }
 
     #[test]
+    fn skill_name_uses_the_directory_when_frontmatter_cannot_name_it() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        let fallback = "garden-notes";
+        assert_eq!(read_skill_name_from_file(&path, fallback), fallback);
+
+        for raw in [
+            "# Garden notes\n",
+            "---\nname: garden\n",
+            "---\nname: [\n---\n",
+            "---\nname: '  '\n---\n",
+        ] {
+            fs::write(&path, raw).unwrap();
+            assert_eq!(read_skill_name_from_file(&path, fallback), fallback);
+        }
+
+        fs::write(&path, "  ---\nname: '  garden-log  '\n---\n").unwrap();
+        assert_eq!(read_skill_name_from_file(&path, fallback), "garden-log");
+    }
+
+    #[test]
+    fn corrupt_hub_metadata_leaves_local_and_bundled_skills_distinct() {
+        let dir = tempdir().unwrap();
+        let skills = dir.path();
+        fs::create_dir_all(skills.join(".hub")).unwrap();
+        let lock = skills.join(".hub/lock.json");
+        let raw = "{broken metadata";
+        fs::write(&lock, raw).unwrap();
+        fs::write(skills.join(".bundled_manifest"), "garden:fixture\n").unwrap();
+
+        assert!(is_protected_skill(skills, "garden"));
+        assert!(!is_protected_skill(skills, "garden-log"));
+        assert_eq!(fs::read_to_string(lock).unwrap(), raw);
+    }
+
+    #[test]
     fn protected_skills_do_not_get_usage_records() {
         let dir = tempdir().unwrap();
         let skills = dir.path();
@@ -743,6 +779,47 @@ mod tests {
         assert_eq!(fs::read(skills.join("review/SKILL.md")).unwrap(), original);
         assert!(!archived.exists());
         assert_eq!(get_record(skills, "review").state, STATE_ACTIVE);
+    }
+
+    #[test]
+    fn archive_ignores_hidden_skills_and_finds_a_nested_declared_name() {
+        let dir = tempdir().unwrap();
+        let skills = dir.path();
+        let hidden = write_skill(skills, "garden-log", Some(".scratch"));
+        fs::write(skills.join("README.md"), "# Garden skills").unwrap();
+        assert!(!archive_skill(skills, "garden-log").unwrap().0);
+        assert!(hidden.is_dir());
+
+        let skill = write_skill(skills, "garden-log", Some("notes"));
+        let renamed = skills.join("notes/plot-index");
+        fs::rename(skill, &renamed).unwrap();
+        let contents = fs::read(renamed.join("SKILL.md")).unwrap();
+        assert!(archive_skill(skills, "garden-log").unwrap().0);
+        assert!(!renamed.exists());
+        assert_eq!(
+            fs::read(skills.join(".archive/garden-log/SKILL.md")).unwrap(),
+            contents
+        );
+        assert!(hidden.is_dir());
+    }
+
+    #[test]
+    fn restore_preserves_existing_local_and_archived_skill_files() {
+        let dir = tempdir().unwrap();
+        let skills = dir.path();
+        write_skill(skills, "garden-log", None);
+        assert!(archive_skill(skills, "garden-log").unwrap().0);
+        let archived = skills.join(".archive/garden-log/SKILL.md");
+        let original = fs::read(&archived).unwrap();
+        let local = write_skill(skills, "garden-log", None).join("SKILL.md");
+        let edited = "---\nname: garden-log\n---\n# Updated notes\n";
+        fs::write(&local, edited).unwrap();
+
+        let (restored, message) = restore_skill(skills, "garden-log").unwrap();
+        assert!(!restored);
+        assert!(message.contains("shadow"), "{message}");
+        assert_eq!(fs::read_to_string(&local).unwrap(), edited);
+        assert_eq!(fs::read(&archived).unwrap(), original);
     }
 
     #[test]
