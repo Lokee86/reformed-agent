@@ -394,6 +394,29 @@ fn test_anthropic_parse_response_counts_cached_prompt_tokens() {
     assert_eq!(usage.total_tokens, 1215);
 }
 
+#[tokio::test]
+async fn a_refused_message_request_is_retried() {
+    // A connected client occupies its local port and refuses new connections to it.
+    let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
+        .await
+        .unwrap();
+    let address = socket.local_addr().unwrap();
+    let provider = AnthropicProvider::new("test-credential")
+        .with_base_url(format!("http://{address}"))
+        .with_request_timeout_seconds(3.0);
+
+    let error = provider
+        .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, AgentError::LlmApi(message)
+            if message.starts_with("HTTP request failed after reconnect retry:")),
+        "{error:?}"
+    );
+}
+
 /// The last usage a stream reports when `message_start` carries 10 input
 /// tokens, 1,000 read from the cache and 200 written to it, and
 /// `message_delta` carries `delta_usage`.
