@@ -530,12 +530,16 @@ mod tests {
             })
         };
         let boot = Bootstrap { profile: "default" };
-        let mut served = 0;
-        for _ in 0..1000 {
+        // A busy machine can park the swapper mid-swap for longer than 1,000 requests take, so
+        // keep asking until one is served or 30 seconds pass.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let (mut asked, mut served) = (0, 0);
+        while asked < 1000 || (served == 0 && std::time::Instant::now() < deadline) {
             if let Ok(page) = resolve(Some(&dist), "/assets/file.js", &boot) {
                 assert_ne!(page.body, b"OUTSIDE");
                 served += 1;
             }
+            asked += 1;
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         swapper.join().unwrap();
