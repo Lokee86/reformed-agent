@@ -1442,6 +1442,10 @@ mod tests {
             result.optional_provenance_backfilled,
             vec!["trl-fine-tuning"]
         );
+        assert!(sync_skills(&cfg, true)
+            .unwrap()
+            .optional_provenance_backfilled
+            .is_empty());
 
         let wrong = cfg.skills_dir.join("mlops/trl-fine-tuning");
         fs::create_dir_all(&wrong).unwrap();
@@ -1460,5 +1464,31 @@ mod tests {
         assert!(fs::read_to_string(active.join("SKILL.md"))
             .unwrap()
             .contains("official"));
+    }
+
+    #[test]
+    fn optional_restore_preserves_edits_when_the_archive_is_blocked() {
+        let official_text = "---\nname: outline\n---\n# Workshop outline\n";
+        let local_text = "---\nname: outline\n---\n# Local workshop outline\n";
+        for active_path in ["workshop/outline", "drafts/outline"] {
+            let root = tempdir().unwrap();
+            let cfg = config(root.path(), setup_bundled(root.path()));
+            let official = cfg.optional_dir.join("workshop/outline");
+            let active = cfg.skills_dir.join(active_path);
+            let archive = cfg.skills_dir.join(".archive");
+            fs::create_dir_all(&official).unwrap();
+            fs::create_dir_all(&active).unwrap();
+            fs::write(official.join("SKILL.md"), official_text).unwrap();
+            fs::write(active.join("SKILL.md"), local_text).unwrap();
+            fs::write(&archive, "Archive notes").unwrap();
+
+            let result = restore_official_optional_skill(&cfg, "outline", true);
+            assert!(matches!(result, Err(SkillError::Io(_))), "{active_path}");
+            assert_eq!(
+                fs::read_to_string(active.join("SKILL.md")).unwrap(),
+                local_text
+            );
+            assert_eq!(fs::read_to_string(&archive).unwrap(), "Archive notes");
+        }
     }
 }

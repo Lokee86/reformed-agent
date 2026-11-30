@@ -855,10 +855,14 @@ mod tests {
         fs::write(hidden_skill_dir.join("SKILL.md"), hidden_content)
             .await
             .unwrap();
+        fs::write(dir.path().join("README.txt"), "Local notes")
+            .await
+            .unwrap();
 
         let metas = store.list().await.unwrap();
         assert_eq!(metas.len(), 1);
         assert_eq!(metas[0].name, "visible");
+        assert!(store.load("secret-skill").await.unwrap().is_none());
     }
 
     #[cfg(unix)]
@@ -1108,5 +1112,25 @@ mod tests {
             Err(SkillError::Io(_))
         ));
         assert_eq!(fs::read_to_string(&path).await.unwrap(), "Local notes");
+    }
+
+    #[tokio::test]
+    async fn blocked_skill_category_keeps_its_contents() {
+        let root = tempdir().unwrap();
+        let category = root.path().join("workshop");
+        fs::write(&category, "Workshop notes").await.unwrap();
+        let store = FileSkillStore::new(root.path().to_path_buf());
+        let skill = Skill {
+            name: "outline".into(),
+            content: "Plan a workshop".into(),
+            description: None,
+            category: Some("workshop".into()),
+        };
+
+        assert!(matches!(store.save(&skill).await, Err(SkillError::Io(_))));
+        assert_eq!(
+            fs::read_to_string(category).await.unwrap(),
+            "Workshop notes"
+        );
     }
 }
