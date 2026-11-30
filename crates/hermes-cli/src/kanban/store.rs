@@ -117,10 +117,6 @@ fn normalize_store(store: &mut KanbanStore) {
     if store.schema_version == 0 {
         store.schema_version = KANBAN_SCHEMA_VERSION;
     }
-    if store.boards.is_empty() {
-        *store = KanbanStore::default();
-        return;
-    }
     if !store
         .boards
         .iter()

@@ -1141,12 +1141,43 @@ mod tests {
 
     #[tokio::test]
     async fn test_scheduler_create_job_roundtrip() {
-        let sched = make_test_scheduler();
-        let job = CronJob::new("0 * * * *", "hello");
+        let executor = Arc::new(BlockingTestExecutor::default());
+        let (sched, dir) = make_executor_scheduler(executor.clone());
+        let mut job = CronJob::new("0 * * * *", "hello");
+        job.next_run = None;
         let id = sched.create_job(job).await.expect("create");
-        let loaded = sched.get_job(&id).await.expect("get");
-        assert_eq!(loaded.prompt, "hello");
-        assert_eq!(sched.list_jobs().await.len(), 1);
+        let saved = sched.get_job(&id).await.expect("get");
+        assert_eq!(saved.prompt, "hello");
+        assert!(saved.next_run.is_some());
+
+        let persistence = Arc::new(FileJobPersistence::with_dir(dir.path().to_path_buf()));
+        let restored = CronScheduler::new_with_executor(persistence, executor);
+        restored
+            .load_persisted_jobs()
+            .await
+            .expect("load saved jobs");
+        assert_eq!(restored.list_jobs().await, [saved]);
+    }
+
+    #[tokio::test]
+    async fn scheduler_reports_unavailable_storage_without_registering_a_job() {
+        let dir = tempdir().expect("temporary profile");
+        let path = dir.path().join("jobs");
+        std::fs::write(&path, "This path is a file.").unwrap();
+        let persistence = Arc::new(FileJobPersistence::with_dir(path));
+        let executor = Arc::new(BlockingTestExecutor::default());
+        let scheduler = CronScheduler::new_with_executor(persistence, executor);
+
+        assert!(matches!(
+            scheduler.load_persisted_jobs().await,
+            Err(CronError::Persistence(_))
+        ));
+        let job = CronJob::new("0 * * * *", "Summarise field notes");
+        assert!(matches!(
+            scheduler.create_job(job).await,
+            Err(CronError::Persistence(_))
+        ));
+        assert!(scheduler.list_jobs().await.is_empty());
     }
 
     #[tokio::test]
@@ -1299,7 +1330,7 @@ mod tests {
     async fn tick_due_jobs_skips_duplicate_while_job_is_running() {
         let executor = Arc::new(BlockingTestExecutor::default());
         let (sched, _dir) = make_executor_scheduler(executor.clone());
-        sched
+        let id = sched
             .create_job(due_test_job("dedupe"))
             .await
             .expect("create due job");
@@ -1308,6 +1339,13 @@ mod tests {
         wait_for_count(&executor.started, 1).await;
 
         assert_eq!(sched.tick_due_jobs().await, 0);
+        let duplicate = tokio::time::timeout(StdDuration::from_secs(2), sched.run_job(&id))
+            .await
+            .expect("a duplicate manual trigger must return before the running job finishes");
+        assert!(matches!(
+            duplicate,
+            Err(CronError::Scheduler(message)) if message.contains("already running")
+        ));
         assert_eq!(executor.started.load(Ordering::SeqCst), 1);
 
         executor.release.add_permits(1);

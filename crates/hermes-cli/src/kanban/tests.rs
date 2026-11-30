@@ -1,6 +1,8 @@
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
+use hermes_core::AgentError;
+
 use super::store::{
     kanban_store_path_in, load_store_from_path, save_store_to_path, KanbanStoreLock,
 };
@@ -72,23 +74,72 @@ fn board_update_holds_the_lock_until_the_new_snapshot_is_visible() {
 }
 
 #[test]
+fn load_store_normalises_legacy_metadata_without_rewriting_the_snapshot() {
+    if !crate::isolated_test_profile::enter(
+        "kanban::tests::load_store_normalises_legacy_metadata_without_rewriting_the_snapshot",
+    ) {
+        return;
+    }
+
+    let mut legacy = KanbanStore::default();
+    create_or_select_board(&mut legacy, "Library", None);
+    legacy.current_board_id = "previous".into();
+    legacy.schema_version = 0;
+    let path = save_store(&legacy).expect("save legacy snapshot");
+    let original = std::fs::read(&path).expect("read legacy snapshot");
+
+    let store = load_store().expect("load legacy snapshot");
+    assert_eq!(store.schema_version, KANBAN_SCHEMA_VERSION);
+    assert_eq!(store.current_board_id, legacy.boards[0].id);
+    assert_eq!(store.boards.len(), 2);
+    assert_eq!(store.boards[1].name, "Library");
+    assert_eq!(std::fs::read(&path).expect("read saved snapshot"), original);
+}
+
+#[test]
 fn load_store_refuses_malformed_existing_store_and_preserves_backup() {
-    with_temp_home(|home| {
-        let path = kanban_store_path_in(home);
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-        let original = b"{ not valid json";
+    for (original, error) in [
+        (b"{ not valid json".as_slice(), "parse failed"),
+        (b"\xff\xfe{\0}\0".as_slice(), "read failed"),
+    ] {
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = kanban_store_path_in(home.path());
+        let parent = path.parent().expect("parent");
+        std::fs::create_dir_all(parent).expect("mkdir");
         std::fs::write(&path, original).expect("write corrupt store");
 
         let err = load_store_from_path(&path).expect_err("corrupt store should fail");
         let msg = err.to_string();
         assert!(msg.contains("Refusing to open corrupt kanban store"));
-        assert!(msg.contains("parse failed"));
+        assert!(msg.contains(error), "{msg}");
         assert_eq!(std::fs::read(&path).expect("read original"), original);
 
-        let backups = corrupt_store_backups(path.parent().expect("parent"));
+        let backups = corrupt_store_backups(parent);
         assert_eq!(backups.len(), 1, "unexpected backups: {backups:?}");
         assert_eq!(std::fs::read(&backups[0]).expect("read backup"), original);
-    });
+    }
+}
+
+#[test]
+fn load_store_reports_an_io_error_when_the_snapshot_is_a_directory() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let path = kanban_store_path_in(home.path());
+    std::fs::create_dir_all(&path).expect("create directory");
+    let err = load_store_from_path(&path).expect_err("directory cannot be a snapshot");
+    assert!(matches!(err, AgentError::Io(_)), "{err}");
+    assert!(path.is_dir());
+}
+
+#[test]
+fn store_lock_leaves_a_non_directory_parent_in_place() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let parent = home.path().join("state-file");
+    std::fs::write(&parent, b"ordinary file").expect("write file in the parent path");
+    assert!(matches!(
+        KanbanStoreLock::open(parent.join("boards.json")),
+        Err(AgentError::Io(_))
+    ));
+    assert_eq!(std::fs::read(parent).expect("read file"), b"ordinary file");
 }
 
 #[test]
