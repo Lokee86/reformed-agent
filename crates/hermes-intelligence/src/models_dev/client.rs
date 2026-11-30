@@ -594,6 +594,26 @@ mod tests {
     }
 
     #[test]
+    fn malformed_catalogue_entries_do_not_hide_valid_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let client =
+            ModelsDevClient::new("http://127.0.0.1:0/api.json", dir.path().join("cache.json"));
+        let mut registry = fixture();
+        registry["google"] = json!(["unavailable"]);
+        registry["anthropic"]["models"]["CLAUDE-SONNET-4-5"] = Value::Null;
+        client.seed_cache(registry);
+
+        assert!(client.provider_info("gemini").is_none());
+        assert!(client.list_provider_models("gemini").is_empty());
+        assert!(client.search("gemini", Some("gemini"), 3).is_empty());
+        let info = client.model_info("anthropic", "CLAUDE-SONNET-4-5").unwrap();
+        assert_eq!(info.id, "claude-sonnet-4-5");
+        let hits = client.search("claude-haiku-3-5", None, 1);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].model_id, "claude-haiku-3-5");
+    }
+
+    #[test]
     fn list_provider_models_returns_all() {
         let c = client_with_fixture();
         let mut models = c.list_provider_models("anthropic");

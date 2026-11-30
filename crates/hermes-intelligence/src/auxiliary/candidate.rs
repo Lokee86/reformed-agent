@@ -232,6 +232,16 @@ mod tests {
     }
 
     #[test]
+    fn candidate_debug_reports_metadata() {
+        let candidate = cand(AuxiliarySource::Custom, "fixture-model");
+        let debug = format!("{candidate:?}");
+        assert!(debug.contains("source: Custom"));
+        assert!(debug.contains("default_model: \"fixture-model\""));
+        assert!(debug.contains("supports_vision: true"));
+        assert!(!debug.contains("provider:"));
+    }
+
+    #[test]
     fn chain_dedups_by_label() {
         let mut chain = ProviderChain::new();
         chain.push(cand(AuxiliarySource::OpenRouter, "x"));

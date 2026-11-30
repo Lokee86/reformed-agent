@@ -36,26 +36,14 @@ fn as_string_list(v: &Value, key: &str) -> Vec<String> {
 
 /// Extract a `>0` positive integer, treating missing / zero / non-numeric
 /// as `None`. Mirrors `_extract_context`'s "filters out context=0 entries".
-fn as_positive_u64(v: &Value) -> Option<u64> {
-    match v {
-        Value::Number(n) => {
-            if let Some(i) = n.as_u64() {
-                if i > 0 {
-                    Some(i)
-                } else {
-                    None
-                }
-            } else if let Some(f) = n.as_f64() {
-                if f > 0.0 {
-                    Some(f as u64)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        }
-        _ => None,
+fn as_positive_u64(value: &Value) -> Option<u64> {
+    if let Some(integer) = value.as_u64() {
+        (integer != 0).then_some(integer)
+    } else {
+        value
+            .as_f64()
+            .filter(|approximate| (1.0..u64::MAX as f64).contains(approximate))
+            .map(|approximate| approximate as u64)
     }
 }
 
@@ -248,6 +236,53 @@ mod tests {
             extract_context(&json!({"limit": {"ctx_size": 262144}})),
             Some(262_144)
         );
+    }
+
+    #[test]
+    fn parse_model_info_uses_the_first_valid_limit() {
+        for invalid in [
+            json!(-1),
+            json!(0.25),
+            json!(u64::MAX as f64),
+            json!("8192"),
+        ] {
+            let raw = json!({
+                "limit": {
+                    "context": invalid,
+                    "ctx_size": 8192.75,
+                    "input": invalid,
+                    "output": invalid,
+                },
+            });
+            let model = parse_model_info("fixture-model", &raw, "fixture-provider");
+
+            assert_eq!(model.context_window, 8192, "{invalid}");
+            assert_eq!(model.max_input, None, "{invalid}");
+            assert_eq!(model.max_output, 0, "{invalid}");
+        }
+
+        let exact_limit =
+            json!({"limit": {"context": u64::MAX, "ctx_size": 8192, "output": u64::MAX}});
+        let model = parse_model_info("fixture-model", &exact_limit, "fixture-provider");
+        assert_eq!(model.context_window, u64::MAX);
+        assert_eq!(model.max_output, u64::MAX);
+    }
+
+    #[test]
+    fn parse_model_info_defaults_missing_or_invalid_catalogue_costs() {
+        let raw = json!({
+            "cost": {
+                "input": "unknown",
+                "cache_read": null,
+                "cache_write": 0.5,
+            },
+        });
+        let model = parse_model_info("fixture-model", &raw, "fixture-provider");
+
+        assert_eq!(model.cost_input, 0.0);
+        assert_eq!(model.cost_output, 0.0);
+        assert_eq!(model.cost_cache_read, None);
+        assert_eq!(model.cost_cache_write, Some(0.5));
     }
 
     #[test]

@@ -817,16 +817,30 @@ mod tests {
 
     #[test]
     fn test_custom_pattern() {
-        let mut redactor = Redactor::empty();
-        redactor.add_pattern(RedactionPattern {
+        let pattern = RedactionPattern {
             name: "custom_id".into(),
             regex: Regex::new(r#"CUSTOM-\d{5}"#).unwrap(),
             replacement: "[REDACTED_ID]".into(),
-        });
-        let text = "My ID is CUSTOM-12345";
-        let result = redactor.redact(text);
-        assert!(result.contains("[REDACTED_ID]"));
-        assert!(!result.contains("CUSTOM-12345"));
+        };
+        let encoded = serde_json::to_value(pattern).unwrap();
+        assert_eq!(encoded["regex"], r"CUSTOM-\d{5}");
+
+        let mut redactor = Redactor::empty();
+        redactor.add_pattern(serde_json::from_value(encoded).unwrap());
+        assert_eq!(
+            redactor.redact("My ID is CUSTOM-12345"),
+            "My ID is [REDACTED_ID]"
+        );
+    }
+
+    #[test]
+    fn custom_pattern_rejects_an_invalid_regex() {
+        let decoded = serde_json::from_value::<RedactionPattern>(serde_json::json!({
+            "name": "custom_id",
+            "regex": "[",
+            "replacement": "[REDACTED_ID]",
+        }));
+        assert!(decoded.is_err());
     }
 
     #[test]
