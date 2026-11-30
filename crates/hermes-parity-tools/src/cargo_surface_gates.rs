@@ -556,6 +556,27 @@ mod tests {
     use super::{parse_clippy_warning_entries, ClippyWarningGateArgs};
     use clap::Parser;
 
+    #[test]
+    fn cargo_surface_reports_invalid_workspace_manifest() {
+        let checkout = tempfile::tempdir().unwrap();
+        let root = checkout.path();
+        let cli = root.join("crates/hermes-cli");
+        std::fs::create_dir_all(&cli).unwrap();
+        std::fs::write(cli.join("Cargo.toml"), "[package]\n").unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace\n").unwrap();
+
+        let error = super::run_audit_cargo_build_surface(super::RepoRootOnlyArgs {
+            repo_root: root.to_string_lossy().into_owned(),
+        })
+        .unwrap_err();
+        assert!(error.starts_with("cargo metadata failed:"), "{error}");
+        assert!(error.contains("Cargo.toml"), "{error}");
+
+        let error = super::cargo_tree_block(root, &["-p", "hermes-cli"]).unwrap_err();
+        assert!(error.starts_with("cargo -p hermes-cli failed"), "{error}");
+        assert!(error.contains("Cargo.toml"), "{error}");
+    }
+
     #[derive(Parser)]
     struct GateWrapper {
         #[command(flatten)]
