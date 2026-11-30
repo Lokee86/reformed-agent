@@ -327,12 +327,28 @@ mod tests {
         assert_eq!(stored, format!(r#"{{"b": 1, "a": "{backslash}u00e9"}}"#));
     }
 
+    /// The script's own table and index statements, read from its source, so a change to its
+    /// schema reaches this test.
+    fn script_schema() -> String {
+        let source = include_str!("../../../scripts/upstream_webhook_sync.py");
+        let from = |start: &str, end: &str| {
+            let tail = &source[source.find(start).expect(start)..];
+            tail[..tail.find(end).unwrap()].to_string()
+        };
+        let table = from("CREATE TABLE IF NOT EXISTS queue_events", "\"\"\"");
+        let index = from(
+            "CREATE INDEX IF NOT EXISTS idx_queue_events_status_created",
+            "\"",
+        );
+        format!("{table};\n{index};")
+    }
+
     #[test]
     fn a_file_the_script_made_gains_the_body_column_and_keeps_its_rows() {
         let scratch = tempfile::tempdir().unwrap();
         let db = scratch.path().join("script.db");
         let script = Connection::open(&db).unwrap();
-        script.execute_batch(SCHEMA).unwrap();
+        script.execute_batch(&script_schema()).unwrap();
         // The script's INSERT, which names no body column.
         let insert = "INSERT INTO queue_events(delivery_id, event_name, repository, ref,
               before_sha, after_sha, compare_url, pushed_at, payload_json, status, attempts,

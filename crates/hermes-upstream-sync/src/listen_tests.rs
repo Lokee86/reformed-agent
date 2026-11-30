@@ -449,6 +449,8 @@ async fn slow_unsigned_bodies_from_one_peer_leave_a_signed_push_served() {
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
     let github = connect_from("127.0.1.2", addr).await.unwrap();
+    // A push that had to wait for a slot is answered 503 at SLOT_WAIT, before the held requests
+    // free theirs at BODY_TIMEOUT, so 200 means it was served beside them.
     let (status, body) = exchange(github, push(PUSH, "d-b1", None)).await;
     assert_eq!(status, 200, "{body}");
     assert!(body.contains(r#""queued": true"#), "{body}");
