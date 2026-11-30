@@ -837,14 +837,17 @@ async fn a_slow_reader_is_closed_once_a_frame_has_waited_the_write_timeout() {
     let saved_replies = open_saved_reply_db(&started);
     let mut client = connect(started.addr).await;
     let session = client.create().await;
+    let submitted = tokio::time::Instant::now();
     let reply = client.submit(2, &session, "hi").await;
     assert_eq!(reply["result"]["status"], "streaming", "{reply}");
     // Every frame of the turn is queued once its reply is saved.
     wait_for_saved_reply(&saved_replies, &session).await;
 
+    // The frames were queued before the saved reply was seen, so on a slow runner the
+    // connection can close before the first delta is read. Each frame's deadline runs from its
+    // queueing, which follows the submit, so no close may come before the write timeout.
     tokio::time::sleep(pause).await;
-    while client.next_json().await["params"]["type"] != "message.delta" {}
-    tokio::time::sleep(pause).await;
+    let mut paused_again = false;
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(20), client.socket.next())
             .await
@@ -856,8 +859,19 @@ async fn a_slow_reader_is_closed_once_a_frame_has_waited_the_write_timeout() {
                     frame["params"]["type"], "message.complete",
                     "the turn's last event reached a reader that paused twice for {pause:?}"
                 );
+                if !paused_again && frame["params"]["type"] == "message.delta" {
+                    paused_again = true;
+                    tokio::time::sleep(pause).await;
+                }
             }
-            Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+            Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                assert!(
+                    paused_again || submitted.elapsed() >= timeout,
+                    "closed {:?} after the submit, before the write timeout",
+                    submitted.elapsed()
+                );
+                break;
+            }
             Some(Ok(_)) => {}
         }
     }
