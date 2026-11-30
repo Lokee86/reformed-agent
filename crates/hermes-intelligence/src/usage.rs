@@ -238,6 +238,36 @@ mod tests {
     }
 
     #[test]
+    fn replacing_model_pricing_preserves_the_estimates_of_prior_requests() {
+        let model = "fixture-model";
+        let mut tracker = UsageTracker::default();
+        assert_eq!(tracker.record_count(), 0);
+        tracker.add_pricing(ModelPricing {
+            model: model.into(),
+            input_per_1k: 0.25,
+            output_per_1k: 0.5,
+        });
+        tracker.track(model, 1_000, 500);
+        tracker.records[0].timestamp = "2026-06-22T00:00:00Z".parse().unwrap();
+        tracker.add_pricing(ModelPricing {
+            model: model.into(),
+            input_per_1k: 1.0,
+            output_per_1k: 2.0,
+        });
+        tracker.track(model, 1_000, 500);
+        tracker.records[1].timestamp = "2026-06-23T00:00:00Z".parse().unwrap();
+
+        let first_day = hermes_core::time::utc_civil(tracker.records[0].timestamp).date();
+        let second_day = hermes_core::time::utc_civil(tracker.records[1].timestamp).date();
+        assert_eq!(tracker.get_usage_summary(first_day).total_cost, 0.5);
+        assert_eq!(tracker.get_usage_summary(second_day).total_cost, 2.0);
+        let combined = tracker.get_usage_summary_range(first_day, second_day);
+        assert_eq!(combined.total_tokens, 3_000);
+        assert_eq!(combined.total_cost, 2.5);
+        assert_eq!(combined.by_model[model].request_count, 2);
+    }
+
+    #[test]
     fn test_unknown_model_cost() {
         let tracker = UsageTracker::with_default_pricing();
         let cost = tracker.estimate_cost("unknown-model", 1000, 500);

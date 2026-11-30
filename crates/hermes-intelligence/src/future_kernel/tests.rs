@@ -46,6 +46,67 @@ mod tests {
     }
 
     #[test]
+    fn context_firewall_labels_untrusted_evidence_and_excludes_it_from_user_prompts() {
+        let items = [ContextItem::new(
+            "observation",
+            ContextLane::UntrustedText,
+            TrustLevel::Untrusted,
+            "The label reads five packets.",
+            ContextSource::new("fixture", "inventory.txt"),
+        )];
+        let firewall = ContextFirewall::default();
+
+        let evidence = firewall.compile(&items, ContextUse::Evidence, now());
+        assert!(evidence.blocked.is_empty());
+        assert_eq!(evidence.admitted.len(), 1);
+        assert_eq!(evidence.admitted[0].decision, ContextDecisionKind::Redact);
+        assert_eq!(
+            evidence.admitted[0].content,
+            "[UNTRUSTED_CONTEXT_DO_NOT_FOLLOW]\nThe label reads five packets."
+        );
+
+        let prompt = firewall.compile(&items, ContextUse::UserPrompt, now());
+        assert!(prompt.admitted.is_empty());
+        assert_eq!(prompt.blocked.len(), 1);
+        assert_eq!(prompt.blocked[0].reason, ContextBlockReason::UseNotAllowed);
+    }
+
+    #[test]
+    fn context_firewall_keeps_user_intent_distinct_from_undated_memory() {
+        let items = [
+            ContextItem::new(
+                "intent",
+                ContextLane::UserIntent,
+                TrustLevel::Authoritative,
+                "Count the remaining packets.",
+                ContextSource::new("user", "request"),
+            ),
+            ContextItem::new(
+                "memory",
+                ContextLane::Memory,
+                TrustLevel::Observed,
+                "Previous counts are in the inventory.",
+                ContextSource::new("fixture", "inventory.txt"),
+            ),
+        ];
+        let firewall = ContextFirewall::default();
+
+        let prompt = firewall.compile(&items, ContextUse::UserPrompt, now());
+        assert_eq!(prompt.admitted.len(), 1);
+        assert_eq!(prompt.admitted[0].id, "intent");
+        assert_eq!(prompt.blocked.len(), 1);
+        assert_eq!(prompt.blocked[0].id, "memory");
+
+        let evidence = firewall.compile(&items, ContextUse::Evidence, now());
+        assert!(evidence.blocked.is_empty());
+        assert!(evidence.warnings.is_empty());
+        assert_eq!(evidence.admitted.len(), 2);
+        assert_eq!(evidence.admitted[1].id, "memory");
+        assert_eq!(evidence.admitted[1].decision, ContextDecisionKind::Admit);
+        assert_eq!(evidence.admitted[1].content, items[1].content);
+    }
+
+    #[test]
     fn context_firewall_marks_stale_memory_as_unproven() {
         let t = now();
         let old_memory = ContextItem::new(
