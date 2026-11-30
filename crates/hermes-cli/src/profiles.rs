@@ -52,3 +52,22 @@ pub fn list_profiles(config_dir: &Path) -> Vec<String> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::list_profiles;
+
+    #[test]
+    fn list_profiles_returns_saved_names_after_profiles_are_created() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(list_profiles(home.path()).is_empty());
+
+        let profiles = home.path().join("profiles");
+        std::fs::create_dir_all(profiles.join("review")).unwrap();
+        std::fs::create_dir(profiles.join("work")).unwrap();
+
+        let mut names = list_profiles(home.path());
+        names.sort_unstable();
+        assert_eq!(names, ["review", "work"]);
+    }
+}
