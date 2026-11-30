@@ -90,15 +90,18 @@ fn test_governor_reduces_budget_under_latency_degradation() {
         max_tokens: Some(1200),
         ..AgentConfig::default()
     };
-    let runtime = GovernorRuntimeState {
-        avg_llm_latency_ms: Some(7000.0),
-        avg_tool_error_rate: 0.0,
-        consecutive_error_turns: 0,
-    };
-    let gov = governor_for_turn(&config, &ctx, 6, Some(&runtime));
-    assert!(gov.latency_degraded);
-    assert!(gov.max_tokens.unwrap_or(1200) < 1200);
-    assert!(gov.tool_concurrency <= 2);
+    for (latency, token_budget, max_tools) in [(4000.0, 600, 4), (7000.0, 300, 2)] {
+        let runtime = GovernorRuntimeState {
+            avg_llm_latency_ms: Some(latency),
+            avg_tool_error_rate: 0.0,
+            consecutive_error_turns: 0,
+        };
+        let gov = governor_for_turn(&config, &ctx, 6, Some(&runtime));
+        assert!(gov.latency_degraded);
+        assert!(!gov.error_degraded);
+        assert_eq!(gov.max_tokens, Some(token_budget));
+        assert!((1..=max_tools).contains(&gov.tool_concurrency));
+    }
 }
 
 #[test]
@@ -108,15 +111,23 @@ fn test_governor_reduces_budget_under_error_degradation() {
         max_tokens: Some(1200),
         ..AgentConfig::default()
     };
-    let runtime = GovernorRuntimeState {
-        avg_llm_latency_ms: Some(1000.0),
-        avg_tool_error_rate: 0.55,
-        consecutive_error_turns: 3,
-    };
-    let gov = governor_for_turn(&config, &ctx, 10, Some(&runtime));
-    assert!(gov.error_degraded);
-    assert!(gov.max_tokens.unwrap_or(1200) < 1200);
-    assert!(gov.tool_concurrency <= 2);
+    for (error_rate, error_turns, token_budget, max_tools) in [
+        (0.25, 0, 600, 4),
+        (0.0, 1, 600, 4),
+        (0.55, 0, 300, 2),
+        (0.0, 3, 300, 2),
+    ] {
+        let runtime = GovernorRuntimeState {
+            avg_llm_latency_ms: Some(1000.0),
+            avg_tool_error_rate: error_rate,
+            consecutive_error_turns: error_turns,
+        };
+        let gov = governor_for_turn(&config, &ctx, 10, Some(&runtime));
+        assert!(gov.error_degraded);
+        assert!(!gov.latency_degraded);
+        assert_eq!(gov.max_tokens, Some(token_budget));
+        assert!((1..=max_tools).contains(&gov.tool_concurrency));
+    }
 }
 
 #[test]
