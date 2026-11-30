@@ -325,48 +325,77 @@ echo "MEM0_API_KEY=your-key" >> ~/.hermes/.env
 
 ### Hindsight
 
-Long-term memory with knowledge graph, entity resolution, and multi-strategy retrieval. The `hindsight_reflect` tool provides cross-memory synthesis that no other provider offers. Automatically retains full conversation turns (including tool calls) with session-level document tracking.
+Long-term memory with knowledge graph, entity resolution and multi-strategy retrieval, reached over the Hindsight HTTP API. The `hindsight_reflect` tool provides cross-memory synthesis that no other provider offers. Automatically retained turns are sent as structured JSON. On a Hindsight server 0.5.0 or later they are appended to one document per session; on an older server each batch gets its own document.
 
 | | |
 |---|---|
 | **Best for** | Knowledge graph-based recall with entity relationships |
-| **Requires** | Cloud: API key from [ui.hindsight.vectorize.io](https://ui.hindsight.vectorize.io). Local: LLM API key (OpenAI, Groq, OpenRouter, etc.) |
-| **Data storage** | Hindsight Cloud or local embedded PostgreSQL |
-| **Cost** | Hindsight pricing (cloud) or free (local) |
+| **Requires** | Cloud: `HINDSIGHT_API_KEY` from [ui.hindsight.vectorize.io](https://ui.hindsight.vectorize.io). Local external: a running Hindsight-compatible HTTP service, such as a Docker or self-hosted instance |
+| **Data storage** | Hindsight Cloud or your own Hindsight service |
+| **Cost** | Hindsight pricing (cloud) or free (self-hosted) |
 
-**Tools:** `hindsight_retain` (store with entity extraction), `hindsight_recall` (multi-strategy search), `hindsight_reflect` (cross-memory synthesis)
+**Modes:** `cloud` (the default) and `local_external`. The runtime does not launch or manage an embedded Hindsight daemon: the legacy `local` and `local_embedded` values are accepted and treated as `local_external`, which uses `api_url` or `HINDSIGHT_API_URL`, default `http://localhost:8888`.
+
+**Tools** (in the `hybrid` and `tools` memory modes): `hindsight_retain` (store a memory with optional `context` and `tags`), `hindsight_recall` (multi-strategy search), `hindsight_reflect` (cross-memory synthesis)
 
 **Setup:**
 ```bash
 hermes memory setup    # select "hindsight"
-# Or manually:
+# Or manually (cloud):
 hermes config set memory.provider hindsight
-echo "HINDSIGHT_API_KEY=your-key" >> ~/.hermes/.env
+echo "HINDSIGHT_API_KEY=your-key" >> ~/.hermes-agent-ultra/.env
 ```
 
-The setup wizard installs dependencies automatically and only installs what's needed for the selected mode (`hindsight-client` for cloud, `hindsight-all` for local). Requires `hindsight-client >= 0.4.22` (auto-upgraded on session start if outdated).
+Manual local-external configuration:
 
-**Local mode UI:** `hindsight-embed -p hermes ui start`
+```json
+{
+  "mode": "local_external",
+  "api_url": "http://localhost:8888",
+  "bank_id": "hermes"
+}
+```
 
-**Config:** `$HERMES_HOME/hindsight/config.json`
+**Config:** `$HERMES_HOME/hindsight/config.json` (by default `~/.hermes-agent-ultra/hindsight/config.json`); once the provider is active, `~/.hindsight/config.json` is read when that file is absent.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `mode` | `cloud` | `cloud` or `local` |
-| `bank_id` | `hermes` | Memory bank identifier |
-| `recall_budget` | `mid` | Recall thoroughness: `low` / `mid` / `high` |
-| `memory_mode` | `hybrid` | `hybrid` (context + tools), `context` (auto-inject only), `tools` (tools only) |
-| `auto_retain` | `true` | Automatically retain conversation turns |
+| `mode` | `cloud` | `cloud` or `local_external`; legacy `local` and `local_embedded` become `local_external` |
+| `api_url` | cloud API URL, or `http://localhost:8888` in `local_external` | Hindsight HTTP API endpoint |
+| `api_key` | env | Optional API key; `apiKey` is also accepted |
+| `hindsight_timeout` | `120` | HTTP timeout in seconds; `timeout` is also accepted |
+| `bank_id` | `hermes` | Static memory bank fallback |
+| `bank_id_template` | empty | Optional dynamic bank template with `{profile}`, `{workspace}`, `{platform}`, `{user}` and `{session}` placeholders |
+| `recall_budget` | `mid` | Recall thoroughness: `low`, `mid` or `high`; `budget` is also accepted |
+| `recall_prefetch_method` | `recall` | Auto-prefetch method: `recall` or `reflect` |
+| `recall_max_tokens` | `4096` | Maximum tokens requested for recall results |
+| `recall_max_input_chars` | `800` | Maximum input query length for auto-recall |
+| `recall_prompt_preamble` | empty | Custom preamble for recalled memories injected into context |
+| `recall_types` | `observation` | Fact types surfaced by recall; comma-separated string or JSON list |
 | `auto_recall` | `true` | Automatically recall memories before each turn |
-| `retain_async` | `true` | Process retain asynchronously on the server |
+| `auto_retain` | `true` | Automatically retain conversation turns |
+| `retain_async` | `true` | Process retain asynchronously on the Hindsight server |
+| `retain_every_n_turns` | `1` | Retain every N turns |
 | `retain_context` | `conversation between Hermes Agent and the User` | Context label for retained memories |
-| `retain_tags` | — | Default tags applied to retained memories; merged with per-call tool tags |
-| `retain_source` | — | Optional `metadata.source` attached to retained memories |
-| `retain_user_prefix` | `User` | Label used before user turns in auto-retained transcripts |
-| `retain_assistant_prefix` | `Assistant` | Label used before assistant turns in auto-retained transcripts |
-| `recall_tags` | — | Tags to filter on recall |
+| `retain_tags` | empty | Default tags applied to retained memories; merged with per-call tool tags |
+| `observation_scopes` | empty | Observation scoping: `combined`, `per_tag`, `all_combinations` or a JSON list of tag lists |
+| `memory_mode` | `hybrid` | `hybrid` (context and tools), `context` (automatic recall only) or `tools` (tools only) |
 
-See [plugin README](https://github.com/NousResearch/hermes-agent/blob/main/plugins/memory/hindsight/README.md) for the full configuration reference.
+**Environment variables:**
+
+| Variable | Description |
+|----------|-------------|
+| `HINDSIGHT_API_KEY` | API key for Hindsight Cloud or a protected local service |
+| `HINDSIGHT_API_URL` | Override the API endpoint |
+| `HINDSIGHT_BANK_ID` | Override the bank name |
+| `HINDSIGHT_BANK_ID_TEMPLATE` | Dynamic bank template |
+| `HINDSIGHT_BUDGET` | Override the recall budget |
+| `HINDSIGHT_MODE` | Override the mode (`cloud` or `local_external`; legacy local values become `local_external`) |
+| `HINDSIGHT_RETAIN_TAGS` | Comma-separated default retain tags |
+| `HINDSIGHT_RETAIN_OBSERVATION_SCOPES` | Default observation scoping |
+| `HINDSIGHT_TIMEOUT` | HTTP timeout in seconds |
+
+Values in `config.json` override the environment variables. A legacy `banks.hermes` object with `bankId` and `budget` is read when `bank_id` is absent.
 
 ---
 
@@ -529,7 +558,7 @@ echo 'SUPERMEMORY_API_KEY=***' >> ~/.hermes/.env
 | **Honcho** | Cloud | Paid | 5 | `honcho-ai` | Dialectic user modeling + session-scoped context |
 | **OpenViking** | Self-hosted | Free | 5 | `openviking` + server | Filesystem hierarchy + tiered loading |
 | **Mem0** | Cloud | Paid | 3 | `mem0ai` | Server-side LLM extraction |
-| **Hindsight** | Cloud/Local | Free/Paid | 3 | `hindsight-client` | Knowledge graph + reflect synthesis |
+| **Hindsight** | Cloud/Self-hosted | Free/Paid | 3 | None (HTTP API) | Knowledge graph + reflect synthesis |
 | **Holographic** | Local | Free | 2 | None | HRR algebra + trust scoring |
 | **RetainDB** | Cloud | $20/mo | 5 | `requests` | Delta compression |
 | **ByteRover** | Local/Cloud | Free/Paid | 3 | `brv` CLI | Pre-compression extraction |

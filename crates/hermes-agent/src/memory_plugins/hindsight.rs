@@ -3,7 +3,7 @@
 //! Implements `MemoryProviderPlugin` for Hindsight — long-term memory with
 //! knowledge graph, entity resolution, and multi-strategy retrieval.
 //!
-//! Mirrors the Python `plugins/memory/hindsight/__init__.py`.
+//! Mirrors upstream's Python `plugins/memory/hindsight/__init__.py`.
 //!
 //! Configuration:
 //!   - `HINDSIGHT_API_KEY` (required for cloud mode)

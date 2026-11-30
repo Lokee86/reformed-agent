@@ -7634,7 +7634,7 @@
     },
     "fbf748b2824703f11a55bcf4b5ba7a5909c00865": {
       "disposition": "superseded",
-      "notes": "Superseded by Rust runtime scope: this upstream row patches Python dashboard_auth self-hosted OIDC discovery with httpx follow_redirects. The shipped Rust runtime has no first-class dashboard-auth OIDC discovery/login flow to patch; Python plugin trees remain tracked but outside the Rust runtime surface.",
+      "notes": "Superseded by Rust runtime scope: this upstream row patches Python dashboard_auth self-hosted OIDC discovery with httpx follow_redirects. The Rust dashboard OIDC flow (crates/hermes-http/src/dashboard_oidc.rs) resolves discovery through reqwest, which follows redirects by default; the Python plugin tree is removed (intentional divergence rust-dashboard-oidc-parity).",
       "owner": "rust-runtime"
     },
     "fc70d023d82b93778a337f741da05335550e7bb7": {

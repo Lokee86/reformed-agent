@@ -196,16 +196,31 @@
       "id": "rust-memory-provider-plugin-parity",
       "status": "approved",
       "workstream": "WS3",
-      "summary": "Keep Honcho, Mem0 and ByteRover memory provider behavior in Rust-native memory/provider surfaces instead of vendoring Python plugin trees.",
+      "summary": "Keep Honcho, Mem0, ByteRover and Hindsight memory provider behavior in Rust-native memory/provider surfaces instead of vendoring Python plugin trees.",
       "owner": "yungSNAT",
       "ticket": 700,
       "last_reviewed": "2026-11-23",
       "review_date": "2027-02-10",
-      "rationale": "Honcho, Mem0 and ByteRover are tracked as rust-native memory_plugin entries in the adapter feature matrix and covered by Rust memory/config contracts (crates/hermes-agent/src/memory_plugins); upstream Python plugin files are reference-only, and the Rust runtime never runs them.",
+      "rationale": "Honcho, Mem0, ByteRover and Hindsight are tracked as rust-native memory_plugin entries in the adapter feature matrix and covered by Rust memory/config contracts (crates/hermes-agent/src/memory_plugins); upstream Python plugin files are reference-only, and the Rust runtime never runs them.",
       "path_prefixes": [
         "plugins/memory/honcho/",
         "plugins/memory/mem0/",
-        "plugins/memory/byterover/"
+        "plugins/memory/byterover/",
+        "plugins/memory/hindsight/"
+      ]
+    },
+    {
+      "id": "rust-dashboard-oidc-parity",
+      "status": "approved",
+      "workstream": "WS3",
+      "summary": "Keep self-hosted dashboard OIDC sign-in in the Rust HTTP server instead of vendoring the upstream Python dashboard_auth/self_hosted plugin.",
+      "owner": "yungSNAT",
+      "ticket": 25,
+      "last_reviewed": "2026-11-30",
+      "review_date": "2027-02-28",
+      "rationale": "crates/hermes-http/src/dashboard_oidc.rs implements discovery, authorization code with PKCE and ID token verification for a self-hosted OIDC provider; the Rust runtime never loads Python dashboard auth plugins, so the upstream tree is reference-only. Known gaps against the upstream plugin: configuration comes from HERMES_DASHBOARD_OIDC_* environment variables only (no dashboard.oauth.self_hosted keys in config.yaml), HERMES_DASHBOARD_SESSION_SECRET (at least 16 bytes) is required, and there is no token refresh (authorization_code grant only).",
+      "path_prefixes": [
+        "plugins/dashboard_auth/self_hosted/"
       ]
     },
     {

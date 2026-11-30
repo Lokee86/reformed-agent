@@ -15,18 +15,6 @@ def assert_parses(path: str) -> str:
     return source
 
 
-def test_hindsight_keeps_rust_first_scheduler_and_secret_prompt_fallbacks():
-    source = assert_parses("plugins/memory/hindsight/__init__.py")
-
-    assert not (REPO_ROOT / "agent" / "async_utils.py").exists()
-    assert not (REPO_ROOT / "hermes_cli" / "secret_prompt.py").exists()
-    assert "from agent.async_utils import safe_schedule_threadsafe" not in source
-    assert "from hermes_cli.secret_prompt import masked_secret_prompt" not in source
-    assert "asyncio.run_coroutine_threadsafe(coro, loop)" in source
-    assert "import getpass" in source
-    assert "getpass.getpass(prompt=\"\")" in source
-
-
 def test_honcho_cli_uses_stdlib_secret_prompt_fallback():
     source = assert_parses("plugins/memory/honcho/cli.py")
 

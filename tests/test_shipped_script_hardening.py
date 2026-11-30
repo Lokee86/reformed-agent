@@ -265,44 +265,5 @@ class StopAtPrompt(Exception):
     pass
 
 
-class HindsightSetupTests(unittest.TestCase):
-    def test_key_prompt_shows_no_part_of_the_existing_key(self) -> None:
-        import contextlib
-        import io
-
-        class Stdin(io.StringIO):
-            def isatty(self) -> bool:
-                return False
-
-            def readline(self, *_args) -> str:
-                raise StopAtPrompt
-
-        stubs = {
-            "agent": {},
-            "agent.memory_provider": {"MemoryProvider": type("MemoryProvider", (), {})},
-            "hermes_constants": {"get_hermes_home": lambda: Path(".")},
-            "tools": {},
-            "tools.registry": {"tool_error": None},
-            "hermes_cli": {},
-            "hermes_cli.config": {"cfg_get": None, "save_config": None},
-            "hermes_cli.memory_setup": {"_curses_select": lambda *_args, **_kwargs: 0},
-        }
-        module = _load("plugins/memory/hindsight/__init__.py", stubs)
-        provider = object.__new__(module.HindsightMemoryProvider)
-        provider._config = {}
-        out = io.StringIO()
-        with (
-            mock.patch.dict(sys.modules, _stub_modules(stubs)),
-            mock.patch.dict("os.environ", {"HINDSIGHT_API_KEY": KEY}),
-            mock.patch("shutil.which", return_value=None),
-            mock.patch("sys.stdin", Stdin()),
-            contextlib.redirect_stdout(out),
-            self.assertRaises(StopAtPrompt),
-        ):
-            provider.post_setup(".", {})
-        self.assertIn("current: set", out.getvalue())
-        self.assertNotIn(KEY[-4:], out.getvalue())
-
-
 if __name__ == "__main__":
     unittest.main()
