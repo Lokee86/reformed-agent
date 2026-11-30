@@ -990,15 +990,17 @@ it (for example, on returning-user setups).
 ## `hermes sessions`
 
 ```bash
-hermes sessions <subcommand>
+hermes sessions [subcommand]
 ```
+
+With no subcommand, `hermes sessions` runs `browse` when stdin and stdout are both terminals, else `list`.
 
 Subcommands:
 
 | Subcommand | Description |
 |------------|-------------|
 | `list` | List recent sessions. |
-| `browse` | Interactive session picker with search and resume. |
+| `browse` | Print a numbered table of saved sessions, newest first: ID (cut to 30 characters), size, message count and age. |
 | `export <output> [--session-id ID]` | Export sessions to JSONL. |
 | `delete <session-id>` | Delete one session. |
 | `prune` | Delete old sessions. |

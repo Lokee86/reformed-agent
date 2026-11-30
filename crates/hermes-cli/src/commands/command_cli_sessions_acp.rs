@@ -894,6 +894,16 @@ fn render_prune_preview(candidates: &[SessionSnapshotEntry]) -> String {
     )
 }
 
+/// The action `hermes sessions` runs when given none: `browse` when stdin and
+/// stdout are both terminals, else `list` (upstream v0.23.5).
+fn default_sessions_action(stdin_is_terminal: bool, stdout_is_terminal: bool) -> &'static str {
+    if stdin_is_terminal && stdout_is_terminal {
+        "browse"
+    } else {
+        "list"
+    }
+}
+
 /// Handle `hermes sessions [action] [--id ...] [--name ...]`.
 pub async fn handle_cli_sessions(
     options: CliSessionsOptions,
@@ -914,7 +924,13 @@ pub async fn handle_cli_sessions(
         older_than,
     } = options;
 
-    match action.as_deref().unwrap_or("list") {
+    match action.as_deref().unwrap_or_else(|| {
+        use std::io::IsTerminal;
+        default_sessions_action(
+            std::io::stdin().is_terminal(),
+            std::io::stdout().is_terminal(),
+        )
+    }) {
         "list" => {
             if !sessions_dir.exists() {
                 println!("No sessions directory found.");
@@ -2168,3 +2184,16 @@ include!("command_cli_sessions_acp/acp_backup.rs");
 #[cfg(test)]
 #[path = "command_cli_sessions_acp_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_sessions_acp;
+
+#[cfg(test)]
+mod sessions_default_action_tests {
+    use super::default_sessions_action;
+
+    #[test]
+    fn no_action_browses_only_when_stdin_and_stdout_are_terminals() {
+        assert_eq!(default_sessions_action(true, true), "browse");
+        assert_eq!(default_sessions_action(false, true), "list");
+        assert_eq!(default_sessions_action(true, false), "list");
+        assert_eq!(default_sessions_action(false, false), "list");
+    }
+}

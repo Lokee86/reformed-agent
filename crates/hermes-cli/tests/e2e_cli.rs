@@ -329,6 +329,22 @@ fn e2e_cli_sessions_optimize_runs_against_isolated_home() {
 }
 
 #[test]
+fn e2e_cli_sessions_without_action_lists_when_piped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(dir.path().join("sessions")).expect("sessions dir");
+    fs::write(dir.path().join("sessions").join("demo.json"), "{}").expect("write session");
+    let mut cmd = Command::cargo_bin("hermes").expect("binary exists");
+    cmd.env("HERMES_HOME", dir.path());
+    cmd.arg("sessions");
+    let out = cmd.assert().success().get_output().stdout.clone();
+    let text = std::str::from_utf8(&out).expect("utf8");
+    assert!(
+        text.contains("Saved sessions (1 total;") && !text.contains("Session Browser"),
+        "expected the list header, got: {text:?}"
+    );
+}
+
+#[test]
 fn e2e_cli_interactive_without_tty_reports_actionable_diagnostic() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut cmd = Command::cargo_bin("hermes").expect("binary exists");

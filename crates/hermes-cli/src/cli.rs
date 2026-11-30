@@ -938,6 +938,7 @@ pub struct McpArgs {
 #[derive(Debug, Clone, Args)]
 pub struct SessionsArgs {
     /// Action: list/export/delete/prune/optimize/repair/stats/rename/browse
+    /// (default: browse when stdin and stdout are terminals, else list).
     pub action: Option<String>,
     /// Session ID/prefix for export/delete/rename, export output path, or day count for prune.
     pub session: Option<String>,
