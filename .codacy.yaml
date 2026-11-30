@@ -7,6 +7,24 @@ engines:
       - "**/Cargo.lock"
       - "package-lock.json"
       - "**/package-lock.json"
+  # Opengrep's security and secret rules (dummy credentials, token-count
+  # fields, current_exe, temp_dir, the unsafe audit) and Bandit's hard-coded
+  # password and temp-file checks flag test fixtures whose inputs the test
+  # fixes. Only these 2 engines skip tests; complexity, lint and duplication
+  # still run there, and both still scan every source file outside these test
+  # paths, including #[cfg(test)] modules inside source files.
+  opengrep:
+    exclude_paths:
+      - "tests/**"
+      - "**/tests/**"
+      - "**/tests.rs"
+      - "**/*_tests.rs"
+      - "**/tests_*.rs"
+      - "**/__tests__/**"
+  bandit:
+    exclude_paths:
+      - "tests/**"
+      - "**/tests/**"
 
 # Generated coverage tests sit beside their sources as *_coverage_gen.rs.
 # They hold fixtures and long test lists, not maintained code, so no engine
