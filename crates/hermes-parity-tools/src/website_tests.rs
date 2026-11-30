@@ -84,6 +84,56 @@ fn skill_catalogue_reads_bundled_entries_without_an_optional_directory() {
 }
 
 #[test]
+fn legacy_catalogue_classifies_entries_with_non_string_tags() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("skills/index-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("fixture.json"),
+        r#"{"agents":[
+            {"identifier":"notes","meta":{"tags":[42]}},
+            {"identifier":"maps","meta":{"tags":true}}
+        ]}"#,
+    )
+    .unwrap();
+
+    let entries = extract_cached_index_skills(root.path());
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].get("name"), Some(&"notes".into()));
+    assert_eq!(
+        entries[0].get("categoryLabel"),
+        Some(&"Uncategorized".into())
+    );
+    assert_eq!(entries[1].get("name"), Some(&"maps".into()));
+    assert_eq!(entries[1].get("category"), Some(&"uncategorized".into()));
+}
+
+#[test]
+fn unified_catalogue_uses_install_placeholder_for_a_numeric_name() {
+    let root = tempfile::tempdir().unwrap();
+    let api = root.path().join("website/static/api");
+    std::fs::create_dir_all(&api).unwrap();
+    std::fs::write(api.join("skills-index.json"), r#"{"skills":[{"name":42}]}"#).unwrap();
+
+    let (entries, _) = extract_unified_index_skills(root.path()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].get("name"), Some(&Py::Int(42)));
+    assert_eq!(
+        entries[0].get("installCmd"),
+        Some(&"hermes skills install <skill>".into())
+    );
+}
+
+#[test]
+fn yaml_metadata_keeps_owned_strings_and_rejects_unknown_tags() {
+    let text = "Record wombat tracks";
+    let value = serde_yaml::Value::String(text.to_string());
+    let metadata = serde_yaml::from_value::<YamlPy>(value).unwrap();
+    assert_eq!(metadata.0, text.into());
+    assert!(load_yaml("description: !fixture notes").is_none());
+}
+
+#[test]
 fn yaml_values_keep_python_types() {
     let fm = load_yaml("version: 1.0\ncount: 3\nname: x\nlist: [a, 2]").unwrap();
     assert_eq!(fm.get("version"), Some(&Py::Float(1.0)));
