@@ -34,21 +34,40 @@ pub fn private_home() -> (tempfile::TempDir, PathBuf) {
     (dir, home)
 }
 
+/// A runtime serving the Webapp. The port is free when picked but another process can take it
+/// before the runtime binds it; the runtime then reports the Webapp unavailable, and this starts
+/// it again on another port.
 pub fn serving(home: &Path) -> (LocalRuntime, String) {
-    bundle();
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+    serving_on(home, std::iter::repeat_with(free_port).take(20))
+}
+
+/// A port nothing listens on when picked.
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
         .local_addr()
         .unwrap()
-        .port();
-    std::fs::write(
-        home.join("config.yaml"),
-        format!("webapp:\n  enabled: true\n  port: {port}\n"),
-    )
-    .unwrap();
-    let chat = hermes_desktop_gateway::Chat::new(hermes_config::GatewayConfig::default());
-    let runtime = local::start(home, chat).expect("the runtime starts");
-    (runtime, format!("http://127.0.0.1:{port}"))
+        .port()
+}
+
+/// A runtime serving the Webapp on the first of `ports` it can bind.
+pub fn serving_on(home: &Path, ports: impl IntoIterator<Item = u16>) -> (LocalRuntime, String) {
+    bundle();
+    let mut status = Value::Null;
+    for port in ports {
+        std::fs::write(
+            home.join("config.yaml"),
+            format!("webapp:\n  enabled: true\n  port: {port}\n"),
+        )
+        .unwrap();
+        let chat = hermes_desktop_gateway::Chat::new(hermes_config::GatewayConfig::default());
+        let runtime = local::start(home, chat).expect("the runtime starts");
+        status = control(home, "webapp-status", json!({}));
+        if status["result"]["state"] == "serving" {
+            return (runtime, format!("http://127.0.0.1:{port}"));
+        }
+    }
+    panic!("the Webapp bound none of the ports; last webapp-status: {status}");
 }
 
 pub fn control(home: &Path, verb: &str, params: Value) -> Value {
