@@ -106,17 +106,19 @@ impl Session {
     /// Check whether this session should be reset based on its reset policy
     /// and the current time.
     pub fn should_reset(&self) -> bool {
+        self.should_reset_at(Timestamp::now())
+    }
+
+    fn should_reset_at(&self, now: Timestamp) -> bool {
         match &self.reset_policy {
             SessionResetPolicy::None => false,
             SessionResetPolicy::Idle { timeout_minutes } => {
-                let elapsed = Timestamp::now()
-                    .duration_since(self.last_active_at)
-                    .as_mins();
+                let elapsed = now.duration_since(self.last_active_at).as_mins();
                 elapsed >= *timeout_minutes as i64
             }
             SessionResetPolicy::Daily { at_hour } => {
                 // Reset if current hour matches and we haven't reset today
-                let now = utc_civil(Timestamp::now());
+                let now = utc_civil(now);
                 now.hour() as u8 == *at_hour && now.date() != utc_civil(self.last_active_at).date()
             }
             SessionResetPolicy::Both {
@@ -124,10 +126,8 @@ impl Session {
                 idle: IdleReset { timeout_minutes },
             } => {
                 // Reset if either condition is met
-                let idle_elapsed = Timestamp::now()
-                    .duration_since(self.last_active_at)
-                    .as_mins();
-                let now = utc_civil(Timestamp::now());
+                let idle_elapsed = now.duration_since(self.last_active_at).as_mins();
+                let now = utc_civil(now);
                 idle_elapsed >= *timeout_minutes as i64
                     || (now.hour() as u8 == *at_hour
                         && now.date() != utc_civil(self.last_active_at).date())
@@ -1090,6 +1090,69 @@ mod tests {
         let before = session.last_active_at;
         session.touch();
         assert!(session.last_active_at >= before);
+    }
+
+    #[test]
+    fn session_daily_reset_requires_the_configured_hour_on_a_new_utc_day() {
+        let mut session = Session::new(
+            "fixture",
+            "chat",
+            "user",
+            SessionType::Dm,
+            SessionResetPolicy::Daily { at_hour: 6 },
+        );
+        session.last_active_at = "2026-11-29T23:55:00Z".parse().unwrap();
+        let reset_at = "2026-11-30T06:00:00Z".parse().unwrap();
+
+        assert!(!session.should_reset_at("2026-11-30T05:59:59Z".parse().unwrap()));
+        assert!(session.should_reset_at(reset_at));
+        session.last_active_at = "2026-11-30T00:01:00Z".parse().unwrap();
+        assert!(!session.should_reset_at(reset_at));
+    }
+
+    #[test]
+    fn session_combined_reset_allows_either_policy() {
+        let mut session = Session::new(
+            "fixture",
+            "chat",
+            "user",
+            SessionType::Dm,
+            SessionResetPolicy::Both {
+                daily: DailyReset { at_hour: 6 },
+                idle: IdleReset {
+                    timeout_minutes: 1440,
+                },
+            },
+        );
+        session.last_active_at = "2026-11-29T23:55:00Z".parse().unwrap();
+
+        assert!(session.should_reset_at("2026-11-30T06:00:00Z".parse().unwrap()));
+        assert!(!session.should_reset_at("2026-11-30T23:54:59Z".parse().unwrap()));
+        assert!(session.should_reset_at("2026-11-30T23:55:00Z".parse().unwrap()));
+        session.reset_policy = SessionResetPolicy::None;
+        assert!(!session.should_reset());
+    }
+
+    #[tokio::test]
+    async fn session_admission_respects_reset_policy_precedence() {
+        let daily = SessionResetPolicy::Daily { at_hour: 6 };
+        let config = SessionConfig {
+            platform_overrides: HashMap::from([("fixture".to_owned(), daily.clone())]),
+            session_type_overrides: HashMap::from([(SessionType::Group, SessionResetPolicy::None)]),
+            ..SessionConfig::default()
+        };
+        let manager = SessionManager::new(config);
+
+        for (platform, chat_id, expected) in [
+            ("fixture", "group1", SessionResetPolicy::None),
+            ("fixture", "chat1", daily),
+            ("other", "chat2", SessionResetPolicy::default()),
+        ] {
+            let session = manager
+                .get_or_create_session(platform, chat_id, "user")
+                .await;
+            assert_eq!(session.reset_policy, expected);
+        }
     }
 
     #[tokio::test]

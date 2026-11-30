@@ -709,6 +709,25 @@ mod tests {
         assert!(handle.last_sent_text.is_empty());
     }
 
+    #[test]
+    fn stream_handle_preserves_defaults_when_reading_older_state() {
+        let handle: StreamHandle = serde_json::from_value(serde_json::json!({
+            "id": "legacy-stream",
+            "platform": "test",
+            "chat_id": "chat1",
+            "message_id": "message1",
+            "content": "Draft",
+            "buffered_since_edit": 5,
+            "created_at": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+
+        assert!(handle.edit_supported);
+        assert_eq!(handle.current_edit_interval_ms, 300);
+        assert_eq!(handle.message_id.as_deref(), Some("message1"));
+        assert_eq!(handle.content, "Draft");
+    }
+
     // -- StreamManager ------------------------------------------------------
 
     #[tokio::test]
@@ -729,21 +748,29 @@ mod tests {
     #[tokio::test]
     async fn stream_manager_update_and_flush() {
         let manager = StreamManager::new(StreamConfig {
-            edit_interval_ms: 0,
+            edit_interval_ms: u64::MAX,
             buffer_threshold: 5,
-            max_message_length: 4096,
-            cursor: default_cursor(),
-            fresh_final_after_seconds: default_fresh_final_after_seconds(),
+            ..StreamConfig::default()
         });
 
-        let handle = manager.start_stream("telegram", "chat1").await;
-        let id = handle.id.clone();
+        let id = manager.start_stream("telegram", "chat1").await.id;
+        assert_eq!(manager.update_stream(&id, "hi").await, Some(false));
+        assert_eq!(manager.update_stream(&id, " there").await, Some(true));
 
-        let should_flush = manager.update_stream(&id, "hi").await;
-        assert!(should_flush.is_some());
+        manager.set_message_id(&id, "message1").await;
+        {
+            let mut streams = manager.streams.write().await;
+            let handle = streams.get_mut(&id).unwrap();
+            assert_eq!(handle.message_id.as_deref(), Some("message1"));
+            handle.last_edit_at = Some(jiff::Timestamp::new(0, 0).unwrap());
+        }
 
-        let should_flush = manager.update_stream(&id, "hello world!").await;
-        assert_eq!(should_flush, Some(true));
+        assert_eq!(manager.update_stream(&id, "!").await, Some(false));
+        assert_eq!(manager.update_stream(&id, " See you.").await, Some(true));
+        assert_eq!(
+            manager.finish_stream(&id).await.as_deref(),
+            Some("hi there! See you.")
+        );
     }
 
     #[test]
@@ -764,9 +791,15 @@ mod tests {
             ..Default::default()
         };
         let manager = StreamManager::new(config);
-        let long = "abcdefghij\nklmnopqrst";
+        let long = "abc\ndefghij\nklmn";
+        assert_eq!(manager.config().max_message_length, 10);
+        assert!(manager.should_split(long));
         let chunks = manager.split_content(long);
-        assert!(chunks.len() >= 2);
+        assert_eq!(chunks, ["abc\n", "defghij\n", "klmn"]);
+        assert_eq!(
+            manager.split_content("abcdefghij\nklmnopqrst"),
+            ["abcdefghij", "\n", "klmnopqrst"]
+        );
     }
 
     // -- StreamConsumer -----------------------------------------------------
@@ -942,7 +975,9 @@ mod tests {
         c.fallback_prefix = "prefix".to_string();
         c.mark_done();
 
-        c.reset_segment();
+        c.on_segment_break();
+        assert_eq!(c.get_display_text(true), "data");
+        c.reset_segment_preserve_no_edit();
 
         assert!(c.message_id().is_none());
         assert!(c.accumulated().is_empty());
@@ -995,6 +1030,22 @@ mod tests {
         c.on_delta("hello");
         // 7 chars ≥ threshold 5 → flush
         assert!(c.should_flush());
+    }
+
+    #[test]
+    fn consumer_should_flush_small_delta_after_edit_interval() {
+        let config = StreamConfig {
+            edit_interval_ms: 0,
+            ..StreamConfig::default()
+        };
+        let mut consumer = StreamConsumer::new("test", "chat1", config);
+        consumer.on_delta("hi");
+        assert!(!consumer.should_flush());
+
+        consumer.mark_edit_success("message1");
+        consumer.on_delta("!");
+        assert_eq!(consumer.config().edit_interval_ms, 0);
+        assert!(consumer.should_flush());
     }
 
     #[test]
