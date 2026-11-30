@@ -51,3 +51,7 @@ include!("tui/rendering.rs");
 include!("tui/run_loop.rs");
 include!("tui/stream.rs");
 include!("tui/tests.rs");
+
+#[cfg(all(test, unix))]
+#[path = "tui/rendering/tests.rs"]
+mod rendering_tests;

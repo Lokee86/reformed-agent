@@ -29,7 +29,10 @@ fn render_assistant_markdown_lines(
 
     let strict_gate = strict_default_language_output_enabled();
     for raw in content.lines() {
-        let normalized = if strict_gate {
+        let trimmed = raw.trim();
+        let bare_fence = (trimmed.starts_with("```") && trimmed.trim_matches('`').is_empty())
+            || (trimmed.starts_with("~~~") && trimmed.trim_matches('~').is_empty());
+        let normalized = if strict_gate && !bare_fence {
             sanitize_line_to_default_language_ascii(raw, false).unwrap_or_default()
         } else if looks_like_internal_scaffold_line(raw) {
             sanitize_line_to_default_language_ascii(raw, true).unwrap_or_default()
@@ -212,6 +215,38 @@ fn render_assistant_markdown_lines(
         )]));
     }
     rendered
+}
+
+#[cfg(all(test, unix))]
+mod assistant_markdown_render_tests {
+    use super::*;
+
+    #[test]
+    fn bare_code_fences_close_before_following_prose() {
+        if !crate::isolated_test_profile::enter(
+            "tui::assistant_markdown_render_tests::bare_code_fences_close_before_following_prose",
+        ) {
+            return;
+        }
+
+        let theme = Theme::default_theme();
+        let styles = theme.resolved_styles();
+        let colors = theme.colors.to_ratatui_colors();
+        for fence in ["```", "~~~", "````", "~~~~"] {
+            let content = format!("{fence}\nLibrary notes\n{fence}\nFollow the result.");
+            let lines = render_assistant_markdown_lines(&content, &styles, &colors);
+            let text: Vec<_> = lines.iter().map(Line::to_string).collect();
+            assert_eq!(
+                text,
+                [
+                    "    ┌─ code",
+                    "    │ Library notes",
+                    "    └─ end code",
+                    "    Follow the result.",
+                ]
+            );
+        }
+    }
 }
 
 fn collapse_render_lines_with_notice(
