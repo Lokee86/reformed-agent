@@ -529,6 +529,65 @@ async fn run_dashboard(
     .await
 }
 
+fn debug_paste_upload_request() -> reqwest::RequestBuilder {
+    reqwest::Client::new().post("https://paste.rs")
+}
+
+async fn share_debug_report(
+    reports_dir: &Path,
+    report: String,
+    expire: u32,
+    local: bool,
+    build_upload: impl FnOnce() -> reqwest::RequestBuilder,
+) -> Result<(), AgentError> {
+    let filename = format!(
+        "{}-debug-report.md",
+        jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ")
+    );
+    let path = reports_dir.join(filename);
+    tokio::fs::write(&path, &report)
+        .await
+        .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))?;
+    println!("Debug report saved: {}", path.display());
+    if local {
+        println!("{}", report);
+        return Ok(());
+    }
+
+    match build_upload()
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .body(report)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let body = resp.text().await.unwrap_or_default();
+            println!("Shared debug report URL: {}", body.trim());
+            let _ = record_pending_paste(
+                reports_dir,
+                body.trim(),
+                expire,
+                jiff::Timestamp::now().as_second(),
+            );
+        }
+        Ok(resp) => {
+            println!(
+                "Debug share upload failed with status {}. Local report kept at {}",
+                resp.status(),
+                path.display()
+            );
+        }
+        Err(e) => {
+            println!(
+                "Debug share upload failed: {}. Local report kept at {}",
+                e,
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn run_debug(
     cli: Cli,
     action: Option<String>,
@@ -560,52 +619,8 @@ async fn run_debug(
     match action.as_deref().unwrap_or("share") {
         "share" => {
             let report = collect_debug_report(&cli, lines)?;
-            let filename = format!(
-                "{}-debug-report.md",
-                jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ")
-            );
-            let path = reports_dir.join(filename);
-            tokio::fs::write(&path, &report)
-                .await
-                .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))?;
-            println!("Debug report saved: {}", path.display());
-            if local {
-                println!("{}", report);
-                return Ok(());
-            }
-
-            match reqwest::Client::new()
-                .post("https://paste.rs")
-                .header("Content-Type", "text/plain; charset=utf-8")
-                .body(report)
-                .send()
-                .await
-            {
-                Ok(resp) if resp.status().is_success() => {
-                    let body = resp.text().await.unwrap_or_default();
-                    println!("Shared debug report URL: {}", body.trim());
-                    let _ = record_pending_paste(
-                        &reports_dir,
-                        body.trim(),
-                        expire,
-                        jiff::Timestamp::now().as_second(),
-                    );
-                }
-                Ok(resp) => {
-                    println!(
-                        "Debug share upload failed with status {}. Local report kept at {}",
-                        resp.status(),
-                        path.display()
-                    );
-                }
-                Err(e) => {
-                    println!(
-                        "Debug share upload failed: {}. Local report kept at {}",
-                        e,
-                        path.display()
-                    );
-                }
-            }
+            share_debug_report(&reports_dir, report, expire, local, debug_paste_upload_request)
+                .await?;
         }
         "delete" => {
             let target = url.ok_or_else(|| {

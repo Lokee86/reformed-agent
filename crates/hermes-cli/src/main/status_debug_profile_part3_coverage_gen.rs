@@ -229,6 +229,80 @@ async fn debug_share_local_prunes_and_writes_report() {
     assert!(body.contains("- gateway_pid:"));
 }
 
+#[tokio::test]
+async fn debug_upload_records_success_and_retains_local_report_on_failure() {
+    use wiremock::matchers::{body_string, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let production_request = debug_paste_upload_request().build().unwrap();
+    assert_eq!(production_request.method(), reqwest::Method::POST);
+    assert_eq!(production_request.url().as_str(), "https://paste.rs/");
+
+    let server = MockServer::start().await;
+    assert!(server.address().ip().is_loopback());
+    let paste_url = "https://paste.rs/fixture-report";
+    let report = "# Fixture diagnostics\n\nService ready.\n";
+    for (route, status, response) in [
+        ("/available", 201, format!(" {paste_url}\n")),
+        (
+            "/unavailable",
+            503,
+            "https://paste.rs/rejected-fixture".to_string(),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .and(header("Content-Type", "text/plain; charset=utf-8"))
+            .and(body_string(report))
+            .respond_with(ResponseTemplate::new(status).set_body_string(response))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    for (target, shared) in [
+        (format!("{}/available", server.uri()), true),
+        (format!("{}/unavailable", server.uri()), false),
+        ("invalid URL".to_string(), false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let reports_dir = temp.path();
+        let assert_report_saved = || {
+            let reports: Vec<_> = std::fs::read_dir(reports_dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.to_string_lossy().ends_with("-debug-report.md"))
+                .collect();
+            assert_eq!(reports.len(), 1);
+            assert_eq!(std::fs::read_to_string(&reports[0]).unwrap(), report);
+        };
+        let started = jiff::Timestamp::now().as_second();
+        share_debug_report(reports_dir, report.to_string(), 2, false, || {
+            assert_report_saved();
+            client.post(target)
+        })
+        .await
+        .unwrap();
+        let latest = jiff::Timestamp::now().as_second();
+        assert_report_saved();
+        let pending = debug_pending_pastes_path(reports_dir);
+        if shared {
+            let entries: Vec<PendingPasteDelete> =
+                serde_json::from_slice(&std::fs::read(pending).unwrap()).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].url, paste_url);
+            assert!((started + 172_800..=latest + 172_800).contains(&entries[0].expires_at_unix));
+        } else {
+            assert!(!pending.exists());
+        }
+    }
+}
+
 #[test]
 fn status_runs_with_route_health_variants() {
     let tmp = tempfile::tempdir().unwrap();
