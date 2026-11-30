@@ -148,28 +148,11 @@ impl ToolHandler for DelegateTaskHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct MockDelegationBackend;
-    #[async_trait]
-    impl DelegationBackend for MockDelegationBackend {
-        async fn delegate(
-            &self,
-            task: &str,
-            _context: Option<&str>,
-            _toolset: Option<&str>,
-            _model: Option<&str>,
-            _child_depth: Option<u32>,
-            _max_depth: Option<u32>,
-            _parent_budget_remaining_usd: Option<f64>,
-            _background: Option<bool>,
-        ) -> Result<String, ToolError> {
-            Ok(format!("Delegated task: {}", task))
-        }
-    }
+    use crate::SignalDelegationBackend;
 
     #[tokio::test]
     async fn test_delegate_task_schema() {
-        let handler = DelegateTaskHandler::new(Arc::new(MockDelegationBackend));
+        let handler = DelegateTaskHandler::new(Arc::new(SignalDelegationBackend::default()));
         assert_eq!(handler.schema().name, "delegate_task");
         let rendered = serde_json::to_string(&handler.schema()).expect("schema json");
         assert!(rendered.contains("inherit"));
@@ -180,12 +163,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_delegate_task_execute() {
-        let handler = DelegateTaskHandler::new(Arc::new(MockDelegationBackend));
+    async fn test_delegate_task_serializes_a_background_request() {
+        let backend = SignalDelegationBackend::new().with_parent_budget(1.25);
+        let handler = DelegateTaskHandler::new(Arc::new(backend));
         let result = handler
-            .execute(json!({"task": "Research AI trends"}))
+            .execute(json!({
+                "task": "Summarise the example inventory",
+                "context": "Use the fixture list",
+                "model": "fixture-model",
+                "background": true,
+            }))
             .await
             .unwrap();
-        assert!(result.contains("Research AI trends"));
+        let request: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(request["type"], "delegation_request");
+        assert_eq!(request["task"], "Summarise the example inventory");
+        assert_eq!(request["context"], "Use the fixture list");
+        assert_eq!(request["model"], "fixture-model");
+        assert_eq!(request["background"], true);
+        assert_eq!(request["status"], "background_pending");
+        assert_eq!(request["child_depth"], 1);
+        assert_eq!(request["max_depth"], 4);
+        assert_eq!(request["parent_budget_remaining_usd"], 1.25);
+    }
+
+    #[tokio::test]
+    async fn test_delegate_task_requires_a_task() {
+        let handler = DelegateTaskHandler::new(Arc::new(SignalDelegationBackend::default()));
+        let result = handler.execute(json!({"model": "fixture-model"})).await;
+        assert!(matches!(
+            result,
+            Err(ToolError::InvalidParams(message)) if message == "Missing 'task' parameter"
+        ));
     }
 }
