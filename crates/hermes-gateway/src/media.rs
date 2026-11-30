@@ -632,7 +632,17 @@ impl MediaCache {
         file_name: &str,
     ) -> Result<PathBuf, GatewayError> {
         check_media_url(url).map_err(GatewayError::ConnectionFailed)?;
+        self.cache_file_from_request(url, subdir, file_name, self.client.get(url))
+            .await
+    }
 
+    async fn cache_file_from_request(
+        &self,
+        url: &str,
+        subdir: &str,
+        file_name: &str,
+        request: reqwest::RequestBuilder,
+    ) -> Result<PathBuf, GatewayError> {
         let dest_dir = self.cache_dir.join(subdir);
         fs::create_dir_all(&dest_dir).await.map_err(|e| {
             GatewayError::ConnectionFailed(format!(
@@ -675,7 +685,7 @@ impl MediaCache {
 
         // Download the file
         debug!("Downloading {} -> {:?}", url, dest_path);
-        let response = self.client.get(url).send().await.map_err(|e| {
+        let response = request.send().await.map_err(|e| {
             // A refused redirect's reason is the error's source.
             let cause = std::error::Error::source(&e)
                 .map(|cause| format!(": {cause}"))
