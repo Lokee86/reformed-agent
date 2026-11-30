@@ -419,6 +419,10 @@ fn telegram_split_gateway_chat_thread_preserves_topic_suffix() {
 fn telegram_merge_caption_uses_exact_dedupe() {
     assert_eq!(TelegramAdapter::merge_caption(None, "Hello"), "Hello");
     assert_eq!(
+        TelegramAdapter::merge_caption(Some("  Existing caption  "), " \t"),
+        "Existing caption"
+    );
+    assert_eq!(
         TelegramAdapter::merge_caption(Some("Revenue"), "Revenue  "),
         "Revenue"
     );
@@ -432,6 +436,90 @@ fn telegram_merge_caption_uses_exact_dedupe() {
     );
     let merged = TelegramAdapter::merge_caption(Some("A\n\nB"), "A");
     assert_eq!(merged, "A\n\nB");
+}
+
+#[test]
+fn telegram_rich_reply_preserves_nested_list_text_and_scalar_labels() {
+    let blocks = serde_json::json!([
+        null,
+        { "text": [{ "children": ["Workshop", null] }, " checklist"] },
+        { "items": [
+            null,
+            { "blocks": [] },
+            { "label": 3, "blocks": [{ "text": "Checked\nNext line" }] },
+            { "label": true, "blocks": [{ "text": "Confirmed" }] },
+            { "label": {}, "blocks": [{ "text": "Plain" }] },
+            { "blocks": [{ "text": "Unlabelled" }] }
+        ] }
+    ]);
+
+    assert_eq!(
+        TelegramAdapter::flatten_rich_blocks(&blocks),
+        "Workshop checklist\n3 Checked\nNext line\ntrue Confirmed\nPlain\nUnlabelled"
+    );
+    assert_eq!(TelegramAdapter::flatten_rich_blocks(&Value::Null), "");
+}
+
+#[test]
+fn telegram_rich_error_classification_distinguishes_fallbacks_from_retries() {
+    let cases = [
+        (
+            GatewayError::Platform("Method not found".into()),
+            true,
+            true,
+            false,
+        ),
+        (
+            GatewayError::ConnectionFailed("Endpoint does not exist".into()),
+            true,
+            true,
+            false,
+        ),
+        (
+            GatewayError::SendFailed("Not implemented".into()),
+            true,
+            true,
+            false,
+        ),
+        (
+            GatewayError::SendFailed("Unsupported message".into()),
+            false,
+            true,
+            false,
+        ),
+        (
+            GatewayError::Platform("Bad Request: message is not modified".into()),
+            false,
+            true,
+            true,
+        ),
+        (
+            GatewayError::RateLimited {
+                retry_after_secs: Some(3),
+            },
+            false,
+            false,
+            false,
+        ),
+    ];
+
+    for (error, capability, fallback, unchanged) in cases {
+        assert_eq!(
+            TelegramAdapter::rich_capability_error(&error),
+            capability,
+            "{error}"
+        );
+        assert_eq!(
+            TelegramAdapter::rich_fallback_error(&error),
+            fallback,
+            "{error}"
+        );
+        assert_eq!(
+            TelegramAdapter::rich_not_modified_error(&error),
+            unchanged,
+            "{error}"
+        );
+    }
 }
 
 #[test]
