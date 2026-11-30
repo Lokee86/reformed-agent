@@ -326,4 +326,30 @@ fn resolve_cron_script_path_reports_missing_absolute_script() {
     assert!(err.to_string().contains("cron script not found"), "{err}");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn script_only_jobs_report_a_timeout_and_a_missing_shell() {
+    if run_isolated("script_only_jobs_report_a_timeout_and_a_missing_shell") {
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let _timeout = TempEnv::remove("HERMES_CRON_SCRIPT_TIMEOUT");
+    let mut job = CronJob::new("* * * * *", "Prepare the daily summary");
+    job.no_agent = true;
+    job.script = Some("exec sleep 2".into());
+    job.script_shell = Some("/bin/sh".into());
+    job.script_timeout_seconds = Some(1);
+    let runner = runner();
+
+    let timeout = runner.run_job(&job).await.unwrap_err();
+    assert!(matches!(timeout, CronError::Scheduler(_)));
+    assert!(timeout.to_string().contains("script timed out after 1s"));
+
+    job.script_shell = Some(temp.path().join("missing-shell").display().to_string());
+    let missing = runner.run_job(&job).await.unwrap_err();
+    assert!(matches!(missing, CronError::Scheduler(_)));
+    assert!(missing.to_string().contains("script execution failed"));
+}
+
 include!("runner_part2_coverage_gen.rs");
