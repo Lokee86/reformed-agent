@@ -5,7 +5,9 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::usage_pricing::format_token_count_compact;
@@ -572,56 +574,43 @@ fn is_image_content_block(part: &serde_json::Value) -> bool {
 
 /// Try to extract the actual context limit from an API error message.
 pub fn parse_context_limit_from_error(error_msg: &str) -> Option<u64> {
+    static PATTERNS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+        [
+            r"(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})",
+            r"context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})",
+            r"(\d{4,})\s*(?:token)?\s*(?:context|limit)",
+        ]
+        .map(|pattern| Regex::new(pattern).expect("valid context limit pattern"))
+    });
     let lower = error_msg.to_lowercase();
-    let patterns = &[
-        r"(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})",
-        r"context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})",
-        r"(\d{4,})\s*(?:token)?\s*(?:context|limit)",
-    ];
-
-    for pattern in patterns {
-        if let Ok(re) = regex::Regex::new(pattern) {
-            if let Some(caps) = re.captures(&lower) {
-                if let Some(m) = caps.get(1) {
-                    if let Ok(limit) = m.as_str().parse::<u64>() {
-                        if (1024..=10_000_000).contains(&limit) {
-                            return Some(limit);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
+    PATTERNS
+        .iter()
+        .filter_map(|pattern| pattern.captures(&lower))
+        .filter_map(|captures| captures.get(1))
+        .filter_map(|value| value.as_str().parse::<u64>().ok())
+        .find(|limit| (1024..=10_000_000).contains(limit))
 }
 
 /// Detect "max_tokens too large" errors and return available output tokens.
 pub fn parse_available_output_tokens_from_error(error_msg: &str) -> Option<u64> {
+    static PATTERNS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+        [
+            r"available_tokens[:\s]+(\d+)",
+            r"available\s+tokens[:\s]+(\d+)",
+            r"=\s*(\d+)\s*$",
+        ]
+        .map(|pattern| Regex::new(pattern).expect("valid output token count pattern"))
+    });
     let lower = error_msg.to_lowercase();
     if !lower.contains("max_tokens") || !lower.contains("available") {
         return None;
     }
-
-    let patterns = &[
-        r"available_tokens[:\s]+(\d+)",
-        r"available\s+tokens[:\s]+(\d+)",
-        r"=\s*(\d+)\s*$",
-    ];
-
-    for pattern in patterns {
-        if let Ok(re) = regex::Regex::new(pattern) {
-            if let Some(caps) = re.captures(&lower) {
-                if let Some(m) = caps.get(1) {
-                    if let Ok(tokens) = m.as_str().parse::<u64>() {
-                        if tokens >= 1 {
-                            return Some(tokens);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
+    PATTERNS
+        .iter()
+        .filter_map(|pattern| pattern.captures(&lower))
+        .filter_map(|captures| captures.get(1))
+        .filter_map(|value| value.as_str().parse::<u64>().ok())
+        .find(|&tokens| tokens >= 1)
 }
 
 // ---------------------------------------------------------------------------
@@ -746,6 +735,7 @@ mod tests {
             ("limit: 10000000", Some(10_000_000)),
             ("limit: 1023", None),
             ("limit: 10000001", None),
+            ("limit: 1023, context length is 4096", Some(4_096)),
             ("context window 18446744073709551616", None),
             ("unexpected response", None),
         ] {
@@ -760,6 +750,10 @@ mod tests {
             ("max_tokens too large: available tokens 439", Some(439)),
             ("max_tokens exceeds available amount = 17", Some(17)),
             ("max_tokens exceeds available_tokens: 0", None),
+            (
+                "max_tokens exceeds available_tokens: 0, available tokens 42",
+                Some(42),
+            ),
             (
                 "max_tokens exceeds available_tokens: 18446744073709551616",
                 None,
