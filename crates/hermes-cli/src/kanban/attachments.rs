@@ -227,3 +227,37 @@ fn guess_content_type(path: &Path) -> Option<String> {
     };
     Some(content_type.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{guess_content_type, unique_attachment_path};
+    use std::path::Path;
+
+    #[test]
+    fn recognizes_attachment_content_types() {
+        for (filename, expected) in [
+            ("photo.PNG", Some("image/png")),
+            ("scan.JPEG", Some("image/jpeg")),
+            ("sketch.gif", Some("image/gif")),
+            ("panel.webp", Some("image/webp")),
+            ("series.csv", Some("text/csv")),
+            ("summary.htm", Some("text/html")),
+            ("opaque.bin", None),
+            ("README", None),
+        ] {
+            assert_eq!(guess_content_type(Path::new(filename)).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn skips_existing_names_for_an_attachment_without_an_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes"), b"first").unwrap();
+        std::fs::write(dir.path().join("notes-1"), b"second").unwrap();
+
+        assert_eq!(
+            unique_attachment_path(dir.path(), "notes"),
+            dir.path().join("notes-2")
+        );
+    }
+}
