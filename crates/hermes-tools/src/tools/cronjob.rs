@@ -280,81 +280,50 @@ impl ToolHandler for CronjobHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct MockCronBackend;
-    #[async_trait]
-    impl CronjobBackend for MockCronBackend {
-        async fn create(
-            &self,
-            name: &str,
-            _schedule: &str,
-            _task: &str,
-            _toolset: Option<&str>,
-            _context_from: Option<&Value>,
-            _script: Option<&str>,
-            _no_agent: Option<bool>,
-            _workdir: Option<&Value>,
-        ) -> Result<String, ToolError> {
-            Ok(format!("Created cronjob: {}", name))
-        }
-        async fn list(&self) -> Result<String, ToolError> {
-            Ok("[]".to_string())
-        }
-        async fn update(
-            &self,
-            id: &str,
-            schedule: Option<&str>,
-            task: Option<&str>,
-            enabled: Option<bool>,
-            context_from: Option<&Value>,
-            script: Option<&str>,
-            no_agent: Option<bool>,
-            workdir: Option<&Value>,
-        ) -> Result<String, ToolError> {
-            Ok(json!({
-                "id": id,
-                "schedule": schedule,
-                "task": task,
-                "enabled": enabled,
-                "context_from": context_from,
-                "script": script,
-                "no_agent": no_agent,
-                "workdir": workdir,
-            })
-            .to_string())
-        }
-        async fn pause(&self, id: &str) -> Result<String, ToolError> {
-            Ok(format!("Paused: {}", id))
-        }
-        async fn resume(&self, id: &str) -> Result<String, ToolError> {
-            Ok(format!("Resumed: {}", id))
-        }
-        async fn remove(&self, id: &str) -> Result<String, ToolError> {
-            Ok(format!("Removed: {}", id))
-        }
-        async fn run(&self, id: &str) -> Result<String, ToolError> {
-            Ok(format!("Ran: {}", id))
-        }
-    }
+    use crate::SignalCronjobBackend;
 
     #[tokio::test]
     async fn test_cronjob_create() {
-        let handler = CronjobHandler::new(Arc::new(MockCronBackend));
-        let result = handler.execute(json!({"action": "create", "name": "test", "schedule": "0 9 * * *", "task": "Say hello"})).await.unwrap();
-        assert!(result.contains("Created"));
+        let handler = CronjobHandler::new(Arc::new(SignalCronjobBackend::new()));
+        let params = json!({
+            "action": "create",
+            "name": "test",
+            "schedule": "0 9 * * *",
+            "task": "Say hello",
+        });
+        let result = handler.execute(params).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap(),
+            json!({
+                "type": "cronjob_request",
+                "action": "create",
+                "name": "test",
+                "schedule": "0 9 * * *",
+                "task": "Say hello",
+                "toolset": null,
+                "context_from": null,
+                "script": null,
+                "no_agent": null,
+                "workdir": null,
+            })
+        );
     }
 
     #[tokio::test]
     async fn test_cronjob_list() {
-        let handler = CronjobHandler::new(Arc::new(MockCronBackend));
+        let handler = CronjobHandler::new(Arc::<SignalCronjobBackend>::default());
         let result = handler.execute(json!({"action": "list"})).await.unwrap();
-        assert_eq!(result, "[]");
+        assert_eq!(
+            serde_json::from_str::<Value>(&result).unwrap(),
+            json!({"type": "cronjob_request", "action": "list"})
+        );
     }
 
     #[tokio::test]
     async fn test_cronjob_update_forwards_optional_fields() {
-        let handler = CronjobHandler::new(Arc::new(MockCronBackend));
-        let update = json!({
+        let handler = CronjobHandler::new(Arc::new(SignalCronjobBackend::new()));
+        let mut update = json!({
+            "action": "update",
             "id": "job-7",
             "schedule": "0 9 * * *",
             "task": "Summarise a local note",
@@ -364,27 +333,23 @@ mod tests {
             "no_agent": true,
             "workdir": "notes",
         });
-        let mut params = update.clone();
-        params["action"] = json!("update");
-
-        let result = handler.execute(params).await.unwrap();
+        let result = handler.execute(update.clone()).await.unwrap();
+        update["type"] = json!("cronjob_request");
         assert_eq!(serde_json::from_str::<Value>(&result).unwrap(), update);
     }
 
     #[tokio::test]
     async fn test_cronjob_lifecycle_routes_each_action_and_requires_an_id() {
-        let handler = CronjobHandler::new(Arc::new(MockCronBackend));
-        for (action, expected) in [
-            ("pause", "Paused: job-7"),
-            ("resume", "Resumed: job-7"),
-            ("remove", "Removed: job-7"),
-            ("run", "Ran: job-7"),
-        ] {
+        let handler = CronjobHandler::new(Arc::new(SignalCronjobBackend::new()));
+        for action in ["pause", "resume", "remove", "run"] {
             let result = handler
                 .execute(json!({"action": action, "id": "job-7"}))
                 .await
                 .unwrap();
-            assert_eq!(result, expected);
+            assert_eq!(
+                serde_json::from_str::<Value>(&result).unwrap(),
+                json!({"type": "cronjob_request", "action": action, "id": "job-7"})
+            );
         }
 
         for action in ["update", "pause", "resume", "remove", "run"] {
@@ -401,7 +366,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_cronjob_schema() {
-        let handler = CronjobHandler::new(Arc::new(MockCronBackend));
+        let handler = CronjobHandler::new(Arc::new(SignalCronjobBackend::new()));
         assert_eq!(handler.schema().name, "cronjob");
     }
 }

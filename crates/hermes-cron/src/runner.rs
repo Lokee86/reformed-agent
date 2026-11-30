@@ -1205,47 +1205,6 @@ tools_config:
 
     #[test]
     fn test_run_job_loads_legacy_prefill_messages_without_persisting_them() {
-        #[derive(Clone)]
-        struct CapturingLlmProvider {
-            seen: Arc<Mutex<Vec<Message>>>,
-        }
-
-        #[async_trait::async_trait]
-        impl LlmProvider for CapturingLlmProvider {
-            async fn chat_completion(
-                &self,
-                messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<hermes_core::LlmResponse, hermes_core::AgentError> {
-                *self.seen.lock().expect("seen messages lock") = messages.to_vec();
-                Ok(hermes_core::LlmResponse {
-                    message: Message::assistant("cron done"),
-                    usage: None,
-                    model: "mock".to_string(),
-                    finish_reason: Some("stop".to_string()),
-                })
-            }
-
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> futures::stream::BoxStream<
-                'static,
-                Result<hermes_core::StreamChunk, hermes_core::AgentError>,
-            > {
-                Box::pin(futures::stream::empty())
-            }
-        }
-
         let _lock = TEST_ENV_LOCK.lock().unwrap();
         let home = tempfile::tempdir().unwrap();
         fs::write(
@@ -1264,7 +1223,7 @@ tools_config:
 
         let seen = Arc::new(Mutex::new(Vec::new()));
         let runner = CronRunner::new(
-            Arc::new(CapturingLlmProvider { seen: seen.clone() }),
+            Arc::new(MockLlmProvider::CaptureMessages(Arc::clone(&seen))),
             Arc::new(ToolRegistry::new()),
         );
         let job = CronJob::new("0 9 * * *", "cron prompt");
@@ -1606,6 +1565,7 @@ tools_config:
     // Minimal mock LLM provider for testing
     enum MockLlmProvider {
         Success,
+        CaptureMessages(Arc<Mutex<Vec<Message>>>),
         Error,
         Panic,
     }
@@ -1614,24 +1574,28 @@ tools_config:
     impl LlmProvider for MockLlmProvider {
         async fn chat_completion(
             &self,
-            _messages: &[hermes_core::Message],
+            messages: &[hermes_core::Message],
             _tools: &[hermes_core::ToolSchema],
             _max_tokens: Option<u32>,
             _temperature: Option<f64>,
             _model: Option<&str>,
             _extra_body: Option<&serde_json::Value>,
         ) -> Result<hermes_core::LlmResponse, hermes_core::AgentError> {
-            match self {
-                Self::Success => (),
+            let reply = match self {
+                Self::Success => "done",
+                Self::CaptureMessages(seen) => {
+                    *seen.lock().expect("seen messages lock") = messages.to_vec();
+                    "cron done"
+                }
                 Self::Error => {
                     return Err(hermes_core::AgentError::Config(
                         "fixture provider failure".into(),
                     ))
                 }
                 Self::Panic => panic!("cron fixture provider panic"),
-            }
+            };
             Ok(hermes_core::LlmResponse {
-                message: hermes_core::Message::assistant("done"),
+                message: hermes_core::Message::assistant(reply),
                 usage: None,
                 model: "mock".to_string(),
                 finish_reason: Some("stop".to_string()),

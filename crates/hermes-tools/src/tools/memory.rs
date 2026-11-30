@@ -193,6 +193,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_memory_remove_forwards_target_and_text() {
+        let handler = MemoryHandler::new(Arc::new(MockMemoryBackend));
+        let result = handler
+            .execute(json!({"action": "remove", "target": "memory", "old_text": "fixture note"}))
+            .await
+            .unwrap();
+        assert_eq!(result, "Removed: memory => fixture note");
+    }
+
+    #[tokio::test]
+    async fn test_memory_requires_action_target_and_mutation_fields() {
+        let handler = MemoryHandler::new(Arc::new(MockMemoryBackend));
+        for (params, expected) in [
+            (json!({}), "Missing 'action' parameter"),
+            (json!({"action": "add"}), "Missing 'target' parameter"),
+            (
+                json!({"action": "add", "target": "memory"}),
+                "Missing 'content' parameter",
+            ),
+            (
+                json!({"action": "replace", "target": "user", "old_text": "fixture note"}),
+                "Missing 'content' parameter",
+            ),
+            (
+                json!({"action": "remove", "target": "memory"}),
+                "Missing 'old_text' parameter",
+            ),
+        ] {
+            let error = handler.execute(params).await.unwrap_err();
+            assert!(
+                matches!(&error, ToolError::InvalidParams(message) if message == expected),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn test_memory_schema() {
         let handler = MemoryHandler::new(Arc::new(MockMemoryBackend));
         assert_eq!(handler.schema().name, "memory");
