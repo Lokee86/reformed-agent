@@ -244,6 +244,100 @@ async fn quorum_keeps_failed_voters_and_skips_synthesis_without_a_majority() {
     assert_eq!(voters[2]["status"], "degraded");
 }
 
+#[tokio::test]
+async fn quorum_retries_rejected_tool_schemas_once_and_preserves_voter_outcomes() {
+    use wiremock::matchers::body_string_contains;
+
+    let _lock = test_env_lock::lock_async().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = configure_quorum_fixture_environment(temp.path());
+    let _fallback = EnvSnapshot::capture(&["HERMES_QUORUM_TOOLLESS_PROVIDER_FALLBACK"]);
+    std::env::set_var("HERMES_QUORUM_TOOLLESS_PROVIDER_FALLBACK", "true");
+    std::env::set_var("HERMES_QUORUM_VOTER_PASSES", "1");
+    std::env::set_var("HERMES_QUORUM_VOTER_TOOLS", "true");
+    let server = MockServer::start().await;
+    let fixture_key = format!("fixture-{}", uuid::Uuid::new_v4());
+    let recovered = "The heron returned at dawn.";
+    let corroborating = "I saw the heron by the pond.";
+    let synthesis = "Two surveys found the heron.";
+    mock_quorum_surveys(
+        &server,
+        &fixture_key,
+        &[
+            ("survey-a", recovered),
+            ("survey-c", corroborating),
+            ("survey-summary", synthesis),
+        ],
+    )
+    .await;
+
+    let rejection = ResponseTemplate::new(400)
+        .set_body_json(serde_json::json!({"error": {"message": "invalid tool schema"}}));
+    for model in ["survey-a", "survey-b"] {
+        quorum_survey_request(model, &fixture_key)
+            .and(body_string_contains("fixture_survey"))
+            .respond_with(rejection.clone())
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    quorum_survey_request("survey-b", &fixture_key)
+        .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "error": {"message": "fixture rejected the retry"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut app = survey_quorum_app(temp.path(), &server, fixture_key);
+    register_test_tool(&app.tool_registry, "fixture_survey");
+    app.tool_schemas.push(ToolSchema::new(
+        "fixture_survey",
+        "test tool",
+        hermes_core::JsonSchema::new("object"),
+    ));
+    assert!(run_survey_quorum(&mut app, &server).await.unwrap());
+    assert_eq!(App::extract_last_assistant_output(&app.messages), synthesis);
+
+    let requests: Vec<Value> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter_map(|request| serde_json::from_slice(&request.body).ok())
+        .collect();
+    for model in ["survey-a", "survey-b"] {
+        let offered_tools: Vec<_> = requests
+            .iter()
+            .filter(|body| body["model"] == model)
+            .map(|body| {
+                body["tools"]
+                    .as_array()
+                    .is_some_and(|tools| !tools.is_empty())
+            })
+            .collect();
+        assert_eq!(offered_tools, [true, false], "{model}");
+    }
+    let synthesis_request = requests
+        .iter()
+        .find(|body| body["model"] == "survey-summary")
+        .unwrap();
+    let prompt = synthesis_request["messages"].to_string();
+    for expected in ["[QUORUM_SYNTHESIS]", recovered, corroborating] {
+        assert!(prompt.contains(expected), "missing {expected}");
+    }
+
+    let report = read_quorum_artifact(temp.path());
+    assert_eq!(report["synthesis"], synthesis);
+    assert_eq!(report["voters"][0]["status"], "ok");
+    assert_eq!(report["voters"][0]["output"], recovered);
+    assert!(report["voters"][0]["error"].as_str().unwrap().contains("retried this voter pass"));
+    assert_eq!(report["voters"][1]["status"], "error");
+    assert!(report["voters"][1]["error"].as_str().unwrap().contains("fixture rejected the retry"));
+    assert_eq!(report["voters"][2]["output"], corroborating);
+}
+
 #[test]
 fn quorum_artifact_errors_preserve_existing_bytes() {
     let _lock = env_test_lock();
