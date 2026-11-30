@@ -357,6 +357,41 @@ async fn roster_sync_does_not_wait_on_a_pipe_in_the_rosters_place() {
     assert_eq!(meta.permissions().mode() & 0o777, 0o600);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn roster_sync_replaces_a_link_in_the_rosters_place_and_leaves_its_target() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    seed_root(root.path());
+    let dir = root.path().join("bot_relay");
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = root.path().join("elsewhere.txt");
+    write(&target, "not the roster");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let file = dir.join("roster.json");
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    let addr = start(root.path()).await;
+    let mut socket = connect(addr).await;
+
+    let agents = json!([{"profile": "inbox", "connection_id": "laptop"}]);
+    let reply = call(
+        &mut socket,
+        1,
+        "bot_relay.roster.sync",
+        json!({"agents": agents}),
+    )
+    .await;
+    assert_eq!(reply["result"], json!({"count": 1}));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "not the roster");
+    let target_mode = std::fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(target_mode & 0o777, 0o644);
+    let meta = std::fs::symlink_metadata(&file).unwrap();
+    assert!(meta.is_file(), "the link is replaced by a file");
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let stored: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(stored["agents"][0]["profile"], "inbox");
+}
+
 #[tokio::test]
 async fn roster_sync_reads_numbers_as_upstreams_str_does() {
     let root = tempfile::tempdir().unwrap();
