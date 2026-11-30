@@ -309,6 +309,53 @@ async fn gateway_metadata_commands_are_scoped_to_the_addressed_session() {
 }
 
 #[tokio::test]
+async fn gateway_routes_version_and_keeps_budgets_in_the_addressed_session() {
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let mut dm = DmManager::with_pair_behavior();
+    dm.authorize_user("user1");
+    let gateway = Gateway::new(sessions, dm, GatewayConfig::default());
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: replies.clone(),
+            }),
+        )
+        .await;
+
+    let version = hermes_core::version::version_label();
+    let cases = [
+        ("chat1", "/version", version.as_str()),
+        ("chat1", "/budget", "No usage budget set"),
+        ("chat1", "/budget 2.5", "Usage budget set to 2.5000"),
+        (
+            "chat1",
+            "/budget -1",
+            "amount must be a non-negative number",
+        ),
+        ("chat2", "/budget", "No usage budget set"),
+        ("chat1", "/budget", "Current usage budget: 2.5000"),
+    ];
+    for (chat_id, command, _) in cases {
+        gateway
+            .route_message(&IncomingMessage {
+                chat_id: chat_id.into(),
+                ..test_incoming(command)
+            })
+            .await
+            .unwrap();
+    }
+
+    let replies = replies.lock().unwrap();
+    assert_eq!(replies.len(), cases.len());
+    for ((chat_id, message), (expected_chat, command, expected_text)) in replies.iter().zip(cases) {
+        assert_eq!(chat_id, expected_chat, "{command}");
+        assert!(message.contains(expected_text), "{command}: {message}");
+    }
+}
+
+#[tokio::test]
 async fn gateway_model_switch_persists_default_and_applies_to_new_sessions() {
     let tmp = tempfile::tempdir().unwrap();
     let config_path = tmp.path().join("config.yaml");

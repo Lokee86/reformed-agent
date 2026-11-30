@@ -483,6 +483,39 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn memory_storage_errors_preserve_existing_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let obstruction = temp.path().join("notes");
+        tokio::fs::write(&obstruction, b"existing file")
+            .await
+            .unwrap();
+        let backend = FileMemoryBackend::with_dir(obstruction.clone());
+        let error = backend.ensure_dir().await.unwrap_err();
+        assert!(
+            matches!(&error, ToolError::ExecutionFailed(message) if message.starts_with("Failed to create ")),
+            "{error}",
+        );
+        assert_eq!(
+            tokio::fs::read(obstruction).await.unwrap(),
+            b"existing file"
+        );
+
+        let note = temp.path().join("MEMORY.md");
+        let invalid_utf8 = [0xff];
+        tokio::fs::write(&note, invalid_utf8).await.unwrap();
+        let backend = FileMemoryBackend::with_dir(temp.path().to_path_buf());
+        let error = backend
+            .add("memory", "Prepare the picnic basket")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, ToolError::ExecutionFailed(message) if message.starts_with("Failed to read ")),
+            "{error}",
+        );
+        assert_eq!(tokio::fs::read(note).await.unwrap(), invalid_utf8);
+    }
+
+    #[tokio::test]
     async fn ambiguous_memory_edits_report_previews_and_preserve_entries() {
         let temp = tempfile::tempdir().unwrap();
         let backend = FileMemoryBackend::with_dir(temp.path().to_path_buf());

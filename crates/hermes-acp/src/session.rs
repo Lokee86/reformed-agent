@@ -1136,12 +1136,12 @@ mod tests {
     }
 
     #[test]
-    fn update_session_meta_missing_session_is_noop() {
+    fn session_metadata_changes_persist_only_for_existing_sessions() {
         use std::sync::{Arc, Mutex};
 
         let persisted = Arc::new(Mutex::new(Vec::<SessionState>::new()));
         let persisted_for_cb = persisted.clone();
-        let mgr = SessionManager::new().with_persist_callback(move |state| {
+        let mgr = SessionManager::default().with_persist_callback(move |state| {
             persisted_for_cb
                 .lock()
                 .expect("persisted lock")
@@ -1158,5 +1158,46 @@ mod tests {
             )
             .is_none());
         assert!(persisted.lock().expect("persisted lock").is_empty());
+
+        let session = mgr.create_session("/workspace");
+        let id = &session.session_id;
+        assert!(mgr.update_cwd("missing", "/elsewhere").is_none());
+        assert!(mgr.update_mode("missing", "review").is_none());
+        assert!(mgr.set_config_option("missing", "style", "brief").is_none());
+        assert_eq!(mgr.get_session(id).unwrap().cwd, "/workspace");
+        let updated = mgr.update_cwd(id, "/workspace/project").unwrap();
+        assert_eq!(updated.cwd, "/workspace/project");
+        assert_eq!(mgr.get_session(id).unwrap().cwd, updated.cwd);
+
+        let recorded = persisted.lock().expect("persisted lock");
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].cwd, "/workspace");
+        assert_eq!(recorded[1].session_id, *id);
+        assert_eq!(recorded[1].cwd, updated.cwd);
+    }
+
+    #[test]
+    fn missing_session_requests_leave_the_live_queue_untouched() {
+        let mgr = SessionManager::new();
+        let id = mgr.create_session("/workspace").session_id;
+        assert!(mgr.push_queued_prompt(&id, "second"));
+        assert!(mgr.push_queued_prompt_front(&id, " first "));
+        assert!(mgr.set_interrupted_prompt_text(&id, Some("resume this".to_owned())));
+
+        assert!(!mgr.push_queued_prompt("missing", "later"));
+        assert!(!mgr.push_queued_prompt_front("missing", "earlier"));
+        assert!(mgr.take_queued_prompts("missing").is_empty());
+        assert!(!mgr.set_interrupted_prompt_text("missing", None));
+        assert_eq!(mgr.take_interrupted_prompt_text("missing"), None);
+        assert_eq!(
+            mgr.next_queued_or_finish("missing", 1, SessionPhase::Idle),
+            QueuedOrFinished::Finished { cancelled: false },
+        );
+
+        assert_eq!(mgr.take_queued_prompts(&id), ["first", "second"]);
+        assert_eq!(
+            mgr.take_interrupted_prompt_text(&id).as_deref(),
+            Some("resume this"),
+        );
     }
 }
