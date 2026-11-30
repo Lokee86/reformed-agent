@@ -2595,6 +2595,73 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn an_unavailable_legacy_endpoint_preserves_the_first_post_error() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", server.local_addr().unwrap());
+        let mut transport = HttpSseTransport::new(&url, None);
+        let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        let script = async {
+            let first = answer_once(&server, NOT_FOUND.to_string()).await;
+            let probe = answer_once(
+                &server,
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .to_string(),
+            )
+            .await;
+            (first, probe)
+        };
+        let (sent, (first, probe)) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(transport.send(initialize), script)
+        })
+        .await
+        .expect("the client attempts the legacy endpoint");
+
+        assert!(first.starts_with("post /mcp "), "{first}");
+        assert!(probe.starts_with("get /mcp/sse "), "{probe}");
+        assert!(
+            matches!(sent, Err(McpError::ResourceNotFound(message)) if message.contains("404"))
+        );
+        assert!(!transport.legacy_sse);
+    }
+
+    #[tokio::test]
+    async fn a_legacy_post_refusal_preserves_its_status_and_body() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", server.local_addr().unwrap());
+        let mut transport = HttpSseTransport::new(&url, None);
+        let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        let body = "unsupported protocol version";
+        let script = async {
+            let first = answer_once(&server, NOT_FOUND.to_string()).await;
+            let probe = answer_once(
+                &server,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nmcp-message-endpoint: /mcp/message\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            )
+            .await;
+            let posted = answer_once(
+                &server,
+                format!(
+                    "HTTP/1.1 422 Unprocessable Content\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+            .await;
+            (first, probe, posted)
+        };
+        let (sent, (first, probe, posted)) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(transport.send(initialize), script)
+        })
+        .await
+        .expect("the client retries the request at the legacy message endpoint");
+
+        assert!(first.starts_with("post /mcp "), "{first}");
+        assert!(probe.starts_with("get /mcp/sse "), "{probe}");
+        assert!(posted.starts_with("post /mcp/message "), "{posted}");
+        assert!(matches!(sent, Err(McpError::InvalidParams(message))
+            if message.contains("422") && message.contains(body)));
+    }
+
+    #[tokio::test]
     async fn an_older_server_is_found_after_a_404_and_its_endpoint_kept_in_origin() {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
