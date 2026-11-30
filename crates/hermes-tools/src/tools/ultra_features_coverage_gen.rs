@@ -1225,15 +1225,47 @@ async fn eval_kernel_javascript_runs_or_reports_missing_node() {
     let tmp = tempfile::tempdir().unwrap();
     let state = UltraFeatureState::new(tmp.path().join("state"));
     let result = eval_kernel(
-        json!({"session":"js1","language":"javascript","code":"console.log('js-ok')"}),
+        json!({
+            "session": "js1",
+            "language": "javascript",
+            "code": "const fixtureValue = 'js-ok'; console.log(fixtureValue);"
+        }),
         &state,
     )
     .await;
     if command_available("node").await {
         let out = parse(&result.unwrap());
         let inner = parse(out["output"].as_str().unwrap());
-        assert!(inner["stdout"].as_str().unwrap().contains("js-ok"));
+        assert_eq!(inner["exit_code"], 0);
+        assert_eq!(inner["stdout"], "js-ok\n");
         assert!(state.kernels_dir().join("js1.js").is_file());
+
+        let replay = parse(
+            &eval_kernel(
+                json!({"session":"js1","code":"console.log(fixtureValue.toUpperCase());"}),
+                &state,
+            )
+            .await
+            .unwrap(),
+        );
+        let inner = parse(replay["output"].as_str().unwrap());
+        assert_eq!(inner["exit_code"], 0);
+        assert_eq!(inner["stdout"], "js-ok\nJS-OK\n");
+
+        let blocked = state.kernels_dir().join("blocked.js");
+        fs::create_dir(&blocked).unwrap();
+        let error = eval_kernel(
+            json!({"session":"blocked","code":"console.log('unused fixture')"}),
+            &state,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("write js kernel script"),
+            "{error}"
+        );
+        assert!(blocked.is_dir());
+        assert!(!state.kernels_dir().join("blocked.json").exists());
     } else {
         let err = result.unwrap_err();
         assert!(err.to_string().contains("node is required"), "{err}");
