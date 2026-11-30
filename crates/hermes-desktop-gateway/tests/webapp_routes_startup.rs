@@ -239,3 +239,23 @@ async fn another_profile_is_not_served_here() {
         json!({"ok": true, "stamped": 0, "profile": "default"})
     );
 }
+
+/// `HEAD` on the entry document answers as `GET` does and puts no body bytes on the wire.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_head_request_is_answered_without_a_body() {
+    use std::io::{Read, Write};
+    let (_dir, home) = private_home();
+    let (_runtime, origin) = serving(&home);
+    let authority = origin.trim_start_matches("http://");
+    let mut stream = std::net::TcpStream::connect(authority).unwrap();
+    stream
+        .write_all(
+            format!("HEAD / HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n").as_bytes(),
+        )
+        .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body, "");
+}
