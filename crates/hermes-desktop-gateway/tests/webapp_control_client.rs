@@ -155,11 +155,19 @@ fn read_request(stream: &UnixStream) {
 #[test]
 fn a_peer_that_closes_without_answering_is_an_error() {
     let (_dir, home) = private_home();
-    let peer = fake_runtime(&home, |stream| read_request(&stream));
+    let peer = fake_runtime(&home, |stream| {
+        let mut request = String::new();
+        BufReader::new(stream).read_line(&mut request).unwrap();
+        serde_json::from_str::<serde_json::Value>(&request).expect("valid control request")
+    });
 
     let err = local::query(&home, "webapp-status", json!({})).expect_err("an empty answer");
-    peer.join().unwrap();
-    assert!(err.contains("gave no readable answer"), "{err}");
+    assert_eq!(peer.join().unwrap()["verb"], "webapp-status");
+    // A close before the read can surface as an I/O error on macOS.
+    assert!(
+        err.contains("gave no readable answer") || err.contains("did not answer"),
+        "{err}"
+    );
 }
 
 #[test]
