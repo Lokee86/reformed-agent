@@ -342,6 +342,7 @@ mod tests {
         };
         let compressor =
             ContextCompressor::new(cfg, aux_with_provider(CannedSummaryProvider::new("x")));
+        assert_eq!(compressor.threshold_tokens(), 50_000);
         assert!(!compressor.should_compress(Some(40_000)));
         assert!(compressor.should_compress(Some(50_000)));
         assert!(compressor.should_compress(Some(60_000)));
@@ -920,6 +921,68 @@ mod tests {
         let out = compressor.compress(messages.clone(), Some(50_000)).await;
         assert_eq!(out.len(), messages.len());
         assert_eq!(provider.call_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn compression_skips_a_window_containing_only_an_existing_handoff() {
+        let provider = CannedSummaryProvider::new("unused");
+        let config = CompressorConfig {
+            context_length: 1_000,
+            protect_first_n: 2,
+            protect_last_n: 3,
+            ..quiet_config()
+        };
+        let mut compressor = ContextCompressor::new(config, aux_with_provider(provider.clone()));
+        let handoff = with_summary_prefix(&"The seed inventory is complete. ".repeat(140));
+        let messages = vec![
+            msg(MessageRole::System, "Keep the inventory current."),
+            msg(MessageRole::User, "Count the packets."),
+            msg(MessageRole::Assistant, &handoff),
+            msg(MessageRole::User, "Check the labels."),
+            msg(MessageRole::Assistant, "Labels checked."),
+            msg(MessageRole::User, "Save the list."),
+            msg(MessageRole::Assistant, "The list is saved."),
+        ];
+
+        assert_eq!(compressor.compress(messages.clone(), None).await, messages);
+        assert_eq!(provider.call_count(), 0);
+        assert_eq!(compressor.compression_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn compression_keeps_the_handoff_between_a_retained_tool_result_and_user_turn() {
+        let provider = CannedSummaryProvider::new("The seed inventory is complete.");
+        let config = CompressorConfig {
+            context_length: 1_000,
+            protect_first_n: 4,
+            protect_last_n: 3,
+            ..quiet_config()
+        };
+        let mut compressor = ContextCompressor::new(config, aux_with_provider(provider.clone()));
+        let messages = vec![
+            msg(MessageRole::System, "Keep the inventory current."),
+            msg(MessageRole::User, "Count the packets."),
+            assistant_with_tool_call("count", "inventory", r#"{"shelf":"upper"}"#),
+            tool_msg("count", "Five packets"),
+            msg(MessageRole::User, "Check the counts against my notes."),
+            msg(MessageRole::Assistant, &"The counts match. ".repeat(240)),
+            msg(MessageRole::User, "Check the labels."),
+            msg(MessageRole::Assistant, "Labels checked."),
+            msg(MessageRole::User, "Save the list."),
+        ];
+
+        let result = compressor.compress(messages.clone(), None).await;
+        assert_eq!(provider.call_count(), 1);
+        assert_eq!(result.len(), 8);
+        assert_eq!(&result[1..4], &messages[1..4]);
+        assert_eq!(
+            result[4],
+            msg(
+                MessageRole::Assistant,
+                &with_summary_prefix("The seed inventory is complete.")
+            )
+        );
+        assert_eq!(&result[5..], &messages[6..]);
     }
 
     #[tokio::test]
