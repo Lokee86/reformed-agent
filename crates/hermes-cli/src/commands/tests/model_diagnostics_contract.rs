@@ -2,6 +2,63 @@ use super::*;
 use serde_json::json;
 
 #[tokio::test]
+async fn model_picker_reports_when_configured_models_cannot_meet_the_context_requirement() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::model_diagnostics_contract::model_picker_reports_when_configured_models_cannot_meet_the_context_requirement",
+    ) {
+        return;
+    }
+    hermes_intelligence::models_dev::default_client().seed_cache(json!({
+        "fixture-local": {
+            "models": {"fixture/short": {"limit": {"context": 4096}}}
+        }
+    }));
+    let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+    Arc::make_mut(&mut app.config).llm_providers.insert(
+        "fixture-local".into(),
+        hermes_config::LlmProviderConfig {
+            models: vec!["fixture/short".into()],
+            discover_models: false,
+            ..Default::default()
+        },
+    );
+    let model = app.current_model.clone();
+    let agent = app.agent.clone();
+
+    let output = command_output(
+        &mut app,
+        "/model",
+        &["--provider", "FIXTURE-LOCAL", "--min-context", "16000"],
+    )
+    .await;
+    assert_eq!(
+        output,
+        "No models for provider 'fixture-local' satisfy required capabilities: context>=16000."
+    );
+    assert_eq!(app.current_model, model);
+    assert!(Arc::ptr_eq(&app.agent, &agent));
+}
+
+#[tokio::test]
+async fn model_failover_status_uses_legacy_settings_when_the_chain_contains_only_separators() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::model_diagnostics_contract::model_failover_status_uses_legacy_settings_when_the_chain_contains_only_separators",
+    ) {
+        return;
+    }
+    let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+    std::env::set_var("HERMES_FALLBACK_MODELS", " , , ");
+    std::env::set_var("HERMES_FALLBACK_MODEL", " fixture:backup ");
+
+    let legacy = command_output(&mut app, "/model", &["failover", "status"]).await;
+    assert!(legacy.contains("primary_fallback: fixture:backup\nchain: fixture:backup"));
+
+    std::env::set_var("HERMES_FALLBACK_MODEL", " ");
+    let empty = command_output(&mut app, "/model", &["failover", "status"]).await;
+    assert!(empty.contains("primary_fallback: (none)\nchain: (none)"));
+}
+
+#[tokio::test]
 async fn model_diagnostics_report_capability_gaps_and_suggest_configured_alternatives() {
     if !crate::isolated_test_profile::enter(
         "commands::tests::model_diagnostics_contract::model_diagnostics_report_capability_gaps_and_suggest_configured_alternatives",
