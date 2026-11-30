@@ -11,7 +11,12 @@ async fn test_load_session_replays_persisted_history_to_client() {
             json!({
                 "role": "assistant",
                 "reasoning_content": "Look up the ACP command table first.",
-                "content": [{"type": "text", "text": "The advertised commands do."}],
+                "content": [
+                    {"type": "text", "text": "The advertised commands do."},
+                    "  Open the command menu. ",
+                    {"type": "image", "mimeType": "image/png"},
+                    {"type": "text", "content": " Then choose a command. "}
+                ],
                 "tool_calls": [{
                     "id": "tc-read",
                     "function": {
@@ -70,6 +75,10 @@ async fn test_load_session_replays_persisted_history_to_client() {
     assert_eq!(
         events[2].session_update.as_deref(),
         Some("agent_message_chunk")
+    );
+    assert_eq!(
+        events[2].content.as_ref().unwrap()["text"],
+        "The advertised commands do.\nOpen the command menu.\nThen choose a command."
     );
     assert_eq!(events[3].tool_call_id.as_deref(), Some("tc-read"));
     assert_eq!(events[3].tool_name.as_deref(), Some("read_file"));

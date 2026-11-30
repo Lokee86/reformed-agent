@@ -197,6 +197,89 @@ async fn test_acp_prompt_drains_queued_turns_after_current_run() {
 }
 
 #[tokio::test]
+async fn queued_prompts_merge_available_token_usage() {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    struct UsageExecutor(Mutex<VecDeque<Option<Usage>>>);
+
+    #[async_trait::async_trait]
+    impl AcpPromptExecutor for UsageExecutor {
+        async fn execute_prompt(
+            &self,
+            _session: &SessionState,
+            user_text: &str,
+            _history: &[Value],
+        ) -> Result<PromptExecutionOutput, String> {
+            let usage = self.0.lock().unwrap().pop_front().expect("fixture usage");
+            Ok(PromptExecutionOutput {
+                response_text: format!("Recorded {user_text}."),
+                usage,
+                total_turns: None,
+                events: Vec::new(),
+                streamed_text: false,
+            })
+        }
+    }
+
+    let usage = [
+        None,
+        Some((8, 2, None, None)),
+        Some((9, 4, Some(2), None)),
+        Some((10, 5, None, Some(4))),
+        Some((11, 6, Some(3), None)),
+        Some((14, 10, Some(5), Some(8))),
+    ]
+    .map(|counts| {
+        counts.map(
+            |(input_tokens, output_tokens, thought_tokens, cached_read_tokens)| Usage {
+                input_tokens,
+                output_tokens,
+                total_tokens: input_tokens + output_tokens,
+                thought_tokens,
+                cached_read_tokens,
+            },
+        )
+    });
+    let executor = Arc::new(UsageExecutor(Mutex::new(usage.into())));
+    let handler = make_handler().with_prompt_executor(executor);
+    let session_id = create_session(&handler).await;
+    for prompt in [
+        "List the garden stock",
+        "Calculate the subtotal",
+        "Read the planting dates",
+        "Group the entries",
+        "Record the summary",
+    ] {
+        assert!(handler.session_manager.push_queued_prompt(&session_id, prompt));
+    }
+    let result = handler
+        .handle_request(AcpRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(2)),
+            method: "prompt".into(),
+            params: Some(json!({
+                "session_id": session_id,
+                "text": "Start the stock check",
+            })),
+        })
+        .await
+        .result
+        .unwrap();
+    assert_eq!(result["stopReason"], "end_turn");
+    assert_eq!(
+        result["usage"],
+        json!({
+            "inputTokens": 52,
+            "outputTokens": 27,
+            "totalTokens": 79,
+            "thoughtTokens": 10,
+            "cachedReadTokens": 12,
+        })
+    );
+}
+
+#[tokio::test]
 async fn failed_prompt_reports_error_and_leaves_later_queue_recoverable() {
     const FAILED_PROMPT: &str = "fail this fixture prompt";
     const FAILURE: &str = "fixture executor failure";
