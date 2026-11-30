@@ -6,6 +6,23 @@ pub async fn handle_cli_plugins(
     git_ref: Option<String>,
     allow_untrusted_git_host: bool,
 ) -> Result<(), hermes_core::AgentError> {
+    handle_cli_plugins_with_registry(
+        action,
+        name,
+        git_ref,
+        allow_untrusted_git_host,
+        "https://plugins.hermes.run/api/v1",
+    )
+    .await
+}
+
+async fn handle_cli_plugins_with_registry(
+    action: Option<String>,
+    name: Option<String>,
+    git_ref: Option<String>,
+    allow_untrusted_git_host: bool,
+    registry_url: &str,
+) -> Result<(), hermes_core::AgentError> {
     let plugins_dir = hermes_config::hermes_home().join("plugins");
 
     match action.as_deref() {
@@ -299,10 +316,7 @@ pub async fn handle_cli_plugins(
                 // Registry lookup
                 println!("  Looking up '{}' in plugin registry...", plugin_name);
                 match reqwest::Client::new()
-                    .get(format!(
-                        "https://plugins.hermes.run/api/v1/{}",
-                        plugin_name
-                    ))
+                    .get(format!("{registry_url}/{plugin_name}"))
                     .timeout(std::time::Duration::from_secs(10))
                     .send()
                     .await

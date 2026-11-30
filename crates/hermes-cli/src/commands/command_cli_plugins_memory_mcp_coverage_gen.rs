@@ -127,6 +127,8 @@ async fn isolated_worker() {
         #[cfg(unix)]
         "plugins-install-git" => exercise_git_installs(&root, &home).await,
         #[cfg(unix)]
+        "plugins-install-registry" => exercise_registry_installs(&root, &home).await,
+        #[cfg(unix)]
         "plugins-update-git" => exercise_git_updates(&root, &home).await,
         other => panic!("unexpected coverage case: {other}"),
     }

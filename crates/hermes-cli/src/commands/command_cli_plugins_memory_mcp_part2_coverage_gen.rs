@@ -119,6 +119,90 @@ fn plugin_git_installs_short_circuit_or_use_the_mock_clone() {
 }
 
 #[cfg(unix)]
+#[test]
+fn plugin_registry_install_handles_lookup_and_clone_results() {
+    let stdout = run_isolated("plugins-install-registry");
+    assert_output(
+        &stdout,
+        &[
+            "Plugin 'unlisted' not found in registry",
+            "Found preview vlatest",
+            "No git_url in registry response",
+            "Registry git_url host is not allow-listed",
+            "Plugin 'field-notes' v1.2.3 installed",
+            "simulated clone rejection",
+            "Checking out ref: unavailable",
+        ],
+    );
+    assert!(!stdout.contains("Plugin 'invalid' not found in registry"));
+}
+
+#[cfg(unix)]
+async fn exercise_registry_installs(root: &Path, home: &Path) {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    mock_git(root);
+    let plugin_root = home.join("plugins");
+    let server = MockServer::start().await;
+    assert!(server.address().ip().is_loopback());
+    let registry_url = server.uri();
+    let release = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+        "version": "1.2.3",
+        "git_url": "https://github.com/example/field-notes.git"
+    }));
+
+    for (name, response, git_ref) in [
+        ("unlisted", ResponseTemplate::new(404), None),
+        (
+            "invalid",
+            ResponseTemplate::new(200).set_body_string("unfinished registry response"),
+            None,
+        ),
+        (
+            "preview",
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({})),
+            None,
+        ),
+        (
+            "unsupported-host",
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "git_url": "https://forge.example.invalid/field-notes.git"
+            })),
+            None,
+        ),
+        ("field-notes", release.clone(), None),
+        ("field-notes-clone-fail", release.clone(), None),
+        ("field-notes-ref", release, Some("unavailable")),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/{name}")))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        super::handle_cli_plugins_with_registry(
+            Some("install".into()),
+            Some(name.into()),
+            git_ref.map(str::to_owned),
+            false,
+            &registry_url,
+        )
+        .await
+        .unwrap();
+        assert_eq!(plugin_root.join(name).exists(), name == "field-notes");
+    }
+
+    let manifest = fs::read_to_string(plugin_root.join("field-notes/plugin.yaml")).unwrap();
+    assert!(manifest.contains("description: Offline clone"));
+    let calls = fs::read_to_string(root.join("git.log")).unwrap();
+    assert_eq!(
+        calls.lines().filter(|line| line.starts_with("clone ")).count(),
+        3
+    );
+}
+
+#[cfg(unix)]
 async fn exercise_git_installs(root: &Path, home: &Path) {
     let git = mock_git(root);
     let log = root.join("git.log");
