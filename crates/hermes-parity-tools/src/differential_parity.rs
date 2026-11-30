@@ -626,3 +626,29 @@ pub fn run(args: DifferentialParityArgs) -> Result<i32, String> {
 
     Ok(i32::from(!gate_ok))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_slash_commands_include_definition_aliases_and_legacy_literals() {
+        let definitions = r#"
+COMMANDS = [
+    CommandDef("notes",
+        aliases=("journal", "notes"),
+    ),
+]
+"#;
+        assert_eq!(
+            extract_slash_commands_from_python(definitions),
+            ["journal", "notes"]
+        );
+
+        let literals = r#"COMMANDS = ["/notes", '/journal', "/notes"]"#;
+        assert_eq!(
+            extract_slash_commands_from_python(literals),
+            ["journal", "notes"]
+        );
+    }
+}

@@ -86,3 +86,44 @@ pub fn run(args: BehavioralParityArgs) -> Result<i32, String> {
 
     Ok(i32::from(!ok))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn missing_cli_and_tui_tokens_are_written_to_the_default_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("crates/hermes-cli/src");
+        fs::create_dir_all(cli.join("commands")).unwrap();
+        fs::write(cli.join("commands/mod.rs"), REQUIRED_COMMAND_TOKENS[0]).unwrap();
+        fs::write(cli.join("tui.rs"), REQUIRED_TUI_TOKENS[0]).unwrap();
+
+        let exit_code = run(BehavioralParityArgs {
+            repo_root: dir.path().display().to_string(),
+            report: String::new(),
+        })
+        .unwrap();
+
+        let mut reports = fs::read_dir(dir.path().join(".sync-reports")).unwrap();
+        let path = reports.next().unwrap().unwrap().path();
+        assert!(reports.next().is_none());
+        assert!(path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("behavioral-parity-"));
+        let report: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(exit_code, 1);
+        assert_eq!(report["ok"], false);
+        assert_eq!(
+            report["missing_command_tokens"],
+            serde_json::json!(&REQUIRED_COMMAND_TOKENS[1..])
+        );
+        assert_eq!(
+            report["missing_tui_tokens"],
+            serde_json::json!(&REQUIRED_TUI_TOKENS[1..])
+        );
+    }
+}
