@@ -37,7 +37,7 @@ mod tests {
     use jiff::Timestamp;
 
     #[test]
-    fn json_reporter_writes_file_and_rejects_a_directory() {
+    fn json_reporter_writes_file_and_rejects_invalid_paths() {
         let output = tempfile::tempdir().unwrap();
         let path = output.path().join("reports").join("run.json");
         let record = RunRecord {
@@ -57,11 +57,17 @@ mod tests {
             metrics: AggregateMetrics::default(),
         };
         JsonReporter.write_run(&record, &path).expect("write");
-        let report: RunRecord = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let report: RunRecord = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(report.run_id, record.run_id);
         assert!(matches!(
             JsonReporter.write_run(&record, output.path()),
             Err(EvalError::Io(_))
         ));
+        assert!(matches!(
+            JsonReporter.write_run(&record, &path.join("next.json")),
+            Err(EvalError::Io(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }

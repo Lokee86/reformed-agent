@@ -1,5 +1,9 @@
 use super::*;
-use hermes_core::{AgentResult, MessageRole};
+use hermes_agent::{agent_loop::ToolRegistry, AgentConfig};
+use hermes_core::{
+    AgentError, AgentResult, LlmProvider, LlmResponse, MessageRole, StreamChunk, StreamDelta,
+    ToolSchema,
+};
 
 fn serialized_default<T: Default + serde::Serialize>(_field: fn(&AgentResult) -> &T) -> Value {
     serde_json::to_value(T::default()).expect("serialize fixture field")
@@ -88,4 +92,111 @@ fn full_summary_preserves_the_serialized_agent_result() {
         AgentLoopRollout::summarize_result(&result, "full-state-task", true).expect("full summary");
 
     assert_eq!(summary, expected);
+}
+
+struct FixtureReply;
+
+#[async_trait]
+impl LlmProvider for FixtureReply {
+    async fn chat_completion(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&Value>,
+    ) -> Result<LlmResponse, AgentError> {
+        let user = messages.last().expect("task instruction");
+        assert_eq!(user.role, MessageRole::User);
+        assert_eq!(user.content.as_deref(), Some("Summarise the sample."));
+        assert!(tools.is_empty());
+        Ok(LlmResponse {
+            message: Message::assistant("Sample summary."),
+            usage: None,
+            model: "fixture-model".into(),
+            finish_reason: Some("stop".into()),
+        })
+    }
+
+    fn chat_completion_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&Value>,
+    ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
+        Box::pin(futures::stream::iter([Ok(StreamChunk {
+            delta: Some(StreamDelta {
+                content: Some("Sample summary.".into()),
+                tool_calls: None,
+                extra: None,
+            }),
+            finish_reason: Some("stop".into()),
+            usage: None,
+        })]))
+    }
+}
+
+#[tokio::test]
+async fn rollout_passes_the_task_instruction_and_summarizes_both_reply_modes() {
+    let home = tempfile::tempdir().expect("temporary agent home");
+    let agent = Arc::new(AgentLoop::new(
+        AgentConfig {
+            hermes_home: Some(home.path().to_string_lossy().into_owned()),
+            isolated: true,
+            skip_memory: true,
+            skip_context_files: true,
+            code_index_enabled: false,
+            lsp_context_enabled: false,
+            ..AgentConfig::default()
+        },
+        Arc::new(ToolRegistry::new()),
+        Arc::new(FixtureReply),
+    ));
+    let task = TaskSpec {
+        task_id: "sample-task".into(),
+        category: None,
+        instruction: "Summarise the sample.".into(),
+        context: Value::Null,
+        timeout: std::time::Duration::from_secs(5),
+    };
+
+    let summary = tokio::time::timeout(
+        task.timeout,
+        AgentLoopRollout::new(agent.clone()).execute(&task),
+    )
+    .await
+    .expect("fixture reply within the task timeout")
+    .expect("task summary");
+
+    assert_eq!(summary["task_id"], "sample-task");
+    assert_eq!(summary["last_assistant_preview"], "Sample summary.");
+    assert_eq!(summary["finished_naturally"], true);
+    assert_eq!(summary["total_turns"], 1);
+
+    let streamed = tokio::time::timeout(
+        task.timeout,
+        agent.run_stream(
+            vec![Message::user(task.instruction)],
+            None,
+            Some(Box::new(|_| {})),
+        ),
+    )
+    .await
+    .expect("streamed reply within the task timeout")
+    .expect("streamed result");
+    let streamed_summary =
+        AgentLoopRollout::summarize_result(&streamed, &task.task_id, false).expect("task summary");
+    assert_eq!(
+        streamed_summary["last_assistant_preview"],
+        summary["last_assistant_preview"]
+    );
+    assert_eq!(
+        streamed_summary["finished_naturally"],
+        summary["finished_naturally"]
+    );
+    assert_eq!(streamed_summary["total_turns"], summary["total_turns"]);
 }
