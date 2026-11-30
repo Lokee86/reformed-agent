@@ -271,9 +271,22 @@ async fn native_tui_persists_timestamps_and_inserts_the_selected_question_answer
         .write_all(b"\x1b[200~/timestamps on\x1b[201~\r")
         .unwrap();
     read_until(&mut terminal, b"Timestamps visible").await;
-    let config = std::fs::read(sandbox.path().join("hermes/config.yaml")).unwrap();
-    let config: serde_json::Value = serde_yaml::from_slice(&config).unwrap();
+    let config_path = sandbox.path().join("hermes/config.yaml");
+    let valid_config = std::fs::read(&config_path).unwrap();
+    let config: serde_json::Value = serde_yaml::from_slice(&valid_config).unwrap();
     assert_eq!(config["display"]["timestamps"], true);
+
+    let invalid_config = b"display: [\n";
+    std::fs::write(&config_path, invalid_config).unwrap();
+    terminal
+        .write_all(b"\x1b[200~/timestamps off\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Failed to save display.timestamps").await;
+    assert_eq!(
+        std::fs::read(&config_path).unwrap().as_slice(),
+        invalid_config
+    );
+    std::fs::write(&config_path, valid_config).unwrap();
 
     terminal.write_all(b"\x1b[200~/ask\x1b[201~\r").unwrap();
     read_until(&mut terminal, b"Usage:").await;
@@ -298,6 +311,35 @@ async fn native_tui_persists_timestamps_and_inserts_the_selected_question_answer
     .expect("selected answer is persisted in the composer draft");
 
     // Leave the answer in the composer instead of submitting a provider turn.
+    terminal.write_all(b"\x03").unwrap();
+    read_until(&mut terminal, b"\x1b[?1049l").await;
+    assert!(timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("TUI shutdown timeout")
+        .expect("wait for isolated CLI")
+        .success());
+    assert_eq!(terminal_flags(&terminal), initial_flags);
+}
+
+#[tokio::test]
+async fn native_tui_mouse_wheel_scrolls_transcript_history() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let mut command = isolated_pty_command(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    command.env("HERMES_TUI_MOUSE", "on");
+    let (mut child, mut terminal, initial_flags) = start_command_in_pty(command);
+    read_until(&mut terminal, b"mouse:on").await;
+
+    terminal.write_all(b"\x1b[200~/help\x1b[201~\r").unwrap();
+    read_until(&mut terminal, b"send a normal chat message.").await;
+    terminal.write_all(b"\x1b[<0;3;3M\x1b[<64;3;3M").unwrap();
+    // The terminal diff can move the cursor between the two words.
+    let history = read_until(&mut terminal, b"+1)").await;
+    assert!(String::from_utf8_lossy(&history).contains("(history"));
+
     terminal.write_all(b"\x03").unwrap();
     read_until(&mut terminal, b"\x1b[?1049l").await;
     assert!(timeout(Duration::from_secs(10), child.wait())
