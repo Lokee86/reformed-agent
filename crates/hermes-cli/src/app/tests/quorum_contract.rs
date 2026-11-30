@@ -29,20 +29,63 @@ fn configure_quorum_fixture_environment(home: &Path) -> EnvSnapshot {
     env
 }
 
-async fn mock_quorum_surveys(server: &MockServer, fixture_key: &str, synthesis: &str) {
+#[test]
+fn quorum_requires_enabled_policy_and_a_user_turn() {
+    let _lock = env_test_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _env = configure_quorum_fixture_environment(home.path());
+    let _auto_arm = EnvSnapshot::capture(&["HERMES_QUORUM_AUTO_ARM"]);
+    std::env::remove_var("HERMES_QUORUM_AUTO_ARM");
+
+    let state_dir = crate::alpha_runtime::alpha_state_dir();
+    assert!(state_dir.starts_with(home.path()));
+    let mut app = build_minimal_test_app_with_state_root(home.path().to_path_buf());
+    let prompt = hermes_core::Message::user("Review the fixture survey.");
+    app.quorum_armed_once = true;
+    app.messages.push(prompt.clone());
+
+    set_quorum_policy(false, Some(3), Some(vec!["custom:survey-a".into()])).unwrap();
+    assert!(app.quorum_mode_armed_for_turn().is_none());
+
+    let enabled = set_quorum_policy(true, None, None).unwrap();
+    app.messages.clear();
+    assert!(app.quorum_mode_armed_for_turn().is_none());
+
+    app.messages.push(prompt);
+    assert_eq!(app.quorum_mode_armed_for_turn().unwrap().voters, 3);
+    app.quorum_armed_once = false;
+    assert!(app.quorum_mode_armed_for_turn().is_none());
+
+    std::env::set_var("HERMES_QUORUM_AUTO_ARM", " YES ");
+    assert_eq!(
+        app.quorum_mode_armed_for_turn().unwrap().models,
+        enabled.models
+    );
+
+    std::env::remove_var("HERMES_QUORUM_AUTO_ARM");
+    app.messages.insert(
+        0,
+        hermes_core::Message::system(format!("{QUORUM_HINT_PREFIX}survey")),
+    );
+    assert_eq!(app.quorum_mode_armed_for_turn().unwrap().voters, 3);
+
+    std::fs::write(state_dir.join("quorum_policy.json"), "{").unwrap();
+    assert!(app.quorum_mode_armed_for_turn().is_none());
+}
+
+fn quorum_survey_request(model: &str, fixture_key: &str) -> wiremock::MockBuilder {
     use wiremock::matchers::{body_partial_json, header};
 
     let authorization = format!("Bearer {fixture_key}");
-    for (model, content) in [
-        ("survey-a", "The heron returned at dawn."),
-        ("survey-b", "The heron returned after the rain."),
-        ("survey-c", "I cannot access the survey tools."),
-        ("survey-summary", synthesis),
-    ] {
-        Mock::given(method("POST"))
-            .and(path("/chat/completions"))
-            .and(header("Authorization", authorization.as_str()))
-            .and(body_partial_json(serde_json::json!({"model": model})))
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(header("Authorization", authorization.as_str()))
+        .and(body_partial_json(serde_json::json!({"model": model})))
+}
+
+async fn mock_quorum_surveys(server: &MockServer, fixture_key: &str, surveys: &[(&str, &str)]) {
+    for &(model, content) in surveys {
+        quorum_survey_request(model, fixture_key)
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "id": format!("completion-{model}"),
                 "object": "chat.completion",
@@ -61,18 +104,9 @@ async fn mock_quorum_surveys(server: &MockServer, fixture_key: &str, synthesis: 
     }
 }
 
-#[tokio::test]
-async fn quorum_synthesises_a_majority_and_preserves_each_voter_outcome() {
-    let _lock = test_env_lock::lock_async().await;
-    let temp = tempfile::tempdir().unwrap();
-    let _env = configure_quorum_fixture_environment(temp.path());
-    let server = MockServer::start().await;
+fn survey_quorum_app(home: &Path, server: &MockServer, fixture_key: String) -> App {
     assert!(server.address().ip().is_loopback());
-    let fixture_key = format!("fixture-{}", uuid::Uuid::new_v4());
-    let synthesis = "The 2 surveys agree that the heron returned.";
-    mock_quorum_surveys(&server, &fixture_key, synthesis).await;
-
-    let mut app = build_minimal_test_app_with_state_root(temp.path().to_path_buf());
+    let mut app = build_minimal_test_app_with_state_root(home.to_path_buf());
     let config = Arc::make_mut(&mut app.config);
     config.streaming.enabled = false;
     config.llm_providers.insert(
@@ -86,7 +120,11 @@ async fn quorum_synthesises_a_majority_and_preserves_each_voter_outcome() {
     );
     app.try_switch_model("custom:survey-summary").unwrap();
     app.messages = vec![hermes_core::Message::user("Summarise the fixture surveys.")];
-    let policy = QuorumPolicy {
+    app
+}
+
+fn survey_quorum_policy() -> QuorumPolicy {
+    QuorumPolicy {
         enabled: true,
         voters: 3,
         models: ["custom:survey-a", "custom:survey-b", "custom:survey-c"]
@@ -94,28 +132,52 @@ async fn quorum_synthesises_a_majority_and_preserves_each_voter_outcome() {
             .to_vec(),
         mode: "balanced".into(),
         updated_at: hermes_core::time::now_rfc3339(),
-    };
-    let completed = tokio::time::timeout(
-        std::time::Duration::from_secs(12),
-        app.run_quorum_fanout_turn(Instant::now(), policy),
+    }
+}
+
+async fn run_survey_quorum(app: &mut App, server: &MockServer) -> Result<bool, AgentError> {
+    // Three voters make two sequential passes each, followed by synthesis.
+    // The fixture gives each request a three-second timeout.
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        app.run_quorum_fanout_turn(Instant::now(), survey_quorum_policy()),
     )
     .await
-    .unwrap()
-    .unwrap();
+    {
+        Ok(result) => result,
+        Err(_) => panic!(
+            "quorum fixture timed out after {} mock requests",
+            server.received_requests().await.unwrap().len()
+        ),
+    }
+}
+
+#[tokio::test]
+async fn quorum_synthesises_a_majority_and_preserves_each_voter_outcome() {
+    let _lock = test_env_lock::lock_async().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = configure_quorum_fixture_environment(temp.path());
+    let server = MockServer::start().await;
+    let fixture_key = format!("fixture-{}", uuid::Uuid::new_v4());
+    let synthesis = "The 2 surveys agree that the heron returned.";
+    mock_quorum_surveys(
+        &server,
+        &fixture_key,
+        &[
+            ("survey-a", "The heron returned at dawn."),
+            ("survey-b", "The heron returned after the rain."),
+            ("survey-c", "I cannot access the survey tools."),
+            ("survey-summary", synthesis),
+        ],
+    )
+    .await;
+
+    let mut app = survey_quorum_app(temp.path(), &server, fixture_key);
+    let completed = run_survey_quorum(&mut app, &server).await.unwrap();
     assert!(completed);
     assert_eq!(app.current_model, "custom:survey-summary");
     assert_eq!(App::extract_last_assistant_output(&app.messages), synthesis);
-    assert_quorum_artifact(temp.path(), synthesis);
-    assert_quorum_requests(&server).await;
-}
-
-fn assert_quorum_artifact(home: &Path, synthesis: &str) {
-    let path = std::fs::read_dir(home.join("quorum"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.extension().and_then(|value| value.to_str()) == Some("json"))
-        .unwrap();
-    let report: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let report = read_quorum_artifact(temp.path());
     assert_eq!(report["synthesis"], synthesis);
     let voters = report["voters"].as_array().unwrap();
     assert_eq!(voters.len(), 3);
@@ -123,6 +185,93 @@ fn assert_quorum_artifact(home: &Path, synthesis: &str) {
     assert_eq!(voters[1]["status"], "ok");
     assert_eq!(voters[2]["status"], "degraded");
     assert_eq!(voters[2]["error"], "voter returned degraded non-answer");
+    assert_quorum_requests(&server).await;
+}
+
+#[tokio::test]
+async fn quorum_keeps_failed_voters_and_skips_synthesis_without_a_majority() {
+    let _lock = test_env_lock::lock_async().await;
+    let temp = tempfile::tempdir().unwrap();
+    let _env = configure_quorum_fixture_environment(temp.path());
+    let server = MockServer::start().await;
+    let fixture_key = format!("fixture-{}", uuid::Uuid::new_v4());
+    mock_quorum_surveys(
+        &server,
+        &fixture_key,
+        &[
+            ("survey-a", "The heron returned at dawn."),
+            ("survey-c", "I cannot access the survey tools."),
+        ],
+    )
+    .await;
+    quorum_survey_request("survey-b", &fixture_key)
+        .respond_with(ResponseTemplate::new(400))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut app = survey_quorum_app(temp.path(), &server, fixture_key);
+    let err = run_survey_quorum(&mut app, &server).await.unwrap_err();
+    assert!(
+        matches!(err, AgentError::LlmApi(ref message) if message.contains("required=2, got=1")),
+        "{err}"
+    );
+    assert_eq!(app.current_model, "custom:survey-summary");
+    assert!(App::extract_last_assistant_output(&app.messages).is_empty());
+
+    let requests = server.received_requests().await.unwrap();
+    for request in requests
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+    {
+        assert_eq!(request.url.path(), "/chat/completions");
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert!(matches!(
+            body["model"].as_str(),
+            Some("survey-a" | "survey-b" | "survey-c")
+        ));
+        assert!(!String::from_utf8_lossy(&request.body).contains("[QUORUM_SYNTHESIS]"));
+    }
+
+    let report = read_quorum_artifact(temp.path());
+    assert!(report.get("synthesis").is_none());
+    let voters = report["voters"].as_array().unwrap();
+    assert_eq!(voters.len(), 3);
+    assert_eq!(voters[0]["status"], "ok");
+    assert_eq!(voters[1]["model"], "custom:survey-b");
+    assert_eq!(voters[1]["status"], "error");
+    assert!(voters[1]["error"].as_str().unwrap().contains("400"));
+    assert_eq!(voters[2]["status"], "degraded");
+}
+
+#[test]
+fn quorum_artifact_errors_preserve_existing_bytes() {
+    let _lock = env_test_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _env = configure_quorum_fixture_environment(home.path());
+    let app = build_minimal_test_app_with_state_root(home.path().to_path_buf());
+    let blocked = home.path().join("quorum");
+    let original = b"unfinished report";
+    std::fs::write(&blocked, original).unwrap();
+
+    assert!(matches!(
+        app.persist_quorum_artifact(&survey_quorum_policy(), &[]),
+        Err(AgentError::Io(message)) if message.contains("Failed to create quorum artifact dir")
+    ));
+    assert!(matches!(
+        App::update_quorum_artifact_with_synthesis(&blocked, "survey summary"),
+        Err(AgentError::Config(message)) if message.contains("Failed to parse quorum artifact")
+    ));
+    assert_eq!(std::fs::read(blocked).unwrap(), original);
+}
+
+fn read_quorum_artifact(home: &Path) -> Value {
+    let path = std::fs::read_dir(home.join("quorum"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().and_then(|value| value.to_str()) == Some("json"))
+        .unwrap();
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
 async fn assert_quorum_requests(server: &MockServer) {
