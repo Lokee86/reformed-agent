@@ -621,6 +621,34 @@ llm_providers:
     }
 
     #[tokio::test]
+    async fn model_persistence_warns_and_preserves_invalid_configuration() {
+        let _lock = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+        let path = app.state_root.join("config.yaml");
+        let invalid = b"model: [\n";
+        std::fs::write(&path, invalid).expect("write malformed config");
+        app.current_model = "fixture-primary:chat".to_string();
+        Arc::make_mut(&mut app.config).auxiliary.insert(
+            "compression".into(),
+            hermes_config::AuxiliaryTaskConfig {
+                provider: "fixture-secondary".into(),
+                model: "summary".into(),
+                ..Default::default()
+            },
+        );
+
+        let note = format_model_persistence_note(&app);
+        assert!(
+            note.starts_with("Warning: switched for this session, but failed to persist"),
+            "{note}"
+        );
+        assert!(note.contains("compression=fixture-secondary/summary"), "{note}");
+        assert_eq!(std::fs::read(&path).expect("read preserved config"), invalid);
+    }
+
+    #[tokio::test]
     async fn model_switch_command_emits_preflight_warning_for_large_transcript() {
         let _lock = test_env_lock::lock_async().await;
         let tmp = tempdir().expect("tempdir");

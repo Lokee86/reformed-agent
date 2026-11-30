@@ -804,22 +804,32 @@ note the fixtures"));
     #[cfg(unix)]
     #[tokio::test]
     async fn prompt_editor_failures_report_the_error_and_remove_drafts() {
-        let _guard = test_env_lock::lock_async().await;
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::prompt_editor_failures_report_the_error_and_remove_drafts",
+        ) {
+            return;
+        }
         let tmp = tempdir().expect("tempdir");
-        let _home_guard = TempHomeGuard::new(tmp.path());
         let drafts = tmp.path().join("drafts");
         std::fs::create_dir(&drafts).unwrap();
         let _drafts = EnvVarGuard::set("TMPDIR", &drafts);
         let _visual_guard = EnvVarGuard::set("VISUAL", " ");
-        let failing_editor = tmp.path().join("editor-exit-7");
-        write_test_executable(&failing_editor);
-        std::fs::write(&failing_editor, "#!/bin/sh\nexit 7\n").unwrap();
+        let editor = tmp.path().join("fixture-editor");
+        let command = shlex::try_quote(editor.to_str().expect("editor path")).expect("quote path");
+        let _editor_guard = EnvVarGuard::set("EDITOR", &*command);
         let mut app = build_test_app_with_stream(tmp.path()).await;
-        for (editor, expected) in [
-            (tmp.path().join("missing-editor"), "Could not launch editor"),
-            (failing_editor, "exit status: 7"),
+        for (script, expected) in [
+            (None, "Could not launch editor"),
+            (Some("#!/bin/sh\nexit 7\n"), "exit status: 7"),
+            (
+                Some("#!/bin/sh\nprintf '\\377' > \"$1\"\n"),
+                "Failed to read prompt draft",
+            ),
         ] {
-            let _editor_guard = EnvVarGuard::set("EDITOR", &editor);
+            if let Some(script) = script {
+                write_test_executable(&editor);
+                std::fs::write(&editor, script).expect("write editor fixture");
+            }
             let result = handle_slash_command(&mut app, "/compose", &["fixture"])
                 .await
                 .unwrap();

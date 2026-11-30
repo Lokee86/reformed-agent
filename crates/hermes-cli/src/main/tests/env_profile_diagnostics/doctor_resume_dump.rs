@@ -324,6 +324,32 @@ fn load_resume_payload_restores_metadata_and_messages() {
 }
 
 #[test]
+fn load_resume_payload_keeps_snapshot_when_index_is_unreadable() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let cli = cli_for_temp_state_root(tmp.path());
+    let state_root = hermes_state_root(&cli);
+    let sessions_dir = state_root.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
+    let snapshot = sessions_dir.join("saved.json");
+    std::fs::write(
+        &snapshot,
+        r#"{"session_info":{"session_id":"saved"},"messages":[{"role":"User","content":"keep this turn"}]}"#,
+    )
+    .expect("write saved snapshot");
+    let persistence = SessionPersistence::new(&state_root);
+    std::fs::write(persistence.db_path(), b"damaged session index").expect("write damaged index");
+    assert!(matches!(
+        persistence.resolve_resume_session_id("saved"),
+        Err(AgentError::Io(_))
+    ));
+
+    let payload = load_resume_payload(&cli, Some("saved")).expect("load saved snapshot");
+    assert_eq!(payload.session_id, "saved");
+    assert_eq!(payload.source_path, snapshot);
+    assert_eq!(payload.messages, [hermes_core::Message::user("keep this turn")]);
+}
+
+#[test]
 fn load_resume_payload_follows_compression_tip_snapshot() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cli = cli_for_temp_state_root(tmp.path());

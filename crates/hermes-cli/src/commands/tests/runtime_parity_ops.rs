@@ -314,6 +314,47 @@ fn test_memory_command_is_registered_completable_and_cataloged() {
     assert!(catalog.contains("Show memory backend status"));
 }
 
+#[tokio::test]
+async fn command_palette_accepts_help_and_both_search_forms() {
+    let _guard = test_env_lock::lock_async().await;
+    let tmp = tempdir().expect("tempdir");
+    let _home_guard = TempHomeGuard::new(tmp.path());
+    let mut app = build_test_app_with_stream(tmp.path()).await;
+
+    let unfiltered: &[(&str, &[&str])] = &[
+        ("/help", &[]),
+        ("/commands", &[]),
+        ("/commands", &["search"]),
+        ("/commands", &[" "]),
+    ];
+    for (command, args) in unfiltered {
+        let result = handle_slash_command(&mut app, command, args)
+            .await
+            .expect("show command palette");
+        assert!(matches!(result, CommandResult::Handled));
+        let output = latest_ui_assistant_text(&app);
+        assert!(output.contains("Slash Command Palette"));
+        assert!(output.contains("Show memory backend status"));
+        assert!(output.contains("Learning journey timeline"));
+        assert!(!output.contains("Filter:"));
+    }
+
+    let filtered: &[&[&str]] = &[
+        &["memory", "backend"],
+        &["SEARCH", "memory", "backend"],
+    ];
+    for args in filtered {
+        let result = handle_slash_command(&mut app, "/commands", args)
+            .await
+            .expect("search command palette");
+        assert!(matches!(result, CommandResult::Handled));
+        let output = latest_ui_assistant_text(&app);
+        assert!(output.contains("Filter: `memory backend`"));
+        assert!(output.contains("Show memory backend status"));
+        assert!(!output.contains("Learning journey timeline"));
+    }
+}
+
 #[test]
 fn test_journey_command_is_registered_completable_and_cataloged() {
     assert!(SLASH_COMMANDS.iter().any(|(name, _)| *name == "/journey"));

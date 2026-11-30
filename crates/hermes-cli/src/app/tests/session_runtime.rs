@@ -1914,9 +1914,9 @@
     }
 
     #[test]
-    fn test_objective_wait_timer_parks_continuation_enforcer() {
+    fn objective_wait_timer_parks_continuation_until_it_expires() {
         let _lock = env_test_lock();
-        let prev_home = std::env::var("HERMES_HOME").ok();
+        let _env = EnvSnapshot::capture(&["HERMES_HOME", "HERMES_OBJECTIVE_EXECUTION_ENFORCER"]);
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_HOME", tmp.path());
         std::env::set_var("HERMES_OBJECTIVE_EXECUTION_ENFORCER", "1");
@@ -1931,8 +1931,9 @@
         )
         .expect("set objective");
         set_objective_contract_behavior_mode("mission").expect("set mission mode");
-        crate::alpha_runtime::set_objective_contract_wait_seconds(60, Some("CI cooldown"))
-            .expect("set wait");
+        let mut waiting =
+            crate::alpha_runtime::set_objective_contract_wait_seconds(60, Some("CI cooldown"))
+                .expect("set wait");
 
         let baseline_len = app.messages.len();
         let mut result_messages = app.messages.clone();
@@ -1946,15 +1947,23 @@
             ..Default::default()
         };
 
-        let reason = app.should_force_objective_continuation(&result, baseline_len);
-        let reason = block_on_test(reason);
+        let reason = block_on_test(app.should_force_objective_continuation(&result, baseline_len));
         assert!(reason.is_none());
 
-        match prev_home {
-            Some(val) => std::env::set_var("HERMES_HOME", val),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-        std::env::remove_var("HERMES_OBJECTIVE_EXECUTION_ENFORCER");
+        waiting.waiting_until_unix_ms = 1;
+        let path = crate::alpha_runtime::alpha_state_dir().join("objective_contract.json");
+        std::fs::write(path, serde_json::to_vec(&waiting).expect("serialize wait"))
+            .expect("persist expired wait");
+
+        let reason = block_on_test(app.should_force_objective_continuation(&result, baseline_len))
+            .expect("expired wait releases continuation");
+        assert!(reason.contains("without concrete executed action"));
+        let saved = crate::alpha_runtime::load_objective_contract()
+            .expect("read objective contract")
+            .expect("objective still exists");
+        assert_eq!(saved.id, waiting.id);
+        assert_eq!(crate::alpha_runtime::objective_wait_target(&saved), None);
+        assert!(saved.waiting_reason.is_empty());
     }
 
     #[test]
