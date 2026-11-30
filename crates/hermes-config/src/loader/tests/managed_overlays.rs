@@ -13,6 +13,54 @@ fn managed_scope_dir_ignores_missing_override() {
 }
 
 #[test]
+fn managed_env_serializes_scalar_lists_and_skips_unsupported_values() {
+    let values = serde_json::json!(["first", null, {"label": "ignored"}, 2, false]);
+    assert_eq!(
+        json_value_to_env_string(&values).as_deref(),
+        Some("first,2,false")
+    );
+    assert_eq!(json_value_to_env_string(&serde_json::json!([" ", null])), None);
+}
+
+#[test]
+fn managed_section_bridge_warns_when_section_cannot_be_serialized() {
+    let config = std::collections::BTreeMap::from([(("listen", "port"), 8080)]);
+    let overlay = serde_json::json!({"port": 9000});
+    let (_, warnings) = count_warnings(|| {
+        bridge_managed_section_to_env(
+            &config,
+            Some(&overlay),
+            &[("port", "HERMES_TEST_MANAGED_SECTION_PORT")],
+        );
+    });
+    assert_eq!(warnings, 1);
+}
+
+#[test]
+fn managed_prefill_bridge_keeps_the_existing_path_for_a_blank_override() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let name = "HERMES_PREFILL_MESSAGES_FILE";
+    let original = std::env::var_os(name);
+    set_test_env(name, "shell-prefill.json");
+
+    let values = ["managed-prefill.json", " \t"].map(|path| {
+        let config = GatewayConfig {
+            prefill_messages_file: Some(path.to_owned()),
+            ..GatewayConfig::default()
+        };
+        let overlay = serde_json::json!({"prefill_messages_file": path});
+        bridge_managed_overlay_to_env(&config, &overlay);
+        std::env::var(name)
+    });
+
+    match original {
+        Some(value) => set_test_env(name, value),
+        None => remove_test_env(name),
+    }
+    assert_eq!(values.map(Result::unwrap), ["managed-prefill.json"; 2]);
+}
+
+#[test]
 fn load_config_applies_managed_overlay_after_env_and_preserves_siblings() {
     use tempfile::tempdir;
 

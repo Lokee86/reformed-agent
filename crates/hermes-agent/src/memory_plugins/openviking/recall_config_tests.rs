@@ -4,18 +4,18 @@ const CHILD: &str = "REFORMED_OPENVIKING_RECALL_PARITY_TEST";
 
 /// Runs `test` alone in a child process with only `env` set, so the environment
 /// it reads cannot leak into or from other tests.
-fn run_isolated(test: &str, env: &[(&str, &str)]) -> bool {
-    if std::env::var(CHILD).as_deref() == Ok(test) {
+pub(super) fn run_isolated(module: &str, test: &str, env: &[(&str, &str)]) -> bool {
+    let (_, module) = module.split_once("::").unwrap();
+    let name = format!("{module}::{test}");
+    if std::env::var(CHILD).as_deref() == Ok(name.as_str()) {
         return true;
     }
     let home = tempfile::tempdir().unwrap();
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let name = format!("{module}::{test}");
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
         .env_clear()
         .envs(env.iter().copied())
-        .env(CHILD, test)
+        .env(CHILD, &name)
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("HERMES_HOME", home.path())
@@ -50,7 +50,11 @@ fn load_with_file(file: &str) -> OpenVikingRecallConfig {
 
 #[test]
 fn recall_file_values_use_the_python_plugin_bounds() {
-    if !run_isolated("recall_file_values_use_the_python_plugin_bounds", &[]) {
+    if !run_isolated(
+        module_path!(),
+        "recall_file_values_use_the_python_plugin_bounds",
+        &[],
+    ) {
         return;
     }
     let recall = load_with_file(
@@ -88,6 +92,7 @@ fn recall_file_values_use_the_python_plugin_bounds() {
 #[test]
 fn recall_environment_overrides_the_config_file() {
     if !run_isolated(
+        module_path!(),
         "recall_environment_overrides_the_config_file",
         &[
             ("OPENVIKING_RECALL_LIMIT", "-1"),
@@ -140,6 +145,7 @@ fn recall_environment_overrides_the_config_file() {
 #[test]
 fn recall_invalid_values_warn_once_per_source_and_value() {
     if !run_isolated(
+        module_path!(),
         "recall_invalid_values_warn_once_per_source_and_value",
         &[("OPENVIKING_RECALL_LIMIT", "lots")],
     ) {

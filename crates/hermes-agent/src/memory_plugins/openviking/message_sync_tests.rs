@@ -257,6 +257,15 @@ fn upload_warnings(batch: &[Value], failing: &[usize]) -> Vec<String> {
 
 #[test]
 fn turn_upload_warns_with_the_count_left_and_each_failure() {
+    // Keep the warning callsites isolated from other tests' tracing subscribers.
+    if !super::recall_config_tests::run_isolated(
+        module_path!(),
+        "turn_upload_warns_with_the_count_left_and_each_failure",
+        &[],
+    ) {
+        return;
+    }
+
     assert_eq!(
         upload_warnings(&numbered_messages(101), &[2, 3]),
         ["OpenViking structured sync retry failed; writing 1 remaining messages individually: refused"]

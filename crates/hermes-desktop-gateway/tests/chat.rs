@@ -623,7 +623,8 @@ async fn history_order_and_limit() {
 /// At most 8 turns run at once across the gateway; a ninth is refused until one ends.
 #[tokio::test]
 async fn turns_beyond_the_cap_are_refused() {
-    let started = start(vec!["slow"], Duration::from_millis(1500)).await;
+    let started = start(vec!["reply"], Duration::ZERO).await;
+    let held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
     let mut client = connect(started.addr).await;
     let mut sessions = Vec::new();
     for _ in 0..9 {
@@ -635,7 +636,8 @@ async fn turns_beyond_the_cap_are_refused() {
     }
     let reply = client.submit(30, &sessions[8], "hi").await;
     assert_eq!(reply["error"]["code"], 4090, "{reply}");
-    // A slot frees once one of the 8 turns ends (each takes about 1.5 s).
+    drop(held);
+    // A completed turn frees a slot.
     let mut reply = client.submit(31, &sessions[8], "hi").await;
     for id in 32..60 {
         if reply["result"]["status"] == "streaming" {
