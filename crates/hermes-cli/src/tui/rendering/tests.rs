@@ -68,6 +68,97 @@ fn rendering_accepts_a_zero_width_or_height() {
 }
 
 #[test]
+fn compact_activity_status_survives_a_taller_viewport() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering_tests::compact_activity_status_survives_a_taller_viewport",
+    ) {
+        return;
+    }
+    let mut app = build_test_app(&hermes_config::hermes_home());
+    app.messages = vec![hermes_core::Message::user(
+        "Count the garden stock.\n".repeat(12),
+    )];
+    let theme = Theme::default_theme();
+    let mut state = TuiState {
+        activity_lane_open: true,
+        activity_lane_mode: ActivityLaneMode::Cockpit,
+        active_subagents_running: 3,
+        auto_follow_transcript: false,
+        background_jobs_running: 2,
+        scroll_offset: 2,
+        show_timestamps: true,
+        view_density: ViewDensity::Compact,
+        ..TuiState::default()
+    };
+    let width = 160;
+    for (height, expected_offset) in [(12, 2), (32, 0)] {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render(frame, &app, &mut state, &theme))
+            .unwrap();
+        let cells = terminal.backend().buffer().content();
+        let status: String = cells[cells.len() - usize::from(width)..]
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(
+            status.contains(" | compact | ts:on | lane:on (cockpit) | bg:2"),
+            "{status}"
+        );
+        assert!(status.replace(' ', "").contains("⛓:3"), "{status}");
+        assert_eq!(state.scroll_offset, expected_offset);
+    }
+}
+
+#[test]
+fn status_shows_cached_credits_when_the_activity_lane_is_closed() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering_tests::status_shows_cached_credits_when_the_activity_lane_is_closed",
+    ) {
+        return;
+    }
+    let app = build_test_app(&hermes_config::hermes_home());
+    hermes_core::credits::capture_nous_credits_from_pairs([
+        ("x-nous-credits-version", "1"),
+        ("x-nous-credits-remaining-micros", "5000000"),
+        ("x-nous-credits-subscription-micros", "5000000"),
+        ("x-nous-credits-subscription-limit-micros", "10000000"),
+        ("x-nous-credits-subscription-limit-usd", "10.00"),
+        ("x-nous-credits-rollover-micros", "0"),
+        ("x-nous-credits-purchased-micros", "0"),
+        ("x-nous-credits-denominator-kind", "subscription_cap"),
+        ("x-nous-credits-paid-access", "true"),
+    ])
+    .expect("capture fixture credits");
+    let state = TuiState {
+        activity_lane_open: false,
+        ..TuiState::default()
+    };
+    let colors = Theme::default_theme().colors.to_ratatui_colors();
+    let backend = ratatui::backend::TestBackend::new(160, 1);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| {
+            let area = frame.area();
+            render_status(frame, &app, &state, area, &colors);
+        })
+        .unwrap();
+    let status: String = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(status.contains(" | lane:off"), "{status}");
+    assert!(
+        status.contains("credits: 50% used - run /usage"),
+        "{status}"
+    );
+}
+
+#[test]
 fn composer_draft_restores_unsent_text_and_can_be_cleared() {
     if !crate::isolated_test_profile::enter(
         "tui::rendering_tests::composer_draft_restores_unsent_text_and_can_be_cleared",
