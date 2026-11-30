@@ -182,6 +182,10 @@ fn set_replaces_in_place_and_appends_new_keys() {
     value.set("a", Py::Int(3));
     value.set("c", Py::Int(4));
     assert_eq!(dumps(&value, None, false), "{\"a\": 3, \"b\": 2, \"c\": 4}");
+
+    let mut scalar = Py::Int(7);
+    scalar.set("a", Py::Int(5));
+    assert_eq!(scalar, Py::Int(7));
 }
 
 #[test]
