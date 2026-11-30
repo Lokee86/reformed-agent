@@ -1,5 +1,5 @@
 use super::*;
-use wiremock::matchers::{method, path, query_param};
+use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn config_error<T>(result: Result<T, AgentError>) -> String {
@@ -232,6 +232,116 @@ async fn github_resolution_and_fetch_propagate_lookup_failures() {
     let fetch_error = config_error(fetch_skill_files_from_github(&client, &source).await);
     assert!(!fetch_error.is_empty());
     assert!(!fetch_error.contains("missing SKILL.md"));
+}
+
+#[tokio::test]
+async fn github_skill_download_filters_the_tree_and_uses_the_contents_fallback() {
+    let server = MockServer::start().await;
+    assert!(server.address().ip().is_loopback());
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let endpoint = server.uri();
+    let source = ResolvedSkillSource {
+        repo: "fixture/skills".to_owned(),
+        branch: "release/weekly".to_owned(),
+        skill_dir: "/skills/field-notes/".to_owned(),
+    };
+    let download = |tree| {
+        fetch_github_skill_entries(
+            &client,
+            &source,
+            std::future::ready(Ok(tree)),
+            &endpoint,
+            &endpoint,
+            |client, url, accept| client.get(url).header("Accept", accept),
+        )
+    };
+    let manifest = "---\nname: field-notes\n---\nSummarise the workshop.\n";
+    Mock::given(method("GET"))
+        .and(path("/fixture/skills/release/weekly/skills/field-notes/SKILL.md"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(manifest))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/fixture/skills/release/weekly/skills/field-notes/guide/Weekly%20notes.md"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/fixture/skills/contents/skills/field-notes/guide/Weekly%20notes.md"))
+        .and(query_param("ref", "release/weekly"))
+        .and(header("accept", "application/vnd.github.v3.raw"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Meeting notes"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let files = download(Vec::from(tree_entries([
+        ("blob", "skills/unrelated/SKILL.md"),
+        ("tree", "skills/field-notes/guide"),
+        ("blob", "skills/field-notes/SKILL.md"),
+        ("blob", "skills/field-notes/guide/Weekly notes.md"),
+    ])))
+    .await
+    .unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(
+        files[0],
+        ("SKILL.md".to_owned(), Bytes::from_static(manifest.as_bytes()))
+    );
+    assert_eq!(
+        files[1],
+        (
+            "guide/Weekly notes.md".to_owned(),
+            Bytes::from_static(b"Meeting notes")
+        )
+    );
+
+    Mock::given(method("GET"))
+        .and(path("/fixture/skills/release/weekly/skills/field-notes/README.md"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("Workshop notes"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let missing_manifest = config_error(
+        download(Vec::from(tree_entries([
+            ("blob", "skills/field-notes/README.md"),
+            ("blob", "skills/unrelated/SKILL.md"),
+        ])))
+        .await,
+    );
+    assert!(missing_manifest.contains("missing SKILL.md"));
+
+    Mock::given(method("GET"))
+        .and(path("/fixture/skills/release/weekly/skills/field-notes/guide/unpublished.md"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/fixture/skills/contents/skills/field-notes/guide/unpublished.md"))
+        .respond_with(ResponseTemplate::new(404).set_body_string("unpublished notes"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let missing_file = config_error(
+        download(Vec::from(tree_entries([(
+            "blob",
+            "skills/field-notes/guide/unpublished.md",
+        )])))
+        .await,
+    );
+    assert!(missing_file.contains("Failed to download guide/unpublished.md from fixture/skills"));
+    assert!(missing_file.contains("404 Not Found): unpublished notes"));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 6);
+    assert!(requests
+        .iter()
+        .all(|request| request.headers.get("authorization").is_none()));
 }
 
 #[tokio::test]

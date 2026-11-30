@@ -198,7 +198,26 @@ async fn fetch_skill_files_from_github(
     client: &reqwest::Client,
     source: &ResolvedSkillSource,
 ) -> Result<Vec<(String, Bytes)>, AgentError> {
-    let tree = github_repo_tree(client, &source.repo, &source.branch).await?;
+    fetch_github_skill_entries(
+        client,
+        source,
+        github_repo_tree(client, &source.repo, &source.branch),
+        "https://raw.githubusercontent.com",
+        GITHUB_API_BASE,
+        github_request,
+    )
+    .await
+}
+
+async fn fetch_github_skill_entries(
+    client: &reqwest::Client,
+    source: &ResolvedSkillSource,
+    tree: impl std::future::Future<Output = Result<Vec<GitHubTreeEntry>, AgentError>>,
+    raw_base: &str,
+    api_base: &str,
+    api_request: fn(&reqwest::Client, &str, &str) -> reqwest::RequestBuilder,
+) -> Result<Vec<(String, Bytes)>, AgentError> {
+    let tree = tree.await?;
     let prefix = format!("{}/", source.skill_dir.trim_matches('/'));
     let mut files = Vec::new();
 
@@ -208,16 +227,13 @@ async fn fetch_skill_files_from_github(
         }
         let rel_path = entry.path[prefix.len()..].to_string();
         ensure_safe_relative_path(&rel_path)?;
-        let raw_path = entry
+        let encoded_path = entry
             .path
             .split('/')
-            .map(|segment| urlencoding::encode(segment).to_string())
+            .map(urlencoding::encode)
             .collect::<Vec<_>>()
             .join("/");
-        let raw_url = format!(
-            "https://raw.githubusercontent.com/{}/{}/{}",
-            source.repo, source.branch, raw_path
-        );
+        let raw_url = format!("{raw_base}/{}/{}/{encoded_path}", source.repo, source.branch);
         let bytes = match client
             .get(&raw_url)
             .header("User-Agent", "hermes-agent-ultra")
@@ -230,20 +246,12 @@ async fn fetch_skill_files_from_github(
                 .await
                 .map_err(|e| AgentError::Config(format!("Invalid file payload: {}", e)))?,
             _ => {
-                let encoded_path = entry
-                    .path
-                    .split('/')
-                    .map(urlencoding::encode)
-                    .collect::<Vec<_>>()
-                    .join("/");
                 let api_url = format!(
-                    "{}/repos/{}/contents/{}?ref={}",
-                    GITHUB_API_BASE,
+                    "{api_base}/repos/{}/contents/{encoded_path}?ref={}",
                     source.repo,
-                    encoded_path,
                     urlencoding::encode(&source.branch)
                 );
-                let resp = github_request(client, &api_url, "application/vnd.github.v3.raw")
+                let resp = api_request(client, &api_url, "application/vnd.github.v3.raw")
                     .timeout(std::time::Duration::from_secs(25))
                     .send()
                     .await
