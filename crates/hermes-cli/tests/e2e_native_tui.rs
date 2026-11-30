@@ -336,9 +336,9 @@ async fn native_tui_mouse_wheel_scrolls_transcript_history() {
     terminal.write_all(b"\x1b[200~/help\x1b[201~\r").unwrap();
     read_until(&mut terminal, b"send a normal chat message.").await;
     terminal.write_all(b"\x1b[<0;3;3M\x1b[<64;3;3M").unwrap();
-    // The terminal diff can move the cursor between the two words.
-    let history = read_until(&mut terminal, b"+1)").await;
-    assert!(String::from_utf8_lossy(&history).contains("(history"));
+    // The suffix identifies a one-line history scroll. The terminal can
+    // redraw the count without emitting the label again.
+    read_until(&mut terminal, b"+1)").await;
 
     terminal.write_all(b"\x03").unwrap();
     read_until(&mut terminal, b"\x1b[?1049l").await;
