@@ -2,6 +2,7 @@ use super::*;
 use hermes_core::time::rfc3339;
 use hermes_core::{FunctionCall, Message, ToolCall};
 use jiff::{SignedDuration, Timestamp};
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::params;
 
 fn capture_storage_logs<T>(operation: impl FnOnce() -> T) -> (T, String) {
@@ -2433,8 +2434,6 @@ fn a_repair_whose_commit_waits_on_a_reader_runs_once_the_reader_finishes() {
 
 #[test]
 fn a_failed_repair_of_a_store_missing_a_trigger_changes_none_of_its_triggers() {
-    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-
     let tmp = tempfile::tempdir().unwrap();
     let sp = SessionPersistence::new(tmp.path());
     store_damaged_by_old_fts_triggers(&sp);
@@ -2465,6 +2464,65 @@ fn a_failed_repair_of_a_store_missing_a_trigger_changes_none_of_its_triggers() {
     assert_eq!(fts_delete_triggers(&conn).len(), 2);
 }
 
+#[test]
+fn fts_schema_reports_an_unreadable_trigger_inventory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    sp.ensure_db().unwrap();
+    let mut conn = open_db(&sp);
+    let triggers = fts_delete_triggers(&conn);
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Function {
+            function_name: "count",
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+
+    let error = SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap_err();
+    assert!(matches!(
+        error,
+        AgentError::Io(message) if message.starts_with("Failed to inspect the sessions FTS triggers")
+    ));
+    conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert_eq!(fts_delete_triggers(&conn), triggers);
+    assert!(SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap());
+}
+
+#[test]
+fn fts_schema_can_retry_after_index_creation_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE messages (id INTEGER PRIMARY KEY, content TEXT, session_id TEXT, role TEXT);
+         INSERT INTO messages (content, session_id, role) VALUES ('cedar', 'archive', 'user');",
+    )
+    .unwrap();
+    SessionPersistence::rebuild_primary_fts_index(&conn).unwrap();
+    assert!(!SessionPersistence::fts_table_exists(&conn).unwrap());
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::CreateVtable {
+            table_name: "messages_fts",
+            ..
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+
+    let error = SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap_err();
+    assert!(matches!(
+        error,
+        AgentError::Io(message) if message.starts_with("Failed to create FTS schema for sessions db")
+    ));
+    assert!(!SessionPersistence::fts_table_exists(&conn).unwrap());
+    conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert!(SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap());
+    assert_eq!(fts_hits(&conn, "cedar"), 1);
+}
+
 /// Messages saved whilst the insert trigger was missing are indexed once an open restores it.
 #[test]
 fn messages_saved_without_the_insert_trigger_are_indexed_when_it_returns() {
@@ -2479,7 +2537,7 @@ fn messages_saved_without_the_insert_trigger_are_indexed_when_it_returns() {
         None,
     )
     .unwrap();
-    let conn = open_db(&sp);
+    let mut conn = open_db(&sp);
     conn.execute_batch("DROP TRIGGER messages_ai").unwrap();
     // Written directly: each store call opens through the schema check, which restores it.
     conn.execute(
@@ -2513,5 +2571,31 @@ fn messages_saved_without_the_insert_trigger_are_indexed_when_it_returns() {
         "the missed message is not indexed"
     );
     assert_eq!(fts_hits(&conn, "kiwi"), 1);
+
+    // A later denied rebuild must leave the restored index readable.
+    conn.execute_batch("DROP TRIGGER messages_ai").unwrap();
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Insert {
+            table_name: "messages_fts",
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    let error = SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap_err();
+    assert!(matches!(
+        error,
+        AgentError::Io(message) if message.starts_with("Failed to restore the sessions FTS insert trigger")
+    ));
+    conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    let trigger_present = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_ai')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap();
+    assert!(!trigger_present);
+    assert_eq!(fts_hits(&conn, "mango"), 1);
     fts_index_check(&conn).expect("the index matches messages");
 }
