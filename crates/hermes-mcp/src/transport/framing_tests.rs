@@ -247,7 +247,6 @@ mod processes {
     use super::*;
     use crate::{McpClient, McpServerConfig};
     use hermes_core::mcp::McpStdioMode;
-    use std::os::unix::fs::PermissionsExt;
 
     /// Replies to initialize and tools/list, one JSON message per line; a line
     /// it cannot parse gets a parse error, as SDK servers answer.
@@ -293,10 +292,28 @@ while IFS= read -r header; do
 done
 "#;
 
+    /// Writes the script through a child `sh`, so this process never holds a
+    /// write handle to it. A handle held here is copied into any child another
+    /// test thread forks meanwhile, and running the script whilst that copy is
+    /// open fails with ETXTBSY ('Text file busy').
     fn script(dir: &tempfile::TempDir, name: &str, body: &str) -> String {
+        use std::io::Write;
         let path = dir.path().join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"cat > "$1" && chmod 700 "$1""#)
+            .arg("sh")
+            .arg(&path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
         path.to_string_lossy().into_owned()
     }
 
