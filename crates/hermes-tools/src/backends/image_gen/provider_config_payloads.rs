@@ -889,3 +889,58 @@ fn krea_error_message(raw: &str) -> String {
         .filter(|message| !message.is_empty())
         .unwrap_or_else(|| raw.chars().take(500).collect())
 }
+
+#[cfg(test)]
+mod provider_config_payload_tests {
+    use super::*;
+
+    #[test]
+    fn provider_config_accepts_managed_strings_and_boolean_values() {
+        let config = serde_yaml::from_str(
+            "managed: ' MANAGED '\nenabled: true\ndisabled: false\nnumber: 2\nother: manual\n",
+        )
+        .unwrap();
+
+        assert!(yaml_get_boolish(&config, &["missing", "managed"]));
+        assert!(yaml_get_boolish(&config, &["enabled"]));
+        assert!(!yaml_get_boolish(&config, &["disabled", "number", "other"]));
+    }
+
+    #[test]
+    fn xai_edit_payload_preserves_multiple_images_in_order() {
+        let images = [
+            json!({"type": "image_url", "url": "https://example.invalid/front.png"}),
+            json!({"type": "image_url", "url": "https://example.invalid/side.png"}),
+        ];
+
+        assert_eq!(
+            xai_image_edit_payload("combine both views", &images),
+            json!({
+                "model": DEFAULT_XAI_IMAGE_EDIT_MODEL,
+                "prompt": "combine both views",
+                "images": images,
+            })
+        );
+    }
+
+    #[test]
+    fn krea_style_references_keep_the_first_ten_distinct_sources() {
+        let first = "https://example.invalid/0.png";
+        let request = ImageGenerateRequest {
+            prompt: "paint a tiled roof".into(),
+            size: None,
+            style: None,
+            n: None,
+            image_url: Some(first.into()),
+            reference_image_urls: (0..=10)
+                .map(|index| format!("https://example.invalid/{index}.png"))
+                .collect(),
+        };
+
+        let expected: Vec<_> = request.reference_image_urls[..10]
+            .iter()
+            .map(|url| json!({"url": url, "strength": DEFAULT_KREA_STYLE_REFERENCE_STRENGTH}))
+            .collect();
+        assert_eq!(krea_style_reference_objects(&request), expected);
+    }
+}
