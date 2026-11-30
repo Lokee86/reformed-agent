@@ -966,7 +966,7 @@ impl SessionPersistence {
     pub(crate) fn lock_session_budget(&self, id: &str) -> Result<BudgetLock, AgentError> {
         use sha2::{Digest, Sha256};
         let dir = self.db_path.with_file_name("session-budget-locks");
-        std::fs::create_dir_all(&dir)
+        hermes_config::create_dir_owner_only(&dir)
             .map_err(|e| AgentError::Io(format!("Cannot open budget lock directory: {e}")))?;
         let path = dir.join(format!("{:x}", Sha256::digest(id.as_bytes())));
         let file = std::fs::OpenOptions::new()

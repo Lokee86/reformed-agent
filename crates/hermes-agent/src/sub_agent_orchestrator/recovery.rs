@@ -54,19 +54,14 @@ fn pending_dir(hermes_home: &Path, session_id: &str) -> PathBuf {
     lineage_dir(hermes_home).join("pending").join(name)
 }
 
-/// Write `lineage` whole or not at all (owner-only on Unix), and keep its
-/// pending marker in step with `delivered`.
+/// Write `lineage` whole or not at all, owner-only in an owner-only folder,
+/// and keep its pending marker in step with `delivered`. A folder that cannot
+/// be made owner-only gets no record.
 pub(super) fn write_lineage(hermes_home: &Path, lineage: &SubAgentLineage) {
     let path = record_path(hermes_home, &lineage.sub_agent_id);
-    if let Err(e) = std::fs::create_dir_all(lineage_dir(hermes_home)) {
-        tracing::debug!(error = %e, "sub-agent lineage dir create failed");
+    if let Err(e) = hermes_config::create_dir_owner_only(&lineage_dir(hermes_home)) {
+        tracing::warn!(error = %e, "sub-agent lineage dir create failed");
         return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let owner_only = std::fs::Permissions::from_mode(0o700);
-        let _ = std::fs::set_permissions(lineage_dir(hermes_home), owner_only);
     }
     let body = match serde_json::to_vec_pretty(lineage) {
         Ok(body) => body,
@@ -75,14 +70,9 @@ pub(super) fn write_lineage(hermes_home: &Path, lineage: &SubAgentLineage) {
             return;
         }
     };
-    if let Err(e) = hermes_config::atomic_write_bytes(&path, &body) {
+    if let Err(e) = hermes_config::atomic_write_owner_only(&path, &body) {
         tracing::debug!(error = %e, path = %path.display(), "sub-agent lineage write failed");
         return;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
     let Some(session) = lineage.parent_session_id.as_deref() else {
         return;

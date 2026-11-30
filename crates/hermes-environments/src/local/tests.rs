@@ -19,6 +19,18 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         .block_on(future)
 }
 
+#[cfg(windows)]
+#[test]
+fn a_long_windows_command_goes_to_an_owner_only_script() {
+    let script = format!("echo {}", "x".repeat(WINDOWS_INLINE_SCRIPT_MAX_UTF16));
+
+    let (_cmd, file) = shell_command(&script).unwrap();
+
+    let file = file.expect("a script file");
+    assert_eq!(std::fs::read_to_string(&*file).unwrap(), script);
+    hermes_config::owner_only::assert_owner_only(&file);
+}
+
 #[cfg(unix)]
 fn pids_for_marker(marker: &str) -> Vec<u32> {
     let output = std::process::Command::new("ps")

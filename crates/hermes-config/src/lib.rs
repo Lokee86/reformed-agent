@@ -13,6 +13,7 @@ pub mod managed_config;
 pub mod managed_gateway;
 pub mod managed_node;
 pub mod merge;
+pub mod owner_only;
 pub mod paths;
 pub mod platform;
 mod python_platform_env;
@@ -58,6 +59,7 @@ pub use managed_node::{
     with_hermes_node_path_var_for_home,
 };
 pub use merge::{deep_merge, merge_configs};
+pub use owner_only::create_dir_owner_only;
 pub use paths::{
     check_implicit_home, cli_config_path, config_path, cron_dir, env_path, gateway_json_path,
     gateway_pid_path, gateway_pid_path_in, hermes_home, memory_path, normalize_hermes_home_env,

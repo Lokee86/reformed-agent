@@ -239,6 +239,20 @@ fn forgetting_a_session_deletes_its_undelivered_records() {
     assert_eq!(recover(home.path(), "s", Duration::from_secs(600)), None);
 }
 
+#[test]
+fn a_lineage_folder_that_cannot_be_made_owner_only_gets_no_record() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(lineage_dir(home.path()), "not a folder").unwrap();
+
+    write_lineage(home.path(), &record("a", "s", SubAgentStatus::Completed));
+
+    assert!(read_opt(home.path(), "a").is_none());
+    assert_eq!(
+        std::fs::read_to_string(lineage_dir(home.path())).unwrap(),
+        "not a folder"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn records_are_readable_by_their_owner_only() {

@@ -656,7 +656,7 @@ impl SessionPersistence {
         messages: &[Message],
         model: Option<&str>,
     ) -> Result<PathBuf, AgentError> {
-        std::fs::create_dir_all(&self.sessions_dir)
+        hermes_config::create_dir_owner_only(&self.sessions_dir)
             .map_err(|e| AgentError::Io(format!("Failed to create sessions dir: {e}")))?;
 
         let timestamp = jiff::Timestamp::now().strftime("%Y-%m-%d_%H%M%S");
@@ -712,7 +712,7 @@ impl SessionPersistence {
         user_query: &str,
         completed: bool,
     ) -> Result<PathBuf, AgentError> {
-        std::fs::create_dir_all(&self.trajectories_dir)
+        hermes_config::create_dir_owner_only(&self.trajectories_dir)
             .map_err(|e| AgentError::Io(format!("Failed to create trajectories dir: {e}")))?;
 
         let timestamp = jiff::Timestamp::now().strftime("%Y-%m-%d_%H%M%S");

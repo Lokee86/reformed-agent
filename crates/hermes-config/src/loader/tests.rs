@@ -829,6 +829,106 @@ fn atomic_write_to_a_file_held_open_fails_and_keeps_the_old_content() {
     assert_eq!(names, [".env"], "the temp file was left behind");
 }
 
+#[test]
+fn owner_only_write_refuses_a_file_with_another_hard_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let other = dir.path().join("auth-backup.json");
+    std::fs::write(&path, "old").unwrap();
+    // Not owner-only whatever the umask, or Unix would write it anyway.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    std::fs::hard_link(&path, &other).unwrap();
+
+    let err = atomic_write_owner_only(&path, b"new").unwrap_err();
+
+    assert!(err.to_string().contains("2 hard links"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "old");
+}
+
+/// Another account can hard-link a Unix file it cannot read; that must not
+/// stop the owner's writes when the file is owner-only already.
+#[cfg(unix)]
+#[test]
+fn owner_only_write_replaces_an_owner_only_file_with_another_hard_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let other = dir.path().join("elsewhere.json");
+    std::fs::write(&path, "old").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::hard_link(&path, &other).unwrap();
+
+    atomic_write_owner_only(&path, b"new").unwrap();
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    let mode = std::fs::metadata(&other).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(windows)]
+fn grant_guests_read(path: &Path) {
+    let status = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/grant", "*S-1-5-32-546:(R)"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "icacls /grant");
+    assert!(crate::owner_only::sddl_of(path).contains(";;;BG)"));
+}
+
+#[test]
+fn owner_only_write_creates_an_owner_only_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+
+    atomic_write_owner_only(&path, b"{\"token\":\"fake\"}").unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"{\"token\":\"fake\"}");
+    crate::owner_only::assert_owner_only(&path);
+}
+
+#[cfg(windows)]
+#[test]
+fn owner_only_write_narrows_a_file_others_can_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    std::fs::write(&path, "{}").unwrap();
+    grant_guests_read(&path);
+
+    atomic_write_owner_only(&path, b"{\"token\":\"fake\"}").unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"{\"token\":\"fake\"}");
+    crate::owner_only::assert_owner_only(&path);
+}
+
+#[cfg(windows)]
+#[test]
+fn owner_only_write_through_a_link_narrows_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("dotfiles").join("honcho.json");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "{}").unwrap();
+    grant_guests_read(&real);
+    let link = dir.path().join("honcho.json");
+    // A file link needs Developer Mode or an elevated run; hosted CI has both.
+    if let Err(err) = std::os::windows::fs::symlink_file(&real, &link) {
+        assert!(std::env::var_os("CI").is_none(), "symlink_file: {err}");
+        return;
+    }
+
+    atomic_write_owner_only(&link, b"{\"api_key\":\"fake\"}").unwrap();
+
+    assert!(link.is_symlink(), "the link was replaced");
+    assert_eq!(std::fs::read(&real).unwrap(), b"{\"api_key\":\"fake\"}");
+    crate::owner_only::assert_owner_only(&real);
+}
+
 include!("tests/runtime_bridges.rs");
 include!("tests/managed_overlays.rs");
 include!("tests/platform_toolsets.rs");

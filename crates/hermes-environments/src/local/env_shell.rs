@@ -666,13 +666,12 @@ fn shell_command(script: &str) -> Result<(TokioCommand, Option<tempfile::TempPat
         let script_error = |e: std::io::Error| {
             AgentError::Io(format!("Failed to write the command to a script file: {e}"))
         };
-        // shortcut: the file takes `%TEMP%`'s permissions and outlives a
-        // crash, so a shared `TEMP` exposes the command to other local
-        // users. The upgrade is a folder with an owner-only ACL.
+        // Owner-only from creation, so a shared `TEMP` lets no other local
+        // user read the command, nor one left behind by a crash.
         let mut file = tempfile::Builder::new()
             .prefix("hermes-command-")
             .suffix(".sh")
-            .tempfile()
+            .make(|path| hermes_config::owner_only::create_new(path))
             .map_err(script_error)?;
         file.write_all(script.as_bytes()).map_err(script_error)?;
         let path = file.into_temp_path();
