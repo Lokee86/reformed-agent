@@ -1248,11 +1248,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stalled_git_version_probe_gives_no_guard_in_bounded_time() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let git = dir.path().join("git");
-        std::fs::write(&git, "#!/bin/sh\nexec sleep 60\n").unwrap();
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&git, "#!/bin/sh\nexec sleep 60\n");
         let started = Instant::now();
         assert_eq!(probe_lazy_fetch_guard(git.as_os_str()), None);
         assert!(started.elapsed() < 2 * GIT_SNAPSHOT_TIMEOUT + Duration::from_secs(5));
@@ -1428,21 +1426,42 @@ mod tests {
         assert!(workspace_git(&repo, LazyFetchGuard::NoPromisorRemote).is_some());
     }
 
+    /// Writes an executable script through a child `sh`, so this process never
+    /// holds a write handle to it. A handle held here is copied into any child
+    /// another test thread forks meanwhile, and running the script whilst that
+    /// copy is open fails with ETXTBSY ('Text file busy').
+    #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) {
+        use std::io::Write;
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"cat > "$1" && chmod 755 "$1""#)
+            .arg("sh")
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
     /// A `git` that records each call's arguments and runs the real one.
     #[cfg(unix)]
     fn recording_git(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let log = dir.join("calls.log");
         let spy = dir.join("git");
-        std::fs::write(
+        write_script(
             &spy,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec git \"$@\"\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&spy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         (spy, log)
     }
 
@@ -1550,7 +1569,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn preloaded_git(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let c_path = dir.join("pwprobe.c");
         let so_path = dir.join("libpwprobe.so");
         let pw_log = dir.join("pw.log");
@@ -1604,17 +1622,15 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
             .output()
             .unwrap();
         assert!(compiled.status.success(), "cc failed: {compiled:?}");
-        std::fs::write(
+        write_script(
             &spy,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nPWPROBE_LOG='{}' LD_PRELOAD='{}' exec git \"$@\"\n",
                 calls_log.display(),
                 pw_log.display(),
                 so_path.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&spy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         (spy, calls_log, pw_log)
     }
 
