@@ -4,6 +4,8 @@ on:
   push:
     branches: ["main", "master"]
   pull_request:
+    # ready_for_review starts the macOS jobs that drafts skip.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -236,6 +238,9 @@ jobs:
         run: cross build --locked --release --target ${{ matrix.target }} -p hermes-cli
 
   macos-build:
+    # Hosted macOS runners are scarce: drafts skip them; ready PRs, pushes and
+    # manual runs do not.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     strategy:
       matrix:
         include:
@@ -279,6 +284,8 @@ jobs:
   # write guard's /private/var/folders allowance; the macOS jobs above only
   # build.
   macos-test:
+    # Drafts skip this job, as they skip macos-build.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -312,7 +319,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, windows-latest, macos-latest]
+        # Drafts leave out the macOS leg, as for the macOS jobs above.
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
