@@ -13,6 +13,90 @@ fn test_anthropic_convert_messages() {
 }
 
 #[test]
+fn test_anthropic_system_uses_text_or_explicit_cache_blocks() {
+    let mut messages = [
+        Message::system("Anticipate rain"),
+        Message::user("Check the forecast"),
+    ];
+    assert_eq!(
+        anthropic_system_param(&messages, "Anticipate rain", false),
+        serde_json::json!("Anticipate rain")
+    );
+
+    messages[0].cache_control = Some(hermes_core::CacheControl {
+        cache_type: hermes_core::CacheType::Ephemeral,
+    });
+    assert_eq!(
+        anthropic_system_param(&messages, "Anticipate rain", false),
+        serde_json::json!([{
+            "type": "text",
+            "text": "Anticipate rain",
+            "cache_control": {"type": "ephemeral"},
+        }])
+    );
+}
+
+#[test]
+fn test_anthropic_breakpoints_reserve_budget_for_explicit_markers() {
+    let messages = [
+        Message::system("Use Celsius"),
+        Message::user("Tomorrow's forecast"),
+        Message::assistant("Showers"),
+    ];
+    let marker = serde_json::json!({"type": "ephemeral"});
+    let mut body = serde_json::json!({
+        "system": [{"type": "text", "text": "Use Celsius", "cache_control": marker}],
+        "tools": [
+            {"name": "weather", "cache_control": marker},
+            {"name": "calendar", "cache_control": marker},
+        ],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "Tomorrow's forecast"}]},
+            {"role": "assistant", "content": [
+                {"type": "text", "text": "Showers"},
+                {"type": "thinking", "thinking": "Consider the season"},
+            ]},
+        ]
+    });
+
+    add_anthropic_cache_breakpoints(&mut body, &messages, None);
+
+    assert_eq!(body["system"][0]["cache_control"], marker);
+    assert_eq!(body["messages"][1]["content"][0]["cache_control"], marker);
+    assert!(body["messages"][1]["content"][1]
+        .get("cache_control")
+        .is_none());
+    assert!(body["messages"][0]["content"][0]
+        .get("cache_control")
+        .is_none());
+}
+
+#[test]
+fn test_anthropic_preserves_cache_markers_in_caller_messages() {
+    let extra = serde_json::json!({
+        "prompt_cache_ttl": "1h",
+        "messages": [
+            {"role": "user", "content": [{
+                "type": "text",
+                "text": "Read the forecast",
+                "cache_control": {"type": "ephemeral"},
+            }]},
+            {"role": "assistant", "content": [{"type": "text", "text": "Showers"}]},
+        ],
+    });
+    let messages = [
+        Message::user("Read the forecast"),
+        Message::assistant("Showers"),
+    ];
+    let mut body = serde_json::json!({"messages": extra["messages"]});
+
+    add_anthropic_cache_breakpoints(&mut body, &messages, Some(&extra));
+    apply_anthropic_cache_ttl(&mut body, Some(&extra));
+
+    assert_eq!(body["messages"], extra["messages"]);
+}
+
+#[test]
 fn test_anthropic_convert_messages_decodes_acp_multimodal_user_parts() {
     let parts = serde_json::json!([
         {"type": "text", "text": "see attachment"},

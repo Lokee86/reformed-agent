@@ -418,6 +418,50 @@ async fn image_providers_report_incomplete_response_bodies_without_caching() {
 }
 
 #[test]
+fn fal_custom_text_endpoint_preserves_legacy_request_shape() {
+    let model = "fixture/unlisted-model";
+    let backend = FalImageGenBackend::new("fixture-only".into()).with_model_path(model);
+    let mut input = request("  Draw a blue square.  ");
+
+    for (size, count, pixels, expected_count) in [
+        (None, None, 1024, 1),
+        (Some(" 256x256 "), Some(2), 256, 2),
+        (Some("512x512"), Some(3), 512, 3),
+    ] {
+        input.size = size.map(str::to_owned);
+        input.n = count;
+        let prepared = backend.prepare_request(&input).unwrap();
+        assert_eq!(prepared.endpoint, model);
+        assert_eq!(prepared.modality, "text");
+        assert_eq!(
+            prepared.body,
+            json!({
+                "prompt": "Draw a blue square.",
+                "image_size": {"width": pixels, "height": pixels},
+                "num_images": expected_count,
+            })
+        );
+    }
+}
+
+#[test]
+fn fal_text_payload_applies_only_supported_style_and_count() {
+    let mut input = request("Draw a blue square.");
+    input.style = Some("  DESIGN  ".to_string());
+    input.n = Some(2);
+
+    for (model, style, count) in [
+        ("fal-ai/ideogram/v3", Some(json!("DESIGN")), None),
+        ("fal-ai/gpt-image-2", None, Some(json!(2))),
+    ] {
+        let backend = FalImageGenBackend::new("fixture-only".into()).with_model_path(model);
+        let payload = backend.prepare_request(&input).unwrap().body;
+        assert_eq!(payload.get("style"), style.as_ref());
+        assert_eq!(payload.get("num_images"), count.as_ref());
+    }
+}
+
+#[test]
 fn fal_request_validation_rejects_empty_prompts_and_undeclared_edit_models() {
     let model = "fixture/unlisted-model";
     let backend = FalImageGenBackend::new("fixture-only".into()).with_model_path(model);

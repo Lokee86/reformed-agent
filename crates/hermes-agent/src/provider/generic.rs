@@ -733,9 +733,6 @@ fn sanitize_moonshot_tool_parameters(params: &Value) -> Value {
 
 fn sanitize_moonshot_schema_node(node: &mut Value, top_level: bool) {
     let Some(obj) = node.as_object_mut() else {
-        if top_level {
-            *node = serde_json::json!({"type": "object", "properties": {}});
-        }
         return;
     };
 

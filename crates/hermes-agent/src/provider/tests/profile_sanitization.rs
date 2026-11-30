@@ -500,6 +500,15 @@ fn test_opencode_go_kimi_reasoning_uses_moonshot_shape() {
 }
 
 #[test]
+fn test_opencode_go_kimi_leaves_reasoning_unset_when_omitted() {
+    let provider = GenericProvider::new("https://opencode.ai/zen/go/v1", "test-key", "kimi-k2.6");
+    let request = serde_json::json!({"model": "kimi-k2.6", "messages": []});
+    let mut body = request.clone();
+    provider.apply_opencode_go_reasoning_controls(&mut body, "moonshotai/kimi-k2.6");
+    assert_eq!(body, request);
+}
+
+#[test]
 fn test_opencode_go_deepseek_reasoning_uses_thinking_shape() {
     let provider = GenericProvider::new(
         "https://opencode.ai/zen/go/v1",

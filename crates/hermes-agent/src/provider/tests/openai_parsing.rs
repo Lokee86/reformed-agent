@@ -73,6 +73,28 @@ fn test_parse_openai_response_empty_choices_includes_error_context() {
 }
 
 #[test]
+fn test_parse_openai_response_truncates_provider_messages_by_character() {
+    let payload = serde_json::json!({"message": "界".repeat(241)});
+    let err = parse_openai_response(&payload).unwrap_err().to_string();
+    assert!(err.ends_with(&format!("(message={}…)", "界".repeat(239))));
+}
+
+#[test]
+fn test_parse_openai_response_reports_unrecognised_shapes() {
+    for (payload, context) in [
+        (serde_json::json!({"unexpected": "value"}), "keys=unexpected"),
+        (serde_json::json!([null]), "keys=[null]"),
+        (serde_json::json!({"error": "upstream busy"}), "error=\"upstream busy\""),
+    ] {
+        let err = parse_openai_response(&payload).unwrap_err().to_string();
+        assert!(
+            err.ends_with(&format!("No choices in response ({context})")),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn test_parse_openai_response_with_tool_calls() {
     let json = serde_json::json!({
         "choices": [{
