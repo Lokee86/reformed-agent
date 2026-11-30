@@ -1370,6 +1370,18 @@ mod tests {
         let fallback = render_prompt(None, &payload, "push", "github");
         assert!(fallback.contains("Webhook event push on github"));
         assert!(fallback.contains("octocat"));
+
+        let payload = serde_json::json!({"confirmed": true, "label": null, "rooms": ["workshop"]});
+        let rendered = render_prompt(
+            Some("{confirmed} {label} {rooms} {missing} {unfinished"),
+            &payload,
+            "registration",
+            "workshop",
+        );
+        assert_eq!(
+            rendered,
+            r#"true {label} ["workshop"] {missing} {unfinished"#
+        );
     }
 
     #[tokio::test]
@@ -1620,6 +1632,17 @@ mod tests {
         let adapter = WebhookAdapter::new(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(8);
         adapter.set_inbound_sender(sender).await;
+
+        let request = signed_post("/webhook/open", "route-secret", "{\"event\":", "");
+        let reply = request_reply(&adapter, &request).await;
+        let (status, body) = reply.split_once("\r\n\r\n").expect("HTTP response body");
+        assert!(status.starts_with("HTTP/1.1 400 "), "{reply}");
+        assert!(body.contains("invalid payload"), "{reply}");
+        assert!(matches!(
+            received.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+
         let body =
             r#"{"event":"created","ticket":{"id":41,"label":"fixtures"},"actor":"reviewer"}"#;
         for (event, delivery_id, status, response_body) in [
@@ -1706,6 +1729,8 @@ mod tests {
                 Some("unused-fallback"),
                 Some("chat-a"),
             ),
+            ("numeric", serde_json::json!(12), None, Some("12")),
+            ("boolean", serde_json::json!(true), None, Some("true")),
             (
                 "fallback",
                 serde_json::Value::Null,
