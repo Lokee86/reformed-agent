@@ -358,3 +358,40 @@ pub fn run(args: AutomationSummaryArgs) -> Result<i32, String> {
     );
     Ok(if ok { 0 } else { 1 })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_summary_uses_default_heading_and_body() {
+        let metadata = load_json_object("[]", "");
+        let markdown = build_summary_markdown("  ", "", &metadata, "\n");
+        assert_eq!(
+            markdown,
+            "## automation summary\n\n\n_No summary body provided._\n"
+        );
+    }
+
+    #[test]
+    fn summary_merges_inline_metadata_with_the_saved_report() {
+        let fixture = tempfile::tempdir().expect("fixture directory");
+        let path = fixture.path().join("report.json");
+        fs::write(
+            &path,
+            r#"{"status":"pending","repo":"sample/fixture","timestamp_utc":null}"#,
+        )
+        .expect("write metadata");
+        let metadata = load_json_object(
+            r#"{"status":"passed","processed":4}"#,
+            path.to_str().expect("fixture path"),
+        );
+        let markdown = build_summary_markdown("", "parity", &metadata, " Reviewed. ");
+        assert!(markdown.starts_with("## parity summary\n"));
+        assert!(markdown.contains("- status: `passed`"));
+        assert!(markdown.contains("- repo: `sample/fixture`"));
+        assert!(markdown.contains("\"processed\": 4"));
+        assert!(!markdown.contains("timestamp_utc"));
+        assert!(markdown.ends_with("\nReviewed.\n"));
+    }
+}

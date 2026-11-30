@@ -50,6 +50,37 @@ fn docs_paths_follow_catalogue_nesting() {
     ] {
         assert_eq!(docs_page_path(path, source), expected, "{path}");
     }
+    assert_eq!(rel_posix(Path::new("skills"), Path::new("skills")), ".");
+}
+
+#[test]
+fn yaml_metadata_normalises_scalar_mapping_keys() {
+    let yaml = load_yaml("true: enabled\nnull: unset\n42: group").unwrap();
+    for (key, value) in [("true", "enabled"), ("null", "unset"), ("42", "group")] {
+        assert_eq!(as_str(get(&yaml, key).unwrap()), value);
+    }
+}
+
+#[test]
+fn skill_catalogue_reads_bundled_entries_without_an_optional_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let notes = root.path().join("skills").join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(
+        notes.join("SKILL.md"),
+        "---\nname: notes\ndescription: Record meeting notes\n---\nCapture the next action.",
+    )
+    .unwrap();
+
+    let skills = extract_local_skills(root.path()).unwrap();
+    assert_eq!(skills.len(), 1);
+    let skill = &skills[0];
+    assert_eq!(as_str(get(skill, "name").unwrap()), "notes");
+    assert_eq!(as_str(get(skill, "source").unwrap()), "built-in");
+    assert_eq!(
+        as_str(get(skill, "overview").unwrap()),
+        "Capture the next action."
+    );
 }
 
 #[test]

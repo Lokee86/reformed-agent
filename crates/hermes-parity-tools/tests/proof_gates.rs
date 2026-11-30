@@ -313,14 +313,18 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
         write(&format!("docs/parity/{name}.json"), r#"{"entries":[]}"#);
     }
 
-    let mut command = parity_tool(root, "generate-workstream-status");
-    isolate_git(&mut command, root);
-    assert_exit(
+    let workstream_report = |reference: &str, flags: &[&str]| {
+        let mut command = parity_tool(root, "generate-workstream-status");
+        isolate_git(&mut command, root);
         command
-            .args(["--no-fetch", "--upstream-ref", "HEAD^", "--upstream-url"])
+            .args(["--upstream-ref", reference, "--upstream-url"])
             .arg(root.join("unused-upstream"))
+            .args(flags)
             .output()
-            .unwrap(),
+            .unwrap()
+    };
+    assert_exit(
+        workstream_report("HEAD^", &["--no-fetch"]),
         0,
         "generate isolated workstream reports",
     );
@@ -361,16 +365,7 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
         root,
         &["update-ref", "refs/remotes/upstream/cached", &upstream],
     );
-    let fetch_report = |reference: &str| {
-        let mut command = parity_tool(root, "generate-workstream-status");
-        isolate_git(&mut command, root);
-        command
-            .args(["--upstream-ref", reference, "--upstream-url"])
-            .arg(root.join("unused-upstream"))
-            .output()
-            .unwrap()
-    };
-    let cached = fetch_report("upstream/cached");
+    let cached = workstream_report("upstream/cached", &[]);
     assert!(String::from_utf8_lossy(&cached.stderr)
         .contains("scoped fetch for upstream/cached failed; using existing ref"));
     assert_exit(cached, 0, "use the cached upstream when fetch fails");
@@ -379,10 +374,29 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
     assert_eq!(report["upstream_ref"], "upstream/cached");
     assert_eq!(report["upstream_sha"], upstream);
 
-    let missing = fetch_report("upstream/missing");
+    let missing = workstream_report("upstream/missing", &[]);
     assert!(String::from_utf8_lossy(&missing.stderr).contains("git fetch upstream missing failed"));
     assert_exit(missing, 1, "fail when the requested ref is not cached");
-    assert_eq!(fs::read(report_path).unwrap(), cached_bytes);
+    assert_eq!(fs::read(&report_path).unwrap(), cached_bytes);
+
+    fs::rename(root.join("skills"), root.join("previous-skills")).unwrap();
+    write("skills", "Synthetic skill entry");
+    write("docs/parity/intentional-divergence.json", "{}");
+    assert_exit(
+        workstream_report("HEAD^", &["--no-fetch"]),
+        0,
+        "count a regular file as a skill entry",
+    );
+    let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+    let skills = report["workstreams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["workstream"] == "WS4")
+        .unwrap();
+    assert_eq!(skills["metrics"]["upstream_skill_files"], 2);
+    assert_eq!(skills["metrics"]["local_skill_files"], 2);
+    assert_eq!(skills["metrics"]["divergence_documented"], false);
 }
 
 #[test]
@@ -396,11 +410,11 @@ fn divergence_gate_reports_local_paths_and_distinguishes_warnings_from_errors() 
 
     let registry = root.join("registry.json");
     let report_path = root.join("reports/divergence.json");
-    let invoke = |flags: &[&str]| {
+    let invoke = |reference: &str, flags: &[&str]| {
         let mut command = parity_tool(root, "validate-intentional-divergence");
         isolate_git(&mut command, root);
         command
-            .args(["--no-fetch", "--upstream-ref", "HEAD", "--upstream-url"])
+            .args(["--upstream-ref", reference, "--upstream-url"])
             .arg(root)
             .args(["--divergence-file", "registry.json", "--output-json"])
             .arg(&report_path)
@@ -425,12 +439,10 @@ fn divergence_gate_reports_local_paths_and_distinguishes_warnings_from_errors() 
     overdue["review_date"] = json!("2000-01-01");
     overdue["path_prefixes"] = json!(["missing"]);
     fs::write(&registry, json!({"items": [reviewed, overdue]}).to_string()).unwrap();
-    assert_exit(invoke(&["--check"]), 1, "warnings fail strict check");
-    assert_exit(
-        invoke(&["--check", "--allow-warnings"]),
-        0,
-        "warning allowance",
-    );
+    let strict = ["--check", "--no-fetch"];
+    let allow_warnings = ["--check", "--no-fetch", "--allow-warnings"];
+    assert_exit(invoke("HEAD", &strict), 1, "warnings fail strict check");
+    assert_exit(invoke("HEAD", &allow_warnings), 0, "warning allowance");
     let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
     assert_eq!(report["divergence_file"], "registry.json");
     assert_eq!(
@@ -446,7 +458,7 @@ fn divergence_gate_reports_local_paths_and_distinguishes_warnings_from_errors() 
 
     fs::write(&registry, r#"{"items":[{"owner":""}]}"#).unwrap();
     assert_exit(
-        invoke(&["--check", "--allow-warnings"]),
+        invoke("HEAD", &allow_warnings),
         1,
         "warning allowance still rejects errors",
     );
@@ -462,11 +474,27 @@ fn divergence_gate_reports_local_paths_and_distinguishes_warnings_from_errors() 
         (r#"{"items":[null]}"#, "registry item is not an object"),
     ] {
         fs::write(&registry, input).unwrap();
-        let output = invoke(&["--check"]);
+        let output = invoke("HEAD", &strict);
         assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
         assert_exit(output, 1, diagnostic);
         assert_eq!(fs::read(&report_path).unwrap(), previous);
     }
+
+    fixture_git(root, &["branch", "upstream-fixture"]);
+    fs::write(root.join("local.rs"), "// local fixture").unwrap();
+    fixture_git(root, &["add", "--", "local.rs"]);
+    fixture_commit(root, "Fixture local change");
+    fs::write(&registry, "{}").unwrap();
+    assert_exit(
+        invoke("upstream/upstream-fixture", &["--check"]),
+        0,
+        "validate an empty registry against a local upstream",
+    );
+    let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+    assert_eq!(report["divergence_file"], "registry.json");
+    assert_eq!(report["summary"]["items"], 0);
+    assert_eq!(report["summary"]["local_paths"], 2);
+    assert_eq!(report["summary"]["upstream_paths"], 1);
 }
 
 #[test]

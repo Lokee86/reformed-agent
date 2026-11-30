@@ -284,3 +284,34 @@ pub fn run(args: EvalTrendGateArgs) -> Result<i32, String> {
     }
     Ok(i32::from(!gate_ok))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eval_duration_accepts_the_recorded_value_formats() {
+        for (input, seconds) in [
+            ("12", 12.0),
+            ("1.25", 1.25),
+            ("\" 12.5S \"", 12.5),
+            ("true", 1.0),
+            ("false", 0.0),
+            ("null", 0.0),
+            (r#"{"secs":2,"nanos":500000000}"#, 2.5),
+            (r#"{"seconds":3}"#, 3.0),
+            (r#"{"nanoseconds":250000000}"#, 0.25),
+            (r#"{"seconds":"unavailable","nanos":500000000}"#, 0.0),
+            ("[]", 0.0),
+        ] {
+            let duration = py::loads(input).expect("fixture duration");
+            assert_eq!(duration_to_secs(Some(&duration)), seconds, "{input}");
+        }
+        assert_eq!(duration_to_secs(None), 0.0);
+    }
+
+    #[test]
+    fn no_measured_usage_against_an_empty_baseline_is_unchanged() {
+        assert_eq!(rel_change(0.0, 0.0), 0.0);
+    }
+}

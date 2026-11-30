@@ -84,7 +84,7 @@ pub(crate) fn parse(input: &str) -> Result<DecimalLimit, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse;
+    use super::{parse, parse_float};
 
     #[test]
     fn follows_python_decimal_digits_and_integer_whitespace() {
@@ -96,5 +96,26 @@ mod tests {
         for invalid in ["²", "١__２", "\u{1c}12", "１２\u{1f}"] {
             assert!(parse(invalid).is_err(), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn decimal_reports_allow_separators_only_between_digits() {
+        let value = parse_float("\u{a0}١_２.٥_٠\u{2003}").unwrap();
+        assert!((value - 12.5).abs() < f64::EPSILON);
+        for invalid in ["_12", "12_", "1__2", "1_.2", "1e_2"] {
+            assert_eq!(parse_float(invalid), Err("invalid decimal separator"));
+        }
+    }
+
+    #[test]
+    fn integer_limits_preserve_the_label_up_to_the_decimal_digit_limit() {
+        let digits = "9".repeat(4300);
+        let limit = parse(&digits).unwrap();
+        assert_eq!(limit.count, usize::MAX);
+        assert_eq!(limit.label, digits);
+        assert_eq!(
+            parse(&(digits + "9")).unwrap_err(),
+            "too many decimal digits"
+        );
     }
 }

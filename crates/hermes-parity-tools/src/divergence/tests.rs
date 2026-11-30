@@ -156,6 +156,17 @@ fn a_past_review_date_is_overdue() {
 }
 
 #[test]
+fn invalid_last_reviewed_date_is_an_error() {
+    let row = validate_item(
+        &item(json!({"last_reviewed": "2026-02-30"})),
+        &BTreeSet::new(),
+        today(),
+    );
+    assert!(py::dumps(row.get("errors").unwrap(), None, false)
+        .contains("last_reviewed must be ISO-8601 date (YYYY-MM-DD)"));
+}
+
+#[test]
 fn registry_path_is_reported_relative_to_the_repository() {
     let root = Path::new("/tmp/repo");
     assert_eq!(
