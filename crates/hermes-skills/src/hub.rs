@@ -402,7 +402,8 @@ impl SkillsHubClient {
     /// `HERMES_SKILLS_HUB_TRUSTED_KEYS`; an unsigned or badly signed reply is refused.
     /// Success means the reply is a skill signed by a trusted key, not necessarily
     /// the skill named by `skill_id` or its newest revision, so a caller must
-    /// compare `skill.name`.
+    /// compare `skill.name`. Even then an older signed revision of the same
+    /// skill cannot be told apart, as `Skill` has no version field.
     #[instrument(skip(self))]
     pub async fn download_skill(&self, skill_id: &str) -> Result<Skill, SkillError> {
         // The URL parser drops tab, CR and LF, so "..\n" would become "..".
@@ -563,13 +564,23 @@ fn verify_skill_signature_with_keys(
     ))
 }
 
+/// The signed bytes are compact JSON with keys in this order. A struct keeps
+/// the order fixed whether or not serde_json's `preserve_order` is enabled.
+#[derive(Serialize)]
+struct SignedSkillPayload<'a> {
+    category: &'a Option<String>,
+    content: &'a str,
+    description: &'a Option<String>,
+    name: &'a str,
+}
+
 fn signed_skill_payload(skill: &Skill) -> Result<Vec<u8>, SkillError> {
-    serde_json::to_vec(&serde_json::json!({
-        "name": skill.name,
-        "content": skill.content,
-        "category": skill.category,
-        "description": skill.description,
-    }))
+    serde_json::to_vec(&SignedSkillPayload {
+        category: &skill.category,
+        content: &skill.content,
+        description: &skill.description,
+        name: &skill.name,
+    })
     .map_err(|e| SkillError::HubError(format!("Failed to build signed payload: {}", e)))
 }
 
@@ -776,6 +787,20 @@ mod tests {
             )
             .await;
         }
+    }
+
+    #[test]
+    fn signed_skill_payload_bytes_are_fixed() {
+        let skill = Skill {
+            name: "demo".to_string(),
+            content: "hi".to_string(),
+            category: Some("ops".to_string()),
+            description: None,
+        };
+        assert_eq!(
+            String::from_utf8(signed_skill_payload(&skill).unwrap()).unwrap(),
+            r#"{"category":"ops","content":"hi","description":null,"name":"demo"}"#
+        );
     }
 
     #[test]
