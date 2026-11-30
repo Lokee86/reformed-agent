@@ -486,6 +486,56 @@ esac"#,
 }
 
 #[test]
+#[cfg(unix)]
+fn computer_use_doctor_forwards_filters_and_renders_the_health_report() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    write_script(
+        &bin.join("cua-driver"),
+        r#"case "$1" in
+    manifest)
+        printf '%s\n' '{"mcp_invocation":{"args":["fixture-mcp"]}}'
+        ;;
+    fixture-mcp)
+        IFS= read -r request || exit 2
+        case "$request" in
+            *'"method":"initialize"'*) ;;
+            *) exit 2 ;;
+        esac
+        printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
+        IFS= read -r request || exit 2
+        for expected in '"method":"tools/call"' '"name":"health_report"' '"include":["display"]' '"skip":["accessibility"]'; do
+            case "$request" in
+                *"$expected"*) ;;
+                *) exit 2 ;;
+            esac
+        done
+        printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"overall":"ready","platform":"fixture","driver_version":"1.0.0","checks":[{"name":"display","status":"pass","message":"Fixture display selected","hint":"Synthetic display only"}]}}}'
+        ;;
+    *) exit 2 ;;
+esac"#,
+    );
+
+    let json_stdout = invoke_ok(
+        root,
+        &["computer-use", "doctor", "true", "display", "accessibility"],
+    );
+    let report = printed_json(&json_stdout);
+    assert_eq!(report["structuredContent"]["overall"], "ready");
+    assert_eq!(report["structuredContent"]["checks"][0]["name"], "display");
+
+    let text = invoke_ok(
+        root,
+        &["computer-use", "doctor", "false", "display", "accessibility"],
+    );
+    assert_line(&text, "cua-driver 1.0.0 on fixture: ready");
+    assert_line(&text, "  - display: pass - Fixture display selected");
+    assert_line(&text, "    hint: Synthetic display only");
+}
+
+#[test]
 fn computer_use_report_prefers_camel_case_structured_checks() {
     let report = json!({
         "structuredContent": {
