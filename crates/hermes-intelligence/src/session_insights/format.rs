@@ -98,14 +98,10 @@ pub fn format_terminal(report: &InsightsReport) -> String {
             "Model", "Sessions", "Tokens"
         ));
         for m in &report.models {
-            let mut name = m.model.clone();
-            name.truncate(28);
-            lines.push(format!(
-                "  {:<30} {:>8} {:>12}",
-                name,
-                m.sessions,
-                format_with_commas(m.total_tokens)
-            ));
+            let model = &m.model;
+            let sessions = m.sessions;
+            let tokens = format_with_commas(m.total_tokens);
+            lines.push(format!("  {model:<30.28} {sessions:>8} {tokens:>12}"));
         }
         lines.push(String::new());
     }
@@ -246,14 +242,11 @@ pub fn format_gateway(report: &InsightsReport) -> String {
     if !report.models.is_empty() {
         lines.push("**🤖 Models:**".into());
         for m in report.models.iter().take(5) {
-            let mut name = m.model.clone();
-            name.truncate(25);
-            lines.push(format!(
-                "  {} — {} sessions, {} tokens",
-                name,
-                m.sessions,
-                format_with_commas(m.total_tokens)
-            ));
+            let model = &m.model;
+            let sessions = m.sessions;
+            let tokens = format_with_commas(m.total_tokens);
+            let row = format!("  {model:.25} — {sessions} sessions, {tokens} tokens");
+            lines.push(row);
         }
         lines.push(String::new());
     }
@@ -326,16 +319,10 @@ fn format_full_date(ts: f64) -> String {
 }
 
 fn format_tool_row(t: &ToolBreakdownRow) -> String {
-    let mut tool = t.tool.clone();
-    if tool.len() > 28 {
-        tool.truncate(28);
-    }
-    format!(
-        "  {:<28} {:>8} {:>7.1}%",
-        tool,
-        format_with_commas(t.count),
-        t.percentage
-    )
+    let tool = &t.tool;
+    let count = format_with_commas(t.count);
+    let percentage = t.percentage;
+    format!("  {tool:<28.28} {count:>8} {percentage:>7.1}%")
 }
 
 fn bar_chart(values: &[u64], max_width: usize) -> Vec<String> {

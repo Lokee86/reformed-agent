@@ -134,6 +134,10 @@ mod tests {
 
         let term = format_terminal(&report);
         assert!(term.contains("No sessions found"));
+        assert_eq!(
+            format_gateway(&report),
+            "No sessions found in the last 7 days."
+        );
     }
 
     #[test]
@@ -168,6 +172,23 @@ mod tests {
         assert!(o.date_range_start.is_some());
         assert!(o.date_range_end.is_some());
         assert!(o.date_range_start.unwrap() <= o.date_range_end.unwrap());
+    }
+
+    #[test]
+    fn overview_counts_subscription_usage_as_included() {
+        let mut data = InMemorySessionData::new();
+        let mut row = session("subscription", "cli", "gpt-4o", 1.0, 0.0, 0, 0, 200, 100);
+        row.billing_provider = Some("openai-codex".into());
+        data.add_session(row);
+
+        let report = SessionInsightsEngine::new(&data).generate(7, None, FIXED_NOW);
+        assert_eq!(report.overview.total_tokens, 300);
+        assert_eq!(report.overview.included_cost_sessions, 1);
+        assert_eq!(report.overview.unknown_cost_sessions, 0);
+        assert_eq!(report.overview.estimated_cost, 0.0);
+        assert_eq!(report.models.len(), 1);
+        assert_eq!(report.models[0].cost_status, "included");
+        assert!(report.models[0].has_pricing);
     }
 
     #[test]
@@ -311,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_breakdown_falls_back_to_assistant_tool_calls() {
+    fn tool_breakdown_uses_assistant_calls_from_matching_sessions() {
         let mut data = InMemorySessionData::new();
         data.add_session(session(
             "asst-only",
@@ -329,7 +350,8 @@ mod tests {
             Some("cli".into()),
             vec!["fs_write".into(), "shell".into()],
         )
-        .add_assistant_tool_call("asst-only", Some("cli".into()), vec!["fs_write".into()]);
+        .add_assistant_tool_call("asst-only", Some("cli".into()), vec!["fs_write".into()])
+        .add_assistant_tool_call("outside", Some("cli".into()), vec!["unmatched".into()]);
         let engine = SessionInsightsEngine::new(&data);
         let report = engine.generate(7, None, FIXED_NOW);
         assert_eq!(report.tools.len(), 2);
@@ -365,6 +387,26 @@ mod tests {
     }
 
     // ---------- activity patterns ----------
+
+    #[test]
+    fn activity_patterns_ignore_a_timestamp_outside_the_calendar_range() {
+        let mut data = InMemorySessionData::new();
+        data.add_session(SessionRow {
+            id: "undated".into(),
+            started_at: Some(i64::MAX as f64),
+            ..SessionRow::default()
+        });
+
+        let report = SessionInsightsEngine::new(&data).generate(7, None, FIXED_NOW);
+        assert_eq!(report.overview.total_sessions, 1);
+        assert_eq!(report.activity.active_days, 0);
+        assert_eq!(report.activity.max_streak, 0);
+        assert!(report.activity.by_day.iter().all(|day| day.count == 0));
+        let terminal = format_terminal(&report);
+        assert!(terminal.contains("Activity Patterns"));
+        assert!(!terminal.contains('█'));
+        assert!(!terminal.contains("Peak hours"));
+    }
 
     #[test]
     fn activity_patterns_compute_busiest_day_and_hour() {
@@ -435,6 +477,26 @@ mod tests {
     // ---------- top sessions ----------
 
     #[test]
+    fn top_sessions_keep_usage_for_undated_rows() {
+        let mut row = session("undated", "cli", "fixture-model", 1.0, 0.0, 9, 2, 80, 20);
+        row.started_at = None;
+        row.ended_at = None;
+        let top = engine::compute_top_sessions(&[row]);
+        let rows: Vec<_> = top
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str(), row.date.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Most messages", "9 msgs", "?"),
+                ("Most tokens", "100 tokens", "?"),
+                ("Most tool calls", "2 calls", "?"),
+            ]
+        );
+    }
+
+    #[test]
     fn top_sessions_includes_longest_most_messages_tokens_and_tools() {
         let data = data_with_two_sessions();
         let engine = SessionInsightsEngine::new(&data);
@@ -495,6 +557,22 @@ mod tests {
     }
 
     #[test]
+    fn formatters_shorten_long_names_by_character() {
+        let name = "café café café café books and readings";
+        let mut data = InMemorySessionData::new();
+        data.add_session(session("long-label", "cli", name, 1.0, 0.0, 2, 2, 5, 3))
+            .add_tool_message("long-label", Some("cli".into()), name, 2);
+        let report = SessionInsightsEngine::new(&data).generate(7, None, FIXED_NOW);
+
+        let terminal = format_terminal(&report);
+        assert_eq!(terminal.matches("café café café café books an").count(), 2);
+        assert!(!terminal.contains("books and"));
+        let gateway = format_gateway(&report);
+        assert!(gateway.contains("café café café café books — 1 sessions, 8 tokens"));
+        assert!(gateway.contains(name));
+    }
+
+    #[test]
     fn formatters_report_filtered_activity_and_limit_tool_rows_by_audience() {
         let report = InsightsReport {
             days: 7,
@@ -508,14 +586,17 @@ mod tests {
             activity: ActivityPatterns {
                 by_day: vec![DayCount {
                     day: "Mon".into(),
-                    count: 3,
+                    count: 4,
                 }],
-                by_hour: vec![HourCount { hour: 12, count: 3 }],
+                by_hour: vec![
+                    HourCount { hour: 12, count: 1 },
+                    HourCount { hour: 13, count: 3 },
+                ],
                 busiest_day: Some(DayCount {
                     day: "Mon".into(),
-                    count: 3,
+                    count: 4,
                 }),
-                busiest_hour: Some(HourCount { hour: 12, count: 3 }),
+                busiest_hour: Some(HourCount { hour: 13, count: 3 }),
                 active_days: 2,
                 max_streak: 2,
             },
@@ -531,14 +612,14 @@ mod tests {
         let terminal = format_terminal(&report);
         assert!(terminal.contains("Last 7 days (telegram)"));
         assert!(terminal.contains("📱 Platforms"));
-        assert!(terminal.contains("Peak hours: 12PM (3)"));
+        assert!(terminal.contains("Peak hours: 1PM (3), 12PM (1)"));
         assert!(terminal.contains("Best streak: 2 consecutive days"));
         assert!(terminal.contains("fixture-tool-15"));
         assert!(!terminal.contains("fixture-tool-16"));
         assert!(terminal.contains("... and 3 more tools"));
 
         let gateway = format_gateway(&report);
-        assert!(gateway.contains("Busiest:** Mons (3 sessions), 12PM (3 sessions)"));
+        assert!(gateway.contains("Busiest:** Mons (4 sessions), 1PM (3 sessions)"));
         assert!(gateway.contains("**Best streak:** 2 consecutive days"));
         assert!(gateway.contains("fixture-tool-08"));
         assert!(!gateway.contains("fixture-tool-09"));

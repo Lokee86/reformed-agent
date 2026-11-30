@@ -98,9 +98,42 @@ mod tests {
 
         assert!(!state.handle_key(key(KeyCode::Char('i')), &mut app));
         assert_eq!(state.mode, InputMode::Insert);
-        state.mode = InputMode::Normal;
         state.input = "draft".into();
         state.cursor_position = state.input.len();
+        for (code, modifiers, offset) in [
+            (KeyCode::Up, KeyModifiers::CONTROL, 1),
+            (KeyCode::Up, KeyModifiers::ALT, 2),
+            (KeyCode::Down, KeyModifiers::CONTROL, 1),
+            (KeyCode::Down, KeyModifiers::SHIFT, 0),
+            (KeyCode::Home, KeyModifiers::NONE, usize::MAX),
+            (KeyCode::End, KeyModifiers::CONTROL, 0),
+            (KeyCode::Up, KeyModifiers::SHIFT, 1),
+        ] {
+            assert!(!state.handle_key(KeyEvent::new(code, modifiers), &mut app));
+            assert_eq!(state.scroll_offset, offset, "{code:?} {modifiers:?}");
+            assert_eq!(state.auto_follow_transcript, offset == 0);
+        }
+
+        app.messages = vec![
+            Message::user("earlier prompt"),
+            Message::user("  current prompt  "),
+            Message::assistant("reply"),
+        ];
+        state.refresh_sticky_prompt(&app);
+        assert_eq!(state.sticky_prompt, "current prompt");
+        state.transcript_cache.lines.push(Line::raw("cached line"));
+        let refresh = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        assert!(!state.handle_key(refresh, &mut app));
+        assert!(state.auto_follow_transcript);
+        assert_eq!(state.scroll_offset, 0);
+        assert!(state.transcript_cache.lines.is_empty());
+        state.refresh_sticky_prompt(&app);
+        assert!(state.sticky_prompt.is_empty());
+        assert_eq!(state.mode, InputMode::Insert);
+        assert_eq!(state.input, "draft");
+        assert_eq!(state.cursor_position, "draft".len());
+
+        state.mode = InputMode::Normal;
         assert!(!state.handle_key(key(KeyCode::Char(':')), &mut app));
         assert_eq!(state.mode, InputMode::Command);
         assert!(state.input.is_empty());
@@ -189,6 +222,14 @@ mod tests {
             ModalAction::None
         ));
         assert!(state.modal.as_ref().unwrap().filtered_indices.len() > 1);
+
+        for code in [KeyCode::Char('z'), KeyCode::End] {
+            assert!(matches!(
+                state.handle_modal_key(key(code)),
+                ModalAction::None
+            ));
+            assert!(state.modal.as_ref().unwrap().selected_item().is_none());
+        }
 
         let clear = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
         assert!(matches!(state.handle_modal_key(clear), ModalAction::None));
