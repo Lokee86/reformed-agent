@@ -33,3 +33,4 @@ base64 = { workspace = true }
 [dev-dependencies]
 aws-lc-rs = "1"
 tempfile = "3"
+tracing-subscriber = { workspace = true }
