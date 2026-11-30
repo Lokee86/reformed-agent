@@ -704,8 +704,41 @@ mod tests {
     async fn test_hermes_mcp_serve_tool_defs() {
         let store = Arc::new(InMemorySessionStore::new());
         let serve = HermesMcpServe::new(store);
-        let defs = serve.tool_definitions();
+        let response = serve.handle_request("tools/list", json!({})).await.unwrap();
+        let defs = response["tools"].as_array().unwrap();
         assert_eq!(defs.len(), 7);
+        let read = defs
+            .iter()
+            .find(|tool| tool["name"] == "session_read")
+            .unwrap();
+        assert_eq!(read["inputSchema"]["required"], json!(["session_key"]));
+    }
+
+    #[tokio::test]
+    async fn mcp_serve_handles_initialization_ping_and_request_errors() {
+        let serve = HermesMcpServe::new(Arc::new(InMemorySessionStore::new()));
+        let initialize = serve.handle_request("initialize", json!({})).await.unwrap();
+        assert_eq!(initialize["protocolVersion"], "2024-11-05");
+        assert_eq!(
+            initialize["serverInfo"],
+            json!({
+                "name": "hermes-mcp-serve",
+                "version": env!("CARGO_PKG_VERSION"),
+            })
+        );
+        assert_eq!(initialize["capabilities"]["tools"]["listChanged"], false);
+        assert_eq!(
+            serve.handle_request("ping", json!({})).await.unwrap(),
+            json!({})
+        );
+        assert!(matches!(
+            serve.handle_request("example/method", json!({})).await,
+            Err(McpError::MethodNotFound(method)) if method == "example/method"
+        ));
+        assert!(matches!(
+            serve.handle_request("tools/call", json!({})).await,
+            Err(McpError::InvalidParams(message)) if message == "missing tool name"
+        ));
     }
 
     #[tokio::test]
