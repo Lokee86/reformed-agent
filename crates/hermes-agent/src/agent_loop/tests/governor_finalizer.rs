@@ -1127,6 +1127,36 @@ fn test_deep_objective_scope_complete_rejects_non_complete_streams() {
 }
 
 #[test]
+fn incomplete_objective_audit_requires_distinct_evidence_and_terminal_statuses() {
+    let report = "\
+PATCH_VERIFIED:
+- path: guides/stock.md exists_now: true
+- path: guides/calendar.md exists_now: false
+ANALYTICS_VERIFIED:
+- objective_state: unproven
+DEEP_AUDIT_VERIFIED:
+- scope_complete: false
+- stream: stock status: done path: guides/stock.md
+- stream: calendar status: blocked command: check-calendar
+- stream: seednotes status: unproven command: read-seed-guide
+- file: guides/calendar.md
+- file: guides/soil.md
+- file: guides/water.md
+- file: guides/sun.md
+- command: list-stock
+- unknowns: 1
+- blockers: calendar missing";
+    assert!(objective_guard_satisfied(report, true, true));
+
+    let duplicate_file = report.replace("file: guides/sun.md", "file: guides/soil.md");
+    assert!(!objective_guard_satisfied(&duplicate_file, true, true));
+    let duplicate_command = report.replace("command: read-seed-guide", "command: check-calendar");
+    assert!(!objective_guard_satisfied(&duplicate_command, true, true));
+    let unfinished_stream = report.replace("status: blocked", "status: in progress");
+    assert!(!objective_guard_satisfied(&unfinished_stream, true, true));
+}
+
+#[test]
 fn test_coerce_textual_tool_calls_extracts_and_cleans_message() {
     let msg = Message::assistant(
         "Proceeding with discovery now.\n<tool_call name=\"skill_view\">\n<argument name=\"skill\">contextlattice-master-router</argument>\n</tool_call>",
