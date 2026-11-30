@@ -875,15 +875,11 @@ impl Gateway {
     }
 
     fn extract_command_name(text: &str) -> Option<String> {
-        let trimmed = text.trim_start();
-        if !trimmed.starts_with('/') {
-            return None;
-        }
-        let token = trimmed[1..].split_whitespace().next()?.trim();
-        if token.is_empty() {
-            return None;
-        }
-        Some(token.to_ascii_lowercase())
+        text.trim_start()
+            .strip_prefix('/')?
+            .split_whitespace()
+            .next()
+            .map(str::to_ascii_lowercase)
     }
 
     // -----------------------------------------------------------------------

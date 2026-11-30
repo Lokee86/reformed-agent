@@ -497,4 +497,8 @@ include!("gateway/routing_send.rs");
 include!("gateway/reply_recovery_methods.rs");
 
 #[cfg(test)]
+#[path = "gateway/tests/routing_send_contracts.rs"]
+mod routing_send_tests;
+
+#[cfg(test)]
 mod tests;
