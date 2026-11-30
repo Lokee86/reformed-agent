@@ -170,6 +170,29 @@ fn converse_preserves_anthropic_fields_and_builds_inference_from_top_p() {
 }
 
 #[test]
+fn system_only_converse_retains_request_metadata() {
+    let metadata = json!({"project": "garden-stock"});
+    let body = build_converse_body(
+        "amazon.nova-lite-v1:0",
+        &[Message::system("  Summarise the garden stock.  ")],
+        &[],
+        None,
+        None,
+        Some(&json!({"requestMetadata": metadata})),
+    );
+
+    assert_eq!(
+        body["system"],
+        json!([{"text": "Summarise the garden stock."}])
+    );
+    assert_eq!(
+        body["messages"],
+        json!([{"role": "user", "content": [{"text": " "}]}])
+    );
+    assert_eq!(body["requestMetadata"], metadata);
+}
+
+#[test]
 fn converse_keeps_reasoning_and_legacy_tool_arguments_in_order() {
     let mut tool_call = Message::assistant_with_tool_calls(
         None,
@@ -226,6 +249,30 @@ fn converse_preserves_inline_images_and_remote_attachment_references() {
             {"image": {"format": "webp", "source": {"bytes": "UklGRg=="}}},
             {"image": {"format": "jpeg", "source": {"bytes": "/9j/"}}},
             {"text": "Draft excerpt"}
+        ])
+    );
+}
+
+#[test]
+fn converse_preserves_unrepresentable_inline_attachments_as_text() {
+    let unencoded = "data:image/png,fixture";
+    let unsupported = "data:image/bmp;base64,Qk0=";
+    let empty_marker = format!("{ACP_MULTIMODAL_PREFIX}[]");
+    let parts = json!([
+        {"type": "input_image", "url": unencoded},
+        {"type": "input_image", "url": unsupported}
+    ]);
+    let (_, messages) = convert_messages_to_bedrock(&[
+        Message::user(empty_marker.clone()),
+        Message::user(format!("{ACP_MULTIMODAL_PREFIX}{parts}")),
+    ]);
+
+    assert_eq!(
+        messages[0]["content"],
+        json!([
+            {"text": empty_marker},
+            {"text": format!("[Attached image]\nURL: {unencoded}")},
+            {"text": format!("[Attached image]\nURL: {unsupported}")}
         ])
     );
 }
