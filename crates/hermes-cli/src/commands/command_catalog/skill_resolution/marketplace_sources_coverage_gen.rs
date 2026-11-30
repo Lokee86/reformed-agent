@@ -91,6 +91,89 @@ async fn resolve_official_skill_source_blank_after_prefix_errors() {
     assert!(msg.contains("Missing official skill identifier"), "{}", msg);
 }
 
+struct OfficialCatalogFixture;
+
+impl SkillTapSource for OfficialCatalogFixture {
+    async fn branch_and_tree(
+        &self,
+        repo: &str,
+    ) -> Result<(String, Vec<GitHubTreeEntry>), AgentError> {
+        assert_eq!(repo, OFFICIAL_SKILLS_REPO);
+        let entries = [
+            ("blob", "optional-skills/field/plan/SKILL.md"),
+            ("blob", "skills/plan/SKILL.md"),
+            ("blob", "optional-skills/schedule/SKILL.md"),
+            ("blob", "skills/record/SKILL.md"),
+            ("blob", "optional-skills/record/SKILL.md"),
+            ("tree", "skills/missing/SKILL.md"),
+        ]
+        .map(|(kind, path)| GitHubTreeEntry {
+            kind: kind.to_owned(),
+            path: path.to_owned(),
+        });
+        Ok(("catalogue".into(), entries.into()))
+    }
+}
+
+#[tokio::test]
+async fn official_catalog_prefers_index_locations_then_tries_repository_paths() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    assert!(server.address().ip().is_loopback());
+    let index = format!("{}/catalogue", server.uri());
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/catalogue"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "skills": [
+                {"source": "official", "name": "plan", "path": "optional-skills/field/plan"},
+                {"source": "official", "name": "schedule", "path": "skills/schedule"}
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    for (requested, expected_dir, expected_total_requests) in [
+        ("official/plan", "optional-skills/field/plan", 1),
+        ("schedule", "optional-skills/schedule", 2),
+        (" /official/record/ ", "skills/record", 4),
+    ] {
+        let source = resolve_official_skill_source_from_catalog(
+            requested,
+            &OfficialCatalogFixture,
+            &client,
+            &index,
+        )
+        .await
+        .unwrap();
+        assert_eq!(source.repo, OFFICIAL_SKILLS_REPO);
+        assert_eq!(source.branch, "catalogue");
+        assert_eq!(source.skill_dir, expected_dir);
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            expected_total_requests,
+            "index lookups after resolving {requested}",
+        );
+    }
+
+    let missing = resolve_official_skill_source_from_catalog(
+        "missing",
+        &OfficialCatalogFixture,
+        &client,
+        &index,
+    )
+    .await
+    .unwrap_err();
+    assert!(config_message(missing).contains("Official skill 'missing' not found"));
+    assert_eq!(server.received_requests().await.unwrap().len(), 6);
+}
+
 #[tokio::test]
 async fn resolve_skills_sh_source_empty_identifier_errors() {
     let client = reqwest::Client::new();
