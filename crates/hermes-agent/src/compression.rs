@@ -656,8 +656,11 @@ Write only the summary body. Do not include any preamble or prefix."
         head_end: usize,
         token_budget: Option<u64>,
     ) -> usize {
-        let budget = token_budget.unwrap_or(self.tail_token_budget);
         let n = messages.len();
+        if head_end >= n {
+            return n;
+        }
+        let budget = token_budget.unwrap_or(self.tail_token_budget);
         let min_tail = if n > head_end + 1 {
             3.min(n - head_end - 1)
         } else {

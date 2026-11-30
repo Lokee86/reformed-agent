@@ -368,6 +368,21 @@ mod tests {
     }
 
     #[test]
+    fn absolute_hint_path_truncates_at_a_unicode_character_boundary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let subdir = tmp.path().join("garden");
+        std::fs::create_dir(&subdir).unwrap();
+        let character_count = MAX_HINT_CHARS / '庭'.len_utf8();
+        std::fs::write(subdir.join("AGENTS.md"), "庭".repeat(character_count + 3)).unwrap();
+
+        let mut tracker = SubdirectoryHintTracker::new(tmp.path());
+        let args = serde_json::json!({"path": subdir.join("notes.md")});
+        let output = tracker.check_tool_call("read_file", &args).unwrap();
+        assert_eq!(output.matches('庭').count(), character_count);
+        assert!(output.contains("[...truncated AGENTS.md:"));
+    }
+
+    #[test]
     fn test_generate_project_hints_rust() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("Cargo.toml"), "[package]").unwrap();
@@ -375,6 +390,36 @@ mod tests {
 
         let hints = generate_project_hints(tmp.path());
         assert!(hints.contains("Rust project"));
+    }
+
+    #[test]
+    fn project_hints_limit_the_listing_and_exclude_build_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        for index in 0..12 {
+            std::fs::create_dir(tmp.path().join(format!("module-{index}"))).unwrap();
+        }
+        for name in [".scratch", "node_modules", "target", "__pycache__"] {
+            std::fs::create_dir(tmp.path().join(name)).unwrap();
+        }
+
+        let hints = generate_project_hints(tmp.path());
+        let listing = hints
+            .lines()
+            .find_map(|line| line.strip_prefix("Subdirectories: "))
+            .unwrap();
+        assert!(hints.contains("Project type: unknown"));
+        assert!(listing.ends_with("... (12 total)"));
+        assert_eq!(listing.matches("module-").count(), 10);
+    }
+
+    #[test]
+    fn project_hints_keep_markers_when_there_are_no_subdirectories() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("Cargo.toml"), "[package]").unwrap();
+        std::fs::write(tmp.path().join("Dockerfile"), "FROM scratch").unwrap();
+
+        let hints = generate_project_hints(tmp.path());
+        assert!(hints.ends_with("Project type: Rust project, Docker containerized"));
     }
 
     #[test]

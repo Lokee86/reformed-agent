@@ -849,6 +849,59 @@ mod tests {
 
     // ---------- end-to-end compress() ----------
 
+    #[test]
+    fn tail_budget_keeps_a_tool_request_with_its_result() {
+        let compressor = ContextCompressor::new(
+            quiet_config(),
+            aux_with_provider(CannedSummaryProvider::new("unused")),
+        );
+        let messages = [
+            msg(MessageRole::System, "Use Celsius"),
+            msg(MessageRole::User, "Check the forecast"),
+            assistant_with_tool_call("forecast", "weather", r#"{"place":"park"}"#),
+            tool_msg("forecast", "Showers"),
+            msg(MessageRole::Assistant, "It may rain"),
+            msg(MessageRole::User, "Thanks"),
+        ];
+
+        for budget in [0, 1_000] {
+            assert_eq!(
+                compressor.find_tail_cut_by_tokens(&messages, 1, Some(budget)),
+                2
+            );
+        }
+        assert_eq!(
+            compressor.find_tail_cut_by_tokens(&messages[..2], 1, Some(0)),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn compression_preserves_a_protected_tool_turn_at_the_end_of_history() {
+        let provider = CannedSummaryProvider::new("unused");
+        let cfg = CompressorConfig {
+            protect_first_n: 3,
+            ..quiet_config()
+        };
+        let mut compressor = ContextCompressor::new(cfg, aux_with_provider(provider.clone()));
+        let mut assistant = assistant_with_tool_call("forecast-0", "weather", r#"{"place":"park"}"#);
+        let calls = assistant.tool_calls.as_mut().unwrap();
+        for index in 1..5 {
+            let mut call = calls[0].clone();
+            call.id = format!("forecast-{index}");
+            calls.push(call);
+        }
+        let mut messages = vec![
+            msg(MessageRole::System, "Use Celsius"),
+            msg(MessageRole::User, "Check the next five days"),
+            assistant,
+        ];
+        messages.extend((0..5).map(|index| tool_msg(&format!("forecast-{index}"), "Showers")));
+
+        assert_eq!(compressor.compress(messages.clone(), None).await, messages);
+        assert_eq!(provider.call_count(), 0);
+    }
+
     #[tokio::test]
     async fn compress_short_conversation_is_noop() {
         let provider = CannedSummaryProvider::new("ignored");

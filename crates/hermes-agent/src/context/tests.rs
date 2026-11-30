@@ -353,6 +353,50 @@ mod tests {
     }
 
     #[test]
+    fn pruned_transcript_keeps_one_assistant_message_for_multiple_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cm = ContextManager::new(100_000);
+        cm.set_tool_result_archive(dir.path().join(tool_result_prune::PRUNED_SUBDIR));
+        let calls: Vec<_> = ["north", "south", "west"]
+            .into_iter()
+            .map(|site| ToolCall {
+                id: site.to_string(),
+                function: FunctionCall {
+                    name: "observations".into(),
+                    arguments: serde_json::json!({"site": site}).to_string(),
+                },
+                extra_content: None,
+            })
+            .collect();
+        let north = Message::tool_result("north", "N".repeat(tool_result_prune::MIN_RESULT_CHARS));
+        let south = Message::tool_result("south", "S".repeat(tool_result_prune::MIN_RESULT_CHARS));
+        let west = Message::tool_result("west", "Dry");
+        for message in [
+            Message::user("Collect three weather readings"),
+            Message::assistant_with_tool_calls(None, calls.clone()),
+            north.clone(),
+            south.clone(),
+            west.clone(),
+        ] {
+            cm.add_message(message);
+        }
+        for index in 0..tool_result_prune::PROTECT_LAST_N / 2 {
+            cm.add_message(Message::user(format!("Recent question {index}")));
+            cm.add_message(Message::assistant(format!("Recent answer {index}")));
+        }
+
+        let outcome = cm.prune_tool_results("weather-readings", 1);
+        assert_eq!(outcome.pruned, 2);
+        assert_eq!(cm.get_messages()[4], west);
+        let expected = vec![
+            Message::assistant_with_tool_calls(None, calls[..2].to_vec()),
+            north,
+            south,
+        ];
+        assert_eq!(cm.pruned_originals(), &[expected]);
+    }
+
+    #[test]
     fn test_context_manager_compress_over_threshold() {
         // Budget large enough for the summary + recent messages, but small
         // enough that the 80% threshold (240 chars) is exceeded by the
