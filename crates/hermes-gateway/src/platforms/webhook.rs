@@ -1434,6 +1434,20 @@ mod tests {
         assert!(seen.read().await.contains_key(&key));
     }
 
+    #[tokio::test]
+    async fn expired_route_rate_window_allows_one_new_event() {
+        let windows = Arc::new(RwLock::new(HashMap::from([(
+            "updates".into(),
+            RateWindow {
+                started_at: Instant::now() - RATE_WINDOW,
+                count: 1,
+            },
+        )])));
+
+        assert!(check_rate_limit("updates", 1, windows.clone()).await);
+        assert!(!check_rate_limit("updates", 1, windows).await);
+    }
+
     /// What `handle_route_payload` writes for `route_name` and a `{}` body with `signature`.
     async fn route_reply(config: &WebhookConfig, route_name: &str, signature: &str) -> String {
         use tokio::io::AsyncReadExt;
@@ -1532,6 +1546,27 @@ mod tests {
             body.len(),
             sign(secret, body.as_bytes()),
         )
+    }
+
+    #[tokio::test]
+    async fn empty_connection_and_unknown_path_do_not_queue_messages() {
+        let config = config_with_route_secret("127.0.0.1", "route-fixture");
+        let adapter = WebhookAdapter::new(config);
+        let (sender, mut received) = tokio::sync::mpsc::channel(1);
+        adapter.set_inbound_sender(sender).await;
+
+        assert!(request_reply(&adapter, "").await.is_empty());
+        let reply = request_reply(
+            &adapter,
+            "GET /elsewhere HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(reply.starts_with("HTTP/1.1 404 "), "{reply}");
+        assert!(matches!(
+            received.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        assert!(adapter.drain_outbound().await.is_empty());
     }
 
     #[tokio::test]
@@ -1678,6 +1713,30 @@ mod tests {
         format!("GET /webhook/outbound HTTP/1.1\r\n{headers}\r\n")
     }
 
+    #[tokio::test]
+    async fn route_with_no_limit_uses_the_event_from_the_body() {
+        let signing_key = "route-fixture";
+        let mut config = config_with_route_secret("127.0.0.1", signing_key);
+        let route = config.routes.get_mut("open").unwrap();
+        route.event_types = vec!["checked_in".into()];
+        route.prompt = Some("{event_type} on {route_name}".into());
+        route.rate_limit = Some(0);
+        let adapter = WebhookAdapter::new(config);
+        let (sender, mut received) = tokio::sync::mpsc::channel(1);
+        adapter.set_inbound_sender(sender).await;
+
+        let body = r#"{"type":"checked_in","chat_id":null,"user_id":true}"#;
+        let request = signed_post("/webhooks/open", signing_key, body, "");
+        let reply = request_reply(&adapter, &request).await;
+        assert!(reply.starts_with("HTTP/1.1 202 "), "{reply}");
+        assert!(reply.ends_with(r#"{"status":"accepted"}"#), "{reply}");
+        let payload = received.try_recv().expect("accepted event");
+        assert_eq!(payload.chat_id, "open");
+        assert_eq!(payload.user_id.as_deref(), Some("true"));
+        assert_eq!(payload.text, "checked_in on open");
+        assert!(adapter.rate_windows.read().await.is_empty());
+    }
+
     /// Polling the outbound queue drains it, so it needs the global secret on every bind.
     #[tokio::test]
     async fn outbound_poll_needs_the_global_secret() {
@@ -1784,6 +1843,53 @@ mod tests {
         assert_eq!(
             marker,
             "[image] https://cdn.example.com/a.png | caption=Diagram"
+        );
+    }
+
+    #[tokio::test]
+    async fn adapter_queues_edited_text_files_and_images_in_order() {
+        let config = config_with_route_secret("127.0.0.1", "route-fixture");
+        let adapter = WebhookAdapter::new(config);
+        adapter
+            .edit_message("workshop", "first-message", "Schedule updated")
+            .await
+            .unwrap();
+        adapter
+            .send_file("workshop", "schedule.txt", Some("Final"))
+            .await
+            .unwrap();
+        adapter
+            .send_file("workshop", "rooms.txt", None)
+            .await
+            .unwrap();
+        adapter
+            .send_image_url("workshop", "https://example.com/rooms.png", Some("Map"))
+            .await
+            .unwrap();
+
+        let messages = adapter.drain_outbound().await;
+        let queued: Vec<_> = messages
+            .iter()
+            .map(|message| {
+                (
+                    message.platform.as_deref(),
+                    message.chat_id.as_str(),
+                    message.text.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            queued,
+            [
+                (None, "workshop", "Schedule updated"),
+                (None, "workshop", "[file:schedule.txt] Final"),
+                (None, "workshop", "[file:rooms.txt]"),
+                (
+                    None,
+                    "workshop",
+                    "[image] https://example.com/rooms.png | caption=Map"
+                ),
+            ]
         );
     }
 
