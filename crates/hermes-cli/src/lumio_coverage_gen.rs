@@ -316,11 +316,15 @@ fn begin_local_login(
     (child, callback)
 }
 
-async fn local_login() -> LoginResult {
+fn assert_loopback_service() {
     let endpoint = reqwest::Url::parse(&lumio_base_url()).unwrap();
     assert_eq!(endpoint.scheme(), "http");
     assert_eq!(endpoint.host_str(), Some("127.0.0.1"));
     assert!(endpoint.port().is_some());
+}
+
+async fn local_login() -> LoginResult {
+    assert_loopback_service();
     login(false).await
 }
 
@@ -437,4 +441,95 @@ async fn interactive_login_reports_denial_unavailability_and_missing_codes() {
         child.finish();
     }
     assert!(service.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interactive_setup_persists_only_a_successful_exchange() {
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    if let Ok(case) = env::var(CHILD_CASE) {
+        assert!(matches!(case.as_str(), "accepted" | "rejected"));
+        let expected = case == "accepted";
+        assert_loopback_service();
+        let (home, config) = isolated_paths();
+        assert!(!home.exists(), "the fixture profile starts empty");
+        let configured = setup(None, false).await.unwrap();
+        assert_eq!(configured, expected);
+        if configured {
+            let stored = load_token().expect("successful setup saves the fixture account");
+            assert!(
+                stored.token == "fixture-account-value",
+                "saved the exchanged fixture token"
+            );
+            assert_eq!(stored.username, "Shawshank fixture");
+            assert_eq!(stored.base_url, API_OVERRIDE);
+            assert_eq!(
+                fs::read_to_string(config).unwrap(),
+                model_yaml(API_OVERRIDE, LUMIO_DEFAULT_MODEL)
+            );
+            let mut names: Vec<_> = fs::read_dir(&home)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort_unstable();
+            assert_eq!(names, [".env", "config.yaml", "lumio.json"]);
+            assert!(home.join(".env").is_file());
+        } else {
+            assert!(!home.exists() || fs::read_dir(home).unwrap().next().is_none());
+        }
+        println!("\n{DONE}");
+        return;
+    }
+
+    let client = callback_client();
+    for (case, token_response, expected_page) in [
+        (
+            "accepted",
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "fixture-account-value",
+            })),
+            "Shawshank fixture",
+        ),
+        (
+            "rejected",
+            ResponseTemplate::new(403).set_body_string("fixture provider error"),
+            "Token exchange failed: HTTP 403 Forbidden",
+        ),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let service = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/oauth2/token"))
+            .respond_with(token_response)
+            .expect(1)
+            .mount(&service)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/oauth2/userinfo"))
+            .and(header("authorization", "Bearer fixture-account-value"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "username": "Shawshank fixture",
+            })))
+            .expect(u64::from(case == "accepted"))
+            .mount(&service)
+            .await;
+        let (child, mut callback) = begin_local_login(
+            "interactive_setup_persists_only_a_successful_exchange",
+            case,
+            home.path(),
+            &service,
+        );
+        callback
+            .query_pairs_mut()
+            .append_pair("code", "fixture-code");
+        let response = client.get(callback).send().await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert!(response.text().await.unwrap().contains(expected_page));
+        child.finish();
+        assert_eq!(
+            service.received_requests().await.unwrap().len(),
+            1 + usize::from(case == "accepted")
+        );
+    }
 }
