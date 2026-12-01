@@ -328,6 +328,61 @@ async fn blueprint_slash_commands_preview_and_schedule_a_local_job() {
     assert!(matches!(job.deliver.as_ref().unwrap().target, DeliverTarget::Local));
 }
 
+async fn assert_slash_status(app: &mut App, command: &str, args: &[&str], expected: &str) {
+    let result = handle_slash_command(app, command, args).await.unwrap();
+    assert!(matches!(result, CommandResult::Handled));
+    let output = app.ui_messages.last().unwrap().message.content.as_deref().unwrap();
+    assert!(output.contains(expected), "{command}: {output}");
+}
+
+#[tokio::test]
+async fn slash_status_commands_read_local_bundles_and_mcp() {
+    if !crate::isolated_test_profile::enter(
+        "commands::coverage_gen_commands_command_reasoning_session_skills_memory_cron::slash_status_commands_read_local_bundles_and_mcp",
+    ) {
+        return;
+    }
+
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+    let mut app = App::new(cli).await.unwrap();
+    let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(crate::tui::StreamHandle::from(events)));
+
+    assert_slash_status(&mut app, "/bundles", &[], "No skill bundles installed.").await;
+    assert_slash_status(&mut app, "/mcp", &[], "mcp_servers.json: missing").await;
+    assert_slash_status(&mut app, "/memory", &["setup"], "Slash `/memory` is read-only").await;
+    assert_slash_status(&mut app, "/memory", &["unknown"], "Usage: /memory").await;
+
+    let bundles = app.state_root.join("skill-bundles");
+    fs::create_dir_all(&bundles).unwrap();
+    fs::write(
+        bundles.join("daily.yaml"),
+        "name: Daily Check\ndescription: Daily checks\nskills: [inspect]\n",
+    )
+    .unwrap();
+    let mcp = app.state_root.join("mcp_servers.json");
+    fs::write(
+        &mcp,
+        r#"{"fixture":{"command":"fixture-client","enabled":false}}"#,
+    )
+    .unwrap();
+
+    assert_slash_status(&mut app, "/bundles", &[], "/daily-check -- Daily checks").await;
+    assert_slash_status(
+        &mut app,
+        "/mcp",
+        &[],
+        "fixture-client  [source:mcp_servers.json; stdio; enabled:off",
+    )
+    .await;
+
+    fs::write(&mcp, "{").unwrap();
+    assert!(matches!(
+        handle_slash_command(&mut app, "/mcp", &[]).await,
+        Err(AgentError::Config(message)) if message.contains("invalid MCP config")
+    ));
+}
+
 #[test]
 fn suggestion_job_copies_skills_and_rejects_unsupported_delivery() {
     let mut spec: SuggestionJobSpec = serde_json::from_value(serde_json::json!({
