@@ -415,12 +415,15 @@
         assert_eq!(counters.iters_since_skill, 1);
     }
 
-    #[test]
-    fn hidden_registered_tool_call_is_rejected_when_not_advertised() {
+    #[tokio::test]
+    async fn unadvertised_tool_call_blocks_its_entire_batch() {
         use std::sync::atomic::{AtomicU32, Ordering};
 
+        // The valid call comes first so the fixture catches execution before batch validation.
+        const CALLS: [(&str, &str); 2] = [("tc_visible", "terminal"), ("tc_hidden", "web_search")];
+
         struct HiddenToolProvider {
-            calls: Arc<AtomicU32>,
+            calls: AtomicU32,
         }
 
         #[async_trait::async_trait]
@@ -438,14 +441,17 @@
                 let message = if n == 0 {
                     Message::assistant_with_tool_calls(
                         None,
-                        vec![ToolCall {
-                            id: "tc_hidden".to_string(),
-                            function: hermes_core::FunctionCall {
-                                name: "web_search".to_string(),
-                                arguments: "{}".to_string(),
-                            },
-                            extra_content: None,
-                        }],
+                        CALLS
+                            .iter()
+                            .map(|(id, name)| ToolCall {
+                                id: id.to_string(),
+                                function: hermes_core::FunctionCall {
+                                    name: name.to_string(),
+                                    arguments: "{}".to_string(),
+                                },
+                                extra_content: None,
+                            })
+                            .collect(),
                     )
                 } else {
                     Message::assistant("done")
@@ -467,54 +473,104 @@
                 _model: Option<&str>,
                 _extra_body: Option<&serde_json::Value>,
             ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let chunks = (0..).zip(CALLS).flat_map(|(index, (id, name))| {
+                        [
+                            Ok(stream_chunk_tool_name(index, id, name)),
+                            Ok(stream_chunk_tool_args(index, "{}")),
+                        ]
+                    });
+                    futures::stream::iter(chunks.chain([Ok(stream_chunk_finish("tool_calls"))]))
+                        .boxed()
+                } else {
+                    futures::stream::iter([
+                        Ok(stream_chunk_content("done")),
+                        Ok(stream_chunk_finish("stop")),
+                    ])
+                    .boxed()
+                }
             }
         }
 
         let terminal_schema =
             ToolSchema::new("terminal", "Terminal tool", JsonSchema::new("object"));
-        let hidden_executions = Arc::new(AtomicU32::new(0));
-        let hidden_executions_for_tool = hidden_executions.clone();
+        let executions = Arc::new(AtomicU32::new(0));
         let mut registry = ToolRegistry::new();
-        registry.register(
-            "terminal",
-            terminal_schema.clone(),
-            Arc::new(|_args| Ok("terminal ran".to_string())),
-        );
-        registry.register(
-            "web_search",
-            ToolSchema::new("web_search", "Web search", JsonSchema::new("object")),
-            Arc::new(move |_args| {
-                hidden_executions_for_tool.fetch_add(1, Ordering::SeqCst);
-                Ok("web ran".to_string())
-            }),
-        );
-
-        let config = AgentConfig {
+        for (name, schema) in [
+            ("terminal", terminal_schema.clone()),
+            (
+                "web_search",
+                ToolSchema::new("web_search", "Web search", JsonSchema::new("object")),
+            ),
+        ] {
+            let executions = executions.clone();
+            registry.register(
+                name,
+                schema,
+                Arc::new(move |_args| {
+                    executions.fetch_add(1, Ordering::SeqCst);
+                    Ok("tool ran".to_string())
+                }),
+            );
+        }
+        let registry = Arc::new(registry);
+        let mut config = AgentConfig {
             max_turns: 4,
             invalid_tool_call_max_retries: 2,
+            skip_memory: true,
+            skip_context_files: true,
             ..AgentConfig::default()
         };
-        let provider = Arc::new(HiddenToolProvider {
-            calls: Arc::new(AtomicU32::new(0)),
-        });
-        let agent = AgentLoop::new(config, Arc::new(registry), provider);
-        let rt = tokio::runtime::Runtime::new().expect("runtime");
-        let result = rt
-            .block_on(agent.run(vec![Message::user("hello")], Some(vec![terminal_schema])))
-            .expect("agent run should succeed");
+        let _home = isolate_route_learning_home(&mut config);
 
-        assert!(result.finished_naturally);
-        assert_eq!(hidden_executions.load(Ordering::SeqCst), 0);
-        let transcript = result
-            .messages
-            .iter()
-            .filter_map(|msg| msg.content.as_deref())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(transcript.contains("Tool 'web_search' is not enabled in this session"));
-        assert!(transcript.contains("Available tools: terminal"));
-        assert!(!transcript.contains("web ran"));
+        for streaming in [false, true] {
+            let provider = Arc::new(HiddenToolProvider {
+                calls: AtomicU32::new(0),
+            });
+            let agent = AgentLoop::new(config.clone(), registry.clone(), provider);
+            let input = vec![Message::user("hello")];
+            let schemas = Some(vec![terminal_schema.clone()]);
+            let result = if streaming {
+                agent
+                    .run_stream(input, schemas, Some(Box::new(|_| {})))
+                    .await
+            } else {
+                agent.run(input, schemas).await
+            };
+            let result = result.expect("agent run should succeed");
+
+            assert!(result.finished_naturally, "streaming={streaming}");
+            assert_eq!(executions.load(Ordering::SeqCst), 0, "streaming={streaming}");
+            let results = result
+                .messages
+                .iter()
+                .filter(|message| message.role == MessageRole::Tool)
+                .map(|message| (message.tool_call_id.as_deref(), message.content.as_deref()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                results,
+                [
+                    (
+                        Some("tc_visible"),
+                        Some("Skipped: another tool call in this turn used an invalid name. Please retry this tool call."),
+                    ),
+                    (
+                        Some("tc_hidden"),
+                        Some("Tool 'web_search' is not enabled in this session. Available tools: terminal"),
+                    ),
+                ],
+                "streaming={streaming}",
+            );
+        }
+
+        for (_, name) in CALLS {
+            let tool = registry.get(name).expect("registered fixture tool");
+            assert_eq!(
+                (tool.handler)(serde_json::json!({})).expect("fixture tool succeeds"),
+                "tool ran"
+            );
+        }
+        assert_eq!(executions.load(Ordering::SeqCst), 2);
     }
 
     #[test]
