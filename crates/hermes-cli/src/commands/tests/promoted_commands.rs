@@ -802,16 +802,36 @@
         let mut app = build_test_app_with_stream(tmp.path()).await;
 
         let store = PairingStore::open_default();
-        store
-            .save(&[crate::pairing_store::PairedDevice {
-                device_id: "device-01".to_string(),
-                name: Some("Test device".to_string()),
-                status: PairingStatus::Pending,
-                created_at: hermes_core::time::now_rfc3339(),
-                last_seen: None,
-                shared_secret: None,
-            }])
-            .expect("seed pairing store");
+        let pending = crate::pairing_store::PairedDevice {
+            device_id: "device-01".to_string(),
+            name: Some("Test device".to_string()),
+            status: PairingStatus::Pending,
+            created_at: hermes_core::time::now_rfc3339(),
+            last_seen: None,
+            shared_secret: None,
+        };
+        let approved = crate::pairing_store::PairedDevice {
+            device_id: "device-02".to_string(),
+            status: PairingStatus::Approved,
+            ..pending.clone()
+        };
+        store.save(&[pending, approved]).expect("seed pairing store");
+        let inventory_path = PairingStore::default_path();
+        let saved = std::fs::read(&inventory_path).expect("read pairing fixture");
+
+        handle_approve_command(&mut app, &["list"]).expect("list pending devices");
+        let pending = latest_ui_assistant_text(&app);
+        assert!(pending.contains("device-01 (Test device)"));
+        assert!(!pending.contains("device-02"));
+
+        handle_deny_command(&mut app, &["list"]).expect("list revoke candidates");
+        let candidates = latest_ui_assistant_text(&app);
+        assert!(candidates.contains("device-01 [pending]"));
+        assert!(candidates.contains("device-02 [approved]"));
+        assert_eq!(
+            std::fs::read(&inventory_path).expect("read pairing fixture after listing"),
+            saved
+        );
 
         handle_approve_command(&mut app, &["device-01"]).expect("approve");
         assert!(latest_ui_assistant_text(&app).contains("Approved device 'device-01'"));
