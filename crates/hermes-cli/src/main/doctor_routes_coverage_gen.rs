@@ -371,4 +371,46 @@ fn default_bundle_contains_logs_and_signed_replay_manifest() {
     assert_eq!(fs::read(blocker).unwrap(), b"keep");
 }
 
+// The child's PATH holds only its own `bin` folder, so no `which` is on it:
+// doctor must find an external tool by searching PATH itself, as Windows
+// needs (R5687).
+#[tokio::test]
+async fn doctor_finds_external_tools_on_path_without_which() {
+    let Some(cli) = isolated_cli("doctor_finds_external_tools_on_path_without_which", &[]) else {
+        return;
+    };
+    let bin = PathBuf::from(std::env::var_os("PATH").unwrap());
+    let git = bin.join(if cfg!(windows) { "git.exe" } else { "git" });
+    write_fixture(&git, b"");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let snapshot = hermes_state_root(&cli).join("doctor.json");
+    let home = PathBuf::from(std::env::var_os("HERMES_HOME").unwrap());
+    run_doctor(
+        doctor_cli(&home),
+        false,
+        false,
+        true,
+        Some(snapshot.to_str().unwrap().to_owned()),
+        false,
+    )
+    .await
+    .unwrap();
+
+    let report: Value = serde_json::from_slice(&fs::read(&snapshot).unwrap()).unwrap();
+    let found = |name: &str| {
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["name"] == name)
+            .map(|check| check["ok"].clone())
+    };
+    assert_eq!(found("bin_git"), Some(json!(true)));
+    assert_eq!(found("bin_docker"), Some(json!(false)));
+}
+
 include!("doctor_routes_part2_coverage_gen.rs");

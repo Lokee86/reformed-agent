@@ -334,7 +334,7 @@ async fn shallow_doctor_snapshots_check_results_and_can_write_a_bundle() {
     ) else {
         return;
     };
-    install_shell_fixture("which", r#"test "$#" -eq 1 && test "$1" = git"#);
+    install_shell_fixture("git", "exit 0");
     install_shell_fixture("hermes-ultra", "exit 0");
 
     let home = PathBuf::from(std::env::var_os("HERMES_HOME").unwrap());

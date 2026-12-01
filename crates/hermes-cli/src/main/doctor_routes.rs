@@ -236,25 +236,21 @@ async fn run_doctor(
 
     for (cmd, name, optional) in &tool_checks {
         print!("  {}... ", name);
-        let ok = match tokio::process::Command::new("which")
-            .arg(cmd)
-            .suppress_windows_console()
-            .output()
-            .await
-        {
-            Ok(output) if output.status.success() => {
-                println!("✓");
-                true
+        // Searched in-process: Windows has no `which`.
+        let found = resolve_program_candidate(
+            cmd,
+            std::env::var_os("PATH").as_deref(),
+            process_pathext().as_deref(),
+        );
+        println!(
+            "{}",
+            match (found, *optional) {
+                (true, _) => "✓",
+                (false, true) => "(optional, not found)",
+                (false, false) => "✗ (not found)",
             }
-            _ if *optional => {
-                println!("(optional, not found)");
-                true
-            }
-            _ => {
-                println!("✗ (not found)");
-                false
-            }
-        };
+        );
+        let ok = found || *optional;
         checks.push(serde_json::json!({
             "name": format!("bin_{cmd}"),
             "ok": ok,
