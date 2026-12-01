@@ -37,6 +37,36 @@ fn stats(samples: u32, success: f64, latency_ms: u32, failures: u32, updated_at_
 }
 
 #[tokio::test]
+async fn cli_route_health_reports_the_worst_remaining_tier() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path();
+    let learning = home.join("hermes/logs/route-learning.json");
+    fs::create_dir_all(learning.parent().unwrap()).unwrap();
+    let mut evidence = json!({
+        "schema_version": 1,
+        "saved_at_unix_ms": 0,
+        "entries": {},
+    });
+
+    for (tier, sample) in [
+        ("healthy", stats(20, 1.0, 150, 0, 0)),
+        ("watch", stats(20, 0.85, 3500, 2, 0)),
+        ("degraded", stats(20, 0.66, 4200, 3, 0)),
+    ] {
+        evidence["entries"][tier] = sample;
+        fs::write(&learning, evidence.to_string()).unwrap();
+        let report = run(home, &["route-health", "show", "--json"]).await;
+        let report: Value = serde_json::from_str(stdout(&report)).unwrap();
+        assert_eq!(report["summary"]["overall"], tier);
+        assert_eq!(report["summary"][tier], 1);
+        assert_eq!(
+            report["summary"]["entries"],
+            evidence["entries"].as_object().unwrap().len()
+        );
+    }
+}
+
+#[tokio::test]
 async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path();
