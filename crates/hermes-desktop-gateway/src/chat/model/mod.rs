@@ -8,7 +8,10 @@
 //! changed after start-up is kept in [`Keys`], never set in the process environment, which other
 //! threads and C libraries read whilst turns run. The key methods serve only clients on this
 //! machine. The picker lists what the configuration names and which keys are set; it fetches
-//! no live model catalogue, prices or usage.
+//! no live model catalogue, prices or usage. A provider's key is changed where it is set, never
+//! here, when the managed `.env` pins any of its key variables or `config.yaml` sets it.
+//! `model.disconnect` removes `.env` keys only, not a stored OAuth grant (upstream clears that
+//! too).
 
 mod keys;
 mod options;
@@ -30,8 +33,8 @@ use hermes_core::providers::{canonical_provider_id, provider_api_key_env_vars, K
 use serde_json::{json, Map, Value};
 
 pub(super) use keys::Keys;
-use keys::{env_file_values, env_write, home_env_names, PROJECT};
-use options::{key_vars, literal_source, option_rows, parse_switch, row};
+use keys::{config_keys, env_file_values, env_write, home_env_names, managed_config_keys, PROJECT};
+use options::{key_vars, literal_source, option_rows, parse_switch, reference, row, sets_key};
 
 use super::{ready, Chat, Handler, Origin, Reply, Request, RpcError, SESSION_NOT_FOUND};
 
@@ -121,7 +124,7 @@ impl Chat {
             )
             .chain(self.config.llm_providers.values().filter_map(|provider| {
                 let literal = provider.api_key.as_deref()?.trim();
-                literal_source(literal, &[]).map(str::to_string)
+                literal_source(literal, None, &[]).map(str::to_string)
             }))
             .collect();
         vars.sort();
@@ -140,16 +143,22 @@ impl Chat {
             .map(str::trim)
             .filter(|var| !var.is_empty())
             .into_iter()
-            .chain(key_vars(&provider).unwrap_or_default().iter().copied())
+            .chain(key_vars(&provider).into_iter().flatten())
             .collect();
         // A key in `config.yaml` that start-up took from a variable follows that variable;
-        // one written out comes first, as the provider build reads it.
+        // one written out comes first, as the provider build reads it. The build reads a whole
+        // `${VAR}` at each turn and, with `VAR` unset, the other variables.
         let literal = entry
             .and_then(|(_, c)| c.api_key.as_deref())
             .map(str::trim)
             .unwrap_or("");
         if !literal.is_empty() {
-            match literal_source(literal, &vars) {
+            match literal_source(
+                literal,
+                entry.and_then(|(name, _)| self.keys.config_key(name)),
+                &vars,
+            ) {
+                Some(var) if reference(literal).is_some() => vars.insert(0, var),
                 Some(var) => vars = vec![var],
                 None => return Ok(Cow::Borrowed(&self.config)),
             }
@@ -197,25 +206,29 @@ impl Chat {
         )
     }
 
-    /// A known provider's key variables, first to last: the `${VAR}` its configured `api_key`
-    /// still holds, the `key_env` it is configured with, then its own; `None` for a provider
-    /// this gateway does not know.
+    /// A known provider's key variables, first to last: the variable its configured `api_key`
+    /// comes from ([`literal_source`]), the `key_env` it is configured with, then its own;
+    /// `None` for a provider this gateway does not know.
     fn slug_key_vars(&self, slug: &str) -> Option<Vec<&str>> {
         let known = key_vars(slug)?;
-        let configured = self.slug_entry(slug).into_iter().flat_map(|(_, c)| {
-            let reference = c
-                .api_key
-                .as_deref()
-                .and_then(|literal| literal_source(literal.trim(), &[]));
-            // An empty `${}` stays, to be refused as no variable name.
-            reference.into_iter().chain(
-                c.api_key_env
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|var| !var.is_empty()),
-            )
+        let entry = self.slug_entry(slug);
+        let mut vars: Vec<&str> = entry
+            .and_then(|(_, c)| c.api_key_env.as_deref())
+            .map(str::trim)
+            .filter(|var| !var.is_empty())
+            .into_iter()
+            .chain(known)
+            .collect();
+        // A key that expanded to nothing comes from the provider's own variables, as a turn
+        // reads it. An empty `${}` stays, to be refused as no variable name.
+        let source = entry.and_then(|(name, c)| {
+            let literal = c.api_key.as_deref().map(str::trim);
+            let literal = literal.filter(|literal| !literal.is_empty())?;
+            literal_source(literal, self.keys.config_key(name), &vars)
         });
-        let mut vars: Vec<&str> = configured.chain(known.iter().copied()).collect();
+        if let Some(var) = source {
+            vars.insert(0, var);
+        }
         let mut seen = std::collections::HashSet::new();
         vars.retain(|var| seen.insert(*var));
         Some(vars)
@@ -238,20 +251,83 @@ impl Chat {
                 ),
             ));
         }
-        let written_out = self.slug_entry(slug).into_iter().any(|(_, c)| {
-            let literal = c.api_key.as_deref().map_or("", str::trim);
-            !literal.is_empty() && literal_source(literal, &vars) != Some(var)
-        });
-        if written_out {
+        // A pin on any of the provider's variables refuses a save, as it refuses a disconnect.
+        self.refuse_overridden(slug, &vars)?;
+        Ok(var)
+    }
+
+    /// Refuses a change to `slug`'s key variables `vars` when the administrator pinned any of
+    /// them in the managed `.env`, which start-up reads last, or when the key is set outside
+    /// them: written out in `config.yaml` or taken from another variable.
+    fn refuse_overridden(&self, slug: &str, vars: &[&str]) -> Result<(), RpcError> {
+        // Missing, it pins nothing. Present but unreadable (no permission, not UTF-8, a folder),
+        // what it pins is unknown: refuse rather than risk a change it would override. Likewise a
+        // managed `config.yaml` naming a provider that start-up skipped, whose key is back once it
+        // is repaired. Each key is compared as the file writes it, so a written-out value equal to
+        // a variable's is not read as that variable.
+        let managed = hermes_config::managed_scope_dir();
+        let (managed_keys, texts) = match &managed {
+            Some(dir) => (
+                managed_config_keys(dir, self.keys.managed_config_skipped).ok_or((
+                    CONFIGURED_IN_FILE,
+                    "the administrator's managed config.yaml cannot be loaded or was not loaded \
+                     at start-up: keys cannot be changed here"
+                        .to_string(),
+                ))?,
+                config_keys(dir),
+            ),
+            None => Default::default(),
+        };
+        // The managed `config.yaml` as it now stands, not as start-up applied it: a key it has
+        // gained since takes over at the next restart. Any entry a turn may pick for `slug` counts.
+        let trimmed = slug.trim();
+        let runtime = hermes_provider_runtime::normalize_runtime_provider_name(trimmed);
+        if managed_keys.iter().any(|(name, key, env)| {
+            (name.eq_ignore_ascii_case(trimmed) || name.eq_ignore_ascii_case(&runtime))
+                && (sets_key(key, texts.get(name).map(String::as_str), vars)
+                    || env.as_deref().is_some_and(|env| !vars.contains(&env)))
+        }) {
             return Err((
                 CONFIGURED_IN_FILE,
                 format!(
-                    "config.yaml sets the key for {slug} (written out or from another variable): \
-                     change it there"
+                    "the administrator's managed config.yaml sets the key for {slug}: it cannot be \
+                     changed here"
                 ),
             ));
         }
-        Ok(var)
+        let pinned = managed
+            .map(|dir| {
+                env_file_values(&dir).ok_or((
+                    CONFIGURED_IN_FILE,
+                    "the administrator's managed .env cannot be read: keys cannot be changed here"
+                        .to_string(),
+                ))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(var) = vars
+            .iter()
+            .find(|var| pinned.contains_key(&env_name_key(var)))
+        {
+            return Err((
+                CONFIGURED_IN_FILE,
+                format!("the administrator's managed .env sets {var}: it cannot be changed here"),
+            ));
+        }
+        let overridden = self.slug_entry(slug).into_iter().any(|(name, c)| {
+            let literal = c.api_key.as_deref().map_or("", str::trim);
+            sets_key(literal, self.keys.config_key(name), vars)
+        });
+        if overridden {
+            return Err((
+                CONFIGURED_IN_FILE,
+                format!(
+                    "the key for {slug} is set outside this profile's .env (config.yaml, a \
+                     managed file or another environment variable)"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// The picker's row of the entry a save wrote to, else of the slug sent, as upstream answers;
@@ -277,8 +353,8 @@ impl Chat {
     /// `model.save_key {slug, api_key}`: the key goes into this home's `.env` and the next
     /// turns; answers the provider's refreshed row. Refused before anything is written: a key
     /// that a `.env` file would not read back as itself, a key variable from `config.yaml` that
-    /// is not a variable name, and a provider whose key `config.yaml` writes out (it would win
-    /// over the saved one).
+    /// is not a variable name, a provider any of whose key variables the managed `.env` pins,
+    /// and a key set outside them (in `config.yaml` or another variable, which would win).
     fn save_key(&self, slug: &str, key: &str) -> Result<Value, RpcError> {
         if slug.is_empty() || key.is_empty() {
             return Err((REQUIRED, "slug and api_key are required".into()));
@@ -306,21 +382,24 @@ impl Chat {
     }
 
     /// `model.disconnect {slug}`: removes every key variable of the provider from this home's
-    /// `.env` and from the next turns.
+    /// `.env` and from the next turns. Refused before anything is written when the managed
+    /// `.env` pins one or `config.yaml` sets the key, which would keep the provider live.
     fn disconnect_provider(&self, slug: &str) -> Result<Value, RpcError> {
         if slug.is_empty() {
             return Err((REQUIRED, "slug is required".into()));
         }
-        let path = self.home.join(".env");
-        let mut cleared = false;
-        let _write = env_write();
         // A name the writer refuses was never saved.
-        for var in self
+        let vars: Vec<&str> = self
             .slug_key_vars(slug)
             .unwrap_or_default()
             .into_iter()
             .filter(|var| env_name_writable(var))
-        {
+            .collect();
+        self.refuse_overridden(slug, &vars)?;
+        let path = self.home.join(".env");
+        let mut cleared = false;
+        let _write = env_write();
+        for var in vars {
             let in_file = set_env_file_value(&path, var, None).map_err(|_| {
                 (
                     DISCONNECT_FAILED,

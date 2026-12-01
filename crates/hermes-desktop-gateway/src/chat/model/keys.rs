@@ -4,7 +4,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use hermes_config::loader::{dotenv_assignment, env_name_key, env_value_round_trips, strip_quotes};
+use hermes_config::loader::{
+    dotenv_assignment, env_name_key, env_value_round_trips, managed_config_skipped, strip_quotes,
+};
+use hermes_config::managed_config::managed_config_yaml;
 
 /// The project `.env`'s folder: the working folder, as start-up reads it.
 pub(super) const PROJECT: &str = "";
@@ -23,6 +26,12 @@ pub(in crate::chat) struct Keys {
     pub(super) started_in_home_file: BTreeSet<String>,
     /// The names in the project `.env` (the working folder's) at start-up, likewise.
     pub(super) started_in_project_file: BTreeSet<String>,
+    /// Each provider entry's `api_key` as `config.yaml` writes it (trimmed, not empty), read
+    /// from the file at start-up, before start-up expands it or sets it from the environment.
+    pub(super) config_keys: HashMap<String, String>,
+    /// Whether start-up skipped the managed `config.yaml` ([`managed_config_skipped`]), read
+    /// once here: a later load in the process, such as a turn's, overwrites the loader's record.
+    pub(super) managed_config_skipped: bool,
 }
 
 /// The assignments in `dir`'s `.env` as start-up's fill-only project read takes them (the
@@ -44,9 +53,59 @@ pub(super) fn env_file_values(dir: &Path) -> Option<HashMap<String, String>> {
     }
 }
 
+/// The keys `dir`'s managed `config.yaml` sets as it now stands, read once: each provider entry's
+/// name, `api_key` (trimmed, expanded) and `api_key_env` (trimmed, not empty). `None` when it does
+/// not load for a key change: one [`managed_config_yaml`] refuses, or one naming a provider
+/// (`llm_providers`) when start-up skipped the file (`skipped`), whose keys are back once it is
+/// repaired.
+pub(super) fn managed_config_keys(
+    dir: &Path,
+    skipped: bool,
+) -> Option<Vec<(String, String, Option<String>)>> {
+    let Some(overlay) = managed_config_yaml(dir).ok()? else {
+        return Some(Vec::new());
+    };
+    let Some(providers) = overlay.get("llm_providers") else {
+        return Some(Vec::new());
+    };
+    if skipped {
+        return None;
+    }
+    let entries = providers.as_mapping().into_iter().flatten();
+    Some(
+        entries
+            .filter_map(|(name, entry)| {
+                let field = |name: &str| entry.get(name).and_then(|v| v.as_str()).map(str::trim);
+                let env = field("api_key_env").filter(|env| !env.is_empty());
+                Some((
+                    name.as_str()?.to_string(),
+                    field("api_key").unwrap_or_default().to_string(),
+                    env.map(str::to_string),
+                ))
+            })
+            .collect(),
+    )
+}
+
 /// The names in `home`'s `.env`, as [`env_file_values`] gives them.
 pub(super) fn home_env_names(home: &Path) -> Option<BTreeSet<String>> {
     env_file_values(home).map(|values| values.into_keys().collect())
+}
+
+/// Each provider entry's `api_key` text in `dir`'s `config.yaml`, unexpanded; none when the
+/// file cannot be read.
+pub(super) fn config_keys(dir: &Path) -> HashMap<String, String> {
+    let config = hermes_config::load_user_config_file(&dir.join("config.yaml"));
+    let providers = config
+        .map(|config| config.llm_providers)
+        .unwrap_or_default();
+    providers
+        .into_iter()
+        .filter_map(|(name, provider)| {
+            let key = provider.api_key?.trim().to_string();
+            (!key.is_empty()).then_some((name, key))
+        })
+        .collect()
 }
 
 impl Keys {
@@ -58,7 +117,14 @@ impl Keys {
             from_file: Mutex::new(names.clone()),
             started_in_home_file: names,
             started_in_project_file: home_env_names(Path::new(PROJECT)).unwrap_or_default(),
+            config_keys: config_keys(home),
+            managed_config_skipped: managed_config_skipped(),
         }
+    }
+
+    /// Provider entry `name`'s `api_key` as `config.yaml` writes it, if it does.
+    pub(super) fn config_key(&self, name: &str) -> Option<&str> {
+        self.config_keys.get(name).map(String::as_str)
     }
 
     fn names_from_file(&self) -> MutexGuard<'_, BTreeSet<String>> {

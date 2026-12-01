@@ -471,3 +471,76 @@ async fn reload_env_keeps_a_key_the_project_env_still_holds() {
         .collect();
     assert_eq!(keys, ["Bearer saved-key", "Bearer project-key"]);
 }
+
+/// `config.yaml` with the scripted provider as `xiaomi`, the default model, given `fields`.
+/// Needs `XIAOMI_API_KEY` unset: start-up would copy it over `api_key`.
+fn xiaomi_yaml(fields: &str) -> String {
+    assert!(
+        std::env::var_os("XIAOMI_API_KEY").is_none(),
+        "this test needs XIAOMI_API_KEY unset"
+    );
+    format!("model: \"xiaomi:m\"\nllm_providers:\n  xiaomi:\n    base_url: BASE_URL\n{fields}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disconnect_is_refused_whilst_config_yaml_writes_the_key_out() {
+    let var = "DESKTOP_MODEL_CONFIG_WRITTEN_OUT_DISCONNECT_KEY";
+    let yaml = xiaomi_yaml(&format!(
+        "    api_key: written-key\n    api_key_env: {var}\n"
+    ));
+    let env = format!("{var}=env-key\n");
+    let (home, mut client, seen) = start_home(&yaml, &env).await;
+    let session = client.create().await;
+
+    let reply = client
+        .call(3, "model.disconnect", json!({"slug": SAVED}))
+        .await;
+    assert_eq!(code(&reply), 4003, "{reply}");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains("config.yaml"), "{reply}");
+    assert_eq!(env_lines(home.path()), env);
+    client.turn(&session).await;
+    assert_eq!(auth_sent(&seen), ["Bearer written-key"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_written_out_key_equal_to_a_variable_still_counts_as_written_out() {
+    // `config.yaml` writes out the very value the shell gives the provider's key variable.
+    let var = "DESKTOP_MODEL_CONFIG_EQUAL_LITERAL_KEY";
+    let yaml = xiaomi_yaml(&format!("    api_key: same-key\n    api_key_env: {var}\n"));
+    let env = format!("{var}=same-key\n");
+    let (home, mut client, seen) = start_home(&yaml, &env).await;
+    let session = client.create().await;
+
+    let reply = client
+        .call(
+            3,
+            "model.save_key",
+            json!({"slug": SAVED, "api_key": "new-key"}),
+        )
+        .await;
+    assert_eq!(code(&reply), 4003, "{reply}");
+    assert_eq!(env_lines(home.path()), env);
+    client.turn(&session).await;
+    assert_eq!(auth_sent(&seen), ["Bearer same-key"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_saved_where_config_yaml_names_an_empty_variable_reaches_the_turn() {
+    // `${VAR}` with `VAR` set empty expands to no key, so the provider's own variables are read.
+    let var = "DESKTOP_MODEL_CONFIG_EMPTY_REFERENCE_KEY";
+    let yaml = xiaomi_yaml(&format!("    api_key: \"${{{var}}}\"\n"));
+    let (_home, mut client, seen) = start_home(&yaml, &format!("{var}=\n")).await;
+    let session = client.create().await;
+
+    let reply = client
+        .call(
+            3,
+            "model.save_key",
+            json!({"slug": SAVED, "api_key": "saved-key"}),
+        )
+        .await;
+    assert!(reply["error"].is_null(), "{reply}");
+    client.turn(&session).await;
+    assert_eq!(auth_sent(&seen), ["Bearer saved-key"]);
+}

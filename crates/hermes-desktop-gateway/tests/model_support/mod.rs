@@ -221,6 +221,26 @@ pub async fn start_providers(
     (home, connect(addr).await, seen)
 }
 
+/// A gateway started as the desktop starts one, from a home whose `config.yaml` is
+/// `config_yaml` (each `BASE_URL` in it the scripted model's) and whose `.env` is `env`:
+/// `load_config` sets the process environment.
+pub async fn start_home(config_yaml: &str, env: &str) -> (tempfile::TempDir, Client, Seen) {
+    let (model_addr, seen) = model_server().await;
+    let home = tempfile::tempdir().unwrap();
+    let config_yaml = config_yaml.replace("BASE_URL", &format!("http://{model_addr}/v1"));
+    std::fs::write(home.path().join("config.yaml"), config_yaml).unwrap();
+    std::fs::write(home.path().join(".env"), env).unwrap();
+    let config = hermes_config::load_config(home.path().to_str()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(hermes_desktop_gateway::serve(
+        listener,
+        TOKEN.to_string(),
+        hermes_desktop_gateway::Chat::new(config),
+    ));
+    (home, connect(addr).await, seen)
+}
+
 pub fn auth_sent(seen: &Seen) -> Vec<String> {
     seen.lock()
         .unwrap()

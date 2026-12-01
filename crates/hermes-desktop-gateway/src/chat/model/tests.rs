@@ -37,12 +37,25 @@ fn a_key_changed_after_start_up_stays_out_of_the_process_environment() {
     assert!(keys.changed(var));
 }
 
-/// A gateway whose one provider, `envkey`, has `api_key` (and `key_env` when given) in
-/// `config.yaml`.
-fn chat_with_key(api_key: &str, key_env: Option<&str>) -> Chat {
+/// A gateway in `home` whose one provider, `envkey`, has `api_key` (and `key_env` when given)
+/// after start-up, and `written` as its `api_key` in `config.yaml`.
+fn chat_with_key(
+    home: &std::path::Path,
+    written: &str,
+    api_key: &str,
+    key_env: Option<&str>,
+) -> Chat {
+    std::fs::write(
+        home.join("config.yaml"),
+        format!("llm_providers:\n  envkey:\n    api_key: '{written}'\n"),
+    )
+    .unwrap();
     let provider: LlmProviderConfig =
         serde_json::from_value(json!({"api_key": api_key, "api_key_env": key_env})).unwrap();
-    let mut config = GatewayConfig::default();
+    let mut config = GatewayConfig {
+        home_dir: Some(home.to_string_lossy().into_owned()),
+        ..GatewayConfig::default()
+    };
     config.llm_providers.insert("envkey".into(), provider);
     Chat::new(config)
 }
@@ -55,8 +68,9 @@ fn turn_key(chat: &Chat) -> Result<Option<String>, String> {
 #[test]
 fn a_config_key_from_the_environment_follows_later_key_changes() {
     // Start-up expanded `${PATH}`: the key is the variable's start-up value.
+    let dir = tempfile::tempdir().unwrap();
     let start_up = std::env::var("PATH").unwrap();
-    let chat = chat_with_key(&start_up, Some("PATH"));
+    let chat = chat_with_key(dir.path(), "${PATH}", &start_up, Some("PATH"));
     assert_eq!(turn_key(&chat).unwrap().as_deref(), Some(start_up.as_str()));
     let (_, authenticated) =
         configured_key("envkey", &chat.config.llm_providers["envkey"], &chat.keys);
@@ -71,14 +85,68 @@ fn a_config_key_from_the_environment_follows_later_key_changes() {
 
     // A reference start-up could not expand stays `${VAR}`; a key saved since is used.
     let var = "DESKTOP_MODEL_UNIT_TEST_REFERENCE_KEY";
-    let chat = chat_with_key(&format!("${{{var}}}"), None);
+    let reference = format!("${{{var}}}");
+    let chat = chat_with_key(dir.path(), &reference, &reference, None);
     chat.keys.set(var, Some("saved-key".into()));
     assert_eq!(turn_key(&chat).unwrap().as_deref(), Some("saved-key"));
 
     // A key written out in `config.yaml` comes first.
-    let chat = chat_with_key("written-key", Some("PATH"));
+    let chat = chat_with_key(dir.path(), "written-key", "written-key", Some("PATH"));
     chat.keys.set("PATH", Some("saved-key".into()));
     assert_eq!(turn_key(&chat).unwrap().as_deref(), Some("written-key"));
+}
+
+#[test]
+fn a_reference_start_up_could_not_expand_falls_through_to_the_other_key_variables() {
+    // The provider build reads an unset `${VAR}` as no key, then the configured `key_env`, then
+    // the provider's own variables. `PATH` stands for a key the shell set.
+    let dir = tempfile::tempdir().unwrap();
+    let var = "DESKTOP_MODEL_UNIT_TEST_UNSET_REFERENCE_KEY";
+    let reference = format!("${{{var}}}");
+    let chat = chat_with_key(dir.path(), &reference, &reference, Some("PATH"));
+    chat.keys.set("PATH", Some("saved-key".into()));
+    assert_eq!(turn_key(&chat).unwrap().as_deref(), Some("saved-key"));
+    // A disconnect marks each of the provider's variables removed.
+    chat.keys.set(var, None);
+    chat.keys.set("PATH", None);
+    assert!(turn_key(&chat).unwrap_err().contains("disconnected"));
+}
+
+#[test]
+fn the_picker_counts_the_key_a_turn_reads_after_an_unset_reference() {
+    // With `${VAR}` unset, a turn reads the provider's own variables next.
+    let keys = Keys::default();
+    let provider: LlmProviderConfig = serde_json::from_value(
+        json!({"api_key": "${DESKTOP_MODEL_UNIT_TEST_PICKER_REFERENCE_KEY}"}),
+    )
+    .unwrap();
+    keys.set("DEEPSEEK_API_KEY", None);
+    assert!(!configured_key("deepseek", &provider, &keys).1);
+    keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
+    assert!(
+        configured_key("deepseek", &provider, &keys).1,
+        "a key in DEEPSEEK_API_KEY counts"
+    );
+}
+
+#[test]
+fn a_key_an_environment_variable_set_at_start_up_follows_later_key_changes() {
+    // Start-up puts a provider's own variable (`XIAOMI_API_KEY` for `xiaomi`) into its
+    // `api_key`, whether `config.yaml` gives none or writes out another.
+    let dir = tempfile::tempdir().unwrap();
+    let start_up = std::env::var("PATH").unwrap();
+    for written in ["", "written-key"] {
+        let chat = chat_with_key(dir.path(), written, &start_up, Some("PATH"));
+        chat.keys.set("PATH", Some("saved-key".into()));
+        assert_eq!(
+            turn_key(&chat).unwrap().as_deref(),
+            Some("saved-key"),
+            "config.yaml api_key '{written}'"
+        );
+        let (_, authenticated) =
+            configured_key("envkey", &chat.config.llm_providers["envkey"], &chat.keys);
+        assert!(authenticated, "config.yaml api_key '{written}'");
+    }
 }
 
 #[test]
@@ -189,7 +257,10 @@ fn a_key_written_out_in_config_yaml_is_not_shadowed_by_a_saved_one() {
     let chat = xiaomi_chat(dir.path(), json!({"api_key": "written-key"}));
     let (code, message) = chat.save_key("xiaomi", "saved-key").unwrap_err();
     assert_eq!(code, CONFIGURED_IN_FILE);
-    assert!(message.contains("config.yaml"), "{message}");
+    assert!(
+        message.contains("is set outside this profile's .env (config.yaml"),
+        "{message}"
+    );
     let env = std::fs::read_to_string(dir.path().join(".env")).unwrap();
     assert_eq!(env, "OTHER_KEY=keep-me\n");
     let config = chat.turn_config("xiaomi:m").unwrap();
