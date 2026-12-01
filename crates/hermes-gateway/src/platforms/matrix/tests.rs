@@ -26,6 +26,19 @@ fn test_markdown_to_html_inline_code() {
 }
 
 #[test]
+fn markdown_fences_keep_the_language_and_escape_the_code() {
+    let html = markdown_to_html("```rust\n<'a'>\n```\n```\n<& text>\n```");
+
+    assert_eq!(
+        html,
+        concat!(
+            r#"<pre><code class="language-rust">&lt;&#39;a&#39;&gt;<br/></code></pre><br/>"#,
+            "<pre><code>&lt;&amp; text&gt;<br/></code></pre>"
+        )
+    );
+}
+
+#[test]
 fn test_markdown_to_html_link() {
     let html = markdown_to_html("[click](https://example.com)");
     assert!(html.contains(r#"<a href="https://example.com">click</a>"#));
@@ -96,6 +109,30 @@ fn remote_image_file_name_uses_content_type_extension_hint() {
     let file_name =
         remote_image_file_name("https://cdn.example.com/path/diagram", Some("image/webp"));
     assert_eq!(file_name, "diagram.webp");
+}
+
+#[test]
+fn remote_image_file_name_recognises_additional_media_types() {
+    for (content_type, expected) in [
+        ("IMAGE/BMP", "diagram.bmp"),
+        ("image/tiff; charset=binary", "diagram.tiff"),
+        ("image/svg+xml", "diagram.svg"),
+        ("image/heic", "diagram.heic"),
+        ("image/heif", "diagram.heif"),
+        ("image/avif", "diagram.avif"),
+    ] {
+        assert_eq!(
+            remote_image_file_name(
+                "https://fixture.invalid/diagram?download=1#preview",
+                Some(content_type)
+            ),
+            expected
+        );
+    }
+    assert_eq!(
+        remote_image_file_name("", Some("image/unknown")),
+        "image.png"
+    );
 }
 
 #[test]

@@ -121,6 +121,34 @@ async fn rejected_uploads_and_bad_replies_never_send_a_room_event() {
 }
 
 #[tokio::test]
+async fn rejected_image_downloads_send_plain_text_with_optional_captions() {
+    let server = MockServer::start().await;
+    let adapter = room_adapter(&server);
+    let cases = [
+        (
+            Some("  **Fixture caption**  "),
+            "**Fixture caption**\nrelative-image",
+        ),
+        (Some(" \t "), "relative-image"),
+    ];
+
+    for (caption, body) in cases {
+        Mock::given(method("PUT"))
+            .and(path_regex(SEND))
+            .and(body_json(json!({"msgtype": "m.text", "body": body})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id": "$fixture"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        adapter
+            .send_image_url(ROOM, "relative-image", caption)
+            .await
+            .unwrap();
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), cases.len());
+}
+
+#[tokio::test]
 async fn sync_delivers_messages_and_stops_when_the_continuation_is_rejected() {
     let server = MockServer::start().await;
     let mut adapter = room_adapter(&server);
