@@ -372,5 +372,6 @@ fn test_combined_guards_programming_errors_propagate() {
         err,
         CommandGuardError::SecurityScanner("bug in wrapper".to_string())
     );
+    assert_eq!(err.to_string(), "bug in wrapper");
 }
 

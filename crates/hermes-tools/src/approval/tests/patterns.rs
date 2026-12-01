@@ -252,28 +252,28 @@ fn test_sql_killall_and_find_refinements() {
     }
 }
 
-#[test]
-fn test_custom_patterns() {
-    let mut manager = ApprovalManager::new();
+#[tokio::test]
+async fn custom_approval_patterns_keep_denial_ahead_of_confirmation() {
+    let mut manager = ApprovalManager::default();
     manager
         .add_denied_pattern(r"(?i)\bdangerous_cmd\b")
         .unwrap();
     manager
-        .add_confirm_pattern(r"(?i)\bcautious_cmd\b")
+        .add_confirm_pattern(r"(?i)\b(?:dangerous_cmd|cautious_cmd)\b")
         .unwrap();
 
-    assert_eq!(
-        manager.check_approval("dangerous_cmd"),
-        ApprovalDecision::Denied
-    );
-    assert_eq!(
-        manager.check_approval("cautious_cmd"),
-        ApprovalDecision::RequiresConfirmation
-    );
-    assert_eq!(
-        manager.check_approval("safe_cmd"),
-        ApprovalDecision::Approved
-    );
+    for (command, expected) in [
+        ("dangerous_cmd", ApprovalDecision::Denied),
+        ("cautious_cmd", ApprovalDecision::RequiresConfirmation),
+        ("safe_cmd", ApprovalDecision::Approved),
+    ] {
+        assert_eq!(manager.check_approval(command), expected, "{command}");
+        assert_eq!(
+            manager.check_approval_async(command).await,
+            expected,
+            "{command}"
+        );
+    }
 }
 
 #[test]
