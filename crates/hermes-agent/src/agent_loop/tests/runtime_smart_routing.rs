@@ -595,6 +595,114 @@
         }
     }
 
+    #[tokio::test]
+    async fn runtime_bedrock_alias_uses_the_routed_converse_endpoint() {
+        use serde_json::json;
+        use wiremock::matchers::{body_partial_json, header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        const CHILD: &str = "REFORMED_RUNTIME_BEDROCK_FIXTURE";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let test = concat!(
+                module_path!(),
+                "::runtime_bedrock_alias_uses_the_routed_converse_endpoint"
+            )
+            .split_once("::")
+            .unwrap()
+            .1;
+            let log_path = home.path().join("fixture-output");
+            let log = std::fs::File::create(&log_path).unwrap();
+            let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .env_clear()
+                .env(CHILD, "1")
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, home.path())))
+                .env("HERMES_HOME", home.path())
+                .env("HERMES_MANAGED_DIR", home.path().join("managed"))
+                // An invalid region keeps a lost route override from reaching AWS.
+                .env("AWS_REGION", "fixture invalid region")
+                .env("AWS_BEARER_TOKEN_BEDROCK", "fixture-only")
+                .envs(Some("SystemRoot").zip(std::env::var_os("SystemRoot")))
+                .envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")))
+                .current_dir(home.path())
+                .kill_on_drop(true)
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .args(["--exact", test]);
+            let mut child = command.spawn().unwrap();
+            let Ok(status) = tokio::time::timeout(Duration::from_secs(20), child.wait()).await else {
+                child.kill().await.expect("terminate timed-out fixture");
+                panic!("isolated Bedrock route test timed out");
+            };
+            let output = std::fs::read(&log_path).unwrap();
+            let output = String::from_utf8_lossy(&output);
+            assert!(
+                status.unwrap().success() && output.contains("1 passed; 0 failed"),
+                "{output}"
+            );
+            return;
+        }
+
+        let model = "fixture-text-model";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(format!("/model/{model}/converse")))
+            .and(header("authorization", "Bearer fixture-only"))
+            .and(body_partial_json(json!({
+                "messages": [{"role": "user", "content": [{"text": "Summarise the field notes"}]}],
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "output": {"message": {"role": "assistant", "content": [{"text": "Routed reply"}]}},
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 4, "outputTokens": 2},
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut config = AgentConfig {
+            skip_memory: true,
+            skip_context_files: true,
+            ..AgentConfig::default()
+        };
+        let _home = isolate_route_learning_home(&mut config);
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(ReliabilityRoutePrimary),
+        );
+        let routed = agent
+            .build_runtime_provider(
+                "aws-bedrock",
+                model,
+                Some(&server.uri()),
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let response = tokio::time::timeout(
+            Duration::from_secs(5),
+            routed.chat_completion(
+                &[Message::user("Summarise the field notes")],
+                &[],
+                None,
+                None,
+                None,
+                None,
+            ),
+        )
+        .await
+        .expect("routed Bedrock request timed out")
+        .unwrap();
+        assert_eq!(response.model, model);
+        assert_eq!(response.message.content.as_deref(), Some("Routed reply"));
+    }
+
     #[test]
     fn test_degrade_guards_do_not_leave_custom_provider() {
         let mut runtime_providers = HashMap::new();
