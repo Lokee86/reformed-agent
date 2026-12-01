@@ -955,7 +955,7 @@ impl TerminalBackend for LocalBackend {
                     let _ = tree.kill();
                     if !tree.has_ended().await {
                         return Err(std::io::Error::other(
-                            "a process in its group refused the signal and is still running",
+                            "a process of the command may still be running: it refused the signal or could not be told from another process",
                         ));
                     }
                 }
