@@ -162,6 +162,121 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn graceful_interruption_keeps_the_notice_out_of_conversation_history() {
+        use hermes_core::MessageRole;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const TEST: &str =
+            "app::tests::graceful_interruption_keeps_the_notice_out_of_conversation_history";
+        const INPUT: &str = "Continue the fixture.";
+        const NOTICE: &str = "[Agent execution interrupted]";
+        if !crate::isolated_test_profile::enter(TEST) {
+            return;
+        }
+        std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "off");
+        std::env::set_var("HERMES_OBJECTIVE_EXECUTION_ENFORCER", "off");
+
+        struct InterruptedProvider {
+            interrupt: InterruptController,
+            requests: AtomicUsize,
+            expect_streaming: bool,
+        }
+
+        impl InterruptedProvider {
+            fn interrupt(&self, streaming: bool) {
+                assert_eq!(streaming, self.expect_streaming);
+                self.requests.fetch_add(1, Ordering::Relaxed);
+                self.interrupt.interrupt(None);
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl LlmProvider for InterruptedProvider {
+            async fn chat_completion(
+                &self,
+                _messages: &[hermes_core::Message],
+                _tools: &[ToolSchema],
+                _max_tokens: Option<u32>,
+                _temperature: Option<f64>,
+                _model: Option<&str>,
+                _extra_body: Option<&serde_json::Value>,
+            ) -> Result<hermes_core::LlmResponse, AgentError> {
+                self.interrupt(false);
+                Ok(hermes_core::LlmResponse {
+                    message: hermes_core::Message::assistant(""),
+                    usage: None,
+                    model: "deterministic".into(),
+                    finish_reason: None,
+                })
+            }
+
+            fn chat_completion_stream(
+                &self,
+                _messages: &[hermes_core::Message],
+                _tools: &[ToolSchema],
+                _max_tokens: Option<u32>,
+                _temperature: Option<f64>,
+                _model: Option<&str>,
+                _extra_body: Option<&serde_json::Value>,
+            ) -> futures::stream::BoxStream<'static, Result<hermes_core::StreamChunk, AgentError>>
+            {
+                self.interrupt(true);
+                Box::pin(futures::stream::pending())
+            }
+        }
+
+        for streaming in [false, true] {
+            let root = tempfile::tempdir_in(hermes_home_dir()).unwrap();
+            let mut app = build_minimal_test_app_with_memory(root.path().to_path_buf(), false);
+            app.current_model = "local-test:deterministic".into();
+            Arc::make_mut(&mut app.config).streaming.enabled = streaming;
+            let provider = Arc::new(InterruptedProvider {
+                interrupt: app.interrupt_controller.clone(),
+                requests: AtomicUsize::new(0),
+                expect_streaming: streaming,
+            });
+            app.agent = Arc::new(AgentLoop::with_interrupt(
+                hermes_agent::AgentConfig {
+                    skip_memory: true,
+                    skip_context_files: true,
+                    empty_content_max_retries: 1,
+                    ..Default::default()
+                },
+                Arc::new(AgentToolRegistry::new()),
+                provider.clone(),
+                app.interrupt_controller.clone(),
+            ));
+            let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+            app.set_stream_handle(streaming.then(|| StreamHandle::from(tx)));
+            tokio::time::timeout(Duration::from_secs(5), app.handle_input(INPUT))
+                .await
+                .expect("interrupted turn returns")
+                .unwrap();
+
+            assert_eq!(provider.requests.load(Ordering::Relaxed), 1);
+            assert!(!app.interrupt_controller.is_interrupted());
+            assert!(app.messages.iter().any(|message| {
+                message.role == MessageRole::User && message.content.as_deref() == Some(INPUT)
+            }));
+            assert!(app
+                .messages
+                .iter()
+                .all(|message| message.content.as_deref() != Some(NOTICE)));
+            assert_eq!(
+                app.ui_messages
+                    .iter()
+                    .filter(|entry| entry.message.content.as_deref() == Some(NOTICE))
+                    .count(),
+                usize::from(streaming)
+            );
+            if streaming {
+                assert!(std::iter::from_fn(|| events.try_recv().ok())
+                    .any(|event| matches!(event, crate::tui::Event::AgentDone)));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn provider_command_lists_pinned_models_without_discovery() {
         let root = tempfile::tempdir().expect("app state");
         let mut app = build_minimal_test_app_with_memory(root.path().to_path_buf(), false);
