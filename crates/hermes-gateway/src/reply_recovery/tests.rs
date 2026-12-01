@@ -379,6 +379,18 @@ fn records_are_readable_by_their_owner_only_and_chmod_failures_fail_closed() {
     ));
     assert!(!perm_path.exists());
     assert!(std::fs::read_dir(&perm_dir).expect("dir").next().is_none());
+
+    let failed_lock_dir = tmp.path().join("rejected-lock-chmod");
+    assert!(lock_dir_with(&failed_lock_dir, file_chmod_fails).is_none());
+    let lock_file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(lock_path(&failed_lock_dir))
+        .expect("lock file");
+    assert_eq!(lock_file.metadata().expect("lock metadata").len(), 0);
+    lock_file
+        .try_lock()
+        .expect("rejected lock remains available");
 }
 
 #[cfg(unix)]
@@ -486,4 +498,21 @@ fn recovery_drops_unreadable_records_and_refuses_unavailable_storage() {
         std::fs::read_to_string(blocked).unwrap(),
         "file instead of directory"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn recovery_keeps_a_record_with_a_non_utf8_file_name_in_place() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let tmp = tempfile::tempdir().expect("isolated recovery fixture");
+    let dir = records_dir(tmp.path());
+    let path = dir.join(std::ffi::OsStr::from_bytes(b"pending-\xff.json"));
+    let pending = record("fixture-session", "1-1");
+    assert!(write_at_with(&path, &pending, set_unix_mode));
+    let stored = std::fs::read(&path).expect("fixture record");
+
+    assert_eq!(take_over_report(&dir, never_alive).moved, 0);
+    assert!(recovering(&dir).is_empty());
+    assert_eq!(std::fs::read(&path).expect("retained record"), stored);
 }
