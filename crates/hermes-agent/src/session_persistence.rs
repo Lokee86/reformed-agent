@@ -10,6 +10,7 @@ use std::{
     collections::HashSet,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
+    time::Duration,
 };
 
 use hermes_core::{AgentError, AgentResult, Message, MessageRole};
@@ -140,8 +141,20 @@ pub struct SchemaRepairReport {
 
 static SCHEMA_REPAIR_ATTEMPTS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static FTS_TRIGGER_REPAIR_FAILURES: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+static FTS_INDEX_REBUILD_FAILURES: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+/// How long a connection waits on another one's lock, such as a commit or an index rebuild in
+/// another process, before it fails with SQLITE_BUSY. FTS5 reports that failure, when it meets
+/// it as a statement first uses the index, as 'vtable constructor failed'.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl SessionPersistence {
+    fn connect(db_path: &Path) -> rusqlite::Result<rusqlite::Connection> {
+        let conn = rusqlite::Connection::open(db_path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(conn)
+    }
+
     fn model_config_has_non_null_marker(model_config: Option<&str>, key: &str) -> bool {
         let Some(raw) = model_config
             .map(str::trim)
@@ -404,8 +417,13 @@ impl SessionPersistence {
                     AgentError::Io(format!("Failed to inspect the sessions FTS triggers: {e}"))
                 })?;
         if insert_trigger_missing {
-            // One transaction: if the rebuild fails, the trigger stays missing and the next open
-            // tries again.
+            // A rebuild that failed for a reason other than another connection's lock is not
+            // retried in this process, so it does not fail every open; until a later process
+            // repairs it, the store runs without indexing.
+            if Self::repair_failed_before(&FTS_INDEX_REBUILD_FAILURES, db_path) {
+                return Ok(false);
+            }
+            // One transaction: if the rebuild fails, the trigger stays missing.
             let restored = rusqlite::Transaction::new_unchecked(
                 conn,
                 rusqlite::TransactionBehavior::Immediate,
@@ -419,6 +437,12 @@ impl SessionPersistence {
                 tx.commit()
             });
             restored.map_err(|e| {
+                if !matches!(
+                    e.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                ) {
+                    Self::claim_repair_attempt(&FTS_INDEX_REBUILD_FAILURES, db_path);
+                }
                 AgentError::Io(format!(
                     "Failed to restore the sessions FTS insert trigger and rebuild the index: {e}"
                 ))
@@ -642,7 +666,7 @@ impl SessionPersistence {
     }
 
     fn db_opens_cleanly_path(db_path: &Path) -> Option<String> {
-        let conn = match rusqlite::Connection::open(db_path) {
+        let conn = match Self::connect(db_path) {
             Ok(conn) => conn,
             Err(err) => return Some(err.to_string()),
         };
@@ -690,7 +714,7 @@ impl SessionPersistence {
     }
 
     fn repair_schema_dedup_pass(db_path: &Path) -> Result<(), AgentError> {
-        let conn = rusqlite::Connection::open(db_path)
+        let conn = Self::connect(db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open malformed sessions db: {e}")))?;
         conn.execute_batch("PRAGMA writable_schema=ON")
             .map_err(|e| AgentError::Io(format!("Failed to enable writable_schema: {e}")))?;
@@ -729,7 +753,7 @@ impl SessionPersistence {
     }
 
     fn repair_schema_drop_fts_pass(&self) -> Result<(), AgentError> {
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open malformed sessions db: {e}")))?;
         conn.execute_batch("PRAGMA writable_schema=ON")
             .map_err(|e| AgentError::Io(format!("Failed to enable writable_schema: {e}")))?;
@@ -747,7 +771,7 @@ impl SessionPersistence {
             .map_err(|e| AgentError::Io(format!("Failed to vacuum repaired sessions db: {e}")))?;
         drop(conn);
 
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to reopen repaired sessions db: {e}")))?;
         Self::ensure_fts_schema(&conn, &self.db_path)?;
         Self::rebuild_primary_fts_index(&conn)
@@ -799,7 +823,7 @@ impl SessionPersistence {
     /// Number of queryable FTS indexes in the session database.
     pub fn fts_index_count(&self) -> Result<u32, AgentError> {
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let mut count = 0u32;
         for table in Self::FTS_TABLES {
@@ -856,7 +880,7 @@ impl SessionPersistence {
                 .map_err(|e| AgentError::Io(format!("Failed to create db directory: {e}")))?;
         }
 
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
 
         if let Err(err) = conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)) {
@@ -985,7 +1009,7 @@ impl SessionPersistence {
     }
 
     fn budget_connection(&self) -> Result<rusqlite::Connection, AgentError> {
-        rusqlite::Connection::open(&self.db_path)
+        Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open session budget: {e}")))
     }
 
@@ -1047,7 +1071,7 @@ impl SessionPersistence {
     /// Read a metadata key from `state_meta`.
     pub fn get_meta(&self, key: &str) -> Result<Option<String>, AgentError> {
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let mut stmt = conn
             .prepare("SELECT value FROM state_meta WHERE key = ?1")
@@ -1062,7 +1086,7 @@ impl SessionPersistence {
     /// Upsert a metadata key in `state_meta`.
     pub fn set_meta(&self, key: &str, value: &str) -> Result<(), AgentError> {
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         conn.execute(
             "INSERT INTO state_meta (key, value) VALUES (?1, ?2)
@@ -1081,7 +1105,7 @@ impl SessionPersistence {
     /// FTS indexes are skipped.
     pub fn optimize_fts(&self) -> Result<u32, AgentError> {
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         Self::optimize_fts_on_conn(&conn)
     }
@@ -1089,7 +1113,7 @@ impl SessionPersistence {
     /// Reclaim free pages in `sessions.db` after large prune operations.
     pub fn vacuum(&self) -> Result<(), AgentError> {
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         if let Err(err) = Self::optimize_fts_on_conn(&conn) {
             tracing::warn!("FTS optimize before VACUUM failed: {}", err);
@@ -1107,7 +1131,7 @@ impl SessionPersistence {
     /// and return a no-op result.
     pub fn truncate_wal_checkpoint(&self) -> Result<(), AgentError> {
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let (busy, log_frames, checkpointed_frames): (i64, i64, i64) = conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
@@ -1146,7 +1170,7 @@ impl SessionPersistence {
                 .checked_sub(SignedDuration::from_hours(24 * i64::from(older_than_days)))
                 .unwrap_or(Timestamp::MIN),
         );
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
 
         let mut session_ids: Vec<String> = Vec::new();
@@ -1219,7 +1243,7 @@ impl SessionPersistence {
         let mut deleted = false;
         if self.db_path.exists() {
             self.ensure_db()?;
-            let conn = rusqlite::Connection::open(&self.db_path)
+            let conn = Self::connect(&self.db_path)
                 .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
             let tx = conn
                 .unchecked_transaction()
@@ -1275,7 +1299,7 @@ impl SessionPersistence {
             return Ok(false);
         }
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
 
         let deleted = conn
@@ -1391,6 +1415,10 @@ mod metadata_tests;
 #[cfg(test)]
 #[path = "session_persistence/budget_lock_tests.rs"]
 mod budget_lock_tests;
+
+#[cfg(test)]
+#[path = "session_persistence/fts_open_tests.rs"]
+mod fts_open_tests;
 
 #[cfg(test)]
 mod tests;

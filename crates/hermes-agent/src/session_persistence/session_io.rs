@@ -78,7 +78,7 @@ impl SessionPersistence {
         write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), AgentError>,
     ) -> Result<(), AgentError> {
         self.ensure_db()?;
-        let mut conn = rusqlite::Connection::open(&self.db_path)
+        let mut conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -162,7 +162,7 @@ impl SessionPersistence {
         write: impl FnOnce(&SessionImport<'_>) -> Result<T, AgentError>,
     ) -> Result<T, AgentError> {
         self.ensure_db()?;
-        let mut conn = rusqlite::Connection::open(&self.db_path)
+        let mut conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let tx = conn
             .transaction()
@@ -186,7 +186,7 @@ impl SessionPersistence {
         if !self.db_path.exists() {
             return Ok(false);
         }
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         match conn.execute(
             "UPDATE sessions SET model = ?1, updated_at = ?2 WHERE id = ?3",
@@ -217,7 +217,7 @@ impl SessionPersistence {
         if session_id.is_empty() || !self.db_path.exists() {
             return Ok(false);
         }
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let changed = conn
             .execute(
@@ -245,7 +245,7 @@ impl SessionPersistence {
         if session_id.trim().is_empty() || !self.db_path.exists() {
             return Ok(false);
         }
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         match conn.execute(
             "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
@@ -269,7 +269,7 @@ impl SessionPersistence {
         if session_id.trim().is_empty() || !self.db_path.exists() {
             return Ok(None);
         }
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         match conn.query_row(
             "SELECT title FROM sessions WHERE id = ?1",
@@ -292,7 +292,7 @@ impl SessionPersistence {
         if session_id.trim().is_empty() || !self.db_path.exists() {
             return Ok(None);
         }
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let mut stmt = match conn.prepare("SELECT model FROM sessions WHERE id = ?1") {
             Ok(stmt) => stmt,
@@ -326,7 +326,7 @@ impl SessionPersistence {
         if current.is_empty() || !self.db_path.exists() {
             return Ok(current);
         }
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let mut seen = std::collections::HashSet::new();
         for _ in 0..128 {
@@ -424,7 +424,7 @@ impl SessionPersistence {
             return Ok(None);
         }
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
 
         let active_user_rows = {
@@ -520,7 +520,7 @@ impl SessionPersistence {
             return Ok(Vec::new());
         }
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let mut stmt = conn
             .prepare(
@@ -560,7 +560,7 @@ impl SessionPersistence {
             return Ok(0);
         }
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let restored = conn
             .execute(
@@ -740,7 +740,7 @@ impl SessionPersistence {
     /// Load persisted full system prompt for prefix-cache continuity (Python `sessions.system_prompt`).
     pub fn get_system_prompt(&self, session_id: &str) -> Result<Option<String>, AgentError> {
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
         let mut stmt = conn
             .prepare("SELECT system_prompt FROM sessions WHERE id = ?1")
@@ -757,7 +757,7 @@ impl SessionPersistence {
     /// Load a previous session from SQLite.
     pub fn load_session(&self, session_id: &str) -> Result<Vec<Message>, AgentError> {
         self.ensure_db()?;
-        let conn = rusqlite::Connection::open(&self.db_path)
+        let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
 
         let mut stmt = conn
