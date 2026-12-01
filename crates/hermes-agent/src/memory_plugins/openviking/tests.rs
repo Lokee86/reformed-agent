@@ -1615,3 +1615,77 @@ fn expanduser_resolves_the_home_directory_prefix() {
         assert_eq!(backslashed, PathBuf::from("~\\notes"));
     }
 }
+
+#[test]
+fn recall_reads_number_and_bool_category_and_uri_as_python_str() {
+    // `str(item.get(key) or "")`: a number or true becomes its text, 0 and false
+    // count as missing; a repeated summary is a repeat only within one category.
+    let search = r#"{"results":[
+        {"uri":17,"abstract":"Numeric URI","category":7,"score":0.9},
+        {"uri":"viking://user/usr/memories/flag.md","abstract":"Flag","category":true,"score":0.8},
+        {"uri":"viking://user/usr/memories/zero.md","abstract":"Zero","category":0,"score":0.7},
+        {"uri":0,"abstract":"Zero URI","score":0.65},
+        {"uri":"viking://user/usr/memories/a.md","abstract":"Same note","category":7.5,"score":0.6},
+        {"uri":"viking://user/usr/memories/b.md","abstract":"Same note","category":8,"score":0.5}
+    ]}"#;
+    let (endpoint, rx) = openviking_server(vec![(200, search)]);
+
+    let out = prefetch_for(endpoint, "", OpenVikingRecallConfig::default())
+        .run()
+        .expect("recall text");
+
+    assert_eq!(
+        out,
+        "- [7]\n  <uri>17</uri>\n  Numeric URI\n\
+         - [True]\n  <uri>viking://user/usr/memories/flag.md</uri>\n  Flag\n\
+         - [memory]\n  <uri>viking://user/usr/memories/zero.md</uri>\n  Zero\n\
+         - [7.5]\n  <uri>viking://user/usr/memories/a.md</uri>\n  Same note\n\
+         - [8]\n  <uri>viking://user/usr/memories/b.md</uri>\n  Same note"
+    );
+    rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+}
+
+#[test]
+fn recall_reads_a_summary_only_item_in_full_under_prefer_abstract() {
+    // `summary` is not one of the summary keys, so the item has no summary.
+    let search = r#"{"results":[
+        {"uri":"viking://user/usr/memories/old.md","summary":"Old summary","score":0.6}
+    ]}"#;
+    let full = r#"{"result":{"content":"Old body"}}"#;
+    let (endpoint, rx) = openviking_server(vec![(200, search), (200, full)]);
+    let recall = OpenVikingRecallConfig {
+        prefer_abstract: true,
+        ..OpenVikingRecallConfig::default()
+    };
+
+    let out = prefetch_for(endpoint, "", recall)
+        .run()
+        .expect("recall text");
+
+    assert_eq!(
+        out,
+        "- [memory]\n  <uri>viking://user/usr/memories/old.md</uri>\n  Old body"
+    );
+    rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+    assert!(rx
+        .recv_timeout(StdDuration::from_secs(2))
+        .expect("read")
+        .starts_with("GET /api/v1/content/read?"));
+}
+
+#[test]
+fn recall_asks_for_at_least_20_candidates() {
+    let (endpoint, rx) = openviking_server(vec![(200, r#"{"results":[]}"#)]);
+    let recall = OpenVikingRecallConfig {
+        limit: 1,
+        ..OpenVikingRecallConfig::default()
+    };
+
+    let _ = prefetch_for(endpoint, "", recall).run();
+
+    let request = rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+    assert!(
+        request.contains("\"limit\":20"),
+        "max(1 * 4, 20): {request}"
+    );
+}

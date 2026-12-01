@@ -166,14 +166,11 @@ fn collect_recall_items_from_array(value: &Value, key: &str, out: &mut Vec<OpenV
         return;
     };
     for item in items {
-        let Some(uri) = item
-            .get("uri")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|uri| !uri.is_empty())
-        else {
+        let uri = python_str(item.get("uri"));
+        let uri = uri.trim();
+        if uri.is_empty() {
             continue;
-        };
+        }
         let summary = RECALL_SUMMARY_KEYS
             .iter()
             .filter_map(|key| item.get(*key).and_then(Value::as_str))
@@ -183,15 +180,21 @@ fn collect_recall_items_from_array(value: &Value, key: &str, out: &mut Vec<OpenV
         out.push(OpenVikingRecallItem {
             uri: uri.to_string(),
             summary,
-            category: item
-                .get("category")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .trim()
-                .to_string(),
+            category: python_str(item.get("category")).trim().to_string(),
             score: clamp_score(item.get("score")),
             leaf: item.get("level").and_then(Value::as_f64) == Some(2.0),
         });
+    }
+}
+
+/// Python's `str(value or "")` for a recall field: a number or `true` becomes its
+/// text; 0, `false`, null, arrays and objects count as missing.
+fn python_str(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Number(number)) if number.as_f64() != Some(0.0) => number.to_string(),
+        Some(Value::Bool(true)) => "True".to_string(),
+        _ => String::new(),
     }
 }
 
