@@ -1221,8 +1221,9 @@ fn rustsec_refresh_prunes_the_local_archive_and_check_reports_drift() {
         fs::create_dir_all(patches.join(dir)).expect("create patch directory");
     }
     fs::write(configured.join("stale.txt"), "previous vendored contents").unwrap();
+    let patch = patches.join("patches/tungstenite-0.29.0-use-getrandom.patch");
     fs::write(
-        patches.join("patches/tungstenite-0.29.0-use-getrandom.patch"),
+        &patch,
         "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const FIXTURE: u8 = 1;\n+pub const FIXTURE: u8 = 2;\n",
     )
     .unwrap();
@@ -1266,7 +1267,12 @@ case "$6" in
   *) exit 2 ;;
 esac
 printf '%s\n' "$version" >> "$FIXTURE_DOWNLOADS"
-cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
+case "${FIXTURE_RUSTSEC_FETCH_MODE:-archive}" in
+  archive) cp "$FIXTURE_ARCHIVES/$version.crate" "$8" ;;
+  unavailable) printf '%s\n' 'fixture download unavailable' >&2; exit 17 ;;
+  invalid-archive) printf '%s\n' 'invalid fixture archive' > "$8" ;;
+  *) exit 71 ;;
+esac
 "#,
     );
     let fixture_path = path_with(&mock_bin);
@@ -1295,6 +1301,25 @@ cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
             .output()
             .expect("run patch refresh CLI")
     };
+
+    let help = run(&["help"]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("refresh-rustsec-patches"));
+    for (args, message) in [
+        (&["refresh"][..], "refresh-rustsec-patches"),
+        (
+            &["refresh", "unknown-crate"][..],
+            "unknown crate: unknown-crate",
+        ),
+        (&["unknown-action"][..], "unknown command: unknown-action"),
+    ] {
+        let usage = run(args);
+        assert_eq!(usage.status.code(), Some(2), "{usage:?}");
+        assert!(
+            String::from_utf8_lossy(&usage.stderr).contains(message),
+            "{usage:?}"
+        );
+    }
 
     let outside_repo = command()
         .args(["check", "all"])
@@ -1359,10 +1384,37 @@ cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
     );
     assert_eq!(fs::read_to_string(&drifted).unwrap(), "local drift\n");
     assert_eq!(
-        fs::read_to_string(downloads).unwrap(),
+        fs::read_to_string(&downloads).unwrap(),
         "0.29.0\n0.29.0\n0.29.0\n0.30.0\n"
     );
-    assert!(fs::read_dir(scratch).unwrap().next().is_none());
+    assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+
+    fs::write(
+        &patch,
+        "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const FIXTURE: u8 = 3;\n+pub const FIXTURE: u8 = 4;\n",
+    )
+    .unwrap();
+    for (mode, error) in [
+        (
+            "unavailable",
+            "curl failed (17): fixture download unavailable",
+        ),
+        ("invalid-archive", "tar failed ("),
+        ("archive", "patch failed:"),
+    ] {
+        let failed = command()
+            .env("FIXTURE_RUSTSEC_FETCH_MODE", mode)
+            .args(["--repo-root", ".", "refresh", "tungstenite"])
+            .output()
+            .expect("run fixture refresh failure");
+        assert_eq!(failed.status.code(), Some(1), "{mode}: {failed:?}");
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains(error),
+            "{mode}: {failed:?}"
+        );
+        assert_eq!(fs::read_to_string(&drifted).unwrap(), "local drift\n");
+        assert!(fs::read_dir(&scratch).unwrap().next().is_none(), "{mode}");
+    }
 }
 
 #[test]
