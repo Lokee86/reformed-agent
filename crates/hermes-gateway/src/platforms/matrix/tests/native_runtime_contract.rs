@@ -332,6 +332,7 @@ async fn native_http_preserves_status_bodies_and_repeated_headers() {
 async fn native_runtime_reuses_whoami_device_and_reconciles_generated_keys() {
     let server = MockServer::start().await;
     let adapter = adapter_for_matrix_fixture(&server);
+    assert_eq!(adapter.config().homeserver_url, server.uri());
     Mock::given(method("GET"))
         .and(path("/_matrix/client/v3/account/whoami"))
         .and(header("Authorization", "Bearer matrix-fixture"))
@@ -339,7 +340,7 @@ async fn native_runtime_reuses_whoami_device_and_reconciles_generated_keys() {
             "user_id": "@alias:test",
             "device_id": "FIXTUREDEVICE",
         })))
-        .expect(1)
+        .expect(1..=2)
         .mount(&server)
         .await;
     let uploaded_device = Arc::new(std::sync::Mutex::new(None));
@@ -377,11 +378,21 @@ async fn native_runtime_reuses_whoami_device_and_reconciles_generated_keys() {
         .mount(&server)
         .await;
 
-    let runtime = adapter.ensure_native_runtime().await.unwrap().unwrap();
+    let (first, second) = tokio::join!(
+        adapter.ensure_native_runtime(),
+        adapter.ensure_native_runtime()
+    );
+    let runtime = first.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&runtime, &second.unwrap().unwrap()));
     assert_eq!(runtime.machine.user_id().as_str(), "@fixture:test");
     assert_eq!(runtime.machine.device_id().as_str(), "FIXTUREDEVICE");
+    let initial_requests = server.received_requests().await.unwrap().len();
     let reused = adapter.ensure_native_runtime().await.unwrap().unwrap();
     assert!(Arc::ptr_eq(&runtime, &reused));
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        initial_requests
+    );
     for _ in 0..2 {
         tokio::time::timeout(
             Duration::from_secs(10),
@@ -611,7 +622,7 @@ async fn matrix_sync_validates_each_crypto_field_and_uses_device_override_offlin
 }
 
 #[tokio::test]
-async fn matrix_timeline_delivers_a_message_decrypted_by_the_native_runtime() {
+async fn matrix_timeline_distinguishes_decryption_from_metadata_fallback() {
     use matrix_sdk_crypto::EncryptionSettings;
     use ruma::events::room::message::RoomMessageEventContent;
 
@@ -634,17 +645,37 @@ async fn matrix_timeline_delivers_a_message_decrypted_by_the_native_runtime() {
         .encrypt_room_event(room, RoomMessageEventContent::text_plain(body))
         .await
         .unwrap();
+    let event = json!({
+        "type": "m.room.encrypted",
+        "event_id": "$fixture-message",
+        "sender": "@fixture:test",
+        "origin_server_ts": 1000,
+        "content": encrypted.content,
+    });
     let sync = json!({
         "rooms": {"join": {
-            room.as_str(): {"timeline": {"events": [{
-                "type": "m.room.encrypted",
-                "event_id": "$fixture-message",
-                "sender": "@fixture:test",
-                "origin_server_ts": 1000,
-                "content": encrypted.content,
-            }]}}
+            room.as_str(): {"timeline": {"events": [&event]}}
         }}
     });
+
+    let mut reader = adapter_for_matrix_fixture(&server);
+    reader.native_decrypt = Some(MatrixNativeDecryptConfig {
+        device_id_override: Some("READERDEVICE".into()),
+    });
+    assert!(reader
+        .try_native_decrypt_event(room.as_str(), &event)
+        .await
+        .unwrap()
+        .is_none());
+    let fallback = reader.parse_sync_events(&sync).await;
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].event_id, "$fixture-message");
+    assert_eq!(fallback[0].event_type, "m.room.encrypted");
+    let session_id = event["content"]["session_id"].as_str().unwrap();
+    assert!(fallback[0]
+        .body
+        .contains(&format!("session_id={session_id}")));
+    assert!(!fallback[0].body.contains(body));
 
     let messages = adapter.parse_sync_events(&sync).await;
     assert_eq!(messages.len(), 1, "{messages:?}");
