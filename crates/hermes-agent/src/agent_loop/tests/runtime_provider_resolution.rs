@@ -1,3 +1,61 @@
+    #[test]
+    fn runtime_provider_model_selection_trims_explicit_parts_and_prefers_them() {
+        assert_eq!(
+            AgentLoop::provider_and_model(Some("fixture-provider"), " source : model-id "),
+            ("source".to_string(), "model-id")
+        );
+        assert_eq!(
+            AgentLoop::provider_and_model(Some(" fixture-provider "), "model-id"),
+            ("fixture-provider".to_string(), "model-id")
+        );
+        assert_eq!(
+            AgentLoop::provider_and_model(Some(" "), "model-id"),
+            ("openai".to_string(), "model-id")
+        );
+    }
+
+    #[test]
+    fn runtime_provider_reads_an_equivalent_profile_alias() {
+        if run_isolated_agent_test(
+            "agent_loop::tests::runtime_provider_reads_an_equivalent_profile_alias",
+        ) {
+            return;
+        }
+        let configured_url = "https://configured.example.test/v1";
+        let route_url = "https://route.example.test/v1";
+        let config = AgentConfig {
+            runtime_providers: HashMap::from([(
+                "or".to_string(),
+                RuntimeProviderConfig {
+                    base_url: Some(configured_url.to_string()),
+                    request_timeout_seconds: Some(12.5),
+                    ..RuntimeProviderConfig::default()
+                },
+            )]),
+            ..AgentConfig::default()
+        };
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        );
+
+        assert!(agent.runtime_provider_config("  ").is_none());
+        assert_eq!(
+            agent.resolve_runtime_request_timeout_seconds("openrouter"),
+            Some(12.5)
+        );
+        assert_eq!(
+            agent.resolve_runtime_base_url("openrouter", Some(" ")).as_deref(),
+            Some(configured_url)
+        );
+        assert!(agent.has_explicit_runtime_base_url("openrouter", None));
+        assert_eq!(
+            agent.resolve_runtime_base_url("openrouter", Some(route_url)).as_deref(),
+            Some(route_url)
+        );
+    }
+
     /// Smoke test: config-centre OAuth metadata wins over env fallback, and
     /// env is used when config is empty. Mirrors the Python behaviour of
     /// `resolve_runtime_provider_credentials` where provider config takes

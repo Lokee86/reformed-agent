@@ -32,6 +32,74 @@
     }
 
     #[test]
+    fn context_prompt_reads_workspace_and_profile_files_unless_disabled() {
+        if run_isolated_agent_test(
+            "agent_loop::tests::context_prompt_reads_workspace_and_profile_files_unless_disabled",
+        ) {
+            return;
+        }
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace = fixture.path().join("workspace");
+        let home = fixture.path().join("profile");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::create_dir_all(home.join("context")).unwrap();
+        std::fs::write(workspace.join("AGENTS.md"), "Keep the workspace fixture tidy.").unwrap();
+        std::fs::write(home.join("context/note.md"), "Profile fixture note.").unwrap();
+        let _cwd = EnvVarGuard::set("TERMINAL_CWD", workspace.to_str().unwrap());
+        let agent_for = |skip_context_files| {
+            AgentLoop::new(
+                AgentConfig {
+                    hermes_home: Some(home.to_str().unwrap().to_string()),
+                    skip_context_files,
+                    ..AgentConfig::default()
+                },
+                Arc::new(ToolRegistry::new()),
+                Arc::new(DummyProvider),
+            )
+        };
+
+        let prompt = agent_for(false).context_files_prompt().unwrap();
+        let (workspace_context, profile_context) = prompt.split_once("## Personal Context").unwrap();
+        assert_eq!(
+            workspace_context.trim(),
+            "## Workspace Context\nKeep the workspace fixture tidy."
+        );
+        assert!(profile_context.contains("Profile fixture note."));
+        assert!(agent_for(true).context_files_prompt().is_none());
+    }
+
+    #[test]
+    fn governor_uses_configured_budget_at_low_pressure_and_when_disabled() {
+        if run_isolated_agent_test(
+            "agent_loop::tests::governor_uses_configured_budget_at_low_pressure_and_when_disabled",
+        ) {
+            return;
+        }
+        let _concurrency = EnvVarGuard::set("HERMES_TOOL_CALL_MAX_CONCURRENCY", "6");
+        let ctx = ContextManager::default_budget();
+        let budget = Some(1200);
+        let config = AgentConfig {
+            max_tokens: budget,
+            ..AgentConfig::default()
+        };
+        let quiet = governor_for_turn(&config, &ctx, 0, None);
+        assert_eq!(quiet.max_tokens, budget);
+        assert_eq!(quiet.tool_concurrency, 6);
+
+        let runtime = GovernorRuntimeState {
+            avg_llm_latency_ms: Some(7000.0),
+            avg_tool_error_rate: 1.0,
+            consecutive_error_turns: 3,
+        };
+        let _governor = EnvVarGuard::set("HERMES_PERFORMANCE_GOVERNOR", "off");
+        let disabled = governor_for_turn(&config, &ctx, 3, Some(&runtime));
+        assert_eq!(disabled.max_tokens, Some(1200));
+        assert_eq!(disabled.tool_concurrency, 3);
+        assert!(!disabled.latency_degraded);
+        assert!(!disabled.error_degraded);
+    }
+
+    #[test]
     fn hook_context_preserves_the_full_payload_when_spilling_or_falling_back() {
         if run_isolated_agent_test(
             "agent_loop::tests::hook_context_preserves_the_full_payload_when_spilling_or_falling_back",
