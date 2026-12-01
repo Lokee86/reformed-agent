@@ -575,6 +575,7 @@ mod tests {
             json!({"role":"tool","content":"old tool output"}),
             json!({"role":"user","content":"Next"}),
             json!({"role":"assistant","content":"old assistant reply"}),
+            json!({"role":"custom","content":"lower-priority note"}),
             json!({"role":"system","content":"Keep"}),
         ];
 
@@ -592,9 +593,8 @@ mod tests {
         assert!(compressed[0]["content"]
             .as_str()
             .unwrap()
-            .contains("2 of 4 messages retained"));
-        assert_eq!(compressed[1], messages[1]);
-        assert_eq!(compressed[2], messages[3]);
+            .contains("2 of 5 messages retained"));
+        assert_eq!(compressed[1..], [messages[1].clone(), messages[4].clone()]);
     }
 
     #[tokio::test]

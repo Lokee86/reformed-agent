@@ -370,6 +370,13 @@ mod tests {
     }
 
     #[test]
+    fn parse_provider_info_uses_id_when_name_is_absent() {
+        let info = parse_provider_info("fixture-provider", &json!({}));
+        assert_eq!(info.name, "fixture-provider");
+        assert_eq!(info.model_count, 0);
+    }
+
+    #[test]
     fn parse_capabilities_defaults_to_python_constants() {
         let raw = json!({});
         let caps = parse_model_capabilities(&raw);

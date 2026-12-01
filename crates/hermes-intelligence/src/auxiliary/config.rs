@@ -256,6 +256,9 @@ mod tests {
     fn default_config_consults_env() {
         assert!(AuxiliaryConfig::default().consult_env);
         assert!(AuxiliaryConfig::new().consult_env);
+        let deserialized: AuxiliaryConfig = serde_json::from_str("{}").unwrap();
+        assert!(deserialized.consult_env);
+        assert!(deserialized.tasks.is_empty());
     }
 
     #[test]
@@ -290,5 +293,20 @@ mod tests {
             cfg,
         );
         assert_eq!(r.timeout, Duration::from_secs(120));
+    }
+
+    #[test]
+    fn environment_timeout_takes_precedence_over_configured_timeout() {
+        let configured = TaskOverride {
+            timeout_secs: Some(120),
+            ..Default::default()
+        };
+        let timeout = resolve_timeout(
+            &AuxiliaryTask::Compression,
+            &ExplicitOverrides::default(),
+            Some(&configured),
+            &|key| (key == "TIMEOUT").then(|| "15".to_string()),
+        );
+        assert_eq!(timeout, Duration::from_secs(15));
     }
 }

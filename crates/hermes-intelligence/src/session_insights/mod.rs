@@ -123,6 +123,15 @@ mod tests {
     // ---------- empty / no data ----------
 
     #[test]
+    fn empty_aggregates_have_zero_averages_and_no_rankings() {
+        let overview = engine::compute_overview(&[], &MessageStats::default());
+        assert_eq!(overview.total_sessions, 0);
+        assert_eq!(overview.avg_messages_per_session, 0.0);
+        assert_eq!(overview.avg_tokens_per_session, 0.0);
+        assert!(engine::compute_top_sessions(&[]).is_empty());
+    }
+
+    #[test]
     fn generates_empty_report_when_no_sessions() {
         let data = InMemorySessionData::new();
         let engine = SessionInsightsEngine::new(&data);

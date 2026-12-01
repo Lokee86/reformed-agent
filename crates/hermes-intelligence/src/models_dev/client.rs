@@ -661,9 +661,9 @@ mod tests {
     #[test]
     fn search_falls_back_to_fuzzy() {
         let c = client_with_fixture();
-        // "haiko" should fuzzy-match "claude-haiku-3-5".
-        let hits = c.search("haiku", Some("anthropic"), 3);
-        assert!(hits.iter().any(|h| h.model_id == "claude-haiku-3-5"));
+        let hits = c.search("claude-haiko-3-5", Some("anthropic"), 1);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].model_id, "claude-haiku-3-5");
     }
 
     #[test]

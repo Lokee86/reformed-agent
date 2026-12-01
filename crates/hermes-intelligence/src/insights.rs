@@ -123,6 +123,7 @@ mod tests {
         let summary = insights.daily_summary(today);
         assert_eq!(summary.total_tokens, 4500);
         assert!(summary.total_cost > 0.0);
+        assert_eq!(insights.record_count(), 2);
     }
 
     #[test]

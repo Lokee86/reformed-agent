@@ -166,4 +166,16 @@ mod tests {
         assert_eq!(AuxiliaryTask::WebExtract.env_suffix(), "WEB_EXTRACT");
         assert_eq!(AuxiliaryTask::Vision.env_suffix(), "VISION");
     }
+
+    #[test]
+    fn web_extraction_and_catalogue_tasks_have_distinct_budgets() {
+        for (task, temperature, tokens) in [
+            (AuxiliaryTask::WebExtract, 0.2, 2048),
+            (AuxiliaryTask::SkillsHub, 0.1, 512),
+            (AuxiliaryTask::Mcp, 0.1, 512),
+        ] {
+            assert_eq!(task.default_temperature(), Some(temperature));
+            assert_eq!(task.default_max_tokens(), Some(tokens));
+        }
+    }
 }

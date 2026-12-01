@@ -667,6 +667,10 @@ mod tests {
         let result = redactor.redact(text);
         assert!(result.contains("TELEGRAM_BOT_TOKEN="));
         assert!(!result.contains("123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcd1234"));
+
+        let fixture = format!("bot00000000:{}", "z".repeat(34));
+        let path = format!("/{fixture}/getMe");
+        assert_eq!(redactor.redact(&path), "/bot00000000:***/getMe");
     }
 
     #[test]
@@ -680,6 +684,30 @@ mod tests {
         let content = redacted.content.unwrap();
         assert!(content.contains("[REDACTED_EMAIL]"));
         assert!(!content.contains("def456ghi789"));
+    }
+
+    #[test]
+    fn redact_conversation_preserves_order_and_masks_reasoning() {
+        let mut assistant = Message::assistant("Fixture response");
+        assistant.reasoning_content = Some("reviewer@example.test".to_string());
+        let original = [Message::user("Contact author@example.test"), assistant];
+
+        let redacted = Redactor::default().redact_messages(&original);
+        assert_eq!(redacted.len(), original.len());
+        let user = &redacted[0];
+        let assistant = &redacted[1];
+        assert_eq!(user.role, MessageRole::User);
+        assert_eq!(user.content.as_deref(), Some("Contact [REDACTED_EMAIL]"));
+        assert_eq!(assistant.role, MessageRole::Assistant);
+        assert_eq!(assistant.content.as_deref(), Some("Fixture response"));
+        assert_eq!(
+            assistant.reasoning_content.as_deref(),
+            Some("[REDACTED_EMAIL]")
+        );
+        assert_eq!(
+            original[1].reasoning_content.as_deref(),
+            Some("reviewer@example.test")
+        );
     }
 
     #[test]
@@ -772,10 +800,10 @@ mod tests {
     #[test]
     fn test_url_query_userinfo_and_form_redaction() {
         let oauth = redact_sensitive_text(
-            "GET https://api.example.com/oauth/cb?code=abc123xyz789&state=csrf_ok",
+            "GET https://api.example.com/oauth/cb?code=abc123xyz789&state=csrf_ok&flag",
         );
         assert!(oauth.contains("code=***"));
-        assert!(oauth.contains("state=csrf_ok"));
+        assert!(oauth.contains("state=csrf_ok&flag"));
         assert!(!oauth.contains("abc123xyz789"));
 
         let query =

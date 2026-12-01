@@ -141,6 +141,12 @@ mod tests {
     }
 
     #[test]
+    fn load_directory_returns_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load(dir.path()).is_none());
+    }
+
+    #[test]
     fn save_creates_parent_directory() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested/sub/dir/cache.json");
