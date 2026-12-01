@@ -38,6 +38,11 @@ case "$1" in
         if [ "$1" = "-d" ]; then shift; fi
         if [ "$1" = "-it" ]; then shift; fi
         if [ "$1" = "-w" ]; then shift 2; fi
+        if [ "$1" != "--" ]; then exit 74; fi
+        shift
+        case "$*" in
+            *stalled*) /bin/sleep 2; : > "$HOME/survived"; exit 0 ;;
+        esac
         if [ "$1" = "stale-container" ]; then
             printf 'No such container: stale-container\n' >&2
             exit 1
@@ -52,6 +57,10 @@ case "$1" in
             printf 'A service is not running\n' >&2
             exit 2
         fi
+        case "$3" in
+            # Only the first 3 bytes arrive, as when the connection drops.
+            *cut-short.txt*) /usr/bin/head -c 3 | PATH=/usr/bin:/bin "$@"; exit ;;
+        esac
         PATH=/usr/bin:/bin exec "$@"
         ;;
     *)
@@ -127,11 +136,11 @@ async fn verify_docker_backend() {
     assert_eq!(
         calls,
         concat!(
-            "call\nexec\n-d\n-it\n-w\n/fixture work\nstale-container\nsh\n-c\nfixture-command\n",
+            "call\nexec\n-d\n-it\n-w\n/fixture work\n--\nstale-container\nsh\n-c\nfixture-command\n",
             "call\ncontainer\ninspect\n--format\n{{.State.Running}}\n--\nstale-container\n",
-            "call\nrun\n-d\n--tty\nfixture-image\ntail\n-f\n/dev/null\n",
-            "call\nexec\n-d\n-it\n-w\n/fixture work\nfixture-container\nsh\n-c\nfixture-command\n",
-            "call\nexec\nfixture-container\nsh\n-c\nordinary-failure\n",
+            "call\nrun\n-d\n--tty\n--\nfixture-image\ntail\n-f\n/dev/null\n",
+            "call\nexec\n-d\n-it\n-w\n/fixture work\n--\nfixture-container\nsh\n-c\nfixture-command\n",
+            "call\nexec\n--\nfixture-container\nsh\n-c\nordinary-failure\n",
             "call\ncontainer\ninspect\n--format\n{{.State.Running}}\n--\nfixture-container\n",
         )
     );
@@ -163,4 +172,101 @@ async fn verify_docker_backend() {
     );
     std::fs::write("-", "dash").unwrap();
     assert_eq!(backend.read_file("-", None, None).await.unwrap(), "dash");
+
+    // A missing file and a parent folder that cannot be made each fail with their path.
+    let missing = backend.read_file("missing.txt", None, None).await;
+    assert!(
+        matches!(&missing, Err(AgentError::Io(message)) if message.starts_with("Failed to read file 'missing.txt': ")),
+        "{missing:?}"
+    );
+    std::fs::write("blocker", "").unwrap();
+    let blocked = backend.write_file("blocker/x.txt", "x").await;
+    assert!(
+        matches!(&blocked, Err(AgentError::Io(message)) if message.starts_with("Failed to create parent directory 'blocker': ")),
+        "{blocked:?}"
+    );
+
+    // A cut connection leaves the old file whole and no temporary file.
+    std::fs::write("cut-short.txt", "old").unwrap();
+    let failure = backend
+        .write_file("cut-short.txt", "new content")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&failure, AgentError::Io(message) if message == "Failed to write file 'cut-short.txt': only part of the content arrived\n"),
+        "{failure}"
+    );
+    assert_eq!(std::fs::read_to_string("cut-short.txt").unwrap(), "old");
+    let left: Vec<_> = std::fs::read_dir(".")
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains(".hermes-tmp."))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    // A replaced file keeps its mode.
+    std::fs::set_permissions("-", std::fs::Permissions::from_mode(0o751)).unwrap();
+    backend.write_file("-", "new").await.unwrap();
+    assert_eq!(std::fs::read_to_string("-").unwrap(), "new");
+    let mode = std::fs::metadata("-").unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o751);
+
+    // Each file operation stops at the default timeout and kills its `docker`.
+    let impatient = DockerBackend::new(
+        Some("fixture-container".into()),
+        None,
+        false,
+        false,
+        None,
+        None,
+        None,
+        false,
+        None,
+        Vec::new(),
+        Vec::new(),
+        1,
+        4,
+    );
+    let (command, read, write, write_in_folder, exists) = tokio::join!(
+        impatient.execute_command("stalled", None, None, false, false),
+        impatient.read_file("stalled.txt", None, None),
+        impatient.write_file("stalled.txt", "x"),
+        impatient.write_file("stalled/x.txt", "x"),
+        impatient.file_exists("stalled.txt"),
+    );
+    for (what, result) in [
+        ("Docker command", command.map(drop)),
+        ("Docker read_file", read.map(drop)),
+        ("Docker write_file", write),
+        ("Docker write_file", write_in_folder),
+        ("Docker file_exists", exists.map(drop)),
+    ] {
+        assert!(
+            matches!(&result, Err(AgentError::Timeout(message)) if *message == format!("{what} timed out after 1 seconds")),
+            "{what}: {result:?}"
+        );
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(!std::path::Path::new("survived").exists());
+
+    // With `docker` gone, each operation fails with its own message. The
+    // container is cached, so none of them needs `docker` to find it.
+    std::fs::remove_file("docker").unwrap();
+    let (read, write_in_folder, write, exists) = tokio::join!(
+        backend.read_file("f", None, None),
+        backend.write_file("d/f", "x"),
+        backend.write_file("f", "x"),
+        backend.file_exists("f"),
+    );
+    for (prefix, result) in [
+        ("Failed to read file via docker: ", read.map(drop)),
+        ("Failed to create parent dir via docker: ", write_in_folder),
+        ("Failed to write file via docker: ", write),
+        ("Failed to check file via docker: ", exists.map(drop)),
+    ] {
+        assert!(
+            matches!(&result, Err(AgentError::Io(message)) if message.starts_with(prefix)),
+            "{prefix}: {result:?}"
+        );
+    }
 }
