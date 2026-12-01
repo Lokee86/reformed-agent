@@ -338,6 +338,33 @@ fn api_boolish_fields_accept_quoted_false() {
 }
 
 #[test]
+fn api_boolish_fields_accept_numeric_and_null_values_and_reject_unknown_text() {
+    for (value, expected) in [
+        (serde_json::json!(null), false),
+        (serde_json::json!(0), false),
+        (serde_json::json!(2), true),
+        (serde_json::json!(" YeS "), true),
+    ] {
+        let response: ResponsesRequest = serde_json::from_value(serde_json::json!({
+            "input": "hello",
+            "stream": value,
+            "store": value,
+        }))
+        .unwrap();
+        assert_eq!((response.stream, response.store), (expected, expected));
+    }
+
+    let error = serde_json::from_value::<ResponsesRequest>(serde_json::json!({
+        "input": "hello",
+        "stream": "sometimes",
+    }))
+    .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("invalid bool-like value \"sometimes\""));
+}
+
+#[test]
 fn chat_message_content_arrays_normalize_to_text() {
     let chat: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
         "model": "hermes-agent",
@@ -348,13 +375,15 @@ fn chat_message_content_arrays_normalize_to_text() {
                 {"type": "image_url", "image_url": {"url": "https://example.com/img.png"}},
                 {"type": "input_text", "text": "second"},
                 42,
-                true
+                true,
+                null,
+                false
             ]
         }]
     }))
     .expect("content array should normalize");
 
-    assert_eq!(chat.messages[0].content, "first\nsecond\n42\nTrue");
+    assert_eq!(chat.messages[0].content, "first\nsecond\n42\nTrue\nFalse");
 }
 
 #[test]
@@ -377,6 +406,15 @@ fn chat_message_content_normalization_is_bounded() {
     }))
     .expect("huge string should normalize");
     assert_eq!(chat.messages[0].content.len(), MAX_CHAT_CONTENT_CHARS);
+
+    let at_limit = (1..MAX_CHAT_CONTENT_DEPTH).fold(serde_json::json!("edge"), |part, _| {
+        serde_json::json!([part])
+    });
+    let chat: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
+        "messages": [{"role": "user", "content": [at_limit, [at_limit], "sibling"]}]
+    }))
+    .expect("deep content should normalize");
+    assert_eq!(chat.messages[0].content, "edge\nsibling");
 }
 
 #[test]
