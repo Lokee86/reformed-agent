@@ -506,7 +506,7 @@ impl MemoryProviderPlugin for HindsightPlugin {
 
         let mut q = query.to_string();
         if config.recall_max_input_chars > 0 && q.len() > config.recall_max_input_chars {
-            q.truncate(config.recall_max_input_chars);
+            q.truncate(q.floor_char_boundary(config.recall_max_input_chars));
         }
 
         let cfg = config.clone();

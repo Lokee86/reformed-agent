@@ -328,6 +328,19 @@ fn queue_prefetch_skips_unconfigured_tools_only_and_disabled_recall() {
 }
 
 #[test]
+fn queue_prefetch_cuts_a_long_multibyte_query_on_a_character_boundary() {
+    let mut config = offline_config();
+    config.recall_max_input_chars = 800;
+    let plugin = configured_plugin(config);
+    // One ASCII byte, then 3-byte characters: byte 800 falls inside one.
+    let query = format!("a{}", "日".repeat(300));
+    assert!(!query.is_char_boundary(800));
+
+    plugin.queue_prefetch(&query, "session");
+    assert!(plugin.config.lock().is_ok());
+}
+
+#[test]
 fn background_prefetch_reports_recall_and_reflect_request_errors() {
     in_isolated_process(
         "background_prefetch_reports_recall_and_reflect_request_errors",
