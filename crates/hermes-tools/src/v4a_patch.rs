@@ -282,6 +282,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_preserves_implicit_context_and_discards_empty_hunks() {
+        let patch = r"***Begin Patch
+*** Update File: notes.txt
+@@ empty @@
+@@ title @@
+Heading
+-old
+\ No newline at end of file
++new
+@@ footer @@
+-old footer
++new footer
+@@ empty @@
+***End Patch";
+
+        let (ops, error) = parse_v4a_patch(patch);
+        assert!(error.is_none());
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0].file_path, "notes.txt");
+        let hunks = &ops[0].hunks;
+        assert_eq!(hunks.len(), 2);
+        assert_eq!(hunks[0].context_hint.as_deref(), Some("title"));
+        assert_eq!(
+            hunk_to_search_replace(&hunks[0]),
+            ("Heading\nold".to_owned(), "Heading\nnew".to_owned())
+        );
+        assert_eq!(hunks[1].context_hint.as_deref(), Some("footer"));
+        assert_eq!(
+            hunk_to_search_replace(&hunks[1]),
+            ("old footer".to_owned(), "new footer".to_owned())
+        );
+    }
+
+    #[test]
+    fn patch_operation_names_and_result_report_their_outcomes() {
+        for (operation, name) in [
+            (OperationType::Add, "add"),
+            (OperationType::Update, "update"),
+            (OperationType::Delete, "delete"),
+            (OperationType::Move, "move"),
+        ] {
+            assert_eq!(operation.to_string(), name);
+        }
+
+        let mut result = PatchResult::default();
+        assert!(result.is_success());
+        result.errors.push("file could not be updated".into());
+        assert!(!result.is_success());
+    }
+
+    #[test]
     fn test_parse_update_file() {
         let patch = r#"*** Begin Patch
 *** Update File: src/main.rs

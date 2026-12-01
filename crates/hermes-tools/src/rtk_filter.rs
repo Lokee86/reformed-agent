@@ -491,6 +491,45 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_params_normalizes_nested_commands_without_changing_other_fields() {
+        let engine = RtkFilterEngine::default();
+        let params = json!({
+            "command": 42,
+            "arguments": {"cmd": "  echo\r\n\tfirst \rsecond  ", "cwd": "fixtures"}
+        });
+        let expected = json!({
+            "command": 42,
+            "arguments": {"cmd": "echo first second", "cwd": "fixtures"}
+        });
+        assert_eq!(
+            engine.rewrite_params("fixture", &params, false),
+            (expected.clone(), true)
+        );
+        assert_eq!(
+            engine.rewrite_params("fixture", &expected, false),
+            (expected, false)
+        );
+        assert_eq!(
+            engine.rewrite_params("fixture", &params, true),
+            (params, false)
+        );
+    }
+
+    #[test]
+    fn rewrite_params_handles_blank_and_non_string_commands() {
+        let engine = RtkFilterEngine::default();
+        assert_eq!(
+            engine.rewrite_params("terminal", &json!({"command": " \t\r\n"}), false),
+            (json!({"command": ""}), true)
+        );
+        let params = json!({"arguments": {"command": 42}});
+        assert_eq!(
+            engine.rewrite_params("terminal", &params, false),
+            (params, false)
+        );
+    }
+
+    #[test]
     fn filter_preserves_signal_and_summarizes_long_output() {
         let engine = RtkFilterEngine {
             log_dir: std::env::temp_dir().join("hermes-rtk-test"),
@@ -510,6 +549,37 @@ mod tests {
         let out = engine.filter_output("terminal", &json!({ "command": "cargo test" }), &raw);
         assert!(out.contains("error: boom"));
         assert!(out.contains("omitted"));
+
+        let out = engine.filter_output("list_files", &Value::Null, &raw);
+        assert!(out.starts_with("noise line 0\n"));
+        assert!(out.contains("76 lines omitted"));
+        assert!(out.contains("error: boom"));
+        assert!(out.ends_with("\ntail line 149"));
+    }
+
+    #[test]
+    fn filter_reports_repeated_lines_and_limits_blank_runs() {
+        let engine = RtkFilterEngine {
+            repeat_keep: 2,
+            ..RtkFilterEngine::default()
+        };
+        let raw = "start\r\nstart\r\nstart\r\n \r\n  \r\n\t\r\nend\r\nend\r\nend";
+        let out = engine.filter_output("terminal", &Value::Null, raw);
+        assert_eq!(
+            out,
+            "start\nstart\n[… 1 repeated lines omitted …]\n\n\nend\nend\n[… 1 repeated lines omitted …]"
+        );
+    }
+
+    #[test]
+    fn filter_handles_noise_only_and_empty_visible_output() {
+        let engine = RtkFilterEngine::default();
+        let raw = "Compiling example";
+        assert_eq!(engine.filter_output("terminal", &Value::Null, raw), raw);
+        assert_eq!(
+            engine.filter_output("terminal", &Value::Null, "\x1b[0m"),
+            ""
+        );
     }
 
     #[test]
@@ -551,6 +621,38 @@ mod tests {
 
         assert!(dir.path().join("raw.jsonl").exists());
         assert!(dir.path().join("filtered.jsonl").exists());
+    }
+
+    #[test]
+    fn logging_errors_leave_tool_output_available() {
+        let dir = tempdir().unwrap();
+        let blocked_dir = dir.path().join("logs");
+        std::fs::write(&blocked_dir, "existing file").unwrap();
+        let engine = RtkFilterEngine {
+            log_dir: blocked_dir.clone(),
+            ..RtkFilterEngine::default()
+        };
+        let raw = "\x1b[32mready\x1b[0m";
+        assert_eq!(
+            engine.filter_and_log("terminal", &Value::Null, raw, true, false),
+            raw
+        );
+        assert_eq!(
+            std::fs::read_to_string(blocked_dir).unwrap(),
+            "existing file"
+        );
+
+        for name in ["raw.jsonl", "filtered.jsonl"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let engine = RtkFilterEngine {
+            log_dir: dir.path().to_path_buf(),
+            ..RtkFilterEngine::default()
+        };
+        assert_eq!(
+            engine.filter_and_log("terminal", &Value::Null, raw, false, false),
+            "ready"
+        );
     }
 
     #[test]
