@@ -347,6 +347,12 @@ async fn listener_forwards_watched_events_and_reconnects() {
     let mut ws = accept_handshake(&listener, HandshakeReply::Accepted)
         .await
         .expect("handshake");
+    ws.send(Message::Text("invalid fixture JSON".into()))
+        .await
+        .expect("send malformed text");
+    ws.send(Message::Binary(vec![0].into()))
+        .await
+        .expect("send ignored binary frame");
     send_text(&mut ws, light_event("sensor.cpu", "1", "2")).await;
     send_text(&mut ws, light_event("light.hall", "off", "on")).await;
     let msg = tokio::time::timeout(Duration::from_secs(5), rx.recv())
@@ -546,6 +552,49 @@ async fn an_unexpected_websocket_greeting_ends_the_handshake() {
     assert!(matches!(result,
         Err(GatewayError::ConnectionFailed(message))
             if message == "HA WebSocket: expected auth_required, got \"notice\""));
+}
+
+#[tokio::test]
+async fn malformed_and_closed_websocket_greetings_report_connection_errors() {
+    for (greeting, diagnostic) in [
+        (
+            Message::Text("invalid fixture JSON".into()),
+            "HA WebSocket sent invalid JSON:",
+        ),
+        (Message::Close(None), "HA WebSocket closed during handshake"),
+    ] {
+        let (listener, url) = listener_on_localhost().await;
+        let mut cfg = config(serde_json::json!({}));
+        cfg.base_url = url;
+        let adapter = HomeAssistantAdapter::new(cfg).expect("adapter");
+        let peer = async {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut ws = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("upgrade");
+            ws.send(Message::Binary(vec![0].into()))
+                .await
+                .expect("send ignored binary frame");
+            ws.send(greeting).await.expect("send greeting");
+            assert!(
+                ws.next()
+                    .await
+                    .and_then(Result::ok)
+                    .is_none_or(|frame| frame.is_close()),
+                "client sent a frame before accepting the greeting"
+            );
+        };
+
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(adapter.inner.connect(), peer)
+        })
+        .await
+        .expect("greeting fixture finished");
+        assert!(
+            matches!(result, Err(GatewayError::ConnectionFailed(message)) if message.starts_with(diagnostic)),
+            "expected {diagnostic}"
+        );
+    }
 }
 
 #[tokio::test]
