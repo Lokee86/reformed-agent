@@ -560,7 +560,7 @@ const LEARN_AUTHORING_STANDARDS: &str = r###"Follow the Hermes skill-authoring s
 
 Frontmatter:
 - name: lowercase-hyphenated, <=64 chars, no spaces.
-- description: ONE sentence, <=60 characters, ends with a period. State the capability, not the implementation. No marketing words (powerful, comprehensive, seamless, advanced, robust). Do NOT repeat the skill name. If the description contains a colon, wrap the whole value in double quotes. This is not cosmetic: the system-prompt skill index truncates the description to 60 chars, so COUNT the characters and trim before saving.
+- description: ONE sentence, <=60 characters, ends with a period. State the capability, not the implementation. No marketing words (powerful, comprehensive, seamless, advanced, robust). Do NOT repeat the skill name. If the description contains a colon, wrap the whole value in double quotes. This is not cosmetic: the system-prompt skill index shows each description in full in every prompt, so a long one costs context on every turn; COUNT the characters and trim before saving.
 - version: 0.1.0
 - author: the human you are authoring this for, first; "Hermes Agent" second. Never credit only the tool.
 - platforms: declare [macos], [linux], and/or [windows] if the skill uses OS-bound primitives. Prefer fixing it cross-platform first; gate only when the dependency is genuinely platform-bound.
@@ -1123,6 +1123,9 @@ mod tests {
         let lower = prompt.to_ascii_lowercase();
         assert!(lower.contains("<=60"));
         assert!(lower.contains("count the characters"));
+        // The skill index in the system prompt shows each description whole.
+        assert!(!lower.contains("truncate"), "{prompt}");
+        assert!(lower.contains("skill index shows each description in full"));
         assert!(lower.contains("platforms"));
         assert!(lower.contains("author"));
         for tool in ["read_file", "search_files", "patch", "write_file"] {
