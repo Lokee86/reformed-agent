@@ -69,7 +69,7 @@ fn failed_section_preserves_the_report_and_runs_the_other_checks() {
     let root = fixture.path();
     write_cargo(
         root,
-        r#"{"packages":[{"name":"fixture"}],"workspace_members":[]}"#,
+        r#"{"packages":[{"name":"fixture"}],"workspace_members":[],"resolve":{"nodes":[{"id":"fixture"}]}}"#,
     );
     let report = run_gate(
         root,
@@ -90,32 +90,41 @@ fn failed_section_preserves_the_report_and_runs_the_other_checks() {
     let sbom: Value = serde_json::from_slice(&inventory).unwrap();
     assert_eq!(sbom["packages"][0]["name"], "fixture");
     assert_eq!(sbom["package_count"], 1);
+    assert_eq!(sbom["resolve_node_count"], 1);
 }
 
 #[test]
 fn invalid_metadata_leaves_a_failed_sbom_section_and_runs_later_checks() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
-    write_cargo(root, r#"{"packages":[17]}"#);
+    for (metadata, error) in [
+        (
+            r#"{"packages":[17]}"#,
+            "cargo metadata: each package must be an object",
+        ),
+        (
+            r#"{"resolve":[]}"#,
+            "cargo metadata: resolve must be an object",
+        ),
+        (
+            r#"{"resolve":{"nodes":17}}"#,
+            "cargo metadata: nodes must be an array",
+        ),
+    ] {
+        write_cargo(root, metadata);
+        let report = run_gate(root, &[], true);
 
-    let report = run_gate(root, &[], true);
-
-    assert_eq!(report["summary"]["passed_sections"], 4);
-    let sbom = &report["sections"]["sbom"];
-    assert_eq!(sbom["ok"], false);
-    assert_eq!(sbom["exit_code"], 0);
-    assert_eq!(
-        sbom["error"],
-        "cargo metadata: each package must be an object"
-    );
-    assert!(sbom["stdout_tail"]
-        .as_str()
-        .unwrap()
-        .contains("\"packages\""));
-    assert_eq!(report["sections"]["multimodal_tests"]["ok"], true);
-    assert!(!root
-        .join(".sync-reports/release-sbom-metadata.json")
-        .exists());
+        assert_eq!(report["summary"]["passed_sections"], 4);
+        let sbom = &report["sections"]["sbom"];
+        assert_eq!(sbom["ok"], false);
+        assert_eq!(sbom["exit_code"], 0);
+        assert_eq!(sbom["error"], error);
+        assert!(sbom["stdout_tail"].as_str().unwrap().contains(metadata));
+        assert_eq!(report["sections"]["multimodal_tests"]["ok"], true);
+        assert!(!root
+            .join(".sync-reports/release-sbom-metadata.json")
+            .exists());
+    }
 }
 
 #[test]

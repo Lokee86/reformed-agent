@@ -101,3 +101,54 @@ pub(crate) fn write_coverage_reports(
     println!("Wrote {}", py::path_str(&out_md));
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_report_argument_resolves_to_the_working_directory() {
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(
+            resolve_argument(Path::new("")).unwrap(),
+            resolve_argument(&cwd).unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_report_paths_resolve_missing_tails_and_reject_cycles() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        symlink("pending", root.join("reports")).unwrap();
+        assert_eq!(
+            resolve_argument(&root.join("reports/previous/../run.json")).unwrap(),
+            root.join("pending/run.json")
+        );
+
+        symlink("loop", root.join("loop")).unwrap();
+        let error = resolve_argument(&root.join("loop/run.json")).unwrap_err();
+        assert!(error.ends_with("too many symbolic links"), "{error}");
+    }
+
+    #[test]
+    fn a_blocked_report_directory_leaves_the_existing_file_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let blocked = root.path().join("blocked");
+        fs::write(&blocked, "existing file").unwrap();
+
+        let error = write_reports(
+            root.path(),
+            "reports/run.json",
+            "blocked/run.md",
+            "{}".into(),
+            "summary".into(),
+        )
+        .unwrap_err();
+        assert!(error.contains("blocked"), "{error}");
+        assert!(!root.path().join("reports/run.json").exists());
+        assert_eq!(fs::read_to_string(blocked).unwrap(), "existing file");
+    }
+}
