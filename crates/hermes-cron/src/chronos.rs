@@ -601,6 +601,51 @@ cron:
     }
 
     #[tokio::test]
+    async fn invalid_key_sources_keep_their_chronos_diagnostics() {
+        let invalid_jwk = json!({"kty": "RSA", "kid": "fixture", "n": "!", "e": "AQAB"});
+        let mut other_jwk = invalid_jwk.clone();
+        other_jwk["kid"] = json!("other");
+        let key_set = json!({"keys": [invalid_jwk.clone(), other_jwk]}).to_string();
+
+        let cases = [
+            (None, "http://[".into(), "Chronos JWKS fetch failed:"),
+            (None, "{".into(), "Chronos inline JWKS invalid:"),
+            (
+                None,
+                r#"{"keys":false}"#.into(),
+                "Chronos inline JWKS parse failed:",
+            ),
+            (
+                None,
+                key_set.clone(),
+                "Chronos token has no kid and JWKS has multiple keys",
+            ),
+            (
+                Some("missing"),
+                key_set.clone(),
+                "Chronos JWKS did not contain kid missing",
+            ),
+            (Some("fixture"), key_set, "Chronos JWKS key invalid:"),
+            (
+                None,
+                r#"{"kid":42}"#.into(),
+                "Chronos inline JWK parse failed:",
+            ),
+            (None, invalid_jwk.to_string(), "Chronos JWK key invalid:"),
+            (None, "fixture PEM".into(), "Chronos PEM key invalid:"),
+        ];
+        for (kid, source, diagnostic) in cases {
+            let Err(error) = decoding_key_for_token(&kid.map(str::to_string), &source).await else {
+                panic!("unexpectedly accepted {source}");
+            };
+            assert!(
+                matches!(&error, CronError::Scheduler(message) if message.starts_with(diagnostic)),
+                "expected {diagnostic} for {source}, got {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn fire_verifier_rejects_symmetric_jwks() {
         let token = encode(
             &Header::new(Algorithm::HS256),
