@@ -524,6 +524,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn code_index_environment_normalizes_values_and_enforces_minimums() {
+        const CHILD: &str = "REFORMED_CODE_INDEX_LIMITS_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let config = CodeIndexConfig::from_env();
+            assert!(!config.enabled);
+            assert_eq!(config.max_indexed_files, 1);
+            assert_eq!(config.max_file_bytes, 4096);
+            assert_eq!(config.refresh_interval, Duration::from_secs(1));
+            assert_eq!(config.repo_map_max_files, 6);
+            assert_eq!(config.repo_map_max_symbols, 8);
+            return;
+        }
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+        child
+            .args([
+                "--exact",
+                "code_index::tests::code_index_environment_normalizes_values_and_enforces_minimums",
+            ])
+            .env_clear()
+            .envs([
+                (CHILD, "1"),
+                ("HERMES_CODE_INDEX_ENABLED", " OFF "),
+                ("HERMES_CODE_INDEX_MAX_FILES", " 0 "),
+                ("HERMES_CODE_INDEX_MAX_FILE_BYTES", "1024"),
+                ("HERMES_CODE_INDEX_REFRESH_SECS", "0"),
+                ("HERMES_REPO_MAP_MAX_FILES", " 6 "),
+                ("HERMES_REPO_MAP_MAX_SYMBOLS", "2"),
+            ]);
+        for name in ["LLVM_PROFILE_FILE", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(name) {
+                child.env(name, value);
+            }
+        }
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}\n{stderr}"
+        );
+    }
+
+    #[test]
+    fn repository_map_lists_java_kotlin_and_swift_without_symbols() {
+        let temp = tempfile::tempdir().unwrap();
+        let cases = [
+            ("Archive.java", "java", "class Archive {}"),
+            ("Archive.kt", "kotlin", "class Archive"),
+            ("Archive.swift", "swift", "struct Archive {}"),
+        ];
+        for (name, _, source) in cases {
+            fs::write(temp.path().join(name), source).unwrap();
+        }
+        let mut index = CodeIndex::new(temp.path(), CodeIndexConfig::default());
+        assert_eq!(
+            index.refresh_full(),
+            IndexStats {
+                files_scanned: 3,
+                files_indexed: 3,
+                symbols_indexed: 0,
+            }
+        );
+        let map = index.render_repo_map(None, None);
+        for (name, language, _) in cases {
+            let heading = format!("- {name} ({language})");
+            assert!(map.lines().any(|line| line == heading));
+        }
+        let mut paths: Vec<_> = index
+            .find_references("Archive", 3)
+            .into_iter()
+            .map(|hit| hit.path)
+            .collect();
+        paths.sort();
+        assert_eq!(paths, cases.map(|(name, _, _)| temp.path().join(name)));
+    }
+
+    #[test]
     fn rust_symbol_extracts_top_level_items() {
         let src = r#"
 pub struct AgentLoop {}
