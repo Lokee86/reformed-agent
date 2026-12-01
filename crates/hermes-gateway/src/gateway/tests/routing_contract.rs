@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn quick_aliases_preserve_arguments_and_report_resolution() {
+async fn quick_aliases_send_the_expected_reply_and_preserve_arguments() {
     let cases = [
         (
             "later",
@@ -53,15 +53,100 @@ async fn quick_aliases_preserve_arguments_and_report_resolution() {
     }
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
     let gateway = Gateway::with_defaults(sessions, config);
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: messages.clone(),
+            }),
+        )
+        .await;
 
-    for (name, _, arguments, expected) in cases {
-        let input = format!("/{name} {arguments}");
-        let reply = gateway
-            .resolve_quick_command(input.trim_end())
+    for (index, (name, _, arguments, expected)) in cases.into_iter().enumerate() {
+        let command = format!("/{name} {arguments}");
+        let command = command.trim_end();
+        let incoming = test_incoming(command);
+        let outcome = gateway
+            .execute_slash_command(
+                &incoming,
+                "fixture-session",
+                command,
+                handle_command(command),
+                None,
+                None,
+            )
             .await
             .unwrap();
-        assert_eq!(reply.as_deref(), Some(expected), "{input}");
+        assert!(matches!(outcome, SlashCommandOutcome::Handled), "{command}");
+        let messages = messages.lock().unwrap();
+        assert_eq!(messages.len(), index + 1, "{command}");
+        assert_eq!(messages[index].0, incoming.chat_id, "{command}");
+        assert_eq!(messages[index].1, expected, "{command}");
     }
+}
+
+#[tokio::test]
+async fn slash_dispatch_forwards_learning_prompts_and_replies_with_insights() {
+    let gateway = Gateway::with_defaults(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        GatewayConfig::default(),
+    );
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: messages.clone(),
+            }),
+        )
+        .await;
+
+    let lesson = "Keep completed tasks in the notes.";
+    let command = format!("/learn {lesson}");
+    let result = handle_command(&command);
+    let GatewayCommandResult::ForwardPrompt { prompt } = &result else {
+        panic!("the learn command must produce a prompt");
+    };
+    let expected_prompt = prompt.clone();
+    assert!(expected_prompt.contains(lesson));
+    let outcome = gateway
+        .execute_slash_command(
+            &test_incoming(&command),
+            "fixture-session",
+            &command,
+            result,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, SlashCommandOutcome::ForwardToAgent { message }
+        if message == expected_prompt)
+    );
+    assert!(messages.lock().unwrap().is_empty());
+
+    let command = "/insights";
+    let outcome = gateway
+        .execute_slash_command(
+            &test_incoming(command),
+            "fixture-session",
+            command,
+            handle_command(command),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(outcome, SlashCommandOutcome::Handled));
+    assert_eq!(
+        *messages.lock().unwrap(),
+        [(
+            "chat1".to_owned(),
+            "📌 Conversation insights will be shown here.".to_owned(),
+        )]
+    );
 }
 
 #[tokio::test]
