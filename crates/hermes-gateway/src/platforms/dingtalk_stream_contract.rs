@@ -19,7 +19,7 @@ fn adapter_for_fixture(server: &MockServer) -> DingTalkAdapter {
 }
 
 #[tokio::test]
-async fn websocket_start_delivers_callback_and_acks_duplicate() {
+async fn websocket_ignores_bad_frames_acks_duplicates_and_closes_on_disconnect() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!(
         "ws://{}/fixture?region=local",
@@ -37,7 +37,7 @@ async fn websocket_start_delivers_callback_and_acks_duplicate() {
             "endpoint": endpoint,
             "ticket": "fixture ticket/&",
         })))
-        .expect(1)
+        .expect(1..)
         .mount(&server)
         .await;
 
@@ -59,6 +59,9 @@ async fn websocket_start_delivers_callback_and_acks_duplicate() {
             ws.next().await.unwrap().unwrap(),
             WsMessage::Pong(b"fixture-ping".to_vec().into()),
         );
+        ws.send(WsMessage::Text("invalid fixture JSON".into()))
+            .await
+            .unwrap();
         for message_id in ["first-frame", "second-frame"] {
             let frame = callback_frame_json(message_id, "same-message", "café fixture");
             ws.send(WsMessage::Text(frame.into())).await.unwrap();
@@ -67,6 +70,11 @@ async fn websocket_start_delivers_callback_and_acks_duplicate() {
             assert_eq!(ack["code"], 200);
             assert_eq!(ack["headers"]["messageId"], message_id);
         }
+        let disconnect = json!({"type": "SYSTEM", "headers": {"topic": "disconnect"}});
+        ws.send(WsMessage::Text(disconnect.to_string().into()))
+            .await
+            .unwrap();
+        assert!(matches!(ws.next().await, Some(Ok(WsMessage::Close(_)))));
     });
 
     let adapter = adapter_for_fixture(&server);
@@ -103,6 +111,64 @@ async fn websocket_start_delivers_callback_and_acks_duplicate() {
         .await
         .expect("DingTalk closes its inbound channel after stopping")
         .is_none());
+}
+
+#[tokio::test]
+async fn stream_open_reports_http_failures_and_invalid_responses() {
+    for (status, prefix) in [
+        (
+            503,
+            "DingTalk open_connection HTTP 503 Service Unavailable: fixture response",
+        ),
+        (200, "DingTalk open_connection json:"),
+    ] {
+        let server = MockServer::start().await;
+        let adapter = adapter_for_fixture(&server);
+        Mock::given(method("POST"))
+            .and(path("/v1.0/gateway/connections/open"))
+            .respond_with(ResponseTemplate::new(status).set_body_string("fixture response"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let error = DingTalkAdapter::open_connection(&adapter.inner)
+            .await
+            .unwrap_err();
+        let GatewayError::ConnectionFailed(reason) = error else {
+            panic!("unexpected stream open error: {error}");
+        };
+        assert!(reason.starts_with(prefix), "{reason}");
+    }
+}
+
+#[tokio::test]
+async fn callback_caches_a_new_session_webhook_at_capacity() {
+    let server = MockServer::start().await;
+    let adapter = adapter_for_fixture(&server);
+    adapter
+        .inner
+        .session_webhooks
+        .write()
+        .await
+        .extend((0..SESSION_WEBHOOKS_MAX).map(|id| {
+            (
+                format!("fixture-{id}"),
+                "https://fixture.invalid".to_string(),
+            )
+        }));
+    let frame = callback_frame_json("new-session", "new-message", "fixture message");
+    let ack = DingTalkAdapter::handle_ws_message(&adapter.inner, &frame)
+        .await
+        .unwrap()
+        .unwrap();
+    let ack: Value = serde_json::from_str(&ack).unwrap();
+    assert_eq!(ack["headers"]["messageId"], "new-session");
+    let webhooks = adapter.inner.session_webhooks.read().await;
+    assert_eq!(webhooks.len(), SESSION_WEBHOOKS_MAX);
+    assert_eq!(
+        webhooks["conv-1"],
+        "https://api.dingtalk.com/v1.0/robot/oapi/inbound/xxx"
+    );
 }
 
 #[tokio::test]
