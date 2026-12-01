@@ -4,6 +4,7 @@
 //! The quoted form is read the same way by a POSIX shell, which is what these
 //! backends assume, and by zsh and fish.
 
+use hermes_core::AgentError;
 use std::process::{Output, Stdio};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -64,6 +65,50 @@ pub(crate) fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) 
         ),
         None => format!("sed -n '{start},$p' {path}"),
     }
+}
+
+/// The POSIX `sh` script that writes its standard input, `len` bytes of it, to
+/// `path`. The bytes go to a temporary file beside `path`, made with the mode
+/// of the file it replaces, and are renamed over `path` only once all `len`
+/// have arrived, so a cut connection leaves `path` as it was. The staging directory
+/// is removed whenever the script stops short of the rename.
+pub(crate) fn write_command(path: &str, len: usize) -> String {
+    let path = quote_path(path);
+    [
+        format!("stage={path}.hermes-tmp.$$"),
+        "t= stopped=".to_owned(),
+        r#"cleanup() { [ -n "$t" ] || return 0; rm -f -- "$t"; rmdir -- "$stage"; }"#.to_owned(),
+        "trap cleanup EXIT".to_owned(),
+        // Defer cancellation until the shell knows whether it owns the directory.
+        "trap 'stopped=1' HUP INT TERM PIPE".to_owned(),
+        r#"(trap '' HUP INT TERM PIPE; mkdir -m 700 -- "$stage") || exit"#.to_owned(),
+        "t=$stage/content".to_owned(),
+        "trap 'exit 1' HUP INT TERM PIPE".to_owned(),
+        r#"[ -z "$stopped" ] || exit 1"#.to_owned(),
+        format!(r#"if [ -e {path} ]; then cp -p -- {path} "$t" || exit; fi"#),
+        r#"cat > "$t" || exit"#.to_owned(),
+        format!(
+            r#"[ $(($(wc -c < "$t"))) -eq {len} ] || {{ echo 'only part of the content arrived' >&2; exit 1; }}"#
+        ),
+        format!(r#"mv -f -- "$t" {path}"#),
+    ]
+    .join("\n")
+}
+
+/// Runs `operation`, or fails with a timeout after `secs` seconds. Dropping
+/// the operation kills its child, as each backend's commands are `kill_on_drop`.
+pub(crate) async fn bounded<T>(
+    secs: u64,
+    what: &str,
+    operation: impl std::future::Future<Output = Result<T, AgentError>>,
+) -> Result<T, AgentError> {
+    tokio::time::timeout(std::time::Duration::from_secs(secs), operation)
+        .await
+        .unwrap_or_else(|_| {
+            Err(AgentError::Timeout(format!(
+                "{what} timed out after {secs} seconds"
+            )))
+        })
 }
 
 /// Runs `command` with `content` on its standard input, so no shell parses the

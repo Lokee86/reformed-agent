@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use std::process::Stdio;
 use tokio::process::Command as TokioCommand;
 
-use crate::shell::{output_with_stdin, quote, quote_path, read_command};
+use crate::shell::{bounded, output_with_stdin, quote, quote_path, read_command, write_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 /// A [`TerminalBackend`] that runs commands on a remote machine via SSH.
@@ -199,8 +199,7 @@ impl TerminalBackend for SshBackend {
     }
 
     async fn write_file(&self, path: &str, content: &str) -> Result<(), AgentError> {
-        let timeout_secs = self.default_timeout;
-        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
+        bounded(self.default_timeout, "SSH write_file", async {
             // Ensure parent directory exists
             let parent_dir = std::path::Path::new(path)
                 .parent()
@@ -225,36 +224,29 @@ impl TerminalBackend for SshBackend {
                 }
             }
 
-            // Send the content on stdin, so the remote shell never parses it.
+            // Send the content on stdin, so the remote shell never parses it;
+            // `sh` runs the script whatever the login shell is.
             let mut ssh_args = self.build_ssh_args();
-            ssh_args.push(format!("cat > {}", quote_path(path)));
+            ssh_args.push(format!(
+                "sh -c {}",
+                quote(&write_command(path, content.len()))
+            ));
 
-            // The exit status is the completion check: remote `cat` exits 0
-            // only after end of input.
             let output = output_with_stdin(&mut self.ssh_command(&ssh_args), content.as_bytes())
                 .await
-                .map_err(|e| {
-                    AgentError::Io(format!(
-                        "Failed to write file via SSH: {e}; the file at '{path}' may be empty or cut short"
-                    ))
-                })?;
+                .map_err(|e| AgentError::Io(format!("Failed to write file via SSH: {e}")))?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let stderr = stderr.trim_end();
                 return Err(AgentError::Io(format!(
-                    "Failed to write file '{path}': {stderr}; the file at '{path}' may be empty or cut short"
+                    "Failed to write file '{path}': {stderr}"
                 )));
             }
 
             Ok(())
         })
-        .await;
-        result.unwrap_or_else(|_| {
-            Err(AgentError::Timeout(format!(
-                "SSH write_file timed out after {timeout_secs} seconds; the file at '{path}' may be empty or cut short"
-            )))
-        })
+        .await
     }
 
     async fn file_exists(&self, path: &str) -> Result<bool, AgentError> {
@@ -262,13 +254,15 @@ impl TerminalBackend for SshBackend {
         let mut ssh_args = self.build_ssh_args();
         ssh_args.push(test_cmd);
 
-        let output = self
-            .ssh_command(&ssh_args)
-            .output()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to check file via SSH: {}", e)))?;
-
-        Ok(output.status.success())
+        bounded(self.default_timeout, "SSH file_exists", async {
+            let output = self
+                .ssh_command(&ssh_args)
+                .output()
+                .await
+                .map_err(|e| AgentError::Io(format!("Failed to check file via SSH: {}", e)))?;
+            Ok(output.status.success())
+        })
+        .await
     }
 }
 
@@ -361,9 +355,18 @@ mod tests {
     #[cfg(unix)]
     const REMOTE_SHELL_SSH: &str = r#"#!/bin/sh
 for argument do command=$argument; done
-[ "$command" = 'cat > early-exit.txt' ] && exit 0
-[ "$command" = 'cat > stalled.txt' ] && exec /bin/sleep 3
+case $command in
+    *early-exit.txt*) exit 0 ;;
+    *stalled.txt*) /bin/sleep 2; : > "$HOME/survived"; exit 0 ;;
+esac
 cd "$HOME/remote" || exit 90
+case $command in
+    # Only the first 3 bytes arrive, as when the connection drops.
+    *cut-short.txt*)
+        /usr/bin/head -c 3 | SHELL=/bin/sh PATH=/usr/bin:/bin /bin/sh -c "$command"
+        exit
+        ;;
+esac
 SHELL=/bin/sh PATH=/usr/bin:/bin exec /bin/sh -c "$command"
 "#;
 
@@ -414,13 +417,14 @@ SHELL=/bin/sh PATH=/usr/bin:/bin exec /bin/sh -c "$command"
             "{failure}"
         );
 
-        // A remote `cat` that cannot write exits non-zero and its stderr is reported.
+        // A remote that cannot write exits non-zero and its stderr is reported.
         std::fs::create_dir(remote.join("occupied")).unwrap();
         let failure = backend.write_file("occupied", "x").await.unwrap_err();
         assert!(
-            matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to write file 'occupied': ") && message.ends_with("; the file at 'occupied' may be empty or cut short")),
+            matches!(&failure, AgentError::Io(message) if message.len() > "Failed to write file 'occupied': ".len() && message.starts_with("Failed to write file 'occupied': ")),
             "{failure}"
         );
+        assert!(remote.join("occupied").is_dir());
 
         // A remote that exits 0 before taking all the content has not written it.
         let failure = backend
@@ -428,17 +432,53 @@ SHELL=/bin/sh PATH=/usr/bin:/bin exec /bin/sh -c "$command"
             .await
             .unwrap_err();
         assert!(
-            matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to write file via SSH: ") && message.contains("Broken pipe") && message.ends_with("; the file at 'early-exit.txt' may be empty or cut short")),
+            matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to write file via SSH: ") && message.contains("Broken pipe")),
             "{failure}"
         );
 
-        // A remote that neither reads nor exits is stopped at the default timeout.
+        // A cut connection leaves the old file whole and no temporary file.
+        std::fs::write(remote.join("cut-short.txt"), "old").unwrap();
+        let failure = backend
+            .write_file("cut-short.txt", "new content")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&failure, AgentError::Io(message) if message == "Failed to write file 'cut-short.txt': only part of the content arrived"),
+            "{failure}"
+        );
+        assert_eq!(std::fs::read(remote.join("cut-short.txt")).unwrap(), b"old");
+        let left: Vec<_> = std::fs::read_dir(&remote)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".hermes-tmp."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        // A replaced file keeps its mode.
+        use std::os::unix::fs::PermissionsExt;
+        let script = remote.join("script.sh");
+        std::fs::write(&script, "old").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o751)).unwrap();
+        backend.write_file("script.sh", "new").await.unwrap();
+        assert_eq!(std::fs::read(&script).unwrap(), b"new");
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o751);
+
+        // A remote that neither reads nor exits is stopped at the default
+        // timeout, and the local `ssh` with it.
         let impatient = SshBackend::new("fixture.invalid".to_owned(), 22, None, None, 1, 1 << 20);
         let failure = impatient.write_file("stalled.txt", "x").await.unwrap_err();
         assert!(
-            matches!(&failure, AgentError::Timeout(message) if message == "SSH write_file timed out after 1 seconds; the file at 'stalled.txt' may be empty or cut short"),
+            matches!(&failure, AgentError::Timeout(message) if message == "SSH write_file timed out after 1 seconds"),
             "{failure}"
         );
+        let failure = impatient.file_exists("stalled.txt").await.unwrap_err();
+        assert!(
+            matches!(&failure, AgentError::Timeout(message) if message == "SSH file_exists timed out after 1 seconds"),
+            "{failure}"
+        );
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(!remote.join("../survived").exists());
     }
 
     #[cfg(unix)]
@@ -629,11 +669,12 @@ case "$command" in
     "sed -n '2,3p' docs/notes.txt") printf 'second\nthird\n' ;;
     "cat missing.txt") printf 'fixture path missing' >&2; exit 1 ;;
     "mkdir -p docs") : > "$HOME/fixture-directory" ;;
-    "cat > docs/notes.txt")
+    "sh -c "*docs/notes.txt*)
         [ -f "$HOME/fixture-directory" ] || exit 82
-        /bin/cat > "$HOME/fixture-file"
+        /bin/mkdir -p "$HOME/docs"
+        cd "$HOME" && PATH=/usr/bin:/bin exec /bin/sh -c "$command"
         ;;
-    "test -e docs/notes.txt") [ -f "$HOME/fixture-file" ] ;;
+    "test -e docs/notes.txt") [ -f "$HOME/docs/notes.txt" ] ;;
     "test -e missing.txt") : > "$HOME/fixture-missing-check"; exit 1 ;;
     *) printf 'Unexpected arguments: %s\n' "$*" >&2; exit 81 ;;
 esac
@@ -682,7 +723,7 @@ esac
             .await
             .unwrap();
         assert_eq!(
-            std::fs::read(directory.join("fixture-file")).unwrap(),
+            std::fs::read(directory.join("docs/notes.txt")).unwrap(),
             b"Night heron"
         );
         assert!(backend.file_exists("docs/notes.txt").await.unwrap());
