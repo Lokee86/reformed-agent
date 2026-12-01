@@ -526,6 +526,69 @@ async fn download_cache_handles_success_and_preserves_files_on_rejection() {
 }
 
 #[tokio::test]
+async fn interrupted_download_preserves_the_cached_file_and_removes_its_partial_update() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut config = cache_config(root.path());
+    config.ttl_seconds = 1;
+    let cache = MediaCache::new(&config).unwrap();
+    let downloads = root.path().join("downloads");
+    fs::create_dir(&downloads).await.unwrap();
+    let file_name = "workshop-notes.txt";
+    let file = downloads.join(file_name);
+    write_at(
+        &file,
+        b"previous notes",
+        SystemTime::now() - Duration::from_secs(60),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/{file_name}", listener.local_addr().unwrap());
+    let request = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(&url);
+    let interrupted_response = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut header = String::new();
+        loop {
+            header.clear();
+            assert_ne!(stream.read_line(&mut header).await.unwrap(), 0);
+            if header == "\r\n" {
+                break;
+            }
+        }
+        stream
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nDraft")
+            .await
+            .unwrap();
+        stream.get_mut().shutdown().await.unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            cache.cache_file_from_request(&url, "downloads", file_name, request),
+            interrupted_response,
+        )
+    })
+    .await
+    .expect("loopback download completed");
+
+    assert!(matches!(
+        result,
+        Err(GatewayError::ConnectionFailed(message)) if message.starts_with("Failed to read response body:")
+    ));
+    assert_eq!(fs::read(&file).await.unwrap(), b"previous notes");
+    let mut entries = fs::read_dir(&downloads).await.unwrap();
+    assert_eq!(entries.next_entry().await.unwrap().unwrap().path(), file);
+    assert!(entries.next_entry().await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn cleanup_removes_only_expired_files_and_updates_the_recursive_size() {
     if run_isolated("cleanup_removes_only_expired_files_and_updates_the_recursive_size") {
         return;

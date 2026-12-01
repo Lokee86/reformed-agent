@@ -1559,6 +1559,29 @@ mod tests {
                 .to_string()]
         );
 
+        #[cfg(target_os = "linux")]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+
+            let target = tmp.path().join(OsStr::from_bytes(b"notes-\xff.pdf"));
+            std::fs::write(&target, b"%PDF-1.4").unwrap();
+            let alias = tmp.path().join("notes.pdf");
+            std::os::unix::fs::symlink(&target, &alias).unwrap();
+            let error = router
+                .route_file_delivery(
+                    &DeliveryTarget::platform_chat("test", "chat1"),
+                    alias.to_str().unwrap(),
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .expect_err("a non-UTF-8 target cannot be sent to the adapter");
+            assert!(error.to_string().contains("non-UTF-8 local file path"));
+            assert_eq!(files.lock().unwrap().len(), 1);
+        }
+
         let err = router
             .route_file_delivery(
                 &DeliveryTarget::platform_chat("test", "chat1"),
