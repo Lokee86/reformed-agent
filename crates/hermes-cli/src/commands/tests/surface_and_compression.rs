@@ -690,6 +690,7 @@
         let integrations = latest_ui_assistant_text(&app);
         assert!(integrations.contains("Integration Control Plane"));
         assert!(integrations.contains("provider:"));
+        assert!(integrations.contains("saved_toolset_lists: "));
     }
 
     #[tokio::test]

@@ -386,7 +386,11 @@ async fn handle_integrations_command(
         let _ = writeln!(out, "platform_adapters: {}", platforms_count);
         let _ = writeln!(out, "mcp_servers: {}", mcp_count);
         let _ = writeln!(out, "plugins: {}", plugins_count);
-        let _ = writeln!(out, "toolsets: {}", app.config.platform_toolsets.len());
+        let _ = writeln!(
+            out,
+            "saved_toolset_lists: {}",
+            app.config.platform_toolsets.len()
+        );
         out.push('\n');
     }
 

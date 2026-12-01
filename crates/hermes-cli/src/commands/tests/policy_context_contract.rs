@@ -489,12 +489,14 @@ async fn reporting_commands_show_runtime_state_and_validate_arguments() {
         .extend([
             ("zeta".to_string(), vec!["search".into()]),
             ("alpha".to_string(), vec!["files".into(), "editor".into()]),
+            ("empty".to_string(), Vec::new()),
         ]);
     let output = command_output(&mut app, "/toolsets", &[]).await;
     let rows: Vec<_> = output.lines().skip(1).collect();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     assert!(rows[0].contains("alpha") && rows[0].contains("files, editor"));
-    assert!(rows[1].contains("zeta") && rows[1].contains("search"));
+    assert!(rows[1].contains("empty") && rows[1].ends_with("(no toolsets)"));
+    assert!(rows[2].contains("zeta") && rows[2].contains("search"));
 }
 
 #[tokio::test]

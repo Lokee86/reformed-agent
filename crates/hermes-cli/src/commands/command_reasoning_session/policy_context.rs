@@ -760,7 +760,12 @@ fn handle_toolsets_command(app: &mut App) -> Result<CommandResult, AgentError> {
     rows.sort_by(|a, b| a.0.cmp(b.0));
     let mut out = String::from("Configured toolsets by platform:\n");
     for (platform, toolsets) in rows {
-        let _ = writeln!(out, "  - {:<10} {}", platform, toolsets.join(", "));
+        let toolsets = if toolsets.is_empty() {
+            "(no toolsets)".to_string()
+        } else {
+            toolsets.join(", ")
+        };
+        let _ = writeln!(out, "  - {:<10} {}", platform, toolsets);
     }
     emit_command_output(app, out.trim_end());
     Ok(CommandResult::Handled)
