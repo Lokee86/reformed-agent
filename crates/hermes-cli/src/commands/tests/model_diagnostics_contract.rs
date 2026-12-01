@@ -2,6 +2,43 @@ use super::*;
 use serde_json::json;
 
 #[tokio::test]
+async fn planner_enforces_vision_requirements_against_the_selected_model() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::model_diagnostics_contract::planner_enforces_vision_requirements_against_the_selected_model",
+    ) {
+        return;
+    }
+    std::env::set_var("HERMES_PLAN_CAPABILITY_ROUTER", "enforce");
+    hermes_intelligence::models_dev::default_client().seed_cache(json!({
+        "fixture-plan": {
+            "models": {
+                "text-only": {"attachment": false},
+                "vision": {"attachment": true}
+            }
+        }
+    }));
+    let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+    app.current_model = "fixture-plan:text-only".into();
+    assert_eq!(
+        plan_capability_preflight(&app, "Summarize the meeting"),
+        (None, true)
+    );
+
+    let (note, allowed) = plan_capability_preflight(&app, "Summarize the screenshot");
+    assert!(!allowed);
+    let note = note.expect("report the unsupported capability");
+    assert!(note.contains("planner capability preflight: BLOCKED"));
+    assert!(note.contains("missing: vision"));
+
+    app.current_model = "fixture-plan:vision".into();
+    let (note, allowed) = plan_capability_preflight(&app, "Summarize the screenshot");
+    assert!(allowed);
+    assert!(note
+        .expect("report the supported capability")
+        .contains("planner capability preflight: PASS"));
+}
+
+#[tokio::test]
 async fn model_picker_reports_when_configured_models_cannot_meet_the_context_requirement() {
     if !crate::isolated_test_profile::enter(
         "commands::tests::model_diagnostics_contract::model_picker_reports_when_configured_models_cannot_meet_the_context_requirement",
