@@ -98,6 +98,17 @@ Every install currently builds from source, so install the Rust toolchain and
 Git first. In a checkout, rustup uses the toolchain pinned in
 `rust-toolchain.toml`.
 
+On Windows with the MSVC toolchain (`x86_64-pc-windows-msvc`), the `aws-lc-sys`
+crypto dependency assembles with [NASM](https://www.nasm.us/), and a build
+without NASM on `PATH` stops with a panic in its build script. Install NASM, or set
+`AWS_LC_SYS_PREBUILT_NASM=1` before building to use the prebuilt objects that crate
+ships:
+
+```powershell
+$env:AWS_LC_SYS_PREBUILT_NASM = "1"
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+```
+
 :::info
 Hermes Agent Ultra is Rust-first. Do not install the app from PyPI; use the
 installer from a checkout or the Cargo source install.
@@ -128,6 +139,7 @@ For contributor workflows, see the [Development Setup](../developer-guide/contri
 |---------|----------|
 | `hermes-ultra: command not found` | Reload your shell (`source ~/.bashrc`) or check PATH |
 | `API key not set` | Run `hermes-ultra model` to configure your provider, or `hermes-ultra config set OPENROUTER_API_KEY your_key` |
+| Windows MSVC build panics in `aws-lc-sys` | Install NASM, or set `AWS_LC_SYS_PREBUILT_NASM=1` and build again (see [Prerequisites](#prerequisites)) |
 | Missing config after update | Run `hermes-ultra config check` then `hermes-ultra config migrate` |
 
 For more diagnostics, run `hermes-ultra doctor` — it will tell you exactly what's missing and how to fix it.

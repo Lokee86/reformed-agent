@@ -145,7 +145,7 @@ hermes gateway status --system         # Linux only: inspect the system service 
 | `/insights [days]` | Show usage insights and analytics |
 | `/reasoning [level\|show\|hide]` | Change reasoning effort or toggle reasoning display |
 | `/voice [on\|off\|tts\|join\|leave\|status]` | Control messaging voice replies and Discord voice-channel behavior |
-| `/rollback [number]` | List or restore filesystem checkpoints |
+| `/rollback [steps]` | Remove the last `steps` messages from session history (default 2) |
 | `/background <prompt>` | Run a prompt in a separate background session |
 | `/reload-mcp` | Reload MCP servers from config |
 | `/update` | Update Hermes Agent to the latest version |
