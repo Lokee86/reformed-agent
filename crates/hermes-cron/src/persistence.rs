@@ -716,18 +716,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_sqlite_load_jobs_fails_on_corrupt_row() {
+    async fn sqlite_rejects_invalid_json_and_binary_rows_then_loads_a_repaired_job() {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("test_cron.db");
         let persistence = SqliteJobPersistence::with_path(db_path);
-
-        // Initialize schema.
-        let _ = persistence.load_jobs().await.unwrap();
+        let job = CronJob::new("0 9 * * *", "Read the local report");
 
         let conn = persistence.open_connection().unwrap();
         conn.execute(
-            "INSERT OR REPLACE INTO cron_jobs (id, data) VALUES (?1, ?2)",
-            rusqlite::params!["corrupt", "{not-valid-json"],
+            "INSERT INTO cron_jobs (id, data) VALUES (?1, ?2)",
+            rusqlite::params![job.id, "{not-valid-json"],
         )
         .unwrap();
 
@@ -739,6 +737,19 @@ mod tests {
             matches!(err, CronPersistenceError::Corrupted(ref msg) if msg.contains("sqlite cron job row")),
             "unexpected error: {err}"
         );
+
+        conn.execute(
+            "UPDATE cron_jobs SET data = ?1 WHERE id = ?2",
+            rusqlite::params![b"{binary}".as_slice(), job.id],
+        )
+        .unwrap();
+        assert!(matches!(
+            persistence.load_jobs().await,
+            Err(CronPersistenceError::Sqlite(message)) if message.contains("Invalid column type Blob")
+        ));
+
+        persistence.save_job(&job).await.unwrap();
+        assert_eq!(persistence.load_jobs().await.unwrap(), [job]);
     }
 
     #[tokio::test]

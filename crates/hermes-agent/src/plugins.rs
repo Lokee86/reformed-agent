@@ -1034,12 +1034,23 @@ mod tests {
 
     #[test]
     fn test_hook_type_as_str() {
-        assert_eq!(HookType::PreToolCall.as_str(), "pre_tool_call");
-        assert_eq!(HookType::OnSessionEnd.as_str(), "on_session_end");
-        assert_eq!(HookType::OnSessionFinalize.as_str(), "on_session_finalize");
-        assert_eq!(HookType::OnSessionReset.as_str(), "on_session_reset");
-        assert!(HookType::all().contains(&HookType::OnSessionFinalize));
-        assert!(HookType::all().contains(&HookType::OnSessionReset));
+        let names = [
+            (HookType::PreToolCall, "pre_tool_call"),
+            (HookType::PostToolCall, "post_tool_call"),
+            (HookType::PreLlmCall, "pre_llm_call"),
+            (HookType::PostLlmCall, "post_llm_call"),
+            (HookType::PreApiRequest, "pre_api_request"),
+            (HookType::PostApiRequest, "post_api_request"),
+            (HookType::OnSessionStart, "on_session_start"),
+            (HookType::OnSessionEnd, "on_session_end"),
+            (HookType::OnSessionFinalize, "on_session_finalize"),
+            (HookType::OnSessionReset, "on_session_reset"),
+        ];
+        assert_eq!(HookType::all().len(), names.len());
+        for (hook, expected) in names {
+            assert!(HookType::all().contains(&hook), "missing {hook:?}");
+            assert_eq!(hook.as_str(), expected, "{hook:?}");
+        }
     }
 
     #[test]
@@ -1138,72 +1149,96 @@ dependencies:
     }
 
     #[test]
-    fn test_discover_plugins_with_options_includes_project_when_enabled() {
-        let home = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
+    fn plugin_discovery_respects_options_and_runtime_opt_in() {
+        const CHILD: &str = "HERMES_PLUGIN_DISCOVERY_TEST_PROJECT";
+        const TEST: &str = "plugins::tests::plugin_discovery_respects_options_and_runtime_opt_in";
+        const SOURCES: [(&str, &str, PluginDiscoverySource, &str); 2] = [
+            (
+                "user_bundle",
+                "home/plugins/user_bundle",
+                PluginDiscoverySource::User,
+                "user",
+            ),
+            (
+                "project_bundle",
+                "project/.hermes/plugins/project_bundle",
+                PluginDiscoverySource::Project,
+                "project",
+            ),
+        ];
+        let assert_scope = |root: &Path, discovered: &[DiscoveredPlugin], enabled| {
+            let count = if enabled { 2 } else { 1 };
+            assert_eq!(discovered.len(), count);
+            for (name, relative, source, label) in SOURCES.into_iter().take(count) {
+                let entry = discovered
+                    .iter()
+                    .find(|entry| entry.manifest.name == name)
+                    .expect("expected discovered plugin");
+                assert_eq!(entry.path, root.join(relative));
+                assert_eq!(entry.source, source);
+                assert_eq!(entry.source.as_str(), label);
+            }
+        };
+        if let Ok(enabled) = std::env::var(CHILD) {
+            let project = std::env::current_dir().unwrap();
+            let root = project.parent().expect("isolated fixture root");
+            let discovered = PluginManager::discover_plugins_runtime_default(&root.join("home"));
+            assert_scope(root, &discovered, enabled.parse::<bool>().unwrap());
+            return;
+        }
 
-        let user_plugin = home.path().join("plugins").join("user_bundle");
-        std::fs::create_dir_all(&user_plugin).unwrap();
-        std::fs::write(
-            user_plugin.join("plugin.yaml"),
-            "name: user_bundle\nversion: \"0.1.0\"\ndescription: User plugin\n",
-        )
-        .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        let project = root.join("project");
+        for (name, relative, _, _) in SOURCES {
+            let directory = root.join(relative);
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(
+                directory.join("plugin.yaml"),
+                format!("name: {name}\nversion: \"0.1.0\"\ndescription: Fixture plugin\n"),
+            )
+            .unwrap();
+        }
+        for enabled in [false, true] {
+            let discovered = PluginManager::discover_plugins_with_options(
+                &root.join("home"),
+                Some(&project),
+                enabled,
+            );
+            assert_scope(root, &discovered, enabled);
+        }
 
-        let project_plugin = cwd
-            .path()
-            .join(".hermes")
-            .join("plugins")
-            .join("project_bundle");
-        std::fs::create_dir_all(&project_plugin).unwrap();
-        std::fs::write(
-            project_plugin.join("plugin.yaml"),
-            "name: project_bundle\nversion: \"0.1.0\"\ndescription: Project plugin\n",
-        )
-        .unwrap();
-
-        let discovered =
-            PluginManager::discover_plugins_with_options(home.path(), Some(cwd.path()), true);
-        assert_eq!(discovered.len(), 2);
-        assert!(discovered
-            .iter()
-            .any(|d| d.manifest.name == "user_bundle" && d.source == PluginDiscoverySource::User));
-        assert!(discovered
-            .iter()
-            .any(|d| d.manifest.name == "project_bundle"
-                && d.source == PluginDiscoverySource::Project));
-    }
-
-    #[test]
-    fn test_discover_plugins_with_options_excludes_project_when_disabled() {
-        let home = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-
-        let user_plugin = home.path().join("plugins").join("user_bundle");
-        std::fs::create_dir_all(&user_plugin).unwrap();
-        std::fs::write(
-            user_plugin.join("plugin.yaml"),
-            "name: user_bundle\nversion: \"0.1.0\"\ndescription: User plugin\n",
-        )
-        .unwrap();
-
-        let project_plugin = cwd
-            .path()
-            .join(".hermes")
-            .join("plugins")
-            .join("project_bundle");
-        std::fs::create_dir_all(&project_plugin).unwrap();
-        std::fs::write(
-            project_plugin.join("plugin.yaml"),
-            "name: project_bundle\nversion: \"0.1.0\"\ndescription: Project plugin\n",
-        )
-        .unwrap();
-
-        let discovered =
-            PluginManager::discover_plugins_with_options(home.path(), Some(cwd.path()), false);
-        assert_eq!(discovered.len(), 1);
-        assert_eq!(discovered[0].manifest.name, "user_bundle");
-        assert_eq!(discovered[0].source, PluginDiscoverySource::User);
+        // Re-run this unit test with an isolated directory and environment.
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+        child
+            .env_clear()
+            .current_dir(&project)
+            .args(["--exact", TEST, "--color", "never"]);
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            child.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
+        }
+        child.envs(std::env::var_os("SystemRoot").map(|value| ("SystemRoot", value)));
+        for (setting, enabled) in [
+            (None, false),
+            (Some("off"), false),
+            (Some("1"), true),
+            (Some("TRUE"), true),
+            (Some(" yes "), true),
+            (Some("on"), true),
+        ] {
+            child.env(CHILD, enabled.to_string());
+            if let Some(setting) = setting {
+                child.env("HERMES_ENABLE_PROJECT_PLUGINS", setting);
+            } else {
+                child.env_remove("HERMES_ENABLE_PROJECT_PLUGINS");
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
+                "project plugin setting {setting:?}: {output:?}"
+            );
+        }
     }
 
     #[test]

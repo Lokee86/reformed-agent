@@ -672,15 +672,38 @@ mod tests {
     }
 
     #[test]
+    fn job_without_a_saved_status_or_run_time_defaults_to_active_and_waits() {
+        let mut job: CronJob = serde_json::from_value(serde_json::json!({
+            "id": "zihuatanejo-reminder",
+            "schedule": "0 9 * * *",
+            "prompt": "Check the tide tables",
+            "created_at": "2026-11-16T08:00:00Z"
+        }))
+        .unwrap();
+        let before = "2026-11-16T08:59:59Z".parse().unwrap();
+        let due = "2026-11-16T09:00:00Z".parse().unwrap();
+        assert_eq!(job.status, JobStatus::Active);
+        assert_eq!(job.run_count, 0);
+        assert_eq!(job.next_run, None);
+        assert!(!job.is_due(due));
+
+        job.next_run = Some(due);
+        assert!(!job.is_due(before));
+        assert!(job.is_due(due));
+    }
+
+    #[test]
     fn test_normalize_workdir_empty_returns_none() {
         assert_eq!(normalize_workdir(None).unwrap(), None);
         assert_eq!(normalize_workdir(Some("  ")).unwrap(), None);
     }
 
     #[test]
-    fn test_normalize_workdir_rejects_relative_path() {
+    fn test_normalize_workdir_rejects_relative_and_named_home_paths() {
         let err = normalize_workdir(Some("relative/path")).unwrap_err();
         assert!(err.contains("absolute path"));
+        let err = normalize_workdir(Some("~someone/path")).unwrap_err();
+        assert!(err.contains("~user expansion is not supported"));
     }
 
     #[test]
