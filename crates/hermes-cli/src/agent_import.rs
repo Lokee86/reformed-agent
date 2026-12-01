@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use hermes_config::loader::is_env_name;
 use hermes_intelligence::redact_sensitive_text;
 use hermes_tools::backends::memory::{FileMemoryBackend, ENTRY_DELIMITER, MEMORY_CHAR_LIMIT};
 use regex::Regex;
@@ -832,15 +833,6 @@ impl Importer<'_> {
             );
         }
     }
-}
-
-/// A plain environment variable name, safe inside `${...}`.
-fn is_env_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
 /// Opens the file `path` for reading as `File::open` does, but never blocks
