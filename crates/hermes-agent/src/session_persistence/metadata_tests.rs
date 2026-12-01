@@ -3,6 +3,27 @@ use hermes_core::AgentError;
 use rusqlite::Connection;
 
 #[test]
+fn database_health_reports_only_the_first_three_integrity_errors() {
+    let directory = tempfile::tempdir().unwrap();
+    let persistence = SessionPersistence::new(directory.path());
+    let database = Connection::open(persistence.db_path()).unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE sessions (title TEXT CHECK (title <> ''));
+             PRAGMA ignore_check_constraints = ON;
+             INSERT INTO sessions VALUES (''), (''), (''), ('');
+             PRAGMA ignore_check_constraints = OFF;",
+        )
+        .unwrap();
+
+    let error = persistence.db_health_error().expect("invalid session rows");
+    assert_eq!(
+        error.split("; ").collect::<Vec<_>>(),
+        ["CHECK constraint failed in sessions"; 3]
+    );
+}
+
+#[test]
 fn compression_lookup_terminates_on_cycles_without_changing_the_starting_session() {
     let directory = tempfile::tempdir().unwrap();
     let persistence = SessionPersistence::new(directory.path());

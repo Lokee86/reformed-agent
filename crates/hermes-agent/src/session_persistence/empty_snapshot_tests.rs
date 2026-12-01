@@ -65,6 +65,60 @@ fn delete_session_reports_an_unwritable_transcript_path() {
 }
 
 #[test]
+fn refused_session_delete_preserves_messages_child_link_and_transcript() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    store
+        .persist_session(
+            "parent",
+            &[Message::user("Park survey")],
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .persist_session("child", &[], None, None, None, None)
+        .unwrap();
+    let database = rusqlite::Connection::open(store.db_path()).unwrap();
+    database
+        .execute_batch(
+            "UPDATE sessions SET parent_session_id = 'parent' WHERE id = 'child';
+             CREATE TRIGGER refuse_parent_delete BEFORE DELETE ON sessions
+             WHEN OLD.id = 'parent' BEGIN SELECT RAISE(ABORT, 'fixture refused deletion'); END;",
+        )
+        .unwrap();
+    let sessions = home.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let transcript = sessions.join("parent.jsonl");
+    let contents = b"{\"role\":\"user\",\"content\":\"Park survey\"}\n";
+    std::fs::write(&transcript, contents).unwrap();
+
+    assert!(matches!(
+        store.delete_session("parent"),
+        Err(AgentError::Io(message)) if message.contains("fixture refused deletion")
+    ));
+    let message: String = database
+        .query_row(
+            "SELECT content FROM messages WHERE session_id = 'parent'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(message, "Park survey");
+    let parent: String = database
+        .query_row(
+            "SELECT parent_session_id FROM sessions WHERE id = 'child'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(parent, "parent");
+    assert_eq!(std::fs::read(&transcript).unwrap(), contents);
+}
+
+#[test]
 fn maintenance_surfaces_an_unreadable_marker_without_pruning() {
     let home = tempfile::tempdir().unwrap();
     let store = SessionPersistence::new(home.path());
