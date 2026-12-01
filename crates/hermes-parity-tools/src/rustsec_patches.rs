@@ -434,13 +434,32 @@ fn crate_spec_exists(crate_name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{safe_child_dir, validate_crate_version, USAGE};
+    use super::{run, safe_child_dir, validate_crate_version, RefreshRustsecPatchesArgs, USAGE};
     use std::path::Path;
 
     #[test]
     fn usage_names_cargo_command_not_deleted_shell_script() {
         assert!(USAGE.contains("refresh-rustsec-patches"));
         assert!(!USAGE.contains("scripts/refresh-rustsec-patches.sh"));
+    }
+
+    #[test]
+    fn patch_command_returns_usage_and_argument_exit_codes() {
+        let cases: &[(&[&str], i32)] = &[
+            (&[], 0),
+            (&["list"], 0),
+            (&["refresh"], 2),
+            (&["refresh", "unknown-crate"], 2),
+            (&["check", "unknown-crate"], 2),
+            (&["unknown-command"], 2),
+        ];
+        for &(tokens, expected) in cases {
+            let args = RefreshRustsecPatchesArgs {
+                repo_root: "fixture-root".into(),
+                args: tokens.iter().map(ToString::to_string).collect(),
+            };
+            assert_eq!(run(args), Ok(expected), "{tokens:?}");
+        }
     }
 
     #[test]

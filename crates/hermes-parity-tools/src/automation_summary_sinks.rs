@@ -295,7 +295,10 @@ pub(crate) fn try_sinks(
 
 #[cfg(test)]
 mod tests {
-    use super::{append_local_log, bounded_timeout_secs, curl_config, follows_redirect, fs, py};
+    use super::{
+        append_local_log, bounded_timeout_secs, curl_config, follows_redirect, fs,
+        post_contextlattice_json, py, Py,
+    };
     use std::time::Duration;
 
     #[test]
@@ -336,6 +339,33 @@ mod tests {
         let get = curl_config("", None).expect("get config");
         assert_eq!(get, "header = \"Accept: application/json\"\n");
         assert!(curl_config("bad\nkey", None).is_err());
+    }
+
+    #[test]
+    fn summary_sink_reports_invalid_endpoint_and_key() {
+        let body = Py::dict([("content", Py::from("fixture summary"))]);
+        for (endpoint, key, expected) in [
+            (
+                "mailto:fixture@example.invalid",
+                "",
+                "error=ValueError:invalid ContextLattice URL scheme",
+            ),
+            (
+                "http://127.0.0.1:0/report summary",
+                "",
+                "error=ValueError:invalid whitespace or control char in URL",
+            ),
+            (
+                "http://127.0.0.1:0/report",
+                "malformed\nfixture",
+                "error=ValueError:invalid control character in API key",
+            ),
+        ] {
+            assert_eq!(
+                post_contextlattice_json(endpoint, key, None, &body),
+                (false, expected.to_string())
+            );
+        }
     }
 
     #[test]
