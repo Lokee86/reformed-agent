@@ -207,6 +207,126 @@ esac
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn publish_automation_summary_follows_redirects_and_falls_back_on_transport_failures() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let fixture_bin = root.join("bin");
+    fs::create_dir(&fixture_bin).unwrap();
+    let curl = fixture_bin.join("curl");
+    fs::write(
+        &curl,
+        r#"#!/bin/sh
+set -eu
+for url do :; done
+case "$url" in
+    https://fixture.invalid/memory/write)
+        /bin/cat > upload.conf
+        case "$FIXTURE_CURL_MODE" in
+            accepted|unavailable) printf '302\nhttps://fixture.invalid/redirected\n' ;;
+            silent) exit 17 ;;
+            failed) printf '%s\n' 'fixture curl failed' >&2; exit 7 ;;
+            bad-status) printf '%s\n' 'invalid status' ;;
+            *) exit 71 ;;
+        esac ;;
+    https://fixture.invalid/redirected)
+        printf '%s\n' "$@" > redirected.args
+        /bin/cat > redirected.conf
+        case "$FIXTURE_CURL_MODE" in
+            accepted) printf '204\n' ;;
+            unavailable) printf '503\n' ;;
+            *) exit 72 ;;
+        esac ;;
+    *) exit 70 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o700)).unwrap();
+    let markdown = "Fixture publication summary";
+
+    for (mode, detail, primary) in [
+        ("accepted", "http_status=204", "contextlattice"),
+        ("unavailable", "http_status=503", "local"),
+        ("silent", "error=RequestError:curl_exit_17", "local"),
+        ("failed", "error=RequestError:fixture curl failed", "local"),
+        ("bad-status", "error=CurlError:missing_http_status", "local"),
+    ] {
+        let repo = root.join(mode);
+        fs::create_dir(&repo).unwrap();
+        let fallback = repo.join("fallback.md");
+        let out = Command::new(bin())
+            .env_clear()
+            .env("PATH", &fixture_bin)
+            .env("FIXTURE_CURL_MODE", mode)
+            .envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")))
+            .current_dir(&repo)
+            .args(["publish-automation-summary", "--repo-root"])
+            .arg(&repo)
+            .args([
+                "--sink-order",
+                "contextlattice,local",
+                "--contextlattice-url",
+                "https://fixture.invalid",
+                "--context-api-key",
+                "",
+                "--preformatted-markdown",
+                markdown,
+                "--json",
+            ])
+            .arg("--local-path")
+            .arg(&fallback)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{mode}: {out:?}");
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["ok"], true, "{mode}");
+        assert_eq!(report["primary_sink"], primary, "{mode}");
+        let attempts = report["attempts"].as_array().unwrap();
+        assert_eq!(attempts[0]["sink"], "contextlattice", "{mode}");
+        assert_eq!(attempts[0]["detail"], detail, "{mode}");
+
+        let upload = fs::read_to_string(repo.join("upload.conf")).unwrap();
+        assert!(upload
+            .lines()
+            .any(|line| { line.starts_with("data-binary = ") && line.contains(markdown) }));
+        let redirected = repo.join("redirected.conf");
+        if matches!(mode, "accepted" | "unavailable") {
+            let args = fs::read_to_string(repo.join("redirected.args")).unwrap();
+            assert!(
+                !args.to_ascii_uppercase().contains("POST")
+                    && !args.lines().any(|arg| {
+                        ["-d", "--data", "--json", "-F", "--form"]
+                            .into_iter()
+                            .any(|option| arg.starts_with(option))
+                    }),
+                "{mode}: {args}"
+            );
+            assert_eq!(
+                fs::read_to_string(&redirected).unwrap(),
+                "header = \"Accept: application/json\"\n",
+                "{mode}"
+            );
+        } else {
+            assert!(!redirected.exists(), "{mode}");
+        }
+
+        if primary == "local" {
+            assert_eq!(attempts.len(), 2, "{mode}");
+            assert_eq!(attempts[0]["ok"], "false", "{mode}");
+            assert_eq!(attempts[1]["sink"], "local", "{mode}");
+            assert!(fs::read_to_string(&fallback).unwrap().contains(markdown));
+        } else {
+            assert_eq!(attempts.len(), 1, "{mode}");
+            assert_eq!(attempts[0]["ok"], "true", "{mode}");
+            assert!(!fallback.exists(), "{mode}");
+        }
+    }
+}
+
 #[test]
 fn publish_automation_summary_handles_stdout_json_hyphen_flags_and_py_metadata() {
     let tmp = tempfile::tempdir().expect("tempdir");
