@@ -21,12 +21,7 @@ pub(super) fn run_isolated(module: &str, test: &str, env: &[(&str, &str)]) -> bo
         .env("HERMES_HOME", home.path())
         .current_dir(home.path())
         .args(["--exact", &name, "--color", "never"]);
-    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-        command.env(
-            "LLVM_PROFILE_FILE",
-            std::path::absolute(profile).expect("resolve coverage output path"),
-        );
-    }
+    command.envs(crate::memory_plugins::child_coverage_environment());
     #[cfg(windows)]
     if let Some(system_root) = std::env::var_os("SystemRoot") {
         command.env("SystemRoot", system_root);

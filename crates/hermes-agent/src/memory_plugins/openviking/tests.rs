@@ -99,12 +99,7 @@ fn recall_config_reads_environment_values() {
             .env("HERMES_HOME", home.path())
             .current_dir(home.path())
             .args(["--exact", &test, "--color", "never"]);
-        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-            command.env(
-                "LLVM_PROFILE_FILE",
-                std::path::absolute(profile).expect("resolve coverage output path"),
-            );
-        }
+        command.envs(crate::memory_plugins::child_coverage_environment());
         #[cfg(windows)]
         if let Some(system_root) = std::env::var_os("SystemRoot") {
             command.env("SystemRoot", system_root);

@@ -719,13 +719,7 @@ mod tests {
                 .env("HERMES_MEMORY_FUSION_TOP_K", "1")
                 .env("HERMES_MEMORY_FUSION_WEIGHTS", "Builtin=1.5,, =1,nan=NaN,bad=-1")
                 .args(["--exact", test, "--color", "never"]);
-            if let Some(mut profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-                let template = profile.to_string_lossy();
-                if !template.contains("%p") && !template.contains("%m") {
-                    profile.push(".%p.profraw");
-                }
-                command.env("LLVM_PROFILE_FILE", profile);
-            }
+            command.envs(crate::memory_plugins::child_coverage_environment());
             for name in ["TMPDIR", "SystemRoot"] {
                 if let Some(value) = std::env::var_os(name) {
                     command.env(name, value);
