@@ -347,7 +347,7 @@ fn run_writes_json_and_markdown_reports() {
         r#"{"items": [{"id": "DOCS", "status": "accepted", "path_prefixes": ["docs"]}]}"#,
     );
 
-    let cli = TestCli::try_parse_from([
+    let args = [
         "parity-matrix",
         "--repo-root",
         &root_str,
@@ -356,8 +356,8 @@ fn run_writes_json_and_markdown_reports() {
         "--no-fetch",
         "--top-n",
         "5",
-    ])
-    .expect("parse args");
+    ];
+    let cli = TestCli::try_parse_from(args).expect("parse args");
     assert_eq!(run(cli.args).unwrap(), 0);
 
     let json_text = fs::read_to_string(root.join("docs/parity/parity-matrix.json")).unwrap();
@@ -424,4 +424,32 @@ fn run_writes_json_and_markdown_reports() {
 
     let md = fs::read_to_string(root.join("docs/parity/parity-matrix.md")).unwrap();
     assert!(!md.trim().is_empty());
+
+    let tree = git(root, &["rev-parse", "main^{tree}"]);
+    let independent = git(root, &["commit-tree", &tree, "-m", "Independent history"]);
+    git(
+        root,
+        &["update-ref", "refs/remotes/upstream/main", &independent],
+    );
+    write_file(
+        root,
+        "docs/parity/intentional-divergence.json",
+        r#"{"items":[]}"#,
+    );
+
+    let cli = TestCli::try_parse_from(args).expect("parse args for disconnected histories");
+    assert_eq!(run(cli.args).unwrap(), 0);
+    let json_text = fs::read_to_string(root.join("docs/parity/parity-matrix.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(json["refs"]["upstream_sha"], independent);
+    assert_eq!(
+        json["refs"].get("merge_base"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(json["summary"]["tree_files_changed"], 0);
+    let md = fs::read_to_string(root.join("docs/parity/parity-matrix.md")).unwrap();
+    assert!(md.contains("none (history divergence)"));
+    assert!(md.contains("patch-id mapping is used as primary commit equivalence signal"));
+    assert_eq!(md.matches("| _(none)_ | 0 |").count(), 3);
+    assert!(!md.contains("## Intentional Divergence Registry"));
 }

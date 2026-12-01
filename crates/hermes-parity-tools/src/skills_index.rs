@@ -168,3 +168,25 @@ pub(crate) fn evaluate(data: &Value) -> Result<String, String> {
         summary
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn date_only_generation_time_uses_utc_midnight() {
+        let midnight = parse_js_date_ms("2026-01-15T00:00:00Z").unwrap();
+        assert_eq!(parse_js_date_ms(" 2026-01-15 "), Some(midnight));
+    }
+
+    #[test]
+    fn generation_time_rejects_zero_and_invalid_dates() {
+        for generated_at in [json!(0), json!(21), json!("2026-02-30")] {
+            let input = json!({"skills": [], "generated_at": generated_at});
+            assert!(evaluate(&input)
+                .unwrap_err()
+                .starts_with("generated_at is missing or invalid"));
+        }
+    }
+}

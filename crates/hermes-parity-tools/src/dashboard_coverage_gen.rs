@@ -192,6 +192,73 @@ fn render_propagates_metric_errors() {
 }
 
 #[test]
+fn render_rejects_invalid_metrics_in_later_report_sections() {
+    const INTEGER_ERROR: &str = "expected an integer dashboard metric";
+    const DECIMAL_ERROR: &str = "expected a decimal dashboard metric";
+    let cases = [
+        (
+            "coverage audit gate",
+            Sources {
+                coverage: parse(r#"{"audit_gate":{"critical_gaps":[1]}}"#),
+                ..null_sources()
+            },
+            INTEGER_ERROR,
+        ),
+        (
+            "harness summary",
+            Sources {
+                harness: parse(r#"{"summary":{"domains_total":[1]}}"#),
+                ..null_sources()
+            },
+            INTEGER_ERROR,
+        ),
+        (
+            "harness gate",
+            Sources {
+                harness: parse(r#"{"gate":{"critical_gaps":[1]}}"#),
+                ..null_sources()
+            },
+            INTEGER_ERROR,
+        ),
+        (
+            "similarity ratio",
+            Sources {
+                behavioural: parse(r#"{"summary":{"behavioral_similarity_ratio":[1]}}"#),
+                ..null_sources()
+            },
+            DECIMAL_ERROR,
+        ),
+        (
+            "problem-solving ratio",
+            Sources {
+                deep: parse(r#"{"summary":{"deep_problem_solving_ratio":[1]}}"#),
+                ..null_sources()
+            },
+            DECIMAL_ERROR,
+        ),
+        (
+            "queue size",
+            Sources {
+                queue: parse(r#"{"summary":{"total_commits":[1]}}"#),
+                ..null_sources()
+            },
+            INTEGER_ERROR,
+        ),
+        (
+            "queue dispositions",
+            Sources {
+                queue: parse(r#"{"summary":{"by_disposition":{"pending":[1]}}}"#),
+                ..null_sources()
+            },
+            INTEGER_ERROR,
+        ),
+    ];
+    for (label, sources, expected) in cases {
+        assert_eq!(render(&sources).unwrap_err(), expected, "{label}");
+    }
+}
+
+#[test]
 fn render_uses_fallback_time_and_empty_workstreams() {
     let mut sources = null_sources();
     sources.matrix = parse(r#"{"generated_at_utc": "2024-05-05"}"#);
