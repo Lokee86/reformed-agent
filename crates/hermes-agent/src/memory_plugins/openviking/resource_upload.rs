@@ -101,7 +101,7 @@ fn add_directory_to_zip(
             add_directory_to_zip(root, &path, zip, options)?;
             continue;
         }
-        if !metadata.is_file() {
+        if !metadata.is_file() || crate::file_safety::read_block_error(&path).is_some() {
             continue;
         }
         let rel = path
@@ -205,6 +205,9 @@ fn add_resource_payload_for_source(
         PathBuf::from(source).expanduser()
     };
 
+    if let Some(error) = crate::file_safety::read_block_error(&path) {
+        return Err(error);
+    }
     if !path.exists() {
         if is_local_path_reference(source) {
             return Err(format!("Local resource path does not exist: {source}"));

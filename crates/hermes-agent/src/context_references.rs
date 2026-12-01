@@ -648,7 +648,7 @@ fn canonicalize_or_normalize(path: &Path) -> PathBuf {
     }
 }
 
-fn normalize_path_lexical(path: &Path) -> PathBuf {
+pub(crate) fn normalize_path_lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {

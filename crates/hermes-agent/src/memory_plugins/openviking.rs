@@ -972,3 +972,6 @@ mod coverage_gen;
 
 #[cfg(test)]
 mod message_sync_tests;
+
+#[cfg(test)]
+mod read_guard_tests;
