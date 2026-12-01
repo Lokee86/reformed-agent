@@ -52,6 +52,23 @@ fn skips_an_empty_entry() {
 }
 
 #[test]
+fn skips_an_entry_that_is_not_unicode() {
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(b"\xff").to_owned()
+    };
+    #[cfg(windows)]
+    let name = {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[0xD800])
+    };
+    let first = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+    let in_git = git_bin().join("bash.exe");
+    assert_eq!(found_after(&first), py::path_str(&in_git));
+}
+
+#[test]
 fn falls_back_to_bash_without_a_match() {
     let path = std::env::join_paths([git_bin()]).unwrap();
     assert_eq!(bash_on_path(Some(path.as_os_str()), |_| false), "bash");

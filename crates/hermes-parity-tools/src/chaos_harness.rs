@@ -76,6 +76,22 @@ fn extract_scenario_runs(stdout: &str) -> Vec<Py> {
     Vec::new()
 }
 
+/// Python `entry.get("actual", {})`, whose `.get` fails on any value that is
+/// not an object.
+fn actual(entry: &Py) -> Result<Option<&Py>, String> {
+    let name = match entry.get("actual") {
+        None => return Ok(None),
+        Some(value @ Py::Dict(_)) => return Ok(Some(value)),
+        Some(Py::Null) => "NoneType",
+        Some(Py::Bool(_)) => "bool",
+        Some(Py::Int(_)) => "int",
+        Some(Py::Float(_)) => "float",
+        Some(Py::Str(_)) => "str",
+        Some(Py::List(_)) => "list",
+    };
+    Err(format!("'{name}' object has no attribute 'get'"))
+}
+
 pub fn run_harness(args: RunAdapterChaosArgs) -> Result<i32, String> {
     let repo_root = resolve_repo_root(&args.repo_root)?;
     let output_path = resolve_report_path(&repo_root, &args.output, "adapter-chaos")?;
@@ -102,18 +118,18 @@ pub fn run_harness(args: RunAdapterChaosArgs) -> Result<i32, String> {
     ];
 
     if !runs.is_empty() {
+        let actuals = runs.iter().map(actual).collect::<Result<Vec<_>, _>>()?;
         let max_of = |key: &str| {
-            runs.iter().try_fold(i128::MIN, |max, e| {
-                py_int(e.get("actual").and_then(|a| a.get(key)), 0).map(|v| max.max(v))
+            actuals.iter().try_fold(i128::MIN, |max, a| {
+                py_int(a.and_then(|a| a.get(key)), 0).map(|v| max.max(v))
             })
         };
         let max_attempts = max_of("attempts")?;
         let max_fallback_calls = max_of("fallback_calls")?;
-        let error_outcomes = runs
+        let error_outcomes = actuals
             .iter()
-            .filter(|e| {
-                let outcome = e
-                    .get("actual")
+            .filter(|a| {
+                let outcome = a
                     .and_then(|a| a.get("outcome"))
                     .map(py::str_of)
                     .unwrap_or_default();

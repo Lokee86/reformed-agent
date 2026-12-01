@@ -321,9 +321,11 @@ fn bash_on_path(path: Option<&std::ffi::OsStr>, is_file: impl Fn(&Path) -> bool)
                 })
             })
             .map(|dir| dir.join("bash.exe"))
-            .find(|exe| is_file(exe))
+            // A path that is not Unicode cannot be passed on as a String.
+            .filter_map(|exe| exe.into_os_string().into_string().ok())
+            .find(|exe| is_file(Path::new(exe)))
     })
-    .map_or_else(|| "bash".to_string(), |found| py::path_str(&found))
+    .unwrap_or_else(|| "bash".to_string())
 }
 
 #[cfg(test)]
@@ -408,18 +410,22 @@ pub(crate) fn read_utf8(path: &Path) -> Result<String, String> {
 }
 
 /// Python `int(d.get(key, default))`: a missing key gives `default`; any
-/// value `int()` rejects is an error.
+/// value `int()` rejects is an error, and so is one outside `i128`, which
+/// Python would accept.
 pub(crate) fn py_int(value: Option<&Py>, default: i128) -> Result<i128, String> {
     let type_error = |name: &str| {
         format!(
             "int() argument must be a string, a bytes-like object or a real number, not '{name}'"
         )
     };
+    let too_large = |value: &Py| format!("integer too large: {}", py::repr(value));
     match value {
         None => Ok(default),
         Some(Py::Int(i)) => Ok(*i),
         Some(Py::Bool(b)) => Ok(i128::from(*b)),
-        Some(Py::Float(f)) if f.is_finite() => Ok(*f as i128),
+        // i128::MAX as f64 is 2^127, the first float past the range.
+        Some(Py::Float(f)) if (i128::MIN as f64..i128::MAX as f64).contains(f) => Ok(*f as i128),
+        Some(value @ Py::Float(f)) if f.is_finite() => Err(too_large(value)),
         Some(Py::Float(f)) => Err(format!(
             "cannot convert float {} to integer",
             if f.is_nan() { "NaN" } else { "infinity" }
@@ -427,17 +433,24 @@ pub(crate) fn py_int(value: Option<&Py>, default: i128) -> Result<i128, String> 
         Some(value @ Py::Str(s)) => {
             let digits = py::strip(s);
             let unsigned = digits.trim_start_matches(['+', '-']);
-            if unsigned.starts_with('_') || unsigned.ends_with('_') || unsigned.contains("__") {
-                None
-            } else {
-                digits.replace('_', "").parse().ok()
-            }
-            .ok_or_else(|| {
+            let invalid = || {
                 format!(
                     "invalid literal for int() with base 10: {}",
                     py::repr(value)
                 )
-            })
+            };
+            if unsigned.starts_with('_') || unsigned.ends_with('_') || unsigned.contains("__") {
+                return Err(invalid());
+            }
+            digits
+                .replace('_', "")
+                .parse()
+                .map_err(|e: std::num::ParseIntError| match e.kind() {
+                    std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
+                        too_large(value)
+                    }
+                    _ => invalid(),
+                })
         }
         Some(Py::Null) => Err(type_error("NoneType")),
         Some(Py::List(_)) => Err(type_error("list")),
@@ -469,7 +482,7 @@ pub(crate) fn py_float(value: Option<&Py>, default: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_rs_files, extract_report_path, fs, py_float, py_int, py_int_or_zero,
+        collect_rs_files, extract_report_path, fs, py, py_float, py_int, py_int_or_zero,
         read_rust_surface, run_process, shlex_join, shlex_split, Py,
     };
     use std::path::Path;
@@ -570,6 +583,22 @@ mod tests {
         ] {
             assert_eq!(py_int(Some(&Py::Float(value)), 7), Err(message.into()));
         }
+        let big = "9".repeat(40);
+        for value in [
+            Py::Str(format!(" {big} ")),
+            Py::Str(format!("-{big}")),
+            Py::Float(2f64.powi(127)),
+            Py::Float(-1e40),
+        ] {
+            assert_eq!(
+                py_int(Some(&value), 7),
+                Err(format!("integer too large: {}", py::repr(&value)))
+            );
+        }
+        assert_eq!(
+            py_int(Some(&Py::Float(-(2f64.powi(127)))), 7),
+            Ok(i128::MIN)
+        );
         for (value, name) in [
             (Py::Null, "NoneType"),
             (Py::List(Vec::new()), "list"),
