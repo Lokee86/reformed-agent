@@ -466,3 +466,455 @@ fn a_providers_own_model_lists_first_among_its_models() {
         json!(["mimo-a", "mimo-b"])
     );
 }
+
+/// A gateway whose turns run on `mock` and whose other routes, a fallback and the cheap model,
+/// go to `deepseek`; `deepseek` reads `PATH` when `deepseek_env` is set. `None`, and the test
+/// skipped, when the shell exports `DEEPSEEK_API_KEY`.
+fn chat_with_routes(deepseek_env: bool) -> Option<Chat> {
+    if std::env::var_os("DEEPSEEK_API_KEY").is_some() {
+        eprintln!("skipped: this test needs DEEPSEEK_API_KEY unset");
+        return None;
+    }
+    let mut config = GatewayConfig {
+        fallback_models: vec!["deepseek:fast".into(), "other-model".into()],
+        fallback_model: Some("deepseek:fast".into()),
+        ..GatewayConfig::default()
+    };
+    config.smart_model_routing.cheap_model =
+        Some(serde_json::from_value(json!({"provider": "deepseek", "model": "fast"})).unwrap());
+    let provider = |fields| serde_json::from_value::<LlmProviderConfig>(fields).unwrap();
+    config
+        .llm_providers
+        .insert("mock".into(), provider(json!({})));
+    if deepseek_env {
+        let entry = provider(json!({"api_key_env": "PATH"}));
+        config.llm_providers.insert("deepseek".into(), entry);
+    }
+    Some(Chat::new(config))
+}
+
+#[test]
+fn a_disconnected_providers_other_routes_are_dropped() {
+    // Start-up read `deepseek`'s key from `PATH`; the gateway has since removed it, so the agent
+    // loop, which reads the process environment, must not route there.
+    let Some(chat) = chat_with_routes(true) else {
+        return;
+    };
+    chat.keys.set("PATH", None);
+    let config = chat.turn_config("mock:m").unwrap();
+    assert_eq!(config.fallback_models, ["other-model"]);
+    assert_eq!(config.fallback_model, None);
+    assert!(config.smart_model_routing.cheap_model.is_none());
+}
+
+#[test]
+fn a_key_saved_for_another_routes_provider_reaches_that_route() {
+    let Some(chat) = chat_with_routes(false) else {
+        return;
+    };
+    chat.keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("mock:m").unwrap();
+    let key = config
+        .llm_providers
+        .get("deepseek")
+        .and_then(|c| c.api_key.as_deref());
+    assert_eq!(key, Some("saved-key"));
+    assert_eq!(config.fallback_models, ["deepseek:fast", "other-model"]);
+    assert!(config.smart_model_routing.cheap_model.is_some());
+}
+
+#[test]
+fn a_key_saved_for_another_route_never_changes_the_turns_provider() {
+    // The only entry takes a model with no provider part; a second would send it to `openai`.
+    // With no entry, each route to `deepseek` would send the process environment's key.
+    let mut config = GatewayConfig {
+        fallback_models: vec![
+            "deepseek:fast".into(),
+            "xiaomi:unchanged".into(),
+            "deepseek:other".into(),
+        ],
+        ..GatewayConfig::default()
+    };
+    let entry = serde_json::from_value(json!({"base_url": "http://127.0.0.1:9/v1"})).unwrap();
+    config.llm_providers.insert("mock".into(), entry);
+    let chat = Chat::new(config);
+    chat.keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("bare-model").unwrap();
+    let (provider, _) = hermes_provider_runtime::resolve_provider_and_model(&config, "bare-model");
+    assert_eq!(provider, "mock");
+    assert!(!config.llm_providers.contains_key("deepseek"));
+    assert_eq!(config.fallback_models, ["xiaomi:unchanged"]);
+}
+
+#[test]
+fn a_cheap_route_to_a_provider_whose_first_route_was_dropped_is_dropped() {
+    // Adding `deepseek`'s entry would send a model with no provider part to `openai`; without
+    // it, the fallback and the cheap model would send the process environment's key.
+    let Some(chat) = chat_with_routes(false) else {
+        return;
+    };
+    chat.keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("bare-model").unwrap();
+    assert_eq!(config.fallback_models, ["other-model"]);
+    assert_eq!(config.fallback_model, None);
+    assert!(
+        config.smart_model_routing.cheap_model.is_none(),
+        "deepseek cheap route kept"
+    );
+}
+
+#[test]
+fn a_key_saved_for_the_cheap_models_own_variable_reaches_the_cheap_route() {
+    // The agent loop reads a cheap model's `api_key_env` from the process environment before
+    // the entry; once that variable changed, the turn's copy has the entry, holding its key, read.
+    let Some(mut chat) = chat_with_routes(false) else {
+        return;
+    };
+    let cheap = chat
+        .config
+        .smart_model_routing
+        .cheap_model
+        .as_mut()
+        .unwrap();
+    cheap.api_key_env = Some("DEEPSEEK_API_KEY".into());
+    chat.keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("mock:m").unwrap();
+    let cheap = config.smart_model_routing.cheap_model.as_ref().unwrap();
+    assert_eq!(cheap.api_key_env, None);
+    assert_eq!(
+        config.llm_providers["deepseek"].api_key.as_deref(),
+        Some("saved-key")
+    );
+}
+
+#[test]
+fn a_key_change_reaches_a_name_in_another_case_where_the_platform_ignores_case() {
+    let keys = Keys::default();
+    keys.set("PATH", Some("saved-key".into()));
+    assert_eq!(keys.changed("path"), cfg!(windows));
+    let path = keys.value("path");
+    assert_eq!(path.as_deref() == Some("saved-key"), cfg!(windows));
+    keys.set("path", None);
+    assert_eq!(keys.value("PATH").is_none(), cfg!(windows));
+}
+
+#[test]
+fn a_cheap_models_variable_in_another_case_never_sends_a_replaced_key() {
+    // `deepseek` reads `PATH`, set at start-up; the cheap model names it in lower case, which
+    // Windows reads as the same variable from the process environment: the start-up key.
+    let Some(mut chat) = chat_with_routes(true) else {
+        return;
+    };
+    let cheap = chat
+        .config
+        .smart_model_routing
+        .cheap_model
+        .as_mut()
+        .unwrap();
+    cheap.api_key_env = Some("path".into());
+    chat.keys.set("PATH", Some("saved-key".into()));
+    let config = chat.turn_config("mock:m").unwrap();
+    if cfg!(windows) {
+        let cheap = config.smart_model_routing.cheap_model.as_ref();
+        assert!(
+            cheap.is_none_or(|c| c.api_key_env.is_none()),
+            "cheap route sends the start-up key"
+        );
+    }
+}
+
+#[test]
+fn a_route_on_the_turn_providers_entry_never_changes_the_turns_key() {
+    // `minimax-cn` reads the `minimax` entry, with its variables in the other order: its key is
+    // for another region's endpoint. The entry holds the turn's key, so the route, which would
+    // send it, is dropped; with no key of its own, the route's key is the turn's and it stays.
+    if !unset(&["MINIMAX_CN_API_KEY"]) {
+        return;
+    }
+    for (cn, kept) in [(Some("cn-key"), false), (None, true)] {
+        let mut config = GatewayConfig {
+            fallback_models: vec!["minimax-cn:m".into()],
+            ..GatewayConfig::default()
+        };
+        let entry = serde_json::from_value(json!({})).unwrap();
+        config.llm_providers.insert("minimax".into(), entry);
+        let chat = Chat::new(config);
+        if let Some(cn) = cn {
+            chat.keys.set("MINIMAX_CN_API_KEY", Some(cn.into()));
+        }
+        chat.keys.set("MINIMAX_API_KEY", Some("saved-key".into()));
+        let config = chat.turn_config("minimax:m").unwrap();
+        assert_eq!(
+            config.llm_providers["minimax"].api_key.as_deref(),
+            Some("saved-key"),
+            "{cn:?}"
+        );
+        assert_eq!(
+            config.fallback_models.contains(&"minimax-cn:m".to_string()),
+            kept,
+            "{cn:?}"
+        );
+    }
+}
+
+/// Whether none of `vars` is set in the process environment; else the test is skipped.
+fn unset(vars: &[&str]) -> bool {
+    let set: Vec<_> = vars
+        .iter()
+        .filter(|v| std::env::var_os(v).is_some())
+        .collect();
+    if !set.is_empty() {
+        eprintln!("skipped: this test needs {set:?} unset");
+    }
+    set.is_empty()
+}
+
+#[test]
+fn a_route_never_adds_the_entry_the_turns_provider_reads_under_its_runtime_name() {
+    // The turn's entry is found by name in another case; an exact entry under `kimi`, its
+    // runtime name, would be found first.
+    let kimi = [
+        "KIMI_API_KEY",
+        "KIMI_CODING_API_KEY",
+        "KIMI_CN_API_KEY",
+        "MOONSHOT_API_KEY",
+    ];
+    if !unset(&kimi) {
+        return;
+    }
+    let mut config = GatewayConfig {
+        fallback_models: vec!["kimi:x".into()],
+        ..GatewayConfig::default()
+    };
+    let entry = serde_json::from_value(json!({})).unwrap();
+    config.llm_providers.insert("Kimi-Coding-CN".into(), entry);
+    let chat = Chat::new(config);
+    chat.keys.set("KIMI_CN_API_KEY", Some("cn-key".into()));
+    chat.keys.set("KIMI_API_KEY", Some("route-key".into()));
+    let config = chat.turn_config("kimi-coding-cn:m").unwrap();
+    let read =
+        hermes_provider_runtime::active_llm_provider_entry(&config, "kimi-coding-cn", "kimi");
+    let (name, entry) = read.unwrap();
+    assert_eq!(
+        (name.as_str(), entry.api_key.as_deref()),
+        ("Kimi-Coding-CN", Some("cn-key"))
+    );
+    // Its entry not added, the agent loop finds `Kimi-Coding-CN` for the `kimi` route by its
+    // canonical id and sends `cn-key`, the key this turn set, which a restart may change: with
+    // no key written on that entry the route then reads its own provider's variables in its own
+    // order (`KIMI_API_KEY` before `KIMI_CN_API_KEY` for `kimi`). It is kept.
+    assert_eq!(config.fallback_models, ["kimi:x"], "kimi route dropped");
+}
+
+#[test]
+fn identical_routes_the_turns_entry_serves_are_treated_alike() {
+    // As above with a second `kimi` route: it reads what the first reads, so it is kept too.
+    let kimi = [
+        "KIMI_API_KEY",
+        "KIMI_CODING_API_KEY",
+        "KIMI_CN_API_KEY",
+        "MOONSHOT_API_KEY",
+    ];
+    if !unset(&kimi) {
+        return;
+    }
+    let mut config = GatewayConfig {
+        fallback_models: vec!["kimi:x".into(), "kimi:y".into()],
+        ..GatewayConfig::default()
+    };
+    let entry = serde_json::from_value(json!({})).unwrap();
+    config.llm_providers.insert("Kimi-Coding-CN".into(), entry);
+    let chat = Chat::new(config);
+    chat.keys.set("KIMI_CN_API_KEY", Some("cn-key".into()));
+    chat.keys.set("KIMI_API_KEY", Some("route-key".into()));
+    let config = chat.turn_config("kimi-coding-cn:m").unwrap();
+    assert_eq!(config.fallback_models, ["kimi:x", "kimi:y"]);
+}
+
+#[test]
+fn a_route_the_agent_loop_may_send_to_another_entry_is_dropped() {
+    // The agent loop takes `kimi-coding` (its profile id) or `moonshot` before
+    // `Kimi-Coding-CN` for the `kimi` route; no route refreshed that entry, so it would send
+    // the key start-up read, replaced since.
+    let kimi = [
+        "KIMI_API_KEY",
+        "KIMI_CODING_API_KEY",
+        "KIMI_CN_API_KEY",
+        "MOONSHOT_API_KEY",
+    ];
+    if !unset(&kimi) {
+        return;
+    }
+    for other in ["kimi-coding", "moonshot"] {
+        let mut config = GatewayConfig {
+            fallback_models: vec!["kimi:x".into()],
+            ..GatewayConfig::default()
+        };
+        let entry = |fields| serde_json::from_value::<LlmProviderConfig>(fields).unwrap();
+        config
+            .llm_providers
+            .insert("Kimi-Coding-CN".into(), entry(json!({})));
+        config
+            .llm_providers
+            .insert(other.into(), entry(json!({"api_key": "old"})));
+        let chat = Chat::new(config);
+        chat.keys.set("KIMI_CN_API_KEY", Some("cn".into()));
+        chat.keys.set("KIMI_API_KEY", Some("new".into()));
+        let config = chat.turn_config("kimi-coding-cn:m").unwrap();
+        assert!(!config.llm_providers.contains_key("kimi"), "{other}");
+        assert!(
+            config.fallback_models.is_empty(),
+            "kimi route kept beside {other}"
+        );
+    }
+}
+
+#[test]
+fn a_route_the_turns_entry_serves_is_kept_although_its_added_entry_would_move_the_turn() {
+    // `gemini`'s entry, added, would send `m` to `openai`; without it the agent loop finds
+    // `google` for `gemini` by canonical id and sends the key this turn set there.
+    if !unset(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]) {
+        return;
+    }
+    let mut config = GatewayConfig {
+        fallback_models: vec!["gemini:x".into()],
+        ..GatewayConfig::default()
+    };
+    config.smart_model_routing.cheap_model =
+        Some(serde_json::from_value(json!({"provider": "gemini", "model": "y"})).unwrap());
+    let entry = serde_json::from_value(json!({})).unwrap();
+    config.llm_providers.insert("google".into(), entry);
+    let chat = Chat::new(config);
+    chat.keys.set("GEMINI_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("m").unwrap();
+    let (provider, _) = hermes_provider_runtime::resolve_provider_and_model(&config, "m");
+    assert_eq!(provider, "google");
+    assert!(!config.llm_providers.contains_key("gemini"));
+    assert_eq!(
+        config.llm_providers["google"].api_key.as_deref(),
+        Some("saved-key")
+    );
+    assert_eq!(config.fallback_models, ["gemini:x"], "gemini route dropped");
+    assert!(
+        config.smart_model_routing.cheap_model.is_some(),
+        "gemini cheap route dropped"
+    );
+}
+
+#[test]
+fn a_cheap_route_the_turns_entry_serves_is_kept_although_it_names_its_own_variable() {
+    // With `GEMINI_API_KEY` cleared the agent loop reads `google`'s entry, which holds the key
+    // saved here; so too after a `gemini` fallback kept the same way.
+    if !unset(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]) {
+        return;
+    }
+    for fallback in [None, Some("gemini:x")] {
+        let mut config = GatewayConfig::default();
+        config.fallback_models.extend(fallback.map(String::from));
+        let cheap = json!({"provider": "gemini", "model": "y", "api_key_env": "GEMINI_API_KEY"});
+        config.smart_model_routing.cheap_model = Some(serde_json::from_value(cheap).unwrap());
+        let entry = serde_json::from_value(json!({})).unwrap();
+        config.llm_providers.insert("google".into(), entry);
+        let chat = Chat::new(config);
+        chat.keys.set("GEMINI_API_KEY", Some("new".into()));
+        let config = chat.turn_config("m").unwrap();
+        assert_eq!(
+            config.llm_providers["google"].api_key.as_deref(),
+            Some("new")
+        );
+        assert_eq!(config.fallback_models.first().map(String::as_str), fallback);
+        let cheap = config.smart_model_routing.cheap_model.as_ref();
+        assert!(cheap.is_some(), "gemini cheap route dropped ({fallback:?})");
+        assert_eq!(cheap.and_then(|c| c.api_key_env.as_deref()), None);
+    }
+}
+
+/// A gateway whose turns run on `mock` and whose cheap model is `cheap` (`provider`, `model`,
+/// `api_key_env`); `deepseek` holds a key written out in `config.yaml`.
+fn chat_with_cheap(cheap: Value) -> Chat {
+    let mut config = GatewayConfig::default();
+    config.smart_model_routing.cheap_model = Some(serde_json::from_value(cheap).unwrap());
+    let provider = |fields| serde_json::from_value::<LlmProviderConfig>(fields).unwrap();
+    config
+        .llm_providers
+        .insert("mock".into(), provider(json!({})));
+    config.llm_providers.insert(
+        "deepseek".into(),
+        provider(json!({"api_key": "sk-written"})),
+    );
+    Chat::new(config)
+}
+
+/// [`chat_with_cheap`] with a `custom` cheap model that reads its key from `PATH`, which the
+/// process environment holds.
+fn chat_with_custom_cheap() -> Chat {
+    chat_with_cheap(json!({
+        "provider": "custom",
+        "base_url": "http://127.0.0.1:9/v1",
+        "model": "mini",
+        "api_key_env": "PATH",
+    }))
+}
+
+#[test]
+fn a_cheap_route_whose_own_variable_was_removed_is_dropped() {
+    // The agent loop would send the removed key from the process environment.
+    let chat = chat_with_custom_cheap();
+    chat.keys.set("PATH", None);
+    let config = chat.turn_config("mock:m").unwrap();
+    assert!(
+        config.smart_model_routing.cheap_model.is_none(),
+        "custom cheap route kept"
+    );
+}
+
+#[test]
+fn a_cheap_route_whose_own_variable_in_another_case_was_removed_is_dropped() {
+    // `PATH` removed; the cheap model names it in lower case, which Windows reads as the same
+    // variable, so the agent loop would send the start-up key from the process environment.
+    let chat = chat_with_cheap(json!({
+        "provider": "custom",
+        "base_url": "http://127.0.0.1:9/v1",
+        "model": "mini",
+        "api_key_env": "path",
+    }));
+    chat.keys.set("PATH", None);
+    let config = chat.turn_config("mock:m").unwrap();
+    assert_eq!(
+        config.smart_model_routing.cheap_model.is_none(),
+        cfg!(windows),
+        "cheap route kept or dropped against the platform's case rule"
+    );
+}
+
+#[test]
+fn a_cheap_route_whose_own_variable_was_reread_unchanged_is_kept() {
+    // `reload.env` records every key variable it reads, changed or not; the process
+    // environment still holds this one's value.
+    let chat = chat_with_custom_cheap();
+    chat.keys.set("PATH", std::env::var("PATH").ok());
+    let config = chat.turn_config("mock:m").unwrap();
+    assert!(
+        config.smart_model_routing.cheap_model.is_some(),
+        "custom cheap route dropped"
+    );
+}
+
+#[test]
+fn a_cheap_route_whose_own_variable_changed_behind_a_written_key_is_dropped() {
+    // `deepseek`'s key is written out in `config.yaml`, so its change reaches no entry.
+    if !unset(&["DEEPSEEK_API_KEY"]) {
+        return;
+    }
+    let chat = chat_with_cheap(json!({
+        "provider": "deepseek",
+        "model": "fast",
+        "api_key_env": "DEEPSEEK_API_KEY",
+    }));
+    chat.keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("mock:m").unwrap();
+    assert!(
+        config.smart_model_routing.cheap_model.is_none(),
+        "deepseek cheap route kept"
+    );
+}
