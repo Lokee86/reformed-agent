@@ -134,11 +134,12 @@ impl MiniMaxTtsBackend {
         let api_key = self
             .api_key
             .as_ref()
-            .filter(|key| !key.trim().is_empty())
+            .map(|key| key.trim())
+            .filter(|key| !key.is_empty())
             .ok_or_else(|| ToolError::ExecutionFailed("MINIMAX_API_KEY not set".into()))?;
         let payload = self.build_payload(text, voice);
 
-        let resp = self
+        let mut resp = self
             .client
             .post(&self.base_url)
             .header("Content-Type", "application/json")
@@ -149,18 +150,32 @@ impl MiniMaxTtsBackend {
             .map_err(|e| ToolError::ExecutionFailed(format!("MiniMax request failed: {e}")))?;
 
         let status = resp.status();
-        let text = resp.text().await;
         if !status.is_success() {
+            const DETAIL_CHARS: usize = 500;
+            // Enough bytes for DETAIL_CHARS characters of 4 bytes, or for one whole
+            // key per 10 characters of "[REDACTED]", so no cut key reaches the detail.
+            let limit = DETAIL_CHARS * 4 + DETAIL_CHARS / 10 * api_key.len();
+            let mut body = Vec::new();
+            while body.len() < limit {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => {
+                        let remaining = limit - body.len();
+                        body.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
+                    }
+                    _ => break,
+                }
+            }
             // The key is masked in case the endpoint echoes the Authorization header.
-            let text = text
-                .unwrap_or_default()
-                .replace(api_key.as_str(), "[REDACTED]");
-            let detail: String = text.chars().take(500).collect();
+            let detail: String = String::from_utf8_lossy(&body)
+                .replace(api_key, "[REDACTED]")
+                .chars()
+                .take(DETAIL_CHARS)
+                .collect();
             return Err(ToolError::ExecutionFailed(format!(
                 "MiniMax HTTP {status}: {detail}"
             )));
         }
-        let text = text.map_err(|e| {
+        let text = resp.text().await.map_err(|e| {
             ToolError::ExecutionFailed(format!("MiniMax response read failed: {e}"))
         })?;
         let body: Value = serde_json::from_str(&text)
@@ -279,7 +294,7 @@ fn hex_nibble(c: u8) -> Result<u8, String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn loopback_backend(base: &str) -> MiniMaxTtsBackend {
@@ -408,33 +423,138 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn minimax_truncated_success_body_reports_the_read_failure() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn minimax_http_error_detail_masks_long_keys_up_to_the_bound() {
+        let server = MockServer::start().await;
+        let key = format!("key-{}", "0123456789".repeat(20));
+        Mock::given(method("POST"))
+            .and(path("/v1/t2a_v2"))
+            .respond_with(ResponseTemplate::new(401).set_body_string(key.repeat(60)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let backend = MiniMaxTtsBackend::with_config(
+            Client::builder().no_proxy().build().unwrap(),
+            key,
+            format!("{}/v1/t2a_v2", server.uri()),
+            DEFAULT_MINIMAX_MODEL,
+            MiniMaxVoiceSettings::default(),
+        );
 
-        // True once the head and the body its Content-Length promises have arrived.
-        fn request_complete(request: &[u8]) -> bool {
-            let Some(head_end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
-                return false;
-            };
-            let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
-            let (_, rest) = head.split_once("content-length: ").unwrap();
-            let length: usize = rest.lines().next().unwrap().parse().unwrap();
-            request.len() >= head_end + 4 + length
+        let error = backend
+            .synthesize("hello", None, None, None, None)
+            .await
+            .unwrap_err();
+
+        let expected = format!("MiniMax HTTP 401 Unauthorized: {}", "[REDACTED]".repeat(50));
+        assert!(
+            matches!(&error, ToolError::ExecutionFailed(message) if *message == expected),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn minimax_sends_the_trimmed_key() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/t2a_v2"))
+            .and(header("authorization", "Bearer loopback-only"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "base_resp": {"status_code": 0},
+                "data": {"audio": "00"},
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let backend = MiniMaxTtsBackend::with_config(
+            Client::builder().no_proxy().build().unwrap(),
+            "\tloopback-only ",
+            format!("{}/v1/t2a_v2", server.uri()),
+            DEFAULT_MINIMAX_MODEL,
+            MiniMaxVoiceSettings::default(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("speech.mp3");
+
+        let result = backend
+            .synthesize("hello", None, None, Some(output.to_str().unwrap()), None)
+            .await;
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(std::fs::read(&output).unwrap(), [0]);
+    }
+
+    /// Reads a whole request: its head and the body its Content-Length
+    /// promises. A reply that reaches the client before it has sent its
+    /// request surfaces as a failed send.
+    async fn read_request(stream: &mut tokio::net::TcpStream) {
+        use tokio::io::AsyncReadExt;
+
+        let mut request = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+            if let Some(head_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&request[..head_end]).to_ascii_lowercase();
+                let (_, rest) = head.split_once("content-length: ").unwrap();
+                let length: usize = rest.lines().next().unwrap().parse().unwrap();
+                if request.len() >= head_end + 4 + length {
+                    return;
+                }
+            }
+            let read = stream.read(&mut chunk).await.unwrap();
+            assert_ne!(read, 0);
+            request.extend_from_slice(&chunk[..read]);
         }
+    }
+
+    #[tokio::test]
+    async fn minimax_http_error_reads_only_a_prefix_of_an_endless_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            // Reply only after the whole request is in: a reply that reaches the
-            // client before it has sent its request surfaces as a failed send.
-            let mut request = Vec::new();
-            let mut chunk = [0; 4096];
-            while !request_complete(&request) {
-                let read = stream.read(&mut chunk).await.unwrap();
-                assert_ne!(read, 0);
-                request.extend_from_slice(&chunk[..read]);
-            }
+            read_request(&mut stream).await;
+            // A 503 whose chunked body never ends.
+            let chunk = "x".repeat(3000);
+            let head = "HTTP/1.1 503 Service Unavailable\r\nTransfer-Encoding: chunked\r\n\r\n";
+            stream
+                .write_all(format!("{head}{:x}\r\n{chunk}\r\n", chunk.len()).as_bytes())
+                .await
+                .unwrap();
+            stream.flush().await.unwrap();
+            // Hold the socket open until the client closes it.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                stream.read_to_end(&mut Vec::new()),
+            )
+            .await;
+        });
+
+        // Make the request body larger than the fixture's read buffer.
+        let text = "hello ".repeat(800);
+        let error = loopback_backend(&format!("http://{address}"))
+            .synthesize(&text, None, None, None, None)
+            .await
+            .unwrap_err();
+
+        let expected = format!("MiniMax HTTP 503 Service Unavailable: {}", "x".repeat(500));
+        assert!(
+            matches!(&error, ToolError::ExecutionFailed(message) if *message == expected),
+            "{error}"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn minimax_truncated_success_body_reports_the_read_failure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_request(&mut stream).await;
             // A 200 that promises 100 bytes and sends 10.
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789")
@@ -456,7 +576,7 @@ mod tests {
             .unwrap_err();
 
         let expected = "Tool execution failed: MiniMax response read failed: ";
-        assert_eq!(error.to_string().get(..expected.len()), Some(expected));
+        assert!(error.to_string().starts_with(expected), "{error}");
         server.await.unwrap();
     }
 
