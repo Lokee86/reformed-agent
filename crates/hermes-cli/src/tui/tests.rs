@@ -18,7 +18,7 @@ mod tests {
         };
         assert!(matches!(
             tui_event(key(KeyEventKind::Press)),
-            Some(Event::Key(_))
+            Some(TerminalEvent::Key(_))
         ));
         assert!(tui_event(key(KeyEventKind::Release)).is_none());
     }

@@ -4,14 +4,24 @@
 
 /// The TUI event for a terminal event, if it needs one. Windows also reports
 /// each key's release, which must not act as a second press.
-fn tui_event(event: CrosstermEvent) -> Option<Event> {
+fn tui_event(event: CrosstermEvent) -> Option<TerminalEvent> {
     match event {
-        CrosstermEvent::Key(key) if key.kind != KeyEventKind::Release => Some(Event::Key(key)),
-        CrosstermEvent::Resize(w, h) => Some(Event::Resize(w, h)),
-        CrosstermEvent::Mouse(mouse) => Some(Event::Mouse(mouse)),
-        CrosstermEvent::Paste(text) => Some(Event::Paste(text)),
+        CrosstermEvent::Key(key) if key.kind != KeyEventKind::Release => {
+            Some(TerminalEvent::Key(key))
+        }
+        CrosstermEvent::Resize(..) => Some(TerminalEvent::Resize),
+        CrosstermEvent::Mouse(mouse) => Some(TerminalEvent::Mouse(mouse)),
+        CrosstermEvent::Paste(text) => Some(TerminalEvent::Paste(text)),
         _ => None,
     }
+}
+
+enum TerminalEvent {
+    Key(KeyEvent),
+    Resize,
+    Mouse(MouseEvent),
+    Paste(String),
+    Shutdown,
 }
 
 pub(crate) fn draw_slash_command_frame(
@@ -46,7 +56,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     // Spawn crossterm event reader on a dedicated thread. Crossterm polling and
     // reads are synchronous; running them on the Tokio runtime can make abort
     // + await hang during TUI shutdown if the task is inside a terminal read.
-    let event_sender = tui.event_sender();
+    let (event_sender, mut terminal_events) = mpsc::unbounded_channel();
+    let signal_sender = event_sender.clone();
     let event_shutdown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let event_shutdown_for_thread = std::sync::Arc::clone(&event_shutdown);
     let event_thread = std::thread::spawn(move || {
@@ -68,7 +79,6 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     });
     // Spawn OS signal bridge so terminal close / signal-driven shutdowns
     // unwind the TUI and return control cleanly.
-    let signal_sender = tui.event_sender();
     let signal_task = tokio::spawn(async move {
         #[cfg(unix)]
         {
@@ -104,7 +114,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
         {
             let _ = tokio::signal::ctrl_c().await;
         }
-        let _ = signal_sender.send(Event::Shutdown);
+        let _ = signal_sender.send(TerminalEvent::Shutdown);
     });
 
     let mut frame_tick = tokio::time::interval(Duration::from_millis(60));
@@ -137,9 +147,9 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
 
         tokio::select! {
             biased;
-            event = tui.events.recv() => {
+            Some(event) = terminal_events.recv() => {
                 match event {
-                    Some(Event::Paste(text)) => {
+                    TerminalEvent::Paste(text) => {
                         if state.modal_active() {
                             state.status_message = "Paste ignored while picker is open".to_string();
                         } else {
@@ -151,15 +161,13 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         needs_redraw = true;
                         continue;
                     }
-                    Some(Event::Key(key)) => {
-                        // Ctrl+C always exits back to parent terminal. If work is in flight,
-                        // emit interrupt first so in-progress tools can stop gracefully.
+                    TerminalEvent::Key(key) => {
+                        // Ctrl+C cancels the active turn before restoring the terminal.
                         if is_ctrl_c(&key) {
                             if state.processing {
                                 app.interrupt_controller.interrupt(None);
                                 abort_and_join_task(&mut active_agent_task).await;
                                 finalize_interrupted_tui_session(&mut app, &mut state, "ctrl_c");
-                                tui.event_sender().send(Event::Interrupt).ok();
                             }
                             app.running = false;
                             break 'main_loop;
@@ -425,7 +433,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         }
                         needs_redraw = true;
                     }
-                    Some(Event::Resize(_, _)) => {
+                    TerminalEvent::Resize => {
                         let _ = tui.terminal.autoresize();
                         state.transcript_cache = TranscriptCache::default();
                         if state.auto_follow_transcript {
@@ -433,7 +441,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         }
                         needs_redraw = true;
                     }
-                    Some(Event::Mouse(mouse)) => {
+                    TerminalEvent::Mouse(mouse) => {
                         if !app.mouse_enabled() {
                             continue;
                         }
@@ -449,48 +457,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         }
                         needs_redraw = true;
                     }
-                    Some(Event::Message(msg)) => {
-                        state.status_message = msg;
-                        needs_redraw = true;
-                    }
-                    Some(Event::AgentRunComplete {
-                        result,
-                        elapsed_secs,
-                    }) => {
-                        active_agent_task = None;
-                        handle_agent_run_complete(
-                            &mut app,
-                            &mut state,
-                            result,
-                            elapsed_secs,
-                        );
-                        needs_redraw = true;
-                    }
-                    Some(Event::ManagedAppRunComplete {
-                        result,
-                        elapsed_secs,
-                    }) => {
-                        active_agent_task = None;
-                        handle_managed_app_run_complete(
-                            &mut app,
-                            &mut state,
-                            result,
-                            elapsed_secs,
-                        );
-                        needs_redraw = true;
-                    }
-                    Some(Event::Interrupt) => {
-                        abort_and_join_task(&mut active_agent_task).await;
-                        finalize_interrupted_tui_session(&mut app, &mut state, "interrupt_event");
-                        state.finish_processing_cycle("⏹ interrupted after");
-                        state.stream_buffer.clear();
-                        state.stream_muted = false;
-                        state.stream_needs_break = false;
-                        state.active_tools.clear();
-                        app.running = false;
-                        break 'main_loop;
-                    }
-                    Some(Event::Shutdown) => {
+                    TerminalEvent::Shutdown => {
                         app.interrupt_controller.interrupt(None);
                         abort_and_join_task(&mut active_agent_task).await;
                         finalize_interrupted_tui_session(&mut app, &mut state, "shutdown_signal");
@@ -500,13 +467,6 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         state.stream_needs_break = false;
                         state.active_tools.clear();
                         app.running = false;
-                        break 'main_loop;
-                    }
-                    Some(Event::StreamDelta(_)) | Some(Event::StreamChunk(_)) | Some(Event::AgentDone) => {
-                        // Stream events are consumed on the dedicated stream lane.
-                    }
-                    None => {
-                        // Channel closed
                         break 'main_loop;
                     }
                 }
