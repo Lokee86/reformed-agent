@@ -13,13 +13,18 @@ pub const SUBPROCESS_ENV_PASSTHROUGH_VAR: &str = "HERMES_SUBPROCESS_ENV_PASSTHRO
 /// through a passthrough list or a force override.
 pub const KANBAN_BINDING_ENV_PREFIX: &str = "HERMES_KANBAN_";
 
+fn env_key_eq(key: &str, expected: &str) -> bool {
+    key == expected || (cfg!(windows) && key.eq_ignore_ascii_case(expected))
+}
+
+fn env_key_starts_with(key: &str, prefix: &str) -> bool {
+    key.get(..prefix.len())
+        .is_some_and(|head| head == prefix || (cfg!(windows) && head.eq_ignore_ascii_case(prefix)))
+}
+
 /// Whether `key` names a kanban binding; on Windows, in any ASCII case (the fold is ASCII only).
 pub fn is_kanban_env_key(key: &str) -> bool {
-    key.get(..KANBAN_BINDING_ENV_PREFIX.len())
-        .is_some_and(|prefix| {
-            prefix == KANBAN_BINDING_ENV_PREFIX
-                || (cfg!(windows) && prefix.eq_ignore_ascii_case(KANBAN_BINDING_ENV_PREFIX))
-        })
+    env_key_starts_with(key, KANBAN_BINDING_ENV_PREFIX)
 }
 
 pub fn normalize_env_passthrough_name(value: &str) -> Option<String> {
@@ -210,18 +215,20 @@ const SANE_PATH_ENTRIES: &[&str] = &[
     "/opt/homebrew/sbin",
 ];
 
+/// Whether `key` is stripped from subprocess environments; on Windows, matches ASCII case-insensitively.
 pub fn should_strip_subprocess_env_key(key: &str, inherit_credentials: bool) -> bool {
-    // Windows treats different spellings of a binding key as the same variable.
-    let kanban_casefold = cfg!(windows) && is_kanban_env_key(key);
     SUBPROCESS_ALWAYS_STRIP_KEYS
         .iter()
-        .any(|blocked| *blocked == key || (kanban_casefold && blocked.eq_ignore_ascii_case(key)))
+        .any(|blocked| env_key_eq(key, blocked))
         || SUBPROCESS_ENV_BLOCKLIST_PREFIXES
             .iter()
-            .any(|prefix| key.starts_with(prefix))
-        || (!inherit_credentials && SUBPROCESS_ENV_BLOCKLIST_EXACT.contains(&key))
-        || key.starts_with(SUBPROCESS_ENV_FORCE_PREFIX)
-        || key == SUBPROCESS_ENV_PASSTHROUGH_VAR
+            .any(|prefix| env_key_starts_with(key, prefix))
+        || (!inherit_credentials
+            && SUBPROCESS_ENV_BLOCKLIST_EXACT
+                .iter()
+                .any(|blocked| env_key_eq(key, blocked)))
+        || env_key_starts_with(key, SUBPROCESS_ENV_FORCE_PREFIX)
+        || env_key_eq(key, SUBPROCESS_ENV_PASSTHROUGH_VAR)
 }
 
 #[cfg(unix)]
@@ -438,6 +445,135 @@ mod tests {
         assert_eq!(env.get(scope).map(String::as_str), Some("main/K-0001"));
         assert_eq!(normalize_env_passthrough_name(task), None);
         assert_eq!(normalize_env_passthrough_name(scope), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_mixed_case_secret_keys_and_prefixes_are_stripped() {
+        let vars = [
+            ("Openai_Api_Key", "sk-mixed"),
+            ("Anthropic_Token", "ant-mixed"),
+            ("hermes_openai_api_key", "sk-hermes-mixed"),
+            ("gh_token", "ghp-lower"),
+            ("Github_Token", "ghp-mixed"),
+            ("Hermes_Policy_Admin_Token", "admin-mixed"),
+            ("Tool_Gateway_Url", "https://gw.local"),
+            ("hermes_gateway_token", "gw-lower"),
+            ("Hermes_Http_Port", "8080"),
+            ("hermes_managed_tool_gateway_key", "mtg-lower"),
+            ("_hermes_force_OPENAI_API_KEY", "sk-force-lower"),
+            ("hermes_subprocess_env_passthrough", "OPENAI_API_KEY"),
+            ("HERMES_HOME", r"C:\Users\hermes\.hermes"),
+            ("Hermes_Home", r"C:\Users\hermes\.hermes"),
+            ("NOUS_INFERENCE_BASE_URL", "https://inference.invalid"),
+            ("Nous_Inference_Base_Url", "https://inference.invalid"),
+            ("Path", r"C:\Windows\System32"),
+            ("Hermes_Kanban_Worker_Scope", "main/K-0001"),
+            ("ééééééé", "keep-utf8"),
+        ];
+
+        let default_env = build(&vars, false);
+        for stripped in [
+            "Openai_Api_Key",
+            "Anthropic_Token",
+            "hermes_openai_api_key",
+            "gh_token",
+            "Github_Token",
+            "Hermes_Policy_Admin_Token",
+            "Tool_Gateway_Url",
+            "hermes_gateway_token",
+            "Hermes_Http_Port",
+            "hermes_managed_tool_gateway_key",
+            "_hermes_force_OPENAI_API_KEY",
+            "hermes_subprocess_env_passthrough",
+        ] {
+            assert!(
+                !default_env.contains_key(stripped),
+                "{stripped} leaked with inherit_credentials=false"
+            );
+        }
+        for kept in [
+            "HERMES_HOME",
+            "Hermes_Home",
+            "NOUS_INFERENCE_BASE_URL",
+            "Nous_Inference_Base_Url",
+            "Path",
+            "Hermes_Kanban_Worker_Scope",
+            "ééééééé",
+        ] {
+            assert!(default_env.contains_key(kept), "{kept} must be kept");
+        }
+
+        // Model-driving children keep Tier-2 credentials whilst Tier-1, prefixes and control vars stay stripped.
+        let inherited = build(&vars, true);
+        assert_eq!(
+            inherited.get("Openai_Api_Key").map(String::as_str),
+            Some("sk-mixed")
+        );
+        assert_eq!(
+            inherited.get("Anthropic_Token").map(String::as_str),
+            Some("ant-mixed")
+        );
+        for always_stripped in [
+            "gh_token",
+            "Github_Token",
+            "Hermes_Policy_Admin_Token",
+            "Tool_Gateway_Url",
+            "hermes_gateway_token",
+            "Hermes_Http_Port",
+            "hermes_managed_tool_gateway_key",
+            "_hermes_force_OPENAI_API_KEY",
+            "hermes_subprocess_env_passthrough",
+        ] {
+            assert!(
+                !inherited.contains_key(always_stripped),
+                "{always_stripped} leaked with inherit_credentials=true"
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn posix_secret_keys_stay_case_sensitive() {
+        let env = build(
+            &[
+                ("Openai_Api_Key", "keep-mixed"),
+                ("gh_token", "keep-lower"),
+                ("Tool_Gateway_Url", "keep-prefix"),
+                ("_hermes_force_X", "keep-force"),
+                ("hermes_subprocess_env_passthrough", "keep-pass"),
+                ("OPENAI_API_KEY", "strip-upper"),
+                ("GH_TOKEN", "strip-tier1"),
+                ("TOOL_GATEWAY_URL", "strip-prefix"),
+                ("_HERMES_FORCE_X", "strip-force"),
+                ("HERMES_SUBPROCESS_ENV_PASSTHROUGH", "strip-pass"),
+                ("HERMES_HOME", "/home/user/.hermes"),
+                ("NOUS_INFERENCE_BASE_URL", "https://inference.invalid"),
+                ("ééééééé", "keep-utf8"),
+            ],
+            false,
+        );
+        for kept in [
+            "Openai_Api_Key",
+            "gh_token",
+            "Tool_Gateway_Url",
+            "_hermes_force_X",
+            "hermes_subprocess_env_passthrough",
+            "HERMES_HOME",
+            "NOUS_INFERENCE_BASE_URL",
+            "ééééééé",
+        ] {
+            assert!(env.contains_key(kept), "{kept} should stay on POSIX");
+        }
+        for stripped in [
+            "OPENAI_API_KEY",
+            "GH_TOKEN",
+            "TOOL_GATEWAY_URL",
+            "_HERMES_FORCE_X",
+            "HERMES_SUBPROCESS_ENV_PASSTHROUGH",
+        ] {
+            assert!(!env.contains_key(stripped), "{stripped} should be stripped");
+        }
     }
 
     #[test]
