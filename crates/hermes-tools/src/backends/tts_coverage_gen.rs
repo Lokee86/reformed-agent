@@ -1,4 +1,160 @@
 use super::*;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use wiremock::matchers::{body_json, header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn loopback_audio_client() -> Client {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(RESPONSE_TIMEOUT)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn elevenlabs_speech_preserves_audio_and_reports_service_and_file_errors() {
+    run_isolated("elevenlabs_speech_round_trip", |command, _| {
+        command.env("ELEVENLABS_API_KEY", "fixture-speech-value");
+    });
+}
+
+#[tokio::test]
+#[ignore = "run with isolated credentials by the parent test"]
+async fn elevenlabs_speech_round_trip() {
+    std::env::var_os(CHILD_ROOT).expect("isolated ElevenLabs fixture");
+    let server = MockServer::start().await;
+    assert!(server.address().ip().is_loopback());
+    let backend = MultiTtsBackend {
+        client: loopback_audio_client(),
+        elevenlabs_base_url: format!("{}/v1", server.uri()),
+        ..MultiTtsBackend::default()
+    };
+    let audio = b"fixture audio";
+    Mock::given(method("POST"))
+        .and(path("/v1/text-to-speech/fixture-voice"))
+        .and(header("xi-api-key", "fixture-speech-value"))
+        .and(body_json(json!({
+            "text": "Read the weather report",
+            "model_id": "eleven_monolingual_v1",
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(audio.to_vec()))
+        .expect(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/text-to-speech/busy"))
+        .respond_with(ResponseTemplate::new(429).set_body_string("please retry"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let temp = tempfile::tempdir().unwrap();
+    let explicit = temp.path().join("speech.mp3");
+    for desired in [Some(explicit.as_path()), None] {
+        let result = backend
+            .elevenlabs_tts(
+                "Read the weather report",
+                "fixture-voice",
+                desired.map(|path| path.to_str().unwrap()),
+            )
+            .await
+            .unwrap();
+        let result: Value = serde_json::from_str(&result).unwrap();
+        let saved = PathBuf::from(result["file"].as_str().unwrap());
+        let saved = tempfile::TempPath::try_from_path(saved).unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "provider": "elevenlabs",
+                "file": saved.display().to_string(),
+                "voice": "fixture-voice",
+                "bytes": audio.len(),
+            })
+        );
+        if let Some(desired) = desired {
+            assert_eq!(&*saved, desired);
+        } else {
+            assert_eq!(saved.parent(), Some(std::env::temp_dir().as_path()));
+            assert_eq!(
+                saved.extension().and_then(|value| value.to_str()),
+                Some("mp3")
+            );
+        }
+        assert_eq!(std::fs::read(&saved).unwrap(), audio);
+    }
+
+    let error = backend
+        .elevenlabs_tts("Read the weather report", "busy", explicit.to_str())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ToolError::ExecutionFailed(message)
+            if message == "ElevenLabs error (429 Too Many Requests): please retry"
+    ));
+    assert!(!explicit.exists());
+
+    let error = backend
+        .elevenlabs_tts(
+            "Read the weather report",
+            "fixture-voice",
+            temp.path().to_str(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ToolError::ExecutionFailed(message) if message.starts_with("Failed to write audio:")
+    ));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn incomplete_audio_response_leaves_the_target_absent() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let endpoint = format!("http://{}/audio", listener.local_addr().unwrap());
+    let client = loopback_audio_client();
+    let server = async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut request = BufReader::new(socket);
+        let mut line = String::new();
+        request.read_line(&mut line).await.unwrap();
+        assert_eq!(line, "GET /audio HTTP/1.1\r\n");
+        loop {
+            line.clear();
+            assert_ne!(request.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let mut socket = request.into_inner();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: close\r\n\r\nshort")
+            .await
+            .unwrap();
+        socket.shutdown().await.unwrap();
+    };
+    let (response, ()) = tokio::time::timeout(RESPONSE_TIMEOUT, async {
+        tokio::join!(client.get(endpoint).send(), server)
+    })
+    .await
+    .unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let destination = temp.path().join("incomplete.mp3");
+    let error = save_tts_audio_response(response.unwrap(), destination.to_str(), "Fixture TTS")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ToolError::ExecutionFailed(message) if message.starts_with("Failed to read audio:")
+    ));
+    assert!(!destination.exists());
+}
 
 #[test]
 fn command_provider_lookup_handles_flat_nested_and_missing_entries() {
@@ -274,9 +430,7 @@ fn openai_speech_uses_the_configured_endpoint_and_preserves_output_on_error() {
 #[tokio::test]
 #[ignore = "run with isolated credentials by the parent test"]
 async fn openai_speech_round_trip() {
-    use wiremock::matchers::{body_json, header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
+    std::env::var_os(CHILD_ROOT).expect("isolated OpenAI fixture");
     let server = MockServer::start().await;
     assert!(server.address().ip().is_loopback());
     let audio = b"fixture audio";

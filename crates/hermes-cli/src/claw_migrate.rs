@@ -525,27 +525,6 @@ mod tests {
     }
 
     #[test]
-    fn test_migration_dry_run() {
-        let tmp = tempfile::tempdir().unwrap();
-        let source = tmp.path().join("openclaw");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::write(source.join("SOUL.md"), "Test personality").unwrap();
-
-        let options = MigrateOptions {
-            source: Some(source.clone()),
-            dry_run: true,
-            preset: "full".to_string(),
-            overwrite: false,
-        };
-
-        let result = run_migration(&options);
-        // In dry run, personality files from source should be listed as migrated
-        // (or skipped if hermes home can't be determined)
-        let total = result.migrated.len() + result.skipped.len() + result.errors.len();
-        assert!(total > 0, "Expected at least one migration item");
-    }
-
-    #[test]
     fn migration_reports_write_failure_and_leaves_the_existing_destination() {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("source");

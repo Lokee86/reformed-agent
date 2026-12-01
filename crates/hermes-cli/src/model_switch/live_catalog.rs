@@ -209,6 +209,10 @@ async fn fetch_openai_compatible_live_models(base_url: &str, api_key: Option<&st
     if let Some(key) = api_key.map(str::trim).filter(|v| !v.is_empty()) {
         request = request.bearer_auth(key);
     }
+    fetch_model_catalog_ids(request).await
+}
+
+async fn fetch_model_catalog_ids(request: reqwest::RequestBuilder) -> Vec<String> {
     let response = match request.send().await {
         Ok(resp) => resp,
         Err(_) => return Vec::new(),
@@ -232,9 +236,6 @@ async fn fetch_openai_compatible_live_models(base_url: &str, api_key: Option<&st
                 .collect::<Vec<String>>()
         })
         .unwrap_or_default();
-    if models.is_empty() {
-        return models;
-    }
     let mut seen = HashSet::new();
     models.retain(|model| seen.insert(model.to_ascii_lowercase()));
     models
@@ -301,46 +302,7 @@ async fn fetch_nous_live_models() -> Vec<String> {
         return Vec::new();
     };
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let response = match reqwest::Client::new()
-        .get(url)
-        .bearer_auth(token)
-        .send()
-        .await
-    {
-        Ok(resp) => resp,
-        Err(_) => return Vec::new(),
-    };
-    if !response.status().is_success() {
-        return Vec::new();
-    }
-    let payload: Value = match response.json().await {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
-    };
-    let ids = payload
-        .get("data")
-        .and_then(Value::as_array)
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| row.get("id").and_then(Value::as_str))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .collect::<Vec<String>>()
-        })
-        .unwrap_or_default();
-    if ids.is_empty() {
-        return ids;
-    }
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut dedup = Vec::with_capacity(ids.len());
-    for id in ids {
-        let key = id.to_ascii_lowercase();
-        if seen.insert(key) {
-            dedup.push(id);
-        }
-    }
-    dedup
+    fetch_model_catalog_ids(reqwest::Client::new().get(url).bearer_auth(token)).await
 }
 
 #[cfg(test)]

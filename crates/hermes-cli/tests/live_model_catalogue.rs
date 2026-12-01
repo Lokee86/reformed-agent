@@ -38,6 +38,16 @@ async fn model_completions_use_configured_loopback_catalogues() {
             )
         })
         .collect();
+    providers.remove("nous");
+    Mock::given(method("GET"))
+        .and(path("/nous/models"))
+        .and(header("authorization", format!("Bearer {FIXTURE_KEY}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"id": " Fixture-Nous "}, {"id": "fixture-nous"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
     let fallback = &[" Local-Fallback ", "local-fallback", "summary"][..];
     let fallback_models = &["Local-Fallback", "summary"][..];
     let live_models = &["zulu-v1", "MixCase", "local-summary"][..];
@@ -119,6 +129,8 @@ async fn model_completions_use_configured_loopback_catalogues() {
     let mut hermes = isolated_hermes(sandbox.path());
     hermes
         .args(["model", "--completion-values"])
+        .env("NOUS_API_KEY", FIXTURE_KEY)
+        .env("NOUS_INFERENCE_BASE_URL", format!("{}/nous/", server.uri()))
         .env("HTTP_PROXY", "http://127.0.0.1:1")
         .env("HTTPS_PROXY", "http://127.0.0.1:1")
         .env("NO_PROXY", "127.0.0.1");
@@ -133,13 +145,25 @@ async fn model_completions_use_configured_loopback_catalogues() {
         .filter(|line| line.starts_with(PREFIX))
         .collect();
     assert_eq!(completions, expected);
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| line.eq_ignore_ascii_case("nous:fixture-nous"))
+            .collect::<Vec<_>>(),
+        ["nous:Fixture-Nous"]
+    );
 
     server.verify().await;
     let received = server.received_requests().await.unwrap();
-    assert_eq!(received.len(), 5);
+    assert_eq!(received.len(), 6);
     let keyless = received
         .iter()
         .find(|request| request.url.path() == "/keyless/models")
         .unwrap();
     assert!(!keyless.headers.contains_key("authorization"));
+    let nous = received
+        .iter()
+        .find(|request| request.url.path() == "/nous/models")
+        .unwrap();
+    assert!(nous.url.query().is_none());
 }

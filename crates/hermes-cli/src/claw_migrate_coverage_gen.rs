@@ -2,7 +2,7 @@ use super::*;
 use std::ffi::OsString;
 use std::fs;
 
-fn migrate_in_home(source: &Path, home: &Path) -> MigrationResult {
+fn migrate_in_home(home: &Path, options: &MigrateOptions) -> MigrationResult {
     struct RestoreEnv([(&'static str, Option<OsString>); 3]);
 
     impl Drop for RestoreEnv {
@@ -23,10 +23,7 @@ fn migrate_in_home(source: &Path, home: &Path) -> MigrationResult {
         std::env::set_var(key, home);
     }
 
-    run_migration(&MigrateOptions {
-        source: Some(source.to_path_buf()),
-        ..MigrateOptions::default()
-    })
+    run_migration(options)
 }
 
 fn assert_item(
@@ -61,6 +58,42 @@ fn an_explicit_regular_file_is_not_a_source_directory() {
 }
 
 #[test]
+fn dry_run_reports_the_personality_copy_and_leaves_the_destination_absent() {
+    if run_isolated("dry_run_reports_the_personality_copy_and_leaves_the_destination_absent") {
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    let home = temp.path().join("home");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&home).unwrap();
+    let personality = source.join("SOUL.md");
+    let destination = home.join("SOUL.md");
+    fs::write(&personality, "Fixture personality\n").unwrap();
+
+    let result = migrate_in_home(
+        &home,
+        &MigrateOptions {
+            source: Some(source),
+            dry_run: true,
+            ..MigrateOptions::default()
+        },
+    );
+    assert!(result.errors.is_empty(), "{result:?}");
+    assert_eq!(result.migrated.len(), 1);
+    assert_item(
+        &result.migrated,
+        "personality:SOUL.md",
+        MigrationStatus::Migrated,
+        &personality,
+        Some(&destination),
+        "(dry run)",
+    );
+    assert!(!destination.exists());
+}
+
+#[test]
 fn directories_and_existing_files_receive_distinct_migration_statuses() {
     if run_isolated("directories_and_existing_files_receive_distinct_migration_statuses") {
         return;
@@ -77,7 +110,13 @@ fn directories_and_existing_files_receive_distinct_migration_statuses() {
     fs::write(source.join("USER.md"), "incoming user\n").unwrap();
     fs::write(home.join("USER.md"), "local user\n").unwrap();
 
-    let result = migrate_in_home(&source, &home);
+    let result = migrate_in_home(
+        &home,
+        &MigrateOptions {
+            source: Some(source.clone()),
+            ..MigrateOptions::default()
+        },
+    );
 
     assert_eq!(result.errors.len(), 1, "{result:?}");
     assert_item(

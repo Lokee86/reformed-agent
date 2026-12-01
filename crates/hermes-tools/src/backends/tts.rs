@@ -505,12 +505,39 @@ fn load_tts_config_from_env_or_file() -> Value {
         .unwrap_or(Value::Null)
 }
 
+async fn save_tts_audio_response(
+    response: reqwest::Response,
+    output_path: Option<&str>,
+    service: &str,
+) -> Result<(PathBuf, usize), ToolError> {
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(ToolError::ExecutionFailed(format!(
+            "{service} error ({status}): {text}"
+        )));
+    }
+
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read audio: {}", e)))?;
+    let path = output_path.map(PathBuf::from).unwrap_or_else(|| {
+        std::env::temp_dir().join(format!("hermes_tts_{}.mp3", uuid::Uuid::new_v4()))
+    });
+    tokio::fs::write(&path, &bytes)
+        .await
+        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to write audio: {}", e)))?;
+    Ok((path, bytes.len()))
+}
+
 /// TTS backend that dispatches to ElevenLabs, OpenAI, or MiniMax based on
 /// the `provider` argument. Defaults to `openai` when no API keys hint at a
 /// preferred provider.
 pub struct MultiTtsBackend {
     client: Client,
     elevenlabs_key: Option<String>,
+    elevenlabs_base_url: String,
     openai_base_url: String,
     minimax: MiniMaxTtsBackend,
     minimax_available: bool,
@@ -526,6 +553,7 @@ impl MultiTtsBackend {
         Self {
             client: Client::new(),
             elevenlabs_key: std::env::var("ELEVENLABS_API_KEY").ok(),
+            elevenlabs_base_url: "https://api.elevenlabs.io/v1".to_string(),
             openai_base_url: std::env::var("OPENAI_BASE_URL")
                 .unwrap_or_else(|_| "https://api.openai.com/v1".to_string()),
             minimax: MiniMaxTtsBackend::from_env(),
@@ -561,8 +589,8 @@ impl MultiTtsBackend {
         let resp = self
             .client
             .post(format!(
-                "https://api.elevenlabs.io/v1/text-to-speech/{}",
-                voice
+                "{}/text-to-speech/{voice}",
+                self.elevenlabs_base_url
             ))
             .header("xi-api-key", api_key)
             .json(&body)
@@ -570,32 +598,14 @@ impl MultiTtsBackend {
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("ElevenLabs API failed: {}", e)))?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(ToolError::ExecutionFailed(format!(
-                "ElevenLabs error ({}): {}",
-                status, text
-            )));
-        }
-
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read audio: {}", e)))?;
-
-        let output_path = output_path.map(PathBuf::from).unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("hermes_tts_{}.mp3", uuid::Uuid::new_v4()))
-        });
-        tokio::fs::write(&output_path, &bytes)
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to write audio: {}", e)))?;
+        let (output_path, byte_count) =
+            save_tts_audio_response(resp, output_path, "ElevenLabs").await?;
 
         Ok(json!({
             "provider": "elevenlabs",
             "file": output_path.display().to_string(),
             "voice": voice,
-            "bytes": bytes.len(),
+            "bytes": byte_count,
         })
         .to_string())
     }
@@ -649,33 +659,15 @@ impl MultiTtsBackend {
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("OpenAI TTS API failed: {}", e)))?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(ToolError::ExecutionFailed(format!(
-                "OpenAI TTS error ({}): {}",
-                status, text
-            )));
-        }
-
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read audio: {}", e)))?;
-
-        let output_path = output_path.map(PathBuf::from).unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("hermes_tts_{}.mp3", uuid::Uuid::new_v4()))
-        });
-        tokio::fs::write(&output_path, &bytes)
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to write audio: {}", e)))?;
+        let (output_path, byte_count) =
+            save_tts_audio_response(resp, output_path, "OpenAI TTS").await?;
 
         Ok(json!({
             "provider": "openai",
             "transport": transport,
             "file": output_path.display().to_string(),
             "voice": voice,
-            "bytes": bytes.len(),
+            "bytes": byte_count,
         })
         .to_string())
     }
