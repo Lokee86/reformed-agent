@@ -595,6 +595,15 @@ mod tests {
             .expect("seed catalog suggestions");
         let accepted_id = created[0].id.clone();
         assert!(store.mark_accepted(&accepted_id).expect("accepted"));
+        let accepted = store.load_suggestions().expect("accepted records");
+        assert!(!store.mark_accepted(&accepted_id).expect("already accepted"));
+        assert!(!store
+            .dismiss_suggestion(&accepted_id)
+            .expect("accepted cannot be dismissed"));
+        assert_eq!(
+            store.load_suggestions().expect("unchanged records"),
+            accepted
+        );
         assert!(store.dismiss_suggestion("1").expect("dismiss remaining"));
 
         assert_eq!(store.clear_resolved().expect("clear"), 1);

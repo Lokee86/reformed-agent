@@ -681,6 +681,45 @@ mod tests {
     }
 
     #[test]
+    fn blueprint_command_keeps_escaped_spaces_and_a_trailing_backslash() {
+        let action = resolve_blueprint_command(r"custom-reminder what=review\ archive\").unwrap();
+        assert!(matches!(
+            action,
+            BlueprintCommandAction::Filled(spec) if spec.prompt == r"Remind the user: review archive\"
+        ));
+    }
+
+    #[test]
+    fn optional_slot_preserves_defaults_and_custom_weekday_still_needs_a_mapping() {
+        let mut blueprint = get_blueprint("weekly-review").unwrap();
+        let defaults = fill_blueprint(&blueprint, &BTreeMap::new()).unwrap();
+        let day = blueprint
+            .slots
+            .iter_mut()
+            .find(|slot| slot.name == "day")
+            .unwrap();
+        day.strict = false;
+        blueprint.slots.push(BlueprintSlot {
+            optional: true,
+            ..BlueprintSlot::text("note", "Optional note", "")
+        });
+
+        assert_eq!(
+            fill_blueprint(&blueprint, &BTreeMap::new()).unwrap(),
+            defaults
+        );
+        let supplied = BTreeMap::from([("day".to_string(), "tuesday".to_string())]);
+        assert_eq!(
+            fill_blueprint(&blueprint, &supplied),
+            Err(BlueprintFillError::InvalidSlot {
+                blueprint: "weekly-review".into(),
+                slot: "day".into(),
+                reason: "unsupported day tuesday".into(),
+            })
+        );
+    }
+
+    #[test]
     fn invalid_slot_names_are_rejected() {
         let err =
             resolve_blueprint_command("morning-brief tiem=08:00").expect_err("typo should fail");
