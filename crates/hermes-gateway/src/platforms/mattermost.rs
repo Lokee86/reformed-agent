@@ -1050,6 +1050,21 @@ mod tests {
             )
             .await
             .unwrap();
+
+        for (status, body, expected_root) in [
+            (503_u16, "Fixture lookup unavailable", Some("reply8")),
+            (200, "invalid fixture JSON", Some("reply8")),
+            (200, r#"{"root_id":"invalid\u0000root"}"#, None),
+        ] {
+            let _lookup = Mock::given(method("GET"))
+                .and(path("/api/v4/posts/reply8"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let actual_root = adapter.thread_root_for_send(Some("reply8")).await;
+            assert_eq!(actual_root.as_deref(), expected_root, "reply lookup {body}");
+        }
     }
 
     #[test]
@@ -1161,7 +1176,35 @@ mod tests {
                 ));
             }
         }
-        assert_eq!(server.received_requests().await.unwrap().len(), 7);
+
+        for (status, body, diagnostic) in [
+            (
+                503_u16,
+                "Fixture upload refused",
+                "Mattermost upload error: Fixture upload refused",
+            ),
+            (
+                201,
+                "invalid fixture JSON",
+                "Mattermost upload parse failed:",
+            ),
+        ] {
+            let _upload = Mock::given(method("POST"))
+                .and(path("/api/v4/files"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let error = adapter
+                .send_file("channel8", file.to_str().unwrap(), None)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, GatewayError::SendFailed(message) if message.starts_with(diagnostic)),
+                "expected {diagnostic}, got {error}"
+            );
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 9);
     }
 
     #[tokio::test]
