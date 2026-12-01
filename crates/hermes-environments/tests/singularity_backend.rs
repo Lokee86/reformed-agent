@@ -21,6 +21,8 @@ if [ "$1" = --pwd ]; then
     cd "$2"
     shift 2
 fi
+[ "$1" = -- ] || exit 66
+shift
 [ -f "$1" ] && [ "${1##*/}" = fixture.sif ] && [ "$2" = sh ] && [ "$3" = -c ] || exit 65
 PATH=/usr/bin:/bin exec /bin/sh -c "$4"
 "#,
