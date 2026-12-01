@@ -842,6 +842,14 @@ mod tests {
 
     #[tokio::test]
     async fn file_token_store_migrates_legacy_plaintext() {
+        // Isolate the process so `tracing-core`'s callsite interest cache cannot
+        // observe another thread without a subscriber whilst this test runs.
+        const CHILD: &str = "HERMES_TEST_MIGRATE_LEGACY_PLAINTEXT";
+        const TEST: &str = "tests::file_token_store_migrates_legacy_plaintext";
+        if !storage_contract_tests::enter_isolated(CHILD, TEST, |_| {}).await {
+            return;
+        }
+
         let dir = tempdir().unwrap();
         let path = dir.path().join("tokens.json");
         let log = dir.path().join("migration.log");
@@ -850,7 +858,7 @@ mod tests {
             .with_ansi(false)
             .with_writer(std::fs::File::create(&log).unwrap())
             .finish();
-        let _subscriber = tracing::subscriber::set_default(subscriber);
+        tracing::subscriber::set_global_default(subscriber).unwrap();
 
         let mut legacy = HashMap::new();
         legacy.insert(
