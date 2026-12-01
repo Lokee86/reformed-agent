@@ -74,9 +74,20 @@ impl SqliteSessionSearchBackend {
 
     /// The triggers match hermes-agent's session store, which also replaces the older delete and
     /// update triggers that damaged the index; search only reads, so it leaves that repair there.
+    /// Messages saved before the index existed, or whilst its insert trigger was missing, are not
+    /// in it, so the transaction that adds either also rebuilds the index from `messages`.
     fn ensure_fts_schema(conn: &Connection, db_path: &str) -> Result<bool, ToolError> {
-        match conn.execute_batch(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+        // A store that cannot be inspected takes the rebuild, which reports its own failure.
+        let index_incomplete = conn
+            .query_row(
+                "SELECT COUNT(*) < 2 FROM sqlite_master
+                 WHERE (type = 'table' AND name = 'messages_fts')
+                    OR (type = 'trigger' AND name = 'messages_ai')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(true);
+        let schema = "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
                 content,
                 session_id UNINDEXED,
                 role UNINDEXED,
@@ -96,8 +107,21 @@ impl SqliteSessionSearchBackend {
                 VALUES ('delete', old.id, old.content, old.session_id, old.role);
                 INSERT INTO messages_fts(rowid, content, session_id, role)
                 VALUES (new.id, new.content, new.session_id, new.role);
-            END;",
-        ) {
+            END;";
+        let created = if index_incomplete {
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .and_then(|tx| {
+                    tx.execute_batch(schema)?;
+                    tx.execute(
+                        "INSERT INTO messages_fts(messages_fts) VALUES('rebuild')",
+                        [],
+                    )?;
+                    tx.commit()
+                })
+        } else {
+            conn.execute_batch(schema)
+        };
+        match created {
             Ok(()) => Ok(true),
             Err(err) if Self::is_fts5_unavailable_error(&err) => {
                 tracing::warn!(
@@ -979,9 +1003,12 @@ impl SqliteSessionSearchBackend {
                 ToolError::ExecutionFailed(format!("Failed to create session db directory: {}", e))
             })?;
         }
-        let conn = Connection::open(db_path).map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to open sessions DB: {}", e))
-        })?;
+        // Waits on another process's commit or index rebuild instead of failing at once.
+        let conn = Connection::open(db_path)
+            .and_then(|conn| conn.busy_timeout(Duration::from_secs(30)).map(|()| conn))
+            .map_err(|e| {
+                ToolError::ExecutionFailed(format!("Failed to open sessions DB: {}", e))
+            })?;
 
         // Align with session persistence schema used by the agent loop.
         conn.execute_batch(

@@ -919,4 +919,67 @@ mod tests {
 
         assert_eq!(ids, vec!["literal%id".to_string()], "{output}");
     }
+
+    fn fts_hits(tmp: &TempDir, word: &str) -> i64 {
+        db_conn(tmp)
+            .query_row(
+                "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH ?1",
+                [word],
+                |row| row.get(0),
+            )
+            .expect("fts count")
+    }
+
+    fn reopen(tmp: &TempDir) -> Result<SqliteSessionSearchBackend, hermes_core::ToolError> {
+        SqliteSessionSearchBackend::new(tmp.path().join("sessions.db").to_str().expect("utf8"))
+    }
+
+    /// An index made by search over a store that already holds messages, such as one whose
+    /// index was never made because FTS5 was missing, holds those messages.
+    #[test]
+    fn messages_saved_before_the_index_existed_are_indexed_when_search_makes_it() {
+        let (tmp, backend) = backend_with_db();
+        drop(backend);
+        let conn = db_conn(&tmp);
+        conn.execute_batch(
+            "DROP TRIGGER messages_ai; DROP TRIGGER messages_ad; DROP TRIGGER messages_au;
+             DROP TABLE messages_fts;",
+        )
+        .expect("drop index");
+        insert_session(&conn, "kept", None, None, None, None, "2026-01-01T00:00:00Z");
+        insert_message(&conn, "kept", "user", "foxtrot grape");
+        reopen(&tmp).expect("backend");
+        assert_eq!(fts_hits(&tmp, "foxtrot"), 1);
+    }
+
+    /// Search restores a missing insert trigger only together with the rebuild that indexes
+    /// the messages saved without it; the store would otherwise never see the gap.
+    #[test]
+    fn search_restores_the_insert_trigger_only_with_a_rebuild() {
+        let (tmp, backend) = backend_with_db();
+        drop(backend);
+        let conn = db_conn(&tmp);
+        conn.execute_batch("DROP TRIGGER messages_ai")
+            .expect("drop trigger");
+        insert_session(&conn, "kept", None, None, None, None, "2026-01-01T00:00:00Z");
+        insert_message(&conn, "kept", "user", "golf melon");
+        reopen(&tmp).expect("backend");
+        assert_eq!(fts_hits(&tmp, "golf"), 1);
+    }
+
+    /// Opening search waits on another process's commit for longer than rusqlite's default 5 s.
+    #[test]
+    fn search_opens_whilst_another_connection_writes() {
+        let (tmp, backend) = backend_with_db();
+        drop(backend);
+        let writer = db_conn(&tmp);
+        writer.execute_batch("BEGIN EXCLUSIVE").expect("lock");
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(6));
+            writer.execute_batch("COMMIT").expect("unlock");
+        });
+        let opened = reopen(&tmp);
+        release.join().expect("writer");
+        assert!(opened.is_ok(), "an open during another write fails at once");
+    }
 }
