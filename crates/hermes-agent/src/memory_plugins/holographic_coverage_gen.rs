@@ -23,9 +23,9 @@ fn fts5_unavailable_detection() {
     let err = conn
         .execute_batch("CREATE VIRTUAL TABLE t USING nosuchmodulexyz(x)")
         .unwrap_err();
-    assert!(is_fts5_unavailable(&err));
+    assert!(hermes_core::is_fts5_unavailable_message(&err.to_string()));
     let err2 = conn.execute_batch("SELEC 1").unwrap_err();
-    assert!(!is_fts5_unavailable(&err2));
+    assert!(!hermes_core::is_fts5_unavailable_message(&err2.to_string()));
 }
 
 #[test]

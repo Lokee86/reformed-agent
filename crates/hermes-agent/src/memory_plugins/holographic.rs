@@ -207,13 +207,6 @@ fn clamp_trust(v: f64) -> f64 {
     v.clamp(0.0, 1.0)
 }
 
-fn is_fts5_unavailable(error: &rusqlite::Error) -> bool {
-    let message = error.to_string().to_ascii_lowercase();
-    message.contains("no such module")
-        || message.contains("unknown tokenizer")
-        || message.contains("fts5")
-}
-
 fn escape_like(raw: &str) -> String {
     raw.replace('\\', "\\\\")
         .replace('%', "\\%")
@@ -441,7 +434,7 @@ impl HolographicMemoryPlugin {
                 }
                 Ok(true)
             }
-            Err(err) if is_fts5_unavailable(&err) => {
+            Err(err) if hermes_core::is_fts5_unavailable_message(&err.to_string()) => {
                 tracing::warn!(
                     "SQLite FTS5 unavailable for holographic memory; falling back to LIKE search: {}",
                     err
