@@ -1445,6 +1445,38 @@ note the fixtures"));
             .any(|summary| summary.name == "release-captain"));
     }
 
+    #[test]
+    fn local_skill_summaries_read_block_scalar_descriptions() {
+        let tmp = tempdir().expect("tempdir");
+        let skills_dir = tmp.path().join("skills");
+        for (name, header) in [
+            ("folded", "description: >-\n  Plain\n\n  and lean. # kept\n"),
+            ("literal", "description: |\n  First line\n    indented\n"),
+            ("empty", "description: >\nversion: 1\n"),
+        ] {
+            let dir = skills_dir.join(name);
+            std::fs::create_dir_all(&dir).expect("create skill dir");
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\n{header}tags: [prose]\n---\n# Heading {name}\n"),
+            )
+            .expect("write skill");
+        }
+
+        let titles: Vec<_> = collect_local_skill_summaries(&skills_dir)
+            .into_iter()
+            .map(|summary| (summary.name, summary.title))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("empty".to_string(), "Heading empty".to_string()),
+                ("folded".to_string(), "Plain\nand lean. # kept".to_string()),
+                ("literal".to_string(), "First line\n  indented".to_string()),
+            ]
+        );
+    }
+
     fn link_skill_dir(target: &std::path::Path, link: &std::path::Path) {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).expect("symlink");

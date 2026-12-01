@@ -434,32 +434,12 @@ fn read_local_skill_summary(root: &Path, skill_md: &Path) -> Option<LocalSkillSu
     })
 }
 
+/// A string value from the YAML header, so folded (`>`) and literal (`|`)
+/// block scalars read as their text rather than as the indicator.
 fn frontmatter_value(content: &str, key: &str) -> Option<String> {
-    let mut lines = content.lines();
-    if lines.next()?.trim() != "---" {
-        return None;
-    }
-
-    let needle = format!("{}:", key);
-    for line in lines {
-        let trimmed = line.trim();
-        if trimmed == "---" {
-            break;
-        }
-        let Some(value) = trimmed.strip_prefix(&needle) else {
-            continue;
-        };
-        let value = value
-            .trim()
-            .trim_matches('"')
-            .trim_matches('\'')
-            .trim()
-            .to_string();
-        if !value.is_empty() {
-            return Some(value);
-        }
-    }
-    None
+    let (frontmatter, _) = hermes_tools::tools::skill_utils::parse_frontmatter(content);
+    let value = frontmatter.get(key)?.as_str()?.trim();
+    (!value.is_empty()).then(|| value.to_string())
 }
 
 fn find_local_skill_markdown(skills_dir: &Path, query: &str) -> Option<PathBuf> {
