@@ -21,11 +21,21 @@ use crate::scheduler::{CronError, CronScheduler};
 /// A [`CronjobBackend`] that delegates to a running [`CronScheduler`].
 pub struct ScheduledCronjobBackend {
     scheduler: Arc<CronScheduler>,
+    run_refusal: Option<String>,
 }
 
 impl ScheduledCronjobBackend {
     pub fn new(scheduler: Arc<CronScheduler>) -> Self {
-        Self { scheduler }
+        Self {
+            scheduler,
+            run_refusal: None,
+        }
+    }
+
+    /// Refuse the `run` action with `reason`; the other actions are unchanged.
+    pub fn refusing_run(mut self, reason: impl Into<String>) -> Self {
+        self.run_refusal = Some(reason.into());
+        self
     }
 
     pub fn scheduler(&self) -> &Arc<CronScheduler> {
@@ -363,6 +373,9 @@ impl CronjobBackend for ScheduledCronjobBackend {
     }
 
     async fn run(&self, id: &str) -> Result<String, ToolError> {
+        if let Some(reason) = &self.run_refusal {
+            return Err(ToolError::ExecutionFailed(reason.clone()));
+        }
         let res = self.scheduler.run_job(id).await.map_err(cron_err_to_tool)?;
         let last_text = res
             .messages
@@ -398,6 +411,13 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let scheduler = Arc::new(cron_scheduler_for_data_dir(dir.path().to_path_buf()));
         ScheduledCronjobBackend::new(scheduler)
+    }
+
+    #[tokio::test]
+    async fn refusing_run_refuses_before_any_job_runs() {
+        let backend = make_backend().refusing_run("no runs here");
+        let err = backend.run("missing").await.expect_err("refused");
+        assert_eq!(err.to_string(), "Tool execution failed: no runs here");
     }
 
     #[test]

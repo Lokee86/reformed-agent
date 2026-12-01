@@ -860,6 +860,7 @@
             personality: None,
             ignore_user_config: false,
             ignore_rules: false,
+            run_limits: Default::default(),
         };
 
         apply_cli_runtime_overrides(&mut cfg, &cli);
@@ -884,6 +885,7 @@
             personality: None,
             ignore_user_config: false,
             ignore_rules: false,
+            run_limits: Default::default(),
         };
 
         apply_cli_runtime_overrides(&mut cfg, &cli);

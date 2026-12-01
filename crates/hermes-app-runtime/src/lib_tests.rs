@@ -157,6 +157,14 @@ mod tests {
     }
 
     #[test]
+    fn test_build_agent_config_maps_count_execute_code_turns() {
+        let mut cfg = GatewayConfig::default();
+        assert!(!build_agent_config(&cfg, "openai:gpt-4o").count_execute_code_turns);
+        cfg.agent.count_execute_code_turns = true;
+        assert!(build_agent_config(&cfg, "openai:gpt-4o").count_execute_code_turns);
+    }
+
+    #[test]
     fn test_build_agent_config_maps_delegation_max_spawn_depth_without_legacy_ceiling() {
         let mut cfg = GatewayConfig::default();
         cfg.delegation.max_spawn_depth = Some(99);

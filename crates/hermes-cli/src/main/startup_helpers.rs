@@ -208,10 +208,35 @@ fn print_app_oneshot_result(app: &App) {
     }
 }
 
+/// Exit 3 after `--max-turns` or `--max-cost` stopped a query run, 1 when `--max-cost` could
+/// not be enforced, or 0 after a cost cap set only in config stopped it; no other query-run
+/// outcome uses 3 (`gateway ensure` keeps upstream's own
+/// codes).
+fn exit_on_run_limit(stop: Option<(i32, String)>) {
+    if let Some((code, line)) = stop {
+        eprintln!("{line}");
+        std::process::exit(code);
+    }
+}
+
+/// Exit 1 when `--max-turns` or `--max-cost` was given to a run they cannot limit, rather than
+/// run it without them.
+fn refuse_run_limits(limits: hermes_cli::cli::RunLimitArgs, why: &str) {
+    if limits.any() {
+        eprintln!("Error: --max-turns and --max-cost {why}.");
+        std::process::exit(1);
+    }
+}
+
 async fn handle_local_slash_query(cli: Cli, query: &str) -> Result<bool, AgentError> {
     if !query_is_local_slash_command(query) {
         return Ok(false);
     }
+    // `/init` and skill commands can start the model loop there, which reads neither flag.
+    refuse_run_limits(
+        cli.run_limits,
+        "do not apply to a slash command, which runs in the app runtime",
+    );
     let mut app = App::new(cli).await?;
     app.handle_input(query).await?;
     Ok(true)

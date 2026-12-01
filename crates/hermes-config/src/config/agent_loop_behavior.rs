@@ -68,6 +68,10 @@ pub struct AgentLoopBehaviorConfig {
     /// means no cap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_session_cost_usd: Option<f64>,
+    /// Count turns that call only `execute_code` towards `max_turns`, which otherwise gives
+    /// them back. Not read from config: `--max-turns` sets it.
+    #[serde(skip)]
+    pub count_execute_code_turns: bool,
     /// How images reach the model: `auto` (the default) or `native`, as upstream's
     /// `agent.image_input_mode`. `native` sends image parts whatever the model's
     /// vision support. Upstream's `text` (describe images first) is not ported and
@@ -145,6 +149,7 @@ impl Default for AgentLoopBehaviorConfig {
             api_max_retries: None,
             stream_max_lifetime: None,
             max_session_cost_usd: None,
+            count_execute_code_turns: false,
             image_input_mode: None,
             prefill_messages_file: None,
         }

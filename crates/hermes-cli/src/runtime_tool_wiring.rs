@@ -71,8 +71,12 @@ pub fn wire_cron_scheduler_backend(
     tool_registry: &Arc<ToolRegistry>,
     scheduler: Arc<CronScheduler>,
 ) {
-    let backend = Arc::new(ScheduledCronjobBackend::new(scheduler));
-    let handler: Arc<dyn ToolHandler> = Arc::new(CronjobHandler::new(backend));
+    register_cronjob_tool(tool_registry, ScheduledCronjobBackend::new(scheduler));
+}
+
+/// Register `cronjob` over `backend`.
+pub fn register_cronjob_tool(tool_registry: &Arc<ToolRegistry>, backend: ScheduledCronjobBackend) {
+    let handler: Arc<dyn ToolHandler> = Arc::new(CronjobHandler::new(Arc::new(backend)));
     register_runtime_tool(
         tool_registry,
         "cronjob",

@@ -25,6 +25,26 @@ fn main() {
 async fn run_main() {
     let mut cli = Cli::parse();
     let effective_command = cli.effective_command();
+    // These run before the one-shot branch below, so `-z` does not make them a query run.
+    let runs_before_oneshot = matches!(
+        effective_command,
+        CliCommand::ImportHermesSessions(_)
+            | CliCommand::Migrate(_)
+            | CliCommand::ImportAgent(_)
+            | CliCommand::SloRollback(_)
+            | CliCommand::SessionEval(_)
+    );
+    if (cli.oneshot.is_none() || runs_before_oneshot)
+        && !matches!(
+            &effective_command,
+            CliCommand::Chat(ChatArgs { query: Some(_), .. })
+        )
+    {
+        refuse_run_limits(
+            cli.run_limits,
+            "apply only to query runs (`-z` or `chat --query`)",
+        );
+    }
     if cli.oneshot.is_some() && matches!(effective_command, CliCommand::Resume(_)) {
         eprintln!(
             "Error: `resume` cannot be combined with -z/--oneshot, which starts a fresh session \
@@ -188,6 +208,8 @@ async fn run_main() {
     let global_model_override = cli.model.clone();
     let global_provider_override = cli.provider.clone();
     let global_allow_tools_override = cli.allow_tools;
+    let run_limits = cli.run_limits;
+    run_limits.install();
     let oneshot_auth_model_hint = global_model_override.clone().or_else(|| {
         load_config(cli.config_dir.as_deref())
             .ok()
@@ -235,6 +257,10 @@ async fn run_main() {
             }
         }
         if oneshot_should_use_app_runtime(&prompt) {
+            refuse_run_limits(
+                run_limits,
+                "do not apply to one-shot runs that HERMES_ONESHOT_APP_RUNTIME or HERMES_QUORUM_AUTO_ARM sends to the app runtime. Unset them to use the flags",
+            );
             let mut app = match App::new(cli.clone()).await {
                 Ok(app) => app,
                 Err(err) => {
@@ -365,7 +391,7 @@ async fn run_main() {
                 }
             }
         }
-        if let Err(e) = result {
+        if let Err(e) = result.map(exit_on_run_limit) {
             eprintln!("Error: {}", e);
             std::process::exit(1);
         }
@@ -408,6 +434,7 @@ async fn run_main() {
                             global_allow_tools_override,
                         )
                         .await
+                        .map(exit_on_run_limit)
                     }
                     Err(err) => Err(err),
                 }
@@ -421,6 +448,7 @@ async fn run_main() {
                     global_allow_tools_override,
                 )
                 .await
+                .map(exit_on_run_limit)
             }
         }
         CliCommand::Model(ModelArgs {

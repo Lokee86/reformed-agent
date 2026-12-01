@@ -779,3 +779,56 @@ fn cli_parse_skills_blank_slate_flags() {
         _ => panic!("Expected Skills opt-in command"),
     }
 }
+
+#[test]
+fn cli_parse_run_limit_flags() {
+    let cli = Cli::try_parse_from([
+        "hermes",
+        "-z",
+        "go",
+        "--max-turns",
+        "2",
+        "--max-cost",
+        "0.25",
+    ])
+    .unwrap();
+    assert_eq!(cli.run_limits.max_turns, Some(2));
+    assert_eq!(cli.run_limits.max_cost, Some(0.25));
+    let cli = Cli::try_parse_from(["hermes", "chat", "--query", "go", "--max-cost", "0"]).unwrap();
+    assert_eq!(cli.run_limits.max_cost, Some(0.0));
+    assert_eq!(cli.run_limits.max_turns, None);
+    for bad in ["NaN", "-1", "inf", "abc", "", "1e-400"] {
+        let flag = format!("--max-cost={bad}");
+        let err = Cli::try_parse_from(["hermes", "-z", "go", flag.as_str()]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation, "{bad}");
+    }
+    let err = Cli::try_parse_from(["hermes", "-z", "go", "--max-turns=-1"]).unwrap_err();
+    assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+}
+
+#[test]
+fn run_limits_count_execute_code_turns_only_under_a_turn_cap() {
+    let applied = |max_turns, max_cost| {
+        let mut config = hermes_config::GatewayConfig::default();
+        RunLimitArgs {
+            max_turns,
+            max_cost,
+        }
+        .apply(&mut config);
+        (
+            config.max_turns,
+            config.agent.count_execute_code_turns,
+            config.agent.max_session_cost_usd,
+        )
+    };
+    let default = hermes_config::GatewayConfig::default();
+    assert_eq!(
+        applied(Some(2), None),
+        (2, true, default.agent.max_session_cost_usd)
+    );
+    assert_eq!(applied(Some(0), Some(0.5)), (0, false, Some(0.5)));
+    assert_eq!(
+        applied(None, None),
+        (default.max_turns, false, default.agent.max_session_cost_usd)
+    );
+}

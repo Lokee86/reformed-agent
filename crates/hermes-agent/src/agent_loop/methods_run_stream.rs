@@ -553,6 +553,11 @@ impl AgentLoop {
                 if let Some(ref u) = r.usage {
                     turn_usage_acc = Some(merge_usage(turn_usage_acc, u));
                 }
+                // A reply that reaches the cost cap is the last request: no retry follows it.
+                let spent_usd = spent_before_run_usd + session_cost_usd;
+                if self.config.max_cost_usd.is_some_and(|limit| spent_usd >= limit) {
+                    break r;
+                }
 
                 let has_tools = r
                     .message
@@ -696,6 +701,7 @@ impl AgentLoop {
                     }
                 }
                 if session_cost_usd >= limit {
+                    Self::keep_capped_reply(&mut ctx, &response.message);
                     ctx.add_message(Message::system(format!(
                         "Cost guard tripped: session spend ${:.4} exceeded max_cost_usd ${:.4}. Stopping loop.",
                         session_cost_usd, limit
@@ -1464,7 +1470,8 @@ impl AgentLoop {
                     compressed_transcripts: ctx.take_compressed_transcripts(),
                 });
             }
-            if !tool_calls.is_empty()
+            if !self.config.count_execute_code_turns
+                && !tool_calls.is_empty()
                 && tool_calls
                     .iter()
                     .all(|tc| tc.function.name == "execute_code")

@@ -72,7 +72,9 @@ pub fn read_chat_query(
     Ok(Some(text.to_string()))
 }
 
-/// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`.
+/// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`. A query run that the
+/// installed [`crate::cli::RunLimitArgs`] stopped, or whose `--max-cost` could not be enforced,
+/// returns the exit code and the line to print on stderr.
 pub async fn handle_cli_chat(
     query: Option<String>,
     preload_skill: Option<String>,
@@ -80,9 +82,9 @@ pub async fn handle_cli_chat(
     model_override: Option<String>,
     provider_override: Option<String>,
     allow_tools_flag: bool,
-) -> Result<(), hermes_core::AgentError> {
+) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
     use crate::runtime_tool_wiring::{
-        connect_configured_mcp_servers, wire_cron_scheduler_backend, wire_stdio_clarify_backend,
+        connect_configured_mcp_servers, register_cronjob_tool, wire_stdio_clarify_backend,
     };
     use crate::terminal_backend::build_terminal_backend;
     use hermes_cli_ui::tool_preview::{build_tool_preview_from_value, tool_emoji};
@@ -102,6 +104,12 @@ pub async fn handle_cli_chat(
 
     if yolo {
         config.approval.require_approval = false;
+    }
+    let run_limits = crate::cli::RunLimitArgs::installed();
+    run_limits.apply(&mut config);
+    if run_limits.max_turns.is_some() {
+        // The loop reads this variable itself, so it would lift the flag's limit.
+        std::env::remove_var("HERMES_MAX_TURNS_UNLIMITED");
     }
 
     let query_mode = query.is_some();
@@ -146,8 +154,19 @@ pub async fn handle_cli_chat(
             .load_persisted_jobs()
             .await
             .map_err(|e| hermes_core::AgentError::Config(format!("cron load: {e}")))?;
-        cron_scheduler.start().await;
-        wire_cron_scheduler_backend(&tool_registry, cron_scheduler);
+        // An agent job runs its own loop, which the run limits do not count, so under either flag
+        // no due job is polled and the tool's `run` is refused.
+        let cron_backend = hermes_cron::ScheduledCronjobBackend::new(Arc::clone(&cron_scheduler));
+        let cron_backend = if run_limits.any() {
+            cron_backend.refusing_run(
+                "`run` is refused under --max-turns or --max-cost: an agent job runs its own \
+                 loop, which the limits do not count.",
+            )
+        } else {
+            cron_scheduler.start().await;
+            cron_backend
+        };
+        register_cronjob_tool(&tool_registry, cron_backend);
         let mut schemas =
             hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &tool_registry);
         crate::kanban::offer_kanban_worker_tools(&mut schemas, kanban_binding.as_ref());
@@ -263,13 +282,62 @@ pub async fn handle_cli_chat(
                 use std::io::Write as _;
                 let _ = writeln!(std::io::stderr(), "{warning}");
             }
+            return Ok(run_limit_stop(run_limits, &outcome.result));
         }
         None => {
             println!("Starting interactive chat session...");
             println!("(Use `hermes` for the default interactive TUI)");
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// The exit code and stderr line when a limit set by `--max-turns` or `--max-cost` stopped the
+/// run (3), when `--max-cost` could not stop it because the run was priced at $0 (1), or when a
+/// cost cap set only in config stopped it (0, with the guard's note, as the reply printed may be
+/// partial). The
+/// loop's own checks stop it; this reads which one did. A flag replaces the config value, so a
+/// set flag is the limit the loop enforced. The turn stop is known by the notice it adds, so a
+/// run another guard ended on the same turn count (invalid tools, the tool-loop guard) keeps
+/// its old exit code.
+fn run_limit_stop(
+    limits: crate::cli::RunLimitArgs,
+    result: &hermes_core::AgentResult,
+) -> Option<(i32, String)> {
+    let spent = result.session_cost_usd.unwrap_or(0.0);
+    let cap = limits.max_cost.filter(|usd| *usd > 0.0);
+    if let Some(usd) = cap.filter(|_| spent <= 0.0 && !result.interrupted) {
+        return Some((
+            1,
+            format!(
+                "Error: --max-cost {usd} was not enforced: the estimated spend stayed $0 (no usage or price was reported for its replies, or their price is $0)."
+            ),
+        ));
+    }
+    if result.finished_naturally || result.interrupted {
+        return None;
+    }
+    let turn_notice = Some(hermes_agent::AgentLoop::MAX_TURNS_NOTICE);
+    if result.messages.iter().any(|message| {
+        message.role == hermes_core::MessageRole::System && message.content.as_deref() == turn_notice
+    }) {
+        return limits
+            .max_turns
+            .map(|turns| (3, format!("Stopped: --max-turns {turns} reached.")));
+    }
+    if let Some(usd) = cap.filter(|usd| spent >= *usd) {
+        return Some((
+            3,
+            format!("Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."),
+        ));
+    }
+    result
+        .messages
+        .last()
+        .filter(|message| message.role == hermes_core::MessageRole::System)
+        .and_then(|message| message.content.clone())
+        .filter(|note| note.starts_with("Cost guard tripped"))
+        .map(|note| (0, note))
 }
 
 /// Handle `hermes skills [action] [name] [--extra ...]`.

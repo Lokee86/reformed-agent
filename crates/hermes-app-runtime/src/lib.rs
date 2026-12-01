@@ -170,6 +170,7 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
 
     AgentConfig {
         max_turns: config.max_turns,
+        count_execute_code_turns: config.agent.count_execute_code_turns,
         budget: config.budget.clone(),
         model: model.to_string(),
         system_prompt: config.system_prompt.clone(),

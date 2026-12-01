@@ -567,6 +567,11 @@ impl AgentLoop {
 
     const BUILTIN_DEGRADE_MODEL: &'static str = "openai:gpt-4o-mini";
 
+    /// The system message the turn limit adds before it asks for a summary; a caller finds it
+    /// in [`AgentResult::messages`] to tell that stop from the others.
+    pub const MAX_TURNS_NOTICE: &'static str = "[SYSTEM] Maximum conversation turns reached. \
+        Please provide a brief summary of what was accomplished and any remaining tasks.";
+
     /// Built-in cheap degrade target for the cost and reliability guards. It
     /// applies only when the active provider is OpenAI, so a guard never moves
     /// a turn, or its credential, to a provider the configuration did not
@@ -651,17 +656,30 @@ impl AgentLoop {
         out
     }
 
+    /// The reply that took the spend to the cap is paid for: keep its text, without the tool
+    /// calls that will not run (declared or written as text), so the caller can show and save it.
+    fn keep_capped_reply(ctx: &mut ContextManager, reply: &Message) {
+        let (mut reply, _, _) = Self::coerce_textual_tool_calls(reply.clone());
+        reply.tool_calls = None;
+        if reply
+            .content
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty())
+        {
+            ctx.add_message(reply);
+        }
+    }
+
     /// Ask the LLM for a final summary when the turn budget is exhausted.
     async fn handle_max_iterations(
         &self,
         ctx: &mut ContextManager,
     ) -> Result<Option<Message>, AgentError> {
-        ctx.add_message(Message::system(
-            "[SYSTEM] Maximum conversation turns reached. Please provide a brief summary of \
-             what was accomplished and any remaining tasks.",
-        ));
+        ctx.add_message(Message::system(Self::MAX_TURNS_NOTICE));
         let (_, model_name) = self.extract_provider_and_model(self.config.model.as_str());
-        let response = self
+        // The turns already ran; a failed summary request returns the run without a summary
+        // rather than losing it.
+        match self
             .llm_provider
             .chat_completion(
                 ctx.get_messages(),
@@ -672,8 +690,13 @@ impl AgentLoop {
                 self.extra_body_for_api_mode(&self.config.api_mode).as_ref(),
             )
             .await
-            .map_err(|e| AgentError::LlmApi(e.to_string()))?;
-        Ok(Some(response.message))
+        {
+            Ok(response) => Ok(Some(response.message)),
+            Err(err) => {
+                tracing::warn!("Summary request after the turn limit failed: {err}");
+                Ok(None)
+            }
+        }
     }
 
     async fn handle_tool_loop_guard_summary(

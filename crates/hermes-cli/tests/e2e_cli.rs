@@ -567,15 +567,53 @@ async fn run_oneshot_against_mock(
     body: serde_json::Value,
     stderr: std::process::Stdio,
 ) -> (tempfile::TempDir, std::process::Output) {
+    run_oneshot_with(dir, env, &[], "", vec![(status, body)], stderr).await
+}
+
+/// [`run_oneshot_against_mock`] with `args` after the prompt, `config` appended to
+/// `config.yaml` and `replies` (status, body) answering the requests in order; the last
+/// one answers every request after it.
+async fn run_oneshot_with(
+    dir: tempfile::TempDir,
+    env: &'static [(&'static str, &'static str)],
+    args: &'static [&'static str],
+    config: &'static str,
+    replies: Vec<(u16, serde_json::Value)>,
+    stderr: std::process::Stdio,
+) -> (tempfile::TempDir, std::process::Output) {
+    let _server = mock_provider(&dir, config, replies).await;
+    let mut command = oneshot_command(dir.path(), env, args);
+    let output =
+        tokio::task::spawn_blocking(move || command.stderr(stderr).output().expect("run hermes"))
+            .await
+            .expect("join");
+    (dir, output)
+}
+
+/// A mock provider answering with `replies` as [`run_oneshot_with`] says, and `config.yaml`
+/// in `dir` pointing at it.
+async fn mock_provider(
+    dir: &tempfile::TempDir,
+    config: &str,
+    replies: Vec<(u16, serde_json::Value)>,
+) -> wiremock::MockServer {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(status).set_body_json(body))
-        .mount(&server)
-        .await;
+    let last = replies.len() - 1;
+    for (i, (status, body)) in replies.into_iter().enumerate() {
+        let mock = Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body));
+        // An exhausted mock stops matching, so the next one mounted answers.
+        let mock = if i < last {
+            mock.up_to_n_times(1)
+        } else {
+            mock
+        };
+        mock.mount(&server).await;
+    }
     fs::write(
         dir.path().join("config.yaml"),
         format!(
@@ -588,27 +626,30 @@ llm_providers:
     discover_models: false
     models:
       deterministic: {{}}
-"#,
+{config}"#,
             server.uri()
         ),
     )
     .expect("write config");
-    let home = dir.path().to_path_buf();
-    let output = tokio::task::spawn_blocking(move || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_hermes"))
-            .current_dir(&home)
-            .env("HERMES_HOME", &home)
-            .env_remove("HERMES_ONESHOT_APP_RUNTIME")
-            .env_remove("HERMES_QUORUM_AUTO_ARM")
-            .envs(env.iter().copied())
-            .args(["-z", "where did the heron nest"])
-            .stderr(stderr)
-            .output()
-            .expect("run hermes")
-    })
-    .await
-    .expect("join");
-    (dir, output)
+    server
+}
+
+/// `hermes -z` in `home` with `env` and `args`, outside the app runtime.
+fn oneshot_command(
+    home: &std::path::Path,
+    env: &[(&str, &str)],
+    args: &[&str],
+) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hermes"));
+    command
+        .current_dir(home)
+        .env("HERMES_HOME", home)
+        .env_remove("HERMES_ONESHOT_APP_RUNTIME")
+        .env_remove("HERMES_QUORUM_AUTO_ARM")
+        .envs(env.iter().copied())
+        .args(["-z", "where did the heron nest"])
+        .args(args);
+    command
 }
 
 fn oneshot_reply() -> serde_json::Value {
@@ -889,4 +930,681 @@ async fn e2e_cli_memory_setup_previews_and_saves_self_hosted_configuration() {
     assert_eq!(config["host"], host);
     assert_eq!(config["base_url"], host);
     server.verify().await;
+}
+
+/// A reply asking for one more `read_file` call; 400,000 prompt tokens at the gpt-4o rate
+/// cost about $1.
+fn read_again_reply() -> serde_json::Value {
+    serde_json::json!({
+        "id": "chatcmpl-read-again",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "gpt-4o",
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": "still reading",
+                "tool_calls": [{
+                    "id": "call-read",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}
+                }]
+            },
+            "finish_reason": "tool_calls"
+        }],
+        "usage": {"prompt_tokens": 400_000, "completion_tokens": 1, "total_tokens": 400_001}
+    })
+}
+
+fn home_with_notes() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        dir.path().join("notes.txt"),
+        "the heron nests by the weir\n",
+    )
+    .expect("notes");
+    dir
+}
+
+fn tool_runs(output: &std::process::Output) -> usize {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains("read_file") && line.contains(" done"))
+        .count()
+}
+
+fn last_stderr_line(output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stderr.lines().last().unwrap_or_default().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_flag_stops_the_run_with_exit_3() {
+    // The flag beats the configured limit (1) and the unlimited-turns override; the
+    // --max-cost backstop ends a run that ignores the flag at turn 5 instead of never.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[
+            ("HERMES_MAX_TURNS", "1"),
+            ("HERMES_MAX_TURNS_UNLIMITED", "1"),
+        ],
+        &["--max-turns", "2", "--max-cost", "4.5"],
+        "max_turns: 1\n",
+        vec![(200, read_again_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 2 reached.");
+    assert_eq!(tool_runs(&output), 2, "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).ends_with("still reading\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_counts_execute_code_only_turns() {
+    // The loop gives back a turn whose every call is `execute_code` unless the flag says
+    // to count it; without that, this run would end at the tool-loop guard (turn 4) or the
+    // --max-cost backstop instead. Python is refused before any process starts, so the
+    // call fails the same way on every host.
+    let mut code = read_again_reply();
+    code["choices"][0]["message"]["tool_calls"][0]["function"] = serde_json::json!({
+        "name": "execute_code",
+        "arguments": "{\"code\":\"print(1)\",\"language\":\"python\"}"
+    });
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-turns", "2", "--max-cost", "4.5"],
+        "",
+        vec![(200, code)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 2 reached.");
+    // The call must be dispatched: an invalid-tool turn is never refunded, so it would
+    // pass without the counted line.
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("execute_code"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_flag_stops_the_run_with_exit_3() {
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-cost", "0.5"],
+        "agent:\n  max_session_cost_usd: 1000\n",
+        vec![(200, read_again_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let line = last_stderr_line(&output);
+    assert!(
+        line.starts_with("Stopped: --max-cost 0.5 reached (estimated spend $"),
+        "{line}"
+    );
+    assert_eq!(tool_runs(&output), 0, "{output:?}");
+    // The reply that crossed the cap is paid for, so its text is printed.
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("still reading\n"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_leave_a_finished_run_at_exit_0() {
+    let mut priced = oneshot_reply();
+    priced["model"] = "gpt-4o".into();
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-turns", "3", "--max-cost", "5"],
+        "",
+        vec![(200, priced)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "under the willow bridge\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_on_an_unpriced_model_says_so_and_exits_1() {
+    // `deterministic` has no known price and the reply reports no cost, so the cap
+    // cannot stop the run; the run must not pass for one the cap guarded.
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-cost", "5"],
+        "",
+        vec![(200, oneshot_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "under the willow bridge\n"
+    );
+    let line = last_stderr_line(&output);
+    assert_eq!(
+        line,
+        "Error: --max-cost 5 was not enforced: the estimated spend stayed $0 (no usage or price was reported for its replies, or their price is $0)."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_0_lifts_the_turn_limit() {
+    // Without the lift the configured limit (1) would end the run after one turn at exit 0;
+    // the --max-cost backstop ends it instead at turn 3, after 2 tool runs.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[("HERMES_MAX_TURNS", "1")],
+        &["--max-turns", "0", "--max-cost", "2.5"],
+        "",
+        vec![(200, read_again_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let line = last_stderr_line(&output);
+    assert!(
+        line.starts_with("Stopped: --max-cost 2.5 reached (estimated spend $"),
+        "{line}"
+    );
+    assert_eq!(tool_runs(&output), 2, "{output:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_config_cost_cap_on_the_last_flag_turn_keeps_exit_0() {
+    // The configured cap (0.5) stops the run on its first reply, the turn --max-turns 1
+    // also allows; the config's limit stopped it, so the old exit 0 stands.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-turns", "1"],
+        "agent:\n  max_session_cost_usd: 0.5\n",
+        vec![(200, read_again_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(tool_runs(&output), 0, "{output:?}");
+    // The kept reply is printed, and stderr says the cap stopped the run.
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("still reading\n"),
+        "{output:?}"
+    );
+    assert!(
+        last_stderr_line(&output).starts_with("Cost guard tripped: session spend $"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_0_lifts_the_configured_cap() {
+    // The configured cap (0.5) would stop the run at turn 1 with no tool run.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-cost", "0", "--max-turns", "2"],
+        "agent:\n  max_session_cost_usd: 0.5\n",
+        vec![(200, read_again_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 2 reached.");
+    assert_eq!(tool_runs(&output), 2, "{output:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_refuse_the_app_runtime() {
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[("HERMES_ONESHOT_APP_RUNTIME", "1")],
+        &["--max-turns", "2"],
+        "",
+        vec![(200, oneshot_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(last_stderr_line(&output).contains("--max-turns and --max-cost do not apply"));
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_refuse_the_quorum_auto_arm_runtime() {
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[("HERMES_QUORUM_AUTO_ARM", "1")],
+        &["--max-cost", "1"],
+        "",
+        vec![(200, oneshot_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(last_stderr_line(&output).contains("--max-turns and --max-cost do not apply"));
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[test]
+fn e2e_cli_bad_run_limit_values_are_usage_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for bad in [
+        "--max-cost=NaN",
+        "--max-cost=-0.5",
+        "--max-cost=ten",
+        "--max-cost=inf",
+        "--max-turns=two",
+        "--max-turns=-1",
+        "--max-cost=1e-400",
+    ] {
+        let assert = Command::cargo_bin("hermes")
+            .expect("hermes binary")
+            .env("HERMES_HOME", dir.path())
+            .args(["-z", "where did the heron nest", bad])
+            .assert()
+            .code(2);
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+        assert!(stderr.contains("invalid value"), "{bad}: {stderr}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_flag_alone_stops_the_run_with_exit_3() {
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-turns", "1"],
+        "",
+        vec![(200, read_again_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 1 reached.");
+    assert_eq!(tool_runs(&output), 1, "{output:?}");
+}
+
+#[test]
+fn e2e_cli_chat_without_a_query_exits_0() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        dir.path().join("config.yaml"),
+        "model: local-test:deterministic\nllm_providers:\n  local-test:\n    base_url: http://127.0.0.1:9\n    api_key: test-key\n    discover_models: false\n    models:\n      deterministic: {}\n",
+    )
+    .expect("write config");
+    let assert = Command::cargo_bin("hermes")
+        .expect("hermes binary")
+        .current_dir(dir.path())
+        .env("HERMES_HOME", dir.path())
+        .args(["chat"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+    assert!(
+        stdout.contains("Starting interactive chat session..."),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn e2e_cli_run_limit_flags_refuse_a_run_without_a_query() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for args in [
+        &["chat", "--max-turns", "2"][..],
+        &["--max-cost", "1", "version"],
+        // Runs before the one-shot branch, so `-z` does not make it a query run.
+        &["-z", "x", "session-eval", "--max-turns", "2"],
+    ] {
+        let assert = Command::cargo_bin("hermes")
+            .expect("hermes binary")
+            .env("HERMES_HOME", dir.path())
+            .args(args)
+            .assert()
+            .code(1);
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+        assert!(
+            stderr.contains(
+                "Error: --max-turns and --max-cost apply only to query runs (`-z` or `chat --query`)."
+            ),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn e2e_cli_run_limit_flags_refuse_a_slash_command() {
+    // A slash command runs in the app runtime, which can start the model loop without them.
+    let dir = tempfile::tempdir().expect("tempdir");
+    for args in [
+        &["-z", "/init", "--max-turns", "2"][..],
+        &["chat", "--query", "/help", "--max-cost", "1"],
+    ] {
+        let assert = Command::cargo_bin("hermes")
+            .expect("hermes binary")
+            .current_dir(dir.path())
+            .env("HERMES_HOME", dir.path())
+            .env_remove("HERMES_ONESHOT_APP_RUNTIME")
+            .env_remove("HERMES_QUORUM_AUTO_ARM")
+            .args(args)
+            .assert()
+            .code(1);
+        let output = assert.get_output();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            stderr.contains(
+                "Error: --max-turns and --max-cost do not apply to a slash command, which runs in the app runtime."
+            ),
+            "{args:?}: {stderr}"
+        );
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+    }
+    // `chat --query -` reads the query from standard input before the slash check.
+    let assert = Command::cargo_bin("hermes")
+        .expect("hermes binary")
+        .current_dir(dir.path())
+        .env("HERMES_HOME", dir.path())
+        .env_remove("HERMES_ONESHOT_APP_RUNTIME")
+        .env_remove("HERMES_QUORUM_AUTO_ARM")
+        .args(["chat", "--query", "-", "--max-turns", "2"])
+        .write_stdin("/init\n")
+        .assert()
+        .code(1);
+    let output = assert.get_output();
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("do not apply to a slash command"),
+        "{output:?}"
+    );
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_keeps_an_answer_that_crosses_the_cap() {
+    // The answer that crossed the cap is paid for, so it is printed; the cap was reached, so
+    // the exit code still says so.
+    let mut answer = oneshot_reply();
+    answer["model"] = "gpt-4o".into();
+    answer["usage"] = read_again_reply()["usage"].clone();
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-cost", "0.5"],
+        "",
+        vec![(200, answer)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(
+        last_stderr_line(&output).starts_with("Stopped: --max-cost 0.5 reached"),
+        "{output:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "under the willow bridge\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_strips_a_textual_tool_call_from_the_kept_reply() {
+    // A tool call the model wrote as text will not run once the cap is reached; only the
+    // reply's own text is printed, as on a run with no cap.
+    let mut answer = oneshot_reply();
+    answer["model"] = "gpt-4o".into();
+    answer["usage"] = read_again_reply()["usage"].clone();
+    answer["choices"][0]["message"]["content"] = concat!(
+        "under the willow bridge\n",
+        r#"<tool_call>{"name":"read_file","arguments":{"path":"notes.txt"}}</tool_call>"#
+    )
+    .into();
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-cost", "0.5"],
+        "",
+        vec![(200, answer)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "under the willow bridge\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_sends_no_retry_after_an_empty_reply_crosses_it() {
+    // An empty reply is asked again, but this one cost about $1, past the 0.5 cap: the run
+    // stops on it and the answer behind it is never requested.
+    let mut empty = oneshot_reply();
+    empty["model"] = "gpt-4o".into();
+    empty["usage"] = read_again_reply()["usage"].clone();
+    empty["choices"][0]["message"]["content"] = "".into();
+    empty["choices"][0]["finish_reason"] = "length".into();
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-cost", "0.5"],
+        "",
+        vec![(200, empty), (200, oneshot_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "(no assistant reply)\n"
+    );
+    assert!(
+        last_stderr_line(&output).starts_with("Stopped: --max-cost 0.5 reached"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_counts_an_unpriced_reply_as_0() {
+    // About $1 priced, then an answer from a model with no known price: the estimate adds $0
+    // for it, so the cap (5) is not reached and the run ends as it would without the flag.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-cost", "5"],
+        "",
+        vec![(200, read_again_reply()), (200, oneshot_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(tool_runs(&output), 1, "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("under the willow bridge\n"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_is_not_named_for_the_invalid_tool_stop() {
+    // The model calls a tool the run does not offer on every turn; the invalid-tool guard
+    // (3 tries) ends the run on turn 3, which --max-turns 3 would also allow, so the run
+    // ends as it would without the flag.
+    let mut unknown = read_again_reply();
+    unknown["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = "no_such_tool".into();
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-turns", "3"],
+        "",
+        vec![(200, unknown)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("Stopped:"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_stop_survives_a_failed_summary_request() {
+    // The turn stop asks for a summary in one more request; when that fails, the run that
+    // already happened is still printed and the limit still named.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-turns", "1"],
+        "",
+        vec![
+            (200, read_again_reply()),
+            (
+                400,
+                serde_json::json!({"error": {"message": "bad request"}}),
+            ),
+        ],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 1 reached.");
+    assert_eq!(tool_runs(&output), 1, "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("still reading\n"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_start_no_background_review() {
+    // Ten tool turns and a natural finish arm the end-of-run skill review, a second loop the
+    // limits do not count. The answer is larger than a pipe buffer and stdout is read only
+    // later, so hermes waits in its print whilst a review it started would send its request.
+    let mut read = read_again_reply();
+    read["usage"]["prompt_tokens"] = 1_000.into();
+    let mut answer = oneshot_reply();
+    answer["model"] = "gpt-4o".into();
+    answer["choices"][0]["message"]["content"] = "x".repeat(160 * 1024).into();
+    let dir = home_with_notes();
+    let server = mock_provider(
+        &dir,
+        "",
+        [vec![(200, read); 10], vec![(200, answer)]].concat(),
+    )
+    .await;
+    let child = oneshot_command(dir.path(), &[], &["--max-turns", "20", "--max-cost", "5"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run hermes");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while server.received_requests().await.expect("recorded").len() < 11
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let output = tokio::task::spawn_blocking(move || child.wait_with_output().expect("wait"))
+        .await
+        .expect("join");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(tool_runs(&output), 10, "{output:?}");
+    let requests = server.received_requests().await.expect("recorded");
+    let review = requests.iter().filter(|request| {
+        String::from_utf8_lossy(&request.body).contains("consider saving or updating a skill")
+    });
+    assert_eq!((requests.len(), review.count()), (11, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_run_no_cron_job() {
+    // A due job is polled after 1 second and runs its own loop, which the limits do not
+    // count; the answer takes 4 seconds, so the poll comes first.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut job = hermes_cron::CronJob::new("0 * * * *", "count the herons on the weir");
+    job.id = "e2e-run-limit-job".to_string();
+    job.next_run = Some(jiff::Timestamp::now() - jiff::SignedDuration::from_mins(5));
+    job.repeat = Some(1);
+    fs::create_dir_all(dir.path().join("cron")).expect("cron dir");
+    fs::write(
+        dir.path().join("cron").join(format!("{}.json", job.id)),
+        serde_json::to_vec_pretty(&job).expect("job"),
+    )
+    .expect("write job");
+    let server = mock_provider(&dir, "", vec![(200, oneshot_reply())]).await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(oneshot_reply())
+                .set_delay(std::time::Duration::from_secs(4)),
+        )
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let mut command = oneshot_command(
+        dir.path(),
+        &[("HERMES_CRON_TICK_SECS", "1")],
+        &["--max-turns", "5"],
+    );
+    let output = tokio::task::spawn_blocking(move || command.output().expect("run hermes"))
+        .await
+        .expect("join");
+    assert!(output.status.success(), "{output:?}");
+    let requests = server.received_requests().await.expect("recorded");
+    let cron = requests.iter().filter(|request| {
+        String::from_utf8_lossy(&request.body).contains("count the herons on the weir")
+    });
+    assert_eq!((requests.len(), cron.count()), (1, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_refuse_cron_job_run() {
+    // The `cronjob` tool's `run` runs the job's own loop inside the tool call, which the
+    // limits do not count, so it is refused.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut job = hermes_cron::CronJob::new("0 * * * *", "count the egrets on the weir");
+    job.id = "e2e-run-limit-run".to_string();
+    fs::create_dir_all(dir.path().join("cron")).expect("cron dir");
+    fs::write(
+        dir.path().join("cron").join(format!("{}.json", job.id)),
+        serde_json::to_vec_pretty(&job).expect("job"),
+    )
+    .expect("write job");
+    let mut run = read_again_reply();
+    run["choices"][0]["message"]["tool_calls"][0]["function"] = serde_json::json!({
+        "name": "cronjob",
+        "arguments": "{\"action\":\"run\",\"id\":\"e2e-run-limit-run\"}"
+    });
+    let server = mock_provider(&dir, "", vec![(200, run), (200, oneshot_reply())]).await;
+    let mut command = oneshot_command(dir.path(), &[], &["--max-turns", "5"]);
+    let output = tokio::task::spawn_blocking(move || command.output().expect("run hermes"))
+        .await
+        .expect("join");
+    assert!(output.status.success(), "{output:?}");
+    let requests = server.received_requests().await.expect("recorded");
+    let bodies: Vec<_> = requests
+        .iter()
+        .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+        .collect();
+    let cron = bodies
+        .iter()
+        .filter(|body| body.contains("count the egrets on the weir"));
+    assert_eq!((bodies.len(), cron.count()), (2, 0));
+    assert!(
+        bodies[1].contains("refused under --max-turns or --max-cost"),
+        "{}",
+        bodies[1]
+    );
 }

@@ -241,8 +241,8 @@ fn build_agent_for_gateway_context(
 }
 
 fn extract_last_assistant_reply(messages: &[hermes_core::Message]) -> String {
-    // A run the spend cap refused or stopped ends with the guard's note, and
-    // the reply that tripped it is not kept: the note is the answer.
+    // A run the spend cap refused or stopped ends with the guard's note, which
+    // is the answer.
     if let Some(note) = messages
         .last()
         .filter(|m| m.role == MessageRole::System)

@@ -275,6 +275,11 @@ pub struct AgentConfig {
     #[serde(default = "default_max_turns")]
     pub max_turns: u32,
 
+    /// Count a turn whose tool calls are all `execute_code` towards `max_turns`; otherwise
+    /// it is given back. `--max-turns` sets it, so its limit is on every model turn.
+    #[serde(default)]
+    pub count_execute_code_turns: bool,
+
     /// Budget settings for truncating tool output.
     #[serde(default)]
     pub budget: BudgetConfig,
@@ -719,6 +724,7 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             max_turns: default_max_turns(),
+            count_execute_code_turns: false,
             budget: BudgetConfig::default(),
             model: default_model(),
             api_mode: ApiMode::default(),

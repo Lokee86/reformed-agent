@@ -1005,6 +1005,11 @@
     #[derive(Clone, Copy)]
     enum StreamRetryScenario {
         CostLimit,
+        /// Every reply costs $0.50 and has no visible text (reasoning only, or empty).
+        CostCapNoText { reasoning: bool },
+        /// Replies 1 to 5 call only `execute_code`; later ones, and the turn-limit summary,
+        /// answer in text.
+        ExecuteCodeOnly,
         UnknownTool,
         SemanticRetry,
         SemanticRetryFailure { retryable: bool },
@@ -1082,6 +1087,26 @@
             };
             Message::assistant_with_tool_calls(None, calls)
         }
+
+        fn execute_code_reply(messages: &[Message], attempt: u32) -> Message {
+            let summary_request = messages
+                .iter()
+                .any(|row| row.content.as_deref() == Some(AgentLoop::MAX_TURNS_NOTICE));
+            if summary_request || attempt > 5 {
+                return Message::assistant("Fixture finished");
+            }
+            Message::assistant_with_tool_calls(
+                None,
+                vec![ToolCall {
+                    id: format!("code-fixture-{attempt}"),
+                    function: hermes_core::FunctionCall {
+                        name: "execute_code".into(),
+                        arguments: r#"{"code":"echo 1","language":"shell"}"#.into(),
+                    },
+                    extra_content: None,
+                }],
+            )
+        }
     }
 
     #[async_trait::async_trait]
@@ -1102,6 +1127,29 @@
                     usage: Some(Self::cost_limit_usage()),
                     model: "fixture-model".into(),
                     finish_reason: Some("stop".into()),
+                });
+            }
+            if matches!(self.scenario, StreamRetryScenario::ExecuteCodeOnly) {
+                let mut calls = self.calls.lock().expect("calls lock");
+                *calls += 1;
+                return Ok(hermes_core::LlmResponse {
+                    message: Self::execute_code_reply(messages, *calls),
+                    usage: None,
+                    model: "fixture-model".into(),
+                    finish_reason: None,
+                });
+            }
+            if let StreamRetryScenario::CostCapNoText { reasoning } = self.scenario {
+                *self.calls.lock().expect("calls lock") += 1;
+                let mut message = Message::assistant("");
+                if reasoning {
+                    message.reasoning_content = Some("Fixture draft reasoning".into());
+                }
+                return Ok(hermes_core::LlmResponse {
+                    message,
+                    usage: Some(Self::cost_limit_usage()),
+                    model: "fixture-model".into(),
+                    finish_reason: Some("length".into()),
                 });
             }
             if matches!(self.scenario, StreamRetryScenario::InvalidArgumentBatch) {
@@ -1179,6 +1227,29 @@
                         ..stream_chunk_finish("stop")
                     }),
                 ],
+                StreamRetryScenario::CostCapNoText { reasoning } => vec![Ok(StreamChunk {
+                    delta: reasoning.then(|| hermes_core::StreamDelta {
+                        content: None,
+                        tool_calls: None,
+                        extra: Some(serde_json::json!({"thinking":"Fixture draft reasoning"})),
+                    }),
+                    usage: Some(Self::cost_limit_usage()),
+                    ..stream_chunk_finish("length")
+                })],
+                StreamRetryScenario::ExecuteCodeOnly => {
+                    let reply = Self::execute_code_reply(messages, attempt);
+                    match reply.tool_calls.as_deref() {
+                        Some([call]) => vec![
+                            Ok(stream_chunk_tool_name(0, &call.id, &call.function.name)),
+                            Ok(stream_chunk_tool_args(0, &call.function.arguments)),
+                            Ok(stream_chunk_finish("tool_calls")),
+                        ],
+                        _ => vec![
+                            Ok(stream_chunk_content(reply.content.as_deref().unwrap_or_default())),
+                            Ok(stream_chunk_finish("stop")),
+                        ],
+                    }
+                }
                 StreamRetryScenario::UnknownTool => vec![
                     Ok(stream_chunk_tool_name(
                         0,
@@ -1667,10 +1738,10 @@
             assert!(notices
                 .iter()
                 .any(|text| text.contains("Cost guard tripped")));
-            assert!(!result
-                .messages
-                .iter()
-                .any(|message| message.role == MessageRole::Assistant));
+            assert!(result.messages.iter().any(|message| {
+                message.role == MessageRole::Assistant
+                    && message.content.as_deref() == Some("Fixture draft")
+            }));
         }
     }
 
@@ -1713,10 +1784,156 @@
                     .as_deref()
                     .is_some_and(|text| text.contains("Cost guard tripped"))
         }));
-        assert!(!result
+        assert!(result.messages.iter().any(|row| {
+            row.role == MessageRole::Assistant && row.content.as_deref() == Some("Fixture draft")
+        }));
+    }
+
+    fn cost_cap_no_text_agent(reasoning: bool) -> (tempfile::TempDir, Arc<StreamRetryProvider>, AgentLoop) {
+        let home = tempfile::tempdir().expect("fixture home");
+        let provider = Arc::new(StreamRetryProvider::new(StreamRetryScenario::CostCapNoText {
+            reasoning,
+        }));
+        let agent = AgentLoop::new(
+            AgentConfig {
+                model: "anthropic:fixture-model".into(),
+                hermes_home: Some(home.path().to_string_lossy().into_owned()),
+                max_cost_usd: Some(0.75),
+                skip_memory: true,
+                skip_context_files: true,
+                code_index_enabled: false,
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            provider.clone(),
+        );
+        (home, provider, agent)
+    }
+
+    /// A reply with no visible text is asked again while the spend is under the cap ($0.50 of
+    /// $0.75), but the reply that reaches the cap ends the run: no retry request follows it.
+    fn assert_no_retry_after_the_cost_cap(provider: &StreamRetryProvider, result: &hermes_core::AgentResult) {
+        assert_eq!(*provider.calls.lock().expect("calls lock"), 2);
+        assert!(!result.finished_naturally);
+        assert!(!result.interrupted);
+        assert_eq!(result.total_turns, 1);
+        assert_eq!(result.session_cost_usd, Some(1.0));
+        assert!(result.messages.iter().any(|row| {
+            row.role == MessageRole::System
+                && row
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Cost guard tripped"))
+        }));
+    }
+
+    #[tokio::test]
+    async fn nonstreaming_reply_without_text_is_not_retried_past_the_cost_cap() {
+        for reasoning in [false, true] {
+            let (_home, provider, agent) = cost_cap_no_text_agent(reasoning);
+            let result = agent
+                .run(vec![Message::user("Fixture question")], None)
+                .await
+                .expect("cost guard returns the session state");
+            assert_no_retry_after_the_cost_cap(&provider, &result);
+        }
+    }
+
+    #[tokio::test]
+    async fn streamed_reply_without_text_is_not_retried_past_the_cost_cap() {
+        for reasoning in [false, true] {
+            let (_home, provider, agent) = cost_cap_no_text_agent(reasoning);
+            let result = agent
+                .run_stream(
+                    vec![Message::user("Fixture question")],
+                    None,
+                    Some(Box::new(|_| {})),
+                )
+                .await
+                .expect("cost guard returns the session state");
+            assert_no_retry_after_the_cost_cap(&provider, &result);
+        }
+    }
+
+    /// An agent capped at 2 turns whose model calls only `execute_code`; `count` is
+    /// `count_execute_code_turns`, which `--max-turns` sets.
+    fn execute_code_only_agent(
+        count: bool,
+    ) -> (tempfile::TempDir, Arc<StreamRetryProvider>, AgentLoop) {
+        let mut registry = ToolRegistry::new();
+        registry.register(
+            "execute_code",
+            ToolSchema::new(
+                "execute_code",
+                "Run a fixture snippet",
+                hermes_core::JsonSchema::new("object"),
+            ),
+            Arc::new(|_| Ok("1".to_string())),
+        );
+        let mut config = AgentConfig {
+            model: "openai:fixture-model".into(),
+            max_turns: 2,
+            count_execute_code_turns: count,
+            background_review_enabled: false,
+            skip_memory: true,
+            skip_context_files: true,
+            ..AgentConfig::default()
+        };
+        let home = isolate_route_learning_home(&mut config);
+        let provider = Arc::new(StreamRetryProvider::new(StreamRetryScenario::ExecuteCodeOnly));
+        let agent = AgentLoop::new(config, Arc::new(registry), provider.clone());
+        (home, provider, agent)
+    }
+
+    /// Counted, the 2 `execute_code` turns reach the limit: the run stops with the turn-limit
+    /// notice (the CLI's exit 3) after 3 requests, the last the summary. Uncounted (the
+    /// default), each such turn is given back and the run goes on until the model answers.
+    fn assert_execute_code_turns(
+        count: bool,
+        provider: &StreamRetryProvider,
+        result: &hermes_core::AgentResult,
+    ) {
+        let notice = result
             .messages
             .iter()
-            .any(|row| row.role == MessageRole::Assistant));
+            .any(|row| row.content.as_deref() == Some(AgentLoop::MAX_TURNS_NOTICE));
+        let requests = *provider.calls.lock().expect("calls lock");
+        if count {
+            assert_eq!(
+                (requests, result.total_turns, result.finished_naturally, notice),
+                (3, 2, false, true)
+            );
+        } else {
+            assert_eq!((requests, result.finished_naturally, notice), (6, true, false));
+        }
+    }
+
+    #[tokio::test]
+    async fn nonstreaming_max_turns_counts_execute_code_only_turns() {
+        for count in [false, true] {
+            let (_home, provider, agent) = execute_code_only_agent(count);
+            let result = agent
+                .run(vec![Message::user("Run the fixture snippet")], None)
+                .await
+                .expect("run");
+            assert_execute_code_turns(count, &provider, &result);
+        }
+    }
+
+    #[tokio::test]
+    async fn streamed_max_turns_counts_execute_code_only_turns() {
+        for count in [false, true] {
+            let (_home, provider, agent) = execute_code_only_agent(count);
+            let result = agent
+                .run_stream(
+                    vec![Message::user("Run the fixture snippet")],
+                    None,
+                    Some(Box::new(|_| {})),
+                )
+                .await
+                .expect("run");
+            assert_execute_code_turns(count, &provider, &result);
+        }
     }
 
     #[tokio::test]

@@ -1191,6 +1191,86 @@ pub struct Cli {
     /// Ignore local instruction/rules context injection (AGENTS.md/SOUL.md/etc.) for this run.
     #[arg(long, global = true)]
     pub ignore_rules: bool,
+
+    #[command(flatten)]
+    pub run_limits: RunLimitArgs,
+}
+
+/// Limits on one query run (`-z` / `chat --query`). A run one of them stops exits 3.
+#[derive(Debug, Clone, Copy, Default, Args)]
+pub struct RunLimitArgs {
+    /// Stop a query run (`-z` / `chat --query`) after N model turns and exit 3. Overrides
+    /// `max_turns`, `HERMES_MAX_TURNS` and `HERMES_MAX_TURNS_UNLIMITED`; 0 lifts the limit for
+    /// the run (config takes no 0). The stop asks the model for a summary in one more request.
+    #[arg(long, global = true, value_name = "N")]
+    pub max_turns: Option<u32>,
+
+    /// Stop a query run (`-z` / `chat --query`) once its estimated spend reaches USD and exit 3.
+    /// Overrides `agent.max_session_cost_usd`; 0 lifts the cap, as in config. Spend is checked
+    /// after each reply, so it can pass the cap by one reply; that reply's text, if any, is
+    /// printed, and exit 3 holds even when it was the whole final answer. A query run starts no
+    /// sub-agent: `delegate_task` returns a pending request. A slash command and a `-z` run under
+    /// `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` refuse both flags, as their
+    /// runtime can start one. Either flag turns off the end-of-run memory and skill review and
+    /// the running of cron jobs (due jobs and the `cronjob` tool's `run`), whose loops it would
+    /// not count. Requests a tool makes itself (`vision_analyze`, `video_analyze`,
+    /// `browser_vision`, `image_generate`, `video_generate`, `text_to_speech`, `tts_premium`,
+    /// `web_search`, `web_extract`, `web_crawl`, `session_search` summaries and
+    /// `mixture_of_agents`) are not counted by either flag. A reply with no usage or listed price
+    /// counts as $0, so the cap cannot stop a run on an unpriced model. The summary request after a
+    /// `--max-turns` stop is not counted.
+    #[arg(long, global = true, value_name = "USD", value_parser = parse_max_cost)]
+    pub max_cost: Option<f64>,
+}
+
+static RUN_LIMITS: std::sync::OnceLock<RunLimitArgs> = std::sync::OnceLock::new();
+
+impl RunLimitArgs {
+    /// Make these the limits for query runs in this process, as `--ignore-rules` sets its
+    /// environment variable for the whole process. The first call wins. A process-wide value
+    /// rather than a parameter: one of `handle_cli_chat`'s 5 callers is an OAuth retry no test
+    /// can reach, and a new argument there would be an untested line.
+    pub fn install(self) {
+        let _ = RUN_LIMITS.set(self);
+    }
+
+    /// The installed limits; none when nothing was installed.
+    pub fn installed() -> Self {
+        RUN_LIMITS.get().copied().unwrap_or_default()
+    }
+
+    /// Whether either flag was given.
+    pub fn any(self) -> bool {
+        self.max_turns.is_some() || self.max_cost.is_some()
+    }
+
+    /// Write these limits into the run's config. A turn cap above 0 also counts turns that
+    /// call only `execute_code`, which the loop otherwise gives back; 0 lifts the limit and changes
+    /// no other turn setting. Either flag turns off the end-of-run review, a second loop the limits
+    /// do not count.
+    pub fn apply(self, config: &mut hermes_config::GatewayConfig) {
+        if self.any() {
+            config.agent.background_review_enabled = false;
+        }
+        if let Some(turns) = self.max_turns {
+            config.max_turns = turns;
+            config.agent.count_execute_code_turns = turns > 0;
+        }
+        if let Some(usd) = self.max_cost {
+            config.agent.max_session_cost_usd = Some(usd);
+        }
+    }
+}
+
+/// A finite amount of 0 or more; text such as `1e-400` that parses to 0 without being a zero
+/// is refused, so it cannot lift the cap.
+fn parse_max_cost(raw: &str) -> Result<f64, String> {
+    raw.parse::<f64>()
+        .ok()
+        .filter(|usd| {
+            usd.is_finite() && (*usd > 0.0 || raw.bytes().all(|b| matches!(b, b'0' | b'.')))
+        })
+        .ok_or_else(|| format!("`{raw}` is not 0 or a positive number of US dollars"))
 }
 
 impl Cli {
