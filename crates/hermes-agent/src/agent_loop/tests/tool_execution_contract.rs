@@ -190,3 +190,35 @@ fn tool_dispatch_accounts_for_errors_and_keeps_valid_results() {
     assert_eq!(errors[0].turn, 4);
     assert_eq!(errors[0].error, results[0].content);
 }
+
+/// The kanban tools refuse every call below the top level, so a delegated
+/// child is not offered them, inherited from its parent or not.
+#[test]
+fn a_delegated_child_is_not_offered_the_kanban_tools() {
+    let mut registry = ToolRegistry::new();
+    for name in ["kanban_show", "read_file"] {
+        registry.register(
+            name,
+            ToolSchema::new(name, "Test tool", JsonSchema::new("object")),
+            Arc::new(|_args| Ok(String::new())),
+        );
+    }
+    let mut config = AgentConfig::default();
+    let _home = isolate_route_learning_home(&mut config);
+    let parent = AgentLoop::new(config, Arc::new(registry), Arc::new(CounterReplyProvider));
+    let offered = |agent: &AgentLoop, tools: Option<Vec<ToolSchema>>| {
+        let mut names: Vec<String> = agent
+            .tool_schemas_for_turn(tools)
+            .into_iter()
+            .map(|schema| schema.name)
+            .collect();
+        names.sort();
+        names
+    };
+    let inherited = parent.tool_registry.schemas();
+    assert_eq!(offered(&parent, None), ["kanban_show", "read_file"]);
+
+    let child = parent.with_delegate_depth(1);
+    assert_eq!(offered(&child, None), ["read_file"]);
+    assert_eq!(offered(&child, Some(inherited)), ["read_file"]);
+}

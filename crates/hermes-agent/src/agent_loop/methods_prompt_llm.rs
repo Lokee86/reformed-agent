@@ -88,14 +88,21 @@ impl AgentLoop {
     }
 
     fn tool_schemas_for_turn(&self, tools: Option<Vec<ToolSchema>>) -> Vec<ToolSchema> {
-        tools.unwrap_or_else(|| {
+        let mut schemas = tools.unwrap_or_else(|| {
             let mut registered = self.tool_registry.schemas();
             let (provider, _) = self.extract_provider_and_model(&self.config.model);
             if self.config.api_mode == ApiMode::AnthropicMessages || provider == "anthropic" {
                 registered.sort_by(|a, b| a.name.cmp(&b.name));
             }
             registered
-        })
+        });
+        // The kanban tools refuse every call below the top level, so a
+        // delegated child is not offered them, as upstream hides the kanban
+        // toolset from delegated children.
+        if self.delegate_depth > 0 {
+            schemas.retain(|schema| !schema.name.starts_with("kanban_"));
+        }
+        schemas
     }
 
     /// Build the full system prompt including identity, memory, and plugin context.
