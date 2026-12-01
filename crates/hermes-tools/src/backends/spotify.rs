@@ -293,6 +293,7 @@ fn user_home_dir() -> Option<PathBuf> {
 fn read_spotify_credentials_from_auth_store(path: &PathBuf) -> Option<SpotifyRuntimeCredentials> {
     let raw = std::fs::read_to_string(path).ok()?;
     let value = serde_json::from_str::<Value>(&raw).ok()?;
+    hermes_core::secret_values::register_credential_json("auth", &value);
     let spotify = value
         .get("providers")
         .and_then(Value::as_object)?
@@ -522,5 +523,33 @@ mod tests {
             Some("12")
         )
         .contains("Retry after 12 seconds"));
+    }
+
+    // Fixture tokens are built at run time, so no source line looks like a
+    // credential to a secret scanner.
+    #[test]
+    fn auth_store_tokens_are_registered_for_masking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("auth.json");
+        let access = format!("spotify-store-access-{}", "3".repeat(12));
+        let refresh = format!("spotify-store-refresh-{}", "4".repeat(12));
+        std::fs::write(
+            &path,
+            serde_json::json!({"providers": {"spotify": {
+                "access_token": access,
+                "refresh_token": refresh
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+
+        let _ = read_spotify_credentials_from_auth_store(&path);
+
+        for token in [&access, &refresh] {
+            assert!(
+                hermes_core::secret_values::find(token).is_some(),
+                "{token} is not masked"
+            );
+        }
     }
 }

@@ -206,6 +206,7 @@ fn provider_auth_values(provider: &str) -> Vec<Value> {
         let Ok(value) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
+        hermes_core::secret_values::register_credential_json("auth", &value);
         if let Some(provider_value) = value
             .get("providers")
             .and_then(|providers| providers.get(provider))
@@ -488,6 +489,7 @@ fn codex_auth_store_candidate_paths() -> Vec<PathBuf> {
 fn codex_image_auth_from_store_path(path: &Path) -> Option<CodexImageAuth> {
     let raw = std::fs::read_to_string(path).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
+    hermes_core::secret_values::register_credential_json("auth", &parsed);
     let state = parsed.get("providers")?.get("openai-codex")?;
     let token = state
         .get("tokens")

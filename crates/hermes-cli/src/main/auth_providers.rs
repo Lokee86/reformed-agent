@@ -415,19 +415,50 @@ fn load_auth_pool_store(path: &Path) -> Result<AuthPoolStore, AgentError> {
     if !path.exists() {
         return Ok(AuthPoolStore::default());
     }
+    // A pool saved before saves were owner-only may still be open to other
+    // accounts; narrow it as the next save would. Best effort: a pool this
+    // account may not change is still read, with a warning.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let narrowed = std::fs::metadata(path)
+            .ok()
+            .filter(|meta| meta.is_file() && meta.permissions().mode() & 0o077 != 0)
+            .map(|_| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)));
+        if let Some(Err(error)) = narrowed {
+            let path = path.display();
+            tracing::warn!(
+                %path,
+                %error,
+                "credential pool is open to other accounts and could not be narrowed"
+            );
+        }
+    }
     let raw = std::fs::read_to_string(path)
         .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?;
-    serde_json::from_str(&raw).map_err(|e| AgentError::Config(format!("parse pool: {}", e)))
+    // From the whole file, as `AuthPoolEntry` drops fields it does not know.
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+        hermes_core::secret_values::register_credential_json("auth.pool", &value);
+    }
+    // serde's own message would quote a token it could not use.
+    serde_json::from_str(&raw).map_err(|e| {
+        let at = hermes_core::secret_values::json_error_at(&e);
+        AgentError::Config(format!("parse pool: {at}"))
+    })
 }
 
+/// Writes the pool owner-only, as it holds credentials.
 fn save_auth_pool_store(path: &Path, store: &AuthPoolStore) -> Result<(), AgentError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
+    if let Ok(value) = serde_json::to_value(store) {
+        hermes_core::secret_values::register_credential_json("auth.pool", &value);
     }
     let raw = serde_json::to_string_pretty(store).map_err(|e| AgentError::Config(e.to_string()))?;
-    std::fs::write(path, raw)
-        .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
+    hermes_config::atomic_write_owner_only(path, raw.as_bytes()).map_err(|e| {
+        // The writer reports I/O failures as `ParseError`; keep the message.
+        let message = e.to_string();
+        let message = message.strip_prefix("Parse error: ").unwrap_or(&message);
+        AgentError::Io(format!("write {}: {message}", path.display()))
+    })
 }
 
 fn resolve_pool_target(entries: &[AuthPoolEntry], target: &str) -> Option<usize> {

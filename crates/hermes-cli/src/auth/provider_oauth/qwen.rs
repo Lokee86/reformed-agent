@@ -29,6 +29,7 @@ fn read_qwen_cli_tokens() -> Result<QwenCliTokens, AgentError> {
         .map_err(|e| AgentError::Io(format!("read {}: {}", auth_path.display(), e)))?;
     let payload: Value = serde_json::from_str(&raw)
         .map_err(|e| AgentError::Config(format!("parse {}: {}", auth_path.display(), e)))?;
+    register_credential_json("qwen_oauth_file", &payload);
     let object = payload.as_object().ok_or_else(|| {
         AgentError::Config(format!(
             "invalid Qwen CLI credentials in {}",
@@ -79,6 +80,9 @@ fn read_qwen_cli_tokens() -> Result<QwenCliTokens, AgentError> {
 
 fn save_qwen_cli_tokens(tokens: &QwenCliTokens) -> Result<PathBuf, AgentError> {
     let auth_path = qwen_cli_auth_path();
+    if let Ok(value) = serde_json::to_value(tokens) {
+        register_credential_json("qwen_oauth_file", &value);
+    }
     let mut raw = serde_json::to_string_pretty(tokens)
         .map_err(|e| AgentError::Config(format!("serialize Qwen tokens: {}", e)))?;
     raw.push('\n');

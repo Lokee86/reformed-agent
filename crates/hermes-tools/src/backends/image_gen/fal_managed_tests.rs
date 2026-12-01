@@ -1551,3 +1551,30 @@ async fn generated_image_response_handles_nested_urls_and_invalid_cache_inputs()
         matches!(result, ToolError::ExecutionFailed(text) if text.contains("Could not create Codex image cache directory"))
     );
 }
+
+// Fixture tokens are built at run time, so no source line looks like a
+// credential to a secret scanner.
+#[test]
+fn image_auth_store_tokens_are_registered_for_masking() {
+    let g = EnvScope::new();
+    let auth_path = g.auth_path();
+    std::env::set_var("HERMES_AUTH_FILE", &auth_path);
+    let codex = format!("image-codex-access-{}", "7".repeat(12));
+    let fal = format!("image-fal-key-{}", "8".repeat(12));
+    std::fs::write(
+        &auth_path,
+        serde_json::json!({"providers": {"openai-codex": {"tokens": {"access_token": codex}}}})
+            .to_string(),
+    )
+    .expect("write auth");
+
+    let _ = codex_image_auth_from_store_path(&auth_path);
+    assert!(hermes_core::secret_values::find(&codex).is_some());
+    std::fs::write(
+        &auth_path,
+        serde_json::json!({"providers": {"fal": {"api_key": fal}}}).to_string(),
+    )
+    .expect("rewrite auth");
+    let _ = provider_auth_values("fal");
+    assert!(hermes_core::secret_values::find(&fal).is_some());
+}

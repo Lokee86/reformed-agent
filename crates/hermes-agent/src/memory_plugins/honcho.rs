@@ -257,6 +257,7 @@ impl HonchoConfig {
                 continue;
             };
             if let Ok(raw) = serde_json::from_str::<Value>(&content) {
+                hermes_core::secret_values::register_credential_json("honcho", &raw);
                 Self::apply_config_value(&mut config, &raw);
                 if let Some(credential) = HonchoOAuthCredential::from_host_block(&raw) {
                     config.oauth = Some(credential);
@@ -613,6 +614,7 @@ fn seed_oauth_cache(path: &Path, host: &str, credential: &HonchoOAuthCredential)
 
 fn read_oauth_credential(path: &Path, host: &str) -> Option<HonchoOAuthCredential> {
     let raw = Value::Object(config_io::read_json_object(path));
+    hermes_core::secret_values::register_credential_json("honcho", &raw);
     honcho_host_block(&raw, host).and_then(HonchoOAuthCredential::from_host_block)
 }
 
@@ -645,7 +647,10 @@ fn persist_oauth_credential(
         Value::String(credential.access_token.clone()),
     );
     block.insert("oauth".to_string(), Value::Object(credential.oauth_block()));
-    config_io::write_owner_only_atomic(path, &Value::Object(root))
+    let root = Value::Object(root);
+    // Before the write, which can fail and leave the tokens in memory only.
+    hermes_core::secret_values::register_credential_json("honcho", &root);
+    config_io::write_owner_only_atomic(path, &root)
 }
 
 fn exchange_oauth_refresh_token(

@@ -62,6 +62,7 @@ pub fn read_nous_provider_state() -> NousProviderState {
         Ok(v) => v,
         Err(_) => return NousProviderState::default(),
     };
+    hermes_core::secret_values::register_credential_json("auth", &value);
     let providers = match value.get("providers") {
         Some(Value::Object(map)) => map,
         _ => return NousProviderState::default(),
@@ -428,5 +429,27 @@ mod tests {
         });
         let _g = AuthGuard::new(Some(&payload));
         assert_eq!(read_nous_access_token(None), Some("stale-tok".to_string()));
+    }
+
+    // Fixture tokens are built at run time, so no source line looks like a
+    // credential to a secret scanner.
+    #[test]
+    fn read_state_registers_the_tokens_for_masking() {
+        let access = format!("gateway-nous-access-{}", "1".repeat(12));
+        let refresh = format!("gateway-nous-refresh-{}", "2".repeat(12));
+        let payload = json!({"providers": {"nous": {
+            "access_token": access,
+            "refresh_token": refresh
+        }}});
+        let _g = AuthGuard::new(Some(&payload));
+
+        read_nous_provider_state();
+
+        for token in [&access, &refresh] {
+            assert!(
+                hermes_core::secret_values::find(token).is_some(),
+                "{token} is not masked"
+            );
+        }
     }
 }

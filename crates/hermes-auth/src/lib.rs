@@ -78,6 +78,7 @@ impl FileTokenStore {
         let key_path = path.with_extension("key");
         let key = load_or_create_store_key(&key_path).await?;
         let (initial, migrate_legacy) = load_token_cache(&path, &key).await?;
+        register_secrets(&initial);
         let store = Self {
             path,
             key: Arc::new(key),
@@ -115,6 +116,7 @@ impl FileTokenStore {
         let _lock = lock_store_file(&self.path).await?;
         let (mut current, _) = load_token_cache(&self.path, &self.key).await?;
         change(&mut current);
+        register_secrets(&current);
         *self.cache.write().await = current;
         self.flush().await
     }
@@ -132,6 +134,14 @@ impl FileTokenStore {
             serde_json::to_vec_pretty(&envelope).map_err(|e| AgentError::Config(e.to_string()))?
         };
         write_file_private(&self.path, &content).await
+    }
+}
+
+/// Registers every token in `cache` for exact-value masking, so a token
+/// shows up masked in tool output and errors whatever its shape.
+fn register_secrets(cache: &TokenCache) {
+    if let Ok(value) = serde_json::to_value(cache) {
+        hermes_core::secret_values::register_credential_json("auth.tokens", &value);
     }
 }
 
@@ -179,8 +189,9 @@ async fn load_token_cache(
         return Ok((cache, false));
     }
 
-    let legacy: TokenCache =
-        serde_json::from_str(&raw).map_err(|e| AgentError::Config(e.to_string()))?;
+    // serde's own message would quote a token it could not use.
+    let legacy: TokenCache = serde_json::from_str(&raw)
+        .map_err(|e| AgentError::Config(hermes_core::secret_values::json_error_at(&e)))?;
     tracing::warn!(
         path = %path.display(),
         "Legacy plaintext token store detected; migrating to encrypted format"
@@ -232,7 +243,8 @@ fn decrypt_token_cache(
     let plaintext = cipher
         .decrypt(Nonce::from_slice(&nonce), ciphertext.as_ref())
         .map_err(|_| AgentError::AuthFailed("failed to decrypt token store".into()))?;
-    serde_json::from_slice::<TokenCache>(&plaintext).map_err(|e| AgentError::Config(e.to_string()))
+    serde_json::from_slice::<TokenCache>(&plaintext)
+        .map_err(|e| AgentError::Config(hermes_core::secret_values::json_error_at(&e)))
 }
 
 async fn load_or_create_store_key(path: &Path) -> Result<[u8; TOKEN_STORE_KEY_BYTES], AgentError> {
@@ -883,5 +895,79 @@ mod tests {
 
         let providers = store.list_providers().await;
         assert_eq!(providers, vec!["anthropic", "nous", "openai"]);
+    }
+
+    // Fixture tokens are built at run time, so no source line looks like a
+    // credential to a secret scanner.
+
+    #[tokio::test]
+    async fn file_token_store_registers_its_tokens_for_masking() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let loaded = format!("store-loaded-{}", "3".repeat(12));
+        let saved = format!("store-saved-{}", "4".repeat(12));
+        let mut legacy = HashMap::new();
+        legacy.insert(
+            "anthropic".to_string(),
+            sample_credential("anthropic", &loaded),
+        );
+        tokio::fs::write(&path, serde_json::to_string(&legacy).unwrap())
+            .await
+            .unwrap();
+
+        let store = FileTokenStore::new(&path).await.unwrap();
+        assert!(hermes_core::secret_values::find(&loaded).is_some());
+
+        store
+            .upsert(sample_credential("openai", &saved))
+            .await
+            .unwrap();
+        assert!(hermes_core::secret_values::find(&saved).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_token_never_shows_in_a_token_store_parse_error() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let token = format!("store-unparsed-{}", "5".repeat(12));
+        // A credential where the legacy format wants an object: serde's own
+        // message would quote it.
+        tokio::fs::write(&path, serde_json::json!({ "anthropic": token }).to_string())
+            .await
+            .unwrap();
+
+        // `err().expect`: a token store has no `Debug` to print.
+        let err = FileTokenStore::new(&path)
+            .await
+            .err()
+            .expect("a store holding a bare string loaded")
+            .to_string();
+
+        assert!(!err.contains(&token), "{err}");
+        assert!(err.contains("line 1"), "{err}");
+    }
+
+    #[test]
+    fn a_token_never_shows_in_a_decrypted_store_parse_error() {
+        let key: [u8; TOKEN_STORE_KEY_BYTES] = rand::random();
+        let nonce: [u8; TOKEN_STORE_NONCE_BYTES] = rand::random();
+        let token = format!("store-decrypted-{}", "8".repeat(12));
+        let plaintext = serde_json::json!({ "anthropic": token }).to_string();
+        let ciphertext = Aes256Gcm::new_from_slice(&key)
+            .unwrap()
+            .encrypt(Nonce::from_slice(&nonce), plaintext.as_bytes())
+            .unwrap();
+        let envelope = TokenStoreEnvelope {
+            version: TOKEN_STORE_ENVELOPE_VERSION,
+            nonce_b64: base64::engine::general_purpose::STANDARD.encode(nonce),
+            ciphertext_b64: base64::engine::general_purpose::STANDARD.encode(ciphertext),
+        };
+
+        let err = decrypt_token_cache(&key, &envelope)
+            .expect_err("a store holding a bare string decrypted")
+            .to_string();
+
+        assert!(!err.contains(&token), "{err}");
+        assert!(err.contains("line 1"), "{err}");
     }
 }

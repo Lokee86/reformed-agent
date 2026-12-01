@@ -209,3 +209,175 @@ async fn auth_pool_imports_openai_from_the_isolated_fixture() {
             .is_none());
     }
 }
+
+// Fixture tokens are built at run time, so no source line looks like a
+// credential to a secret scanner.
+
+#[test]
+fn auth_pool_tokens_are_registered_for_masking() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("pool.json");
+    let token = format!("pool-entry-{}", "7".repeat(12));
+    std::fs::write(
+        &pool_path,
+        serde_json::json!({"providers": {"openrouter": [{
+            "id": "a", "label": "a", "auth_type": "api_key", "source": "manual",
+            "access_token": token
+        }]}})
+        .to_string(),
+    )
+    .unwrap();
+
+    load_auth_pool_store(&pool_path).unwrap();
+
+    assert!(hermes_core::secret_values::find(&token).is_some());
+}
+
+#[test]
+fn a_token_never_shows_in_the_pool_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("pool.json");
+    let token = format!("pool-unparsed-{}", "8".repeat(12));
+    // A bare credential where an entry belongs: it sits under no credential
+    // name, so it is not registered, and serde's own message would quote it.
+    std::fs::write(
+        &pool_path,
+        serde_json::json!({"providers": {"openrouter": [token]}}).to_string(),
+    )
+    .unwrap();
+
+    let err = load_auth_pool_store(&pool_path).unwrap_err().to_string();
+
+    assert!(!err.contains(&token), "{err}");
+    assert!(err.contains("line 1"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn auth_pool_is_written_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("auth").join("pool.json");
+    std::fs::create_dir_all(pool_path.parent().unwrap()).unwrap();
+    std::fs::write(&pool_path, "{}").unwrap();
+    std::fs::set_permissions(&pool_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    save_auth_pool_store(&pool_path, &AuthPoolStore::default()).unwrap();
+
+    let mode = std::fs::metadata(&pool_path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pool_open_to_other_accounts_is_narrowed_when_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("pool.json");
+    std::fs::write(&pool_path, "{}").unwrap();
+    std::fs::set_permissions(&pool_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    load_auth_pool_store(&pool_path).unwrap();
+
+    let mode = std::fs::metadata(&pool_path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn pool_tokens_under_fields_an_entry_drops_are_registered() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("pool.json");
+    let refresh = format!("pool-dropped-refresh-{}", "1".repeat(12));
+    // `AuthPoolEntry` keeps no refresh token.
+    std::fs::write(
+        &pool_path,
+        serde_json::json!({"providers": {"openrouter": [{
+            "id": "a", "label": "a", "auth_type": "oauth", "source": "manual",
+            "access_token": format!("pool-kept-access-{}", "2".repeat(12)),
+            "refresh_token": refresh
+        }]}})
+        .to_string(),
+    )
+    .unwrap();
+
+    load_auth_pool_store(&pool_path).unwrap();
+
+    assert!(hermes_core::secret_values::find(&refresh).is_some());
+}
+
+#[test]
+fn saving_the_pool_registers_the_tokens_it_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("pool.json");
+    let token = format!("pool-saved-{}", "3".repeat(12));
+    let store: AuthPoolStore = serde_json::from_value(serde_json::json!({"providers": {
+        "openrouter": [{
+            "id": "a", "label": "a", "auth_type": "api_key", "source": "manual",
+            "access_token": token
+        }]
+    }}))
+    .unwrap();
+
+    save_auth_pool_store(&pool_path, &store).unwrap();
+
+    assert!(hermes_core::secret_values::find(&token).is_some());
+}
+
+#[test]
+fn a_failed_pool_save_reports_the_io_error_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+
+    let err = save_auth_pool_store(&file.join("pool.json"), &AuthPoolStore::default())
+        .unwrap_err()
+        .to_string();
+
+    assert!(!err.contains("Parse error"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pool_path_that_is_a_folder_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("pool.json");
+    std::fs::create_dir(&pool_path).unwrap();
+    std::fs::set_permissions(&pool_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(load_auth_pool_store(&pool_path).is_err());
+
+    let mode = std::fs::metadata(&pool_path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+}
+
+// Runs the warning for a pool that cannot be narrowed: procfs refuses every
+// mode change, even the superuser's, and its files read as plain files.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pool_that_cannot_be_narrowed_is_still_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::path::Path::new("/proc/self/status");
+    let before = std::fs::metadata(path).unwrap().permissions().mode();
+    assert_ne!(before & 0o077, 0, "the fixture must be open to others");
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("warnings.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(std::fs::File::create(&log).unwrap())
+        .finish();
+
+    let err = tracing::subscriber::with_default(subscriber, || load_auth_pool_store(path))
+        .unwrap_err()
+        .to_string();
+
+    assert!(err.contains("parse pool: syntax error"), "{err}");
+    let after = std::fs::metadata(path).unwrap().permissions().mode();
+    assert_eq!(after, before);
+    let warnings = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        warnings.contains("could not be narrowed") && warnings.contains("/proc/self/status"),
+        "{warnings}"
+    );
+}

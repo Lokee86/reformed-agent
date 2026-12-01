@@ -786,3 +786,27 @@ async fn json_response_reports_a_truncated_body() {
         "{error}"
     );
 }
+
+// Fixture tokens are built at run time, so no source line looks like a
+// credential to a secret scanner.
+#[test]
+fn xai_auth_store_tokens_are_registered_for_masking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("auth.json");
+    let key = format!("xai-store-key-{}", "5".repeat(12));
+    let refresh = format!("xai-store-refresh-{}", "6".repeat(12));
+    std::fs::write(
+        &path,
+        json!({"providers": {"xai": {"api_key": key, "refresh_token": refresh}}}).to_string(),
+    )
+    .unwrap();
+
+    let _ = read_xai_credentials_from_auth_store(&path);
+
+    for token in [&key, &refresh] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}

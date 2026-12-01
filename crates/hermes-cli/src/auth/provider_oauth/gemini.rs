@@ -73,6 +73,7 @@ fn read_gemini_cli_state() -> Result<GeminiOAuthFileState, AgentError> {
         .map_err(|e| AgentError::Io(format!("read {}: {}", auth_path.display(), e)))?;
     let payload: Value = serde_json::from_str(&raw)
         .map_err(|e| AgentError::Config(format!("parse {}: {}", auth_path.display(), e)))?;
+    register_credential_json("gemini_oauth_file", &payload);
     let object = payload.as_object().ok_or_else(|| {
         AgentError::Config(format!(
             "invalid Google OAuth credentials in {}",
@@ -133,17 +134,35 @@ fn read_gemini_cli_state() -> Result<GeminiOAuthFileState, AgentError> {
         .or_else(|| object.get("expires_at_ms"))
         .and_then(value_as_i64);
 
-    Ok(GeminiOAuthFileState {
+    let state = GeminiOAuthFileState {
         refresh: packed,
         access,
         expires,
         email,
         project_id,
         managed_project_id,
-    })
+    };
+    register_gemini_tokens(&state);
+    Ok(state)
+}
+
+/// Registers the access token and the bare refresh token for exact-value
+/// masking: the file keeps them under `access` and `refresh`, names that say
+/// nothing of a credential, and `refresh` packs project ids after the token.
+fn register_gemini_tokens(state: &GeminiOAuthFileState) {
+    let (refresh, _, _) = parse_packed_gemini_refresh(state.refresh.as_deref());
+    for (label, token) in [
+        ("gemini_oauth_file.access", state.access.as_deref()),
+        ("gemini_oauth_file.refresh", refresh.as_deref()),
+    ] {
+        if let Some(token) = token {
+            hermes_core::secret_values::register_credential(label, token);
+        }
+    }
 }
 
 fn save_gemini_cli_state(state: &GeminiOAuthFileState) -> Result<PathBuf, AgentError> {
+    register_gemini_tokens(state);
     let auth_path = gemini_cli_auth_path();
     let mut raw = serde_json::to_string_pretty(state)
         .map_err(|e| AgentError::Config(format!("serialize Google OAuth credentials: {}", e)))?;

@@ -10,6 +10,7 @@ use base64::engine::general_purpose::{
 };
 use base64::Engine as _;
 use hermes_core::nous_urls::{trusted_nous_inference_url, trusted_nous_portal_url};
+use hermes_core::secret_values::register_credential_json;
 use hermes_core::AgentError;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -31,8 +32,15 @@ fn load_auth_store(path: &Path) -> Result<AuthStore, AgentError> {
     if raw.trim().is_empty() {
         return Ok(AuthStore::default());
     }
-    serde_json::from_str(&raw)
-        .map_err(|e| AgentError::Config(format!("parse {}: {}", path.display(), e)))
+    // From the whole file, as `AuthStore` drops keys it does not know.
+    if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+        register_credential_json("auth", &value);
+    }
+    // serde's own message would quote a token it could not use.
+    serde_json::from_str(&raw).map_err(|e| {
+        let at = hermes_core::secret_values::json_error_at(&e);
+        AgentError::Config(format!("parse {}: {at}", path.display()))
+    })
 }
 
 fn write_owner_only_atomic(path: &Path, raw: &str) -> Result<(), AgentError> {
@@ -52,6 +60,9 @@ fn write_owner_only_atomic(path: &Path, raw: &str) -> Result<(), AgentError> {
 }
 
 fn save_auth_store(path: &Path, store: &AuthStore) -> Result<(), AgentError> {
+    if let Ok(value) = serde_json::to_value(store) {
+        register_credential_json("auth", &value);
+    }
     let mut raw = serde_json::to_string_pretty(store)
         .map_err(|e| AgentError::Config(format!("serialize auth store: {}", e)))?;
     raw.push('\n');
@@ -174,7 +185,9 @@ fn decode_jwt_exp_seconds(token: &str) -> Option<i64> {
 
 fn load_openai_oauth_import_from_path(path: &Path, base_url: &str) -> Option<OpenAiOAuthImport> {
     let raw = std::fs::read_to_string(path).ok()?;
-    let parsed: ExternalOpenAiAuthFile = serde_json::from_str(&raw).ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    register_credential_json("openai_oauth_file", &value);
+    let parsed = ExternalOpenAiAuthFile::deserialize(&value).ok()?;
     let tokens = parsed.tokens?;
     let access_token = tokens
         .access_token
@@ -230,6 +243,7 @@ pub fn discover_existing_openai_oauth() -> Result<Option<OpenAiOAuthImport>, Age
 fn read_provider_auth_state_from_store_path(path: &Path, provider: &str) -> Option<Value> {
     let raw = std::fs::read_to_string(path).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
+    register_credential_json("auth", &parsed);
     parsed
         .get("providers")
         .and_then(Value::as_object)
@@ -328,11 +342,11 @@ fn anthropic_keychain_source_path() -> PathBuf {
 }
 
 fn load_anthropic_oauth_import_from_claude_credentials_json(
-    raw: &str,
+    value: &Value,
     source_path: PathBuf,
     source: &str,
 ) -> Option<AnthropicOAuthImport> {
-    let parsed = serde_json::from_str::<ExternalClaudeCredentialsFile>(raw).ok()?;
+    let parsed = ExternalClaudeCredentialsFile::deserialize(value).ok()?;
     let oauth = parsed.claude_ai_oauth?;
     let access_token = oauth
         .access_token
@@ -359,8 +373,10 @@ fn load_anthropic_oauth_import_from_claude_credentials_json(
 }
 
 fn load_anthropic_oauth_import_from_keychain_payload(raw: &str) -> Option<AnthropicOAuthImport> {
+    let value: Value = serde_json::from_str(raw).ok()?;
+    register_credential_json("claude_keychain", &value);
     load_anthropic_oauth_import_from_claude_credentials_json(
-        raw,
+        &value,
         anthropic_keychain_source_path(),
         "macos_keychain",
     )
@@ -415,16 +431,17 @@ fn load_anthropic_oauth_import_from_keychain() -> Option<AnthropicOAuthImport> {
 
 fn load_anthropic_oauth_import_from_path(path: &Path) -> Option<AnthropicOAuthImport> {
     let raw = std::fs::read_to_string(path).ok()?;
+    let parsed: Value = serde_json::from_str(&raw).ok()?;
+    register_credential_json("claude_credentials_file", &parsed);
 
     if let Some(imported) = load_anthropic_oauth_import_from_claude_credentials_json(
-        &raw,
+        &parsed,
         path.to_path_buf(),
         "claude_code_credentials_file",
     ) {
         return Some(imported);
     }
 
-    let parsed: Value = serde_json::from_str(&raw).ok()?;
     let object = parsed.as_object()?;
     let access_token = object
         .get("access_token")
@@ -603,6 +620,7 @@ pub fn read_valid_nous_auth_state() -> Result<Option<NousAuthState>, AgentError>
 fn load_nous_oauth_import_from_path(path: &Path) -> Option<NousOAuthImport> {
     let raw = std::fs::read_to_string(path).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
+    register_credential_json("nous_oauth_file", &parsed);
     let state = parse_nous_oauth_state(parsed)?;
     Some(NousOAuthImport {
         state,

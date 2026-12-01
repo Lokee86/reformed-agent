@@ -257,7 +257,7 @@ impl AgentLoop {
         let provider_key = Self::oauth_store_provider_key(provider)?;
         let path = std::fs::canonicalize(self.auth_tokens_path()).ok()?;
         let raw = std::fs::read_to_string(&path).ok()?;
-        let mut entries: HashMap<String, OAuthStoreCredential> = serde_json::from_str(&raw).ok()?;
+        let mut entries = Self::parse_oauth_store(&raw)?;
         Self::overlay_unsaved_oauth_credentials(&path, &mut entries);
         let cred = entries.get(provider_key)?;
         if cred.access_token.trim().is_empty() {
@@ -400,9 +400,17 @@ impl AgentLoop {
     /// written in place of its entry.
     async fn read_oauth_store(path: &Path) -> Option<HashMap<String, OAuthStoreCredential>> {
         let raw = tokio::fs::read_to_string(path).await.ok()?;
-        let mut entries: HashMap<String, OAuthStoreCredential> = serde_json::from_str(&raw).ok()?;
+        let mut entries = Self::parse_oauth_store(&raw)?;
         Self::overlay_unsaved_oauth_credentials(path, &mut entries);
         Some(entries)
+    }
+
+    /// `tokens.json` parsed, with every token in it registered for
+    /// exact-value masking, so a token shows up masked in tool output.
+    fn parse_oauth_store(raw: &str) -> Option<HashMap<String, OAuthStoreCredential>> {
+        let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+        hermes_core::secret_values::register_credential_json("auth.tokens", &value);
+        serde_json::from_value(value).ok()
     }
 
     /// Puts each kept credential for the store at `path` in place of its
@@ -507,6 +515,16 @@ impl AgentLoop {
                 return None;
             }
         };
+        // Before first use and before the write, which can fail and leave
+        // the token in memory only.
+        let register = |field: &str, token: &str| {
+            let label = format!("auth.tokens.{provider_key}.{field}");
+            hermes_core::secret_values::register_credential(&label, token);
+        };
+        register("access_token", &refreshed.access_token);
+        if let Some(refresh) = refreshed.refresh_token.as_deref() {
+            register("refresh_token", refresh);
+        }
         let access_token = refreshed.access_token.clone();
         if let Ok(mut unsaved) = UNSAVED_OAUTH_CREDENTIALS.lock() {
             // After an earlier exchange that was not written either, the

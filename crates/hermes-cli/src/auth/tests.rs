@@ -1603,3 +1603,300 @@ fn owner_only_credential_write_refuses_a_link_whose_target_folder_is_missing() {
     assert!(write_owner_only_atomic(&link, "{}\n").is_err());
     assert!(!missing.exists(), "the link's target folder was created");
 }
+
+// Fixture tokens are built at run time, so no source line looks like a
+// credential to a secret scanner. Each test's values carry a prefix no other
+// test uses, as the registry they land in is shared by the whole binary.
+
+#[test]
+fn auth_and_oauth_files_register_their_tokens_for_masking() {
+    let dir = tempfile::tempdir().unwrap();
+    let access = format!("auth-store-access-{}", "1".repeat(12));
+    let refresh = format!("nous-file-refresh-{}", "2".repeat(12));
+    let codex = format!("auth-store-codex-{}", "3".repeat(12));
+    let keychain = format!("keychain-payload-{}", "4".repeat(12));
+    let store = dir.path().join("auth.json");
+    std::fs::write(
+        &store,
+        json!({"providers": {"nous": {"access_token": access}}}).to_string(),
+    )
+    .unwrap();
+    // A store read only as a source of imports, never through load_auth_store.
+    let import = dir.path().join("import.json");
+    std::fs::write(
+        &import,
+        json!({"providers": {"openai-codex": {"tokens": {"access_token": codex}}}}).to_string(),
+    )
+    .unwrap();
+    let nous = dir.path().join("nous.json");
+    std::fs::write(&nous, json!({"refresh_token": refresh}).to_string()).unwrap();
+
+    load_auth_store(&store).unwrap();
+    let _ = load_nous_oauth_import_from_path(&nous);
+    let _ = read_provider_auth_state_from_store_path(&import, "openai-codex");
+    let _ = load_anthropic_oauth_import_from_keychain_payload(
+        &json!({"claudeAiOauth": {"accessToken": keychain}}).to_string(),
+    );
+
+    for token in [&access, &refresh, &codex, &keychain] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn a_token_never_shows_in_an_auth_file_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    let token = format!("auth-store-unparsed-{}", "5".repeat(12));
+    // A credential where the version number belongs: serde's own message
+    // would quote it, and under that key it is not registered for masking.
+    std::fs::write(&store, json!({"version": token}).to_string()).unwrap();
+
+    let err = load_auth_store(&store).unwrap_err().to_string();
+
+    assert!(!err.contains(&token), "{err}");
+    assert!(err.contains("line 1"), "{err}");
+}
+
+#[test]
+fn token_type_scope_and_times_are_not_registered_as_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    let access = format!("auth-store-plain-{}", "6".repeat(12));
+    let plain = [
+        "unmasked-type-value",
+        "unmasked:scope-value",
+        "2031-07-04T05:06:07+00:00",
+        "2031-07-04T05:06:08+00:00",
+    ];
+    std::fs::write(
+        &store,
+        json!({"providers": {"nous": {
+            "access_token": access,
+            "token_type": plain[0],
+            "scope": plain[1],
+            "agent_key_expires_at": plain[2],
+            "agent_key_obtained_at": plain[3]
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+
+    load_auth_store(&store).unwrap();
+
+    assert!(hermes_core::secret_values::find(&access).is_some());
+    for value in plain {
+        assert!(
+            hermes_core::secret_values::find(value).is_none(),
+            "{value} was registered"
+        );
+    }
+}
+
+#[test]
+fn gemini_oauth_file_tokens_are_registered_for_masking() {
+    let _guard = test_env_lock::lock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let auth_path = tmp.path().join("google_oauth.json");
+    std::env::set_var("HERMES_GEMINI_OAUTH_FILE", &auth_path);
+    let access = format!("gemini-file-access-{}", "1".repeat(12));
+    let refresh = format!("gemini-file-refresh-{}", "2".repeat(12));
+    let packed = format!("gemini-packed-refresh-{}", "3".repeat(12));
+    // The keys this program writes, whose names say nothing of a credential,
+    // then a packed `refresh_token`: the bare token sits before the first `|`.
+    let files = [
+        (
+            json!({"access": access, "refresh": format!("{refresh}|proj|managed"), "expires": 1}),
+            vec![&access, &refresh],
+        ),
+        (
+            json!({"refresh_token": format!("{packed}|proj|managed")}),
+            vec![&packed],
+        ),
+    ];
+
+    for (file, tokens) in files {
+        std::fs::write(&auth_path, file.to_string()).expect("write");
+        read_gemini_cli_state().expect("read");
+        for token in tokens {
+            assert!(
+                hermes_core::secret_values::find(token).is_some(),
+                "{token} is not masked"
+            );
+        }
+    }
+    std::env::remove_var("HERMES_GEMINI_OAUTH_FILE");
+}
+
+#[test]
+fn auth_file_tokens_under_keys_the_store_drops_are_registered() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    let access = format!("auth-store-dropped-access-{}", "1".repeat(12));
+    let refresh = format!("auth-store-dropped-refresh-{}", "2".repeat(12));
+    // An upstream store's pool, which `AuthStore` does not keep.
+    std::fs::write(
+        &store,
+        json!({"providers": {}, "credential_pool": {"nous": [
+            {"access_token": access, "refresh_token": refresh}
+        ]}})
+        .to_string(),
+    )
+    .unwrap();
+
+    load_auth_store(&store).unwrap();
+
+    for token in [&access, &refresh] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn a_credential_file_token_that_starts_like_a_path_is_registered() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    // Standard base64 may start with `/`; a credential file holds no paths.
+    let slash = format!("/auth-store-slash-{}", "3".repeat(12));
+    let tilde = format!("~auth-store-tilde-{}", "4".repeat(12));
+    std::fs::write(
+        &store,
+        json!({"providers": {"nous": {"access_token": slash, "refresh_token": tilde}}}).to_string(),
+    )
+    .unwrap();
+
+    load_auth_store(&store).unwrap();
+
+    for token in [&slash, &tilde] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn saving_the_auth_file_registers_the_tokens_it_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let access = format!("auth-store-saved-{}", "5".repeat(12));
+    let store: AuthStore =
+        serde_json::from_value(json!({"providers": {"nous": {"access_token": access}}})).unwrap();
+
+    save_auth_store(&path, &store).unwrap();
+
+    assert!(hermes_core::secret_values::find(&access).is_some());
+}
+
+#[test]
+fn saving_the_qwen_file_registers_the_tokens_it_writes() {
+    let _guard = test_env_lock::lock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::env::set_var(
+        "HERMES_QWEN_CLI_AUTH_FILE",
+        tmp.path().join("oauth_creds.json"),
+    );
+    let access = format!("qwen-saved-access-{}", "6".repeat(12));
+    let refresh = format!("qwen-saved-refresh-{}", "7".repeat(12));
+
+    save_qwen_cli_tokens(&QwenCliTokens {
+        access_token: access.clone(), // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        refresh_token: Some(refresh.clone()), // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        token_type: "Bearer".to_string(),
+        resource_url: "portal.qwen.ai".to_string(),
+        expiry_date: None,
+    })
+    .expect("save");
+
+    std::env::remove_var("HERMES_QWEN_CLI_AUTH_FILE");
+    for token in [&access, &refresh] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn saving_the_gemini_file_registers_the_tokens_it_writes() {
+    let _guard = test_env_lock::lock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::env::set_var(
+        "HERMES_GEMINI_OAUTH_FILE",
+        tmp.path().join("google_oauth.json"),
+    );
+    let access = format!("gemini-saved-access-{}", "8".repeat(12));
+    let refresh = format!("gemini-saved-refresh-{}", "9".repeat(12));
+
+    save_gemini_cli_state(&GeminiOAuthFileState {
+        refresh: Some(format!("{refresh}|proj")),
+        access: Some(access.clone()),
+        expires: None,
+        email: None,
+        project_id: None,
+        managed_project_id: None,
+    })
+    .expect("save");
+
+    std::env::remove_var("HERMES_GEMINI_OAUTH_FILE");
+    for token in [&access, &refresh] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn codex_claude_and_qwen_files_register_their_tokens_for_masking() {
+    let _guard = test_env_lock::lock();
+    let dir = tempfile::tempdir().unwrap();
+    let codex = format!("codex-file-access-{}", "1".repeat(12));
+    let claude = format!("claude-file-access-{}", "2".repeat(12));
+    let claude_flat = format!("claude-flat-access-{}", "3".repeat(12));
+    let qwen = format!("qwen-file-access-{}", "4".repeat(12));
+    let codex_path = dir.path().join("codex.json");
+    std::fs::write(
+        &codex_path,
+        json!({"tokens": {"access_token": codex}}).to_string(),
+    )
+    .unwrap();
+    let claude_path = dir.path().join("claude.json");
+    std::fs::write(
+        &claude_path,
+        json!({"claudeAiOauth": {"accessToken": claude}}).to_string(),
+    )
+    .unwrap();
+    // The flat form read when the file holds no `claudeAiOauth` entry.
+    let claude_flat_path = dir.path().join("claude-flat.json");
+    std::fs::write(
+        &claude_flat_path,
+        json!({"access_token": claude_flat}).to_string(),
+    )
+    .unwrap();
+    let qwen_path = dir.path().join("qwen.json");
+    std::fs::write(&qwen_path, json!({"access_token": qwen}).to_string()).unwrap();
+    std::env::set_var("HERMES_QWEN_CLI_AUTH_FILE", &qwen_path);
+
+    let codex_import = load_openai_oauth_import_from_path(&codex_path, DEFAULT_CODEX_BASE_URL);
+    let claude_import = load_anthropic_oauth_import_from_path(&claude_path);
+    let flat_import = load_anthropic_oauth_import_from_path(&claude_flat_path);
+    let qwen_read = read_qwen_cli_tokens();
+    std::env::remove_var("HERMES_QWEN_CLI_AUTH_FILE");
+
+    assert_eq!(codex_import.unwrap().state.tokens.access_token, codex);
+    assert_eq!(claude_import.unwrap().state.access_token, claude);
+    assert_eq!(flat_import.unwrap().state.access_token, claude_flat);
+    assert_eq!(qwen_read.unwrap().access_token, qwen);
+    for token in [&codex, &claude, &claude_flat, &qwen] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
