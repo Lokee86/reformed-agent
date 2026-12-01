@@ -372,10 +372,11 @@ fn env_text_with(
         Err(e) => return Err(io_to_config_error(e)),
     };
     let assignment = |value: &str| format!("{key}={}", value.replace('\n', "\\n"));
+    let name = env_name_key(key);
     let mut lines = Vec::new();
     let mut found = false;
     for line in original.lines() {
-        if dotenv_assignment(line).is_some_and(|(line_key, _)| line_key == key) {
+        if dotenv_assignment(line).is_some_and(|(line_key, _)| env_name_key(line_key) == name) {
             if let Some(value) = value.filter(|_| !found) {
                 lines.push(assignment(value));
             }

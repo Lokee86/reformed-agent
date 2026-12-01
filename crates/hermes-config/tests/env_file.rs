@@ -163,3 +163,27 @@ fn a_key_that_is_not_a_variable_name_is_refused_and_nothing_written() {
         );
     }
 }
+
+/// Where variable names ignore case (Windows), a line under another spelling of a name holds
+/// the same variable: setting the name replaces that line and removing it removes the line.
+/// Elsewhere the spellings are different variables.
+#[test]
+fn where_names_ignore_case_another_spelling_is_the_same_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".env");
+    std::fs::write(&path, "openai_api_key=old\nOTHER=1\n").unwrap();
+    assert!(set_env_file_value(&path, "OPENAI_API_KEY", Some("new")).unwrap());
+    let set = if cfg!(windows) {
+        "OPENAI_API_KEY=new\nOTHER=1\n"
+    } else {
+        "openai_api_key=old\nOTHER=1\nOPENAI_API_KEY=new\n"
+    };
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), set);
+    assert!(set_env_file_value(&path, "OPENAI_API_KEY", None).unwrap());
+    let removed = if cfg!(windows) {
+        "OTHER=1\n"
+    } else {
+        "openai_api_key=old\nOTHER=1\n"
+    };
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), removed);
+}
