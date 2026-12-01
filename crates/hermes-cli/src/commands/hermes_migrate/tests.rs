@@ -415,6 +415,34 @@ fn an_older_state_db_without_prompts_or_optional_columns_reads() {
 }
 
 #[test]
+fn an_incomplete_state_schema_is_reported_before_apply_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let from = root.path().join("hermes");
+    fs::create_dir(&from).unwrap();
+    let database = from.join("state.db");
+    let conn = Connection::open(&database).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL NOT NULL);
+         CREATE TABLE messages (session_id TEXT, content TEXT);",
+    )
+    .unwrap();
+    drop(conn);
+    let original = fs::read(&database).unwrap();
+    let to = root.path().join("reformed");
+
+    let report = run(&from, &to, true, false);
+    assert!(report.failed);
+    let text = report.lines.join("\n");
+    assert!(
+        text.contains("lacks the session or message columns"),
+        "{text}"
+    );
+    assert!(text.contains("Nothing was written"), "{text}");
+    assert!(!to.exists());
+    assert_eq!(fs::read(database).unwrap(), original);
+}
+
+#[test]
 fn an_unrepresentable_session_fails_the_plan_and_apply_writes_nothing() {
     let root = tempfile::tempdir().unwrap();
     let from = hermes_home(root.path());
@@ -658,6 +686,16 @@ fn cron_schedules_convert_to_the_same_instants_in_utc() {
             "42 7,37 * * * *",
         ),
         (
+            json!({"kind": "interval", "minutes": 1}),
+            json!({"next_run_at": "2026-11-15T20:37:42+11:00"}),
+            "42 * * * * *",
+        ),
+        (
+            json!({"kind": "interval", "minutes": 60}),
+            json!({"next_run_at": "2026-11-15T20:37:42+10:30"}),
+            "42 7 * * * *",
+        ),
+        (
             json!({"kind": "interval", "minutes": 120}),
             json!({"last_run_at": "2026-11-15T03:15:00+00:00"}),
             "0 15 1,3,5,7,9,11,13,15,17,19,21,23 * * *",
@@ -730,9 +768,45 @@ fn cron_fields_map_and_unsupported_jobs_are_skipped_with_a_reason() {
     assert_eq!(job.script.as_deref(), Some("./check.sh"));
     assert_eq!(job.context_from, Some(vec!["j0".to_string()]));
 
+    let script_job = convert(json!({
+        "id": "j2", "script": "check.sh", "no_agent": true,
+        "deliver": "origin", "origin": {"platform": "telegram", "chat_id": "43"},
+        "context_from": ["j0", "j1"],
+        "schedule": {"kind": "cron", "expr": "0 9 * * *"}
+    }))
+    .unwrap();
+    assert!(script_job.no_agent);
+    assert_eq!(script_job.context_from.unwrap(), ["j0", "j1"]);
+    let target = script_job.deliver.unwrap();
+    assert_eq!(target.target, DeliverTarget::Telegram);
+    assert_eq!(target.platform.as_deref(), Some("43"));
+
     for (job, reason) in [
         (with("timezone", json!("Australia/Hobart")), "sets timezone"),
         (with("repeat", json!("forever")), "repeat is not an object"),
+        (with("prompt", json!(12)), "prompt is not text"),
+        (with("skills", json!(12)), "skills is not a list of text"),
+        (with("deliver", json!(12)), "deliver is not text"),
+        (with("no_agent", json!(12)), "no_agent is not true or false"),
+        (
+            with("context_from", json!(12)),
+            "context_from is not a list of job ids",
+        ),
+        (
+            with("schedule", json!({"kind": "weekly"})),
+            "its schedule kind is unknown",
+        ),
+        (
+            with("schedule", json!({"kind": "cron", "expr": "0 9 * *"})),
+            "its cron expression does not have 5 fields",
+        ),
+        (
+            json!({
+                "id": "j3", "prompt": "p", "repeat": {"completed": 1},
+                "schedule": {"kind": "once", "run_at": "2099-12-01T09:30:05+11:00"}
+            }),
+            "it has finished",
+        ),
         (
             with("workdir", json!(format!("relative/{SECRET}"))),
             "Reformed rejects its workdir",
@@ -821,7 +895,17 @@ fn jobs_json_layouts_and_case_colliding_ids() {
     let list = cron::jobs(br#"{"jobs": {"k1": {"prompt": "p"}, "k2": {"id": "inline"}}}"#).unwrap();
     let ids: Vec<_> = list.iter().map(|job| job["id"].clone()).collect();
     assert_eq!(ids, [json!("k1"), json!("inline")]);
-    assert_eq!(cron::jobs(b"[]").unwrap().len(), 0);
+    for empty in ["[]", "{}", r#"{"jobs": null}"#] {
+        assert!(cron::jobs(empty.as_bytes()).unwrap().is_empty());
+    }
+    assert_eq!(
+        cron::jobs(br#"{"jobs": 1}"#).unwrap_err(),
+        "`jobs` is neither a list nor a map"
+    );
+    assert_eq!(
+        cron::jobs(b"42").unwrap_err(),
+        "neither a job list nor an object"
+    );
     assert!(cron::jobs(format!("{{\"x\": \"{SECRET}").as_bytes())
         .unwrap_err()
         .contains("not valid JSON"));
