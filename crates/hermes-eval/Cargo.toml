@@ -35,3 +35,12 @@ toml = "0.8"
 
 [dev-dependencies]
 tempfile = "3"
+
+# The `session_memory` example signals processes through pidfds.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["process"] }
+
+# Runs its own tests under `cargo test`, so its tests run in CI.
+[[example]]
+name = "session_memory"
+test = true
