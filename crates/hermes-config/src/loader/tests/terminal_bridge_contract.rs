@@ -192,8 +192,11 @@ fn runtime_env_applies_limits_and_base_url_precedence() {
         return;
     }
     let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let http_proxy = "http://fixture.invalid:8080";
+    let socks_proxy = "socks5://fixture.invalid:1080";
     for (key, value) in [
         ("HERMES_MAX_TURNS", "24"),
+        ("HERMES_PROXY_SOCKS", socks_proxy),
         ("HERMES_BUDGET_MAX_RESULT_CHARS", "3072"),
         ("HERMES_BUDGET_MAX_AGGREGATE_CHARS", "12288"),
         ("HERMES_AGENT_API_MAX_RETRIES", "invalid"),
@@ -219,14 +222,74 @@ fn runtime_env_applies_limits_and_base_url_precedence() {
         .get("tgi")
         .is_none_or(|provider| provider.base_url.is_none()));
 
+    let proxy = config.proxy.as_ref().unwrap();
+    assert_eq!(proxy.http_proxy, None);
+    assert_eq!(proxy.socks_proxy.as_deref(), Some(socks_proxy));
+
     let global_url = "https://common.invalid/v1";
     set_test_env("HERMES_BASE_URL", global_url);
+    set_test_env("HERMES_MAX_TURNS", "invalid");
+    remove_test_env("HERMES_PROXY_SOCKS");
+    set_test_env("HERMES_PROXY_HTTP", http_proxy);
     apply_env_overrides(&mut config);
+    let proxy = config.proxy.as_ref().unwrap();
+    assert_eq!(proxy.http_proxy.as_deref(), Some(http_proxy));
+    assert_eq!(proxy.socks_proxy.as_deref(), Some(socks_proxy));
+    assert_eq!(config.max_turns, 24);
     assert!(!config.llm_providers.is_empty());
     assert!(config
         .llm_providers
         .values()
         .all(|provider| provider.base_url.as_deref() == Some(global_url)));
+}
+
+#[test]
+fn prefill_paths_expand_home_and_fall_back_to_the_profile() {
+    if !enter_bridge_fixture(
+        "loader::tests::terminal_bridge_contract::prefill_paths_expand_home_and_fall_back_to_the_profile",
+    ) {
+        return;
+    }
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let profile = home.path().join("profile");
+    let prefill = home.path().join("croft-library.json");
+    std::fs::write(
+        &prefill,
+        r#"[{"role":"user","content":"Check the library catalogue"}]"#,
+    )
+    .unwrap();
+    set_test_env("HOME", home.path());
+    let mut config = GatewayConfig {
+        home_dir: Some(profile.to_str().unwrap().into()),
+        prefill_messages_file: Some("~".into()),
+        ..GatewayConfig::default()
+    };
+    assert_eq!(
+        resolve_prefill_messages_path(&config),
+        Some(home.path().to_owned())
+    );
+
+    set_test_env("HERMES_PREFILL_MESSAGES_FILE", "  ~/croft-library.json  ");
+    apply_env_overrides(&mut config);
+    assert_eq!(
+        config.prefill_messages_file.as_deref(),
+        Some("~/croft-library.json")
+    );
+    assert_eq!(resolve_prefill_messages_path(&config), Some(prefill));
+    let messages = load_prefill_messages(&config);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, hermes_core::MessageRole::User);
+    assert_eq!(
+        messages[0].content.as_deref(),
+        Some("Check the library catalogue")
+    );
+
+    remove_test_env("HOME");
+    assert_eq!(
+        resolve_prefill_messages_path(&config),
+        Some(profile.join("~/croft-library.json"))
+    );
 }
 
 #[test]
