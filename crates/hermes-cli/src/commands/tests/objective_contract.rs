@@ -41,6 +41,12 @@ async fn objective_lifecycle_persists_state_and_controls_prompt_injection() {
     let objective = "Document the public CLI";
 
     assert_objective_output(&mut app, &[], "No objective set.").await;
+    assert_objective_output(
+        &mut app,
+        &["status"],
+        "No persisted objective contract yet.",
+    )
+    .await;
     assert_objective_output(&mut app, &["lifecycle"], "No objective contract.").await;
     assert_objective_output(&mut app, &["behavior"], "No objective contract.").await;
     assert_objective_output(&mut app, &[objective], "Session objective set:").await;
@@ -63,12 +69,22 @@ async fn objective_lifecycle_persists_state_and_controls_prompt_injection() {
     assert_eq!(paused.lifecycle_status, "paused");
     assert_eq!(paused.status_reason, "waiting for review");
     assert!(app.session_objective.is_none());
+    assert_objective_output(&mut app, &["status"], "status_reason: waiting for review").await;
     assert_objective_output(&mut app, &["lifecycle"], "status=paused").await;
     assert_objective_output(&mut app, &["behavior", "list"], "- strict").await;
     assert_objective_output(&mut app, &["behavior", "strict"], "mode=strict").await;
     assert_objective_output(&mut app, &["behavior"], "success_criteria:").await;
-    assert_objective_output(&mut app, &["state", "resume"], "status=active").await;
+    assert_objective_output(
+        &mut app,
+        &["state", "resume", "review", "finished"],
+        "status=active",
+    )
+    .await;
     assert_eq!(app.session_objective.as_deref(), Some(objective));
+    assert_eq!(
+        load_objective_contract().unwrap().unwrap().status_reason,
+        "review finished"
+    );
 
     assert_objective_output(&mut app, &["status"], "lifecycle_status: active").await;
     assert_objective_output(&mut app, &["off"], "Session objective cleared.").await;
