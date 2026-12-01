@@ -158,7 +158,8 @@ async fn profile_rename_paths() {
     );
     assert!(m.contains("Profile 'old' not found"));
 
-    write_profile(tmp.path(), "old", "name: old\nmodel: m\n");
+    let source = "name: old\nmodel: m\n";
+    let old_profile = write_profile(tmp.path(), "old", source);
     write_profile(tmp.path(), "taken", "name: taken\n");
     let m = config_err(
         profile(
@@ -176,6 +177,27 @@ async fn profile_rename_paths() {
 
     write_aliases(tmp.path(), &[("old", "old"), ("x", "old")]);
     write_active_profile_name(&pdir(tmp.path()), "old").unwrap();
+    let before_aliases = read_aliases(tmp.path());
+    let invalid_destination = profile(
+        tmp.path(),
+        "rename",
+        ProfileArgs {
+            name: s("old"),
+            secondary: Some("n".repeat(512)),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(
+        invalid_destination,
+        Err(AgentError::Io(message)) if message.starts_with("rename ")
+    ));
+    assert_eq!(std::fs::read_to_string(&old_profile).unwrap(), source);
+    assert_eq!(read_aliases(tmp.path()), before_aliases);
+    assert_eq!(
+        read_active_profile_name(&pdir(tmp.path())).as_deref(),
+        Some("old")
+    );
     profile(
         tmp.path(),
         "rename",

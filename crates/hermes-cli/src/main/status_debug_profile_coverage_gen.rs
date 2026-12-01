@@ -98,6 +98,10 @@ fn prune_old_debug_reports_handles_missing_and_old_files() {
     std::fs::write(&old, "old").unwrap();
     std::fs::write(&new, "new").unwrap();
     std::fs::create_dir_all(tmp.path().join("subdir")).unwrap();
+    assert!(matches!(
+        prune_old_debug_reports(&new, 1),
+        Err(AgentError::Io(message)) if message.starts_with("read ")
+    ));
     age_file(&old);
     assert_eq!(prune_old_debug_reports(tmp.path(), 1).unwrap(), 1);
     assert!(!old.exists());

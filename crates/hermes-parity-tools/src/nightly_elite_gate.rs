@@ -495,6 +495,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn process_start_errors_are_logged() {
+        let fixture = tempfile::tempdir().expect("create process fixture");
+        let log_path = fixture.path().join("gate.log");
+        let tee = Tee {
+            log: Arc::new(Mutex::new(
+                File::create(&log_path).expect("create gate log"),
+            )),
+        };
+        let missing = fixture.path().join("missing-command");
+        let program = missing.to_str().expect("fixture executable path");
+
+        assert_eq!(tee.run(fixture.path(), program, &[]), 127);
+        assert!(tee.capture_git(&missing, &["--version"]).is_empty());
+
+        let log = std::fs::read_to_string(log_path).expect("read gate log");
+        assert!(log.contains(&format!("[elite-gate] error: cannot run {program}: ")));
+        assert!(log.contains("[elite-gate] error: cannot run git: "));
+    }
+
+    #[test]
     fn basename_matches_the_shell_command() {
         assert_eq!(basename("/a/b/repo"), "repo");
         assert_eq!(basename("/a/b/repo/"), "repo");
