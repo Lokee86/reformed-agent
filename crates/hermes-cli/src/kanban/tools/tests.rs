@@ -1265,7 +1265,7 @@ fn oversized_input_is_refused_without_a_trace() {
 fn caller(fx: &Fixture, binding: Option<KanbanWorkerBinding>, marker: Option<&str>) -> CliCaller {
     CliCaller {
         binding,
-        worker_tree: worker_scope(marker.map(str::to_string)),
+        worker_tree: worker_scope(marker.map(OsString::from)),
         jobs_dir: fx.jobs.clone(),
     }
 }
@@ -1327,7 +1327,7 @@ fn a_worker_terminal_may_change_only_the_workers_own_task() {
     let board = &store.boards[0];
     let (own, other, idle) = (&board.tasks[0], &board.tasks[2], &board.tasks[1]);
     // The terminal child of the worker for K-0001: no binding, only the marker.
-    let child = caller(&fx, None, Some("main/K-0001"));
+    let child = caller(&fx, None, Some("main/K-0001/run-a"));
     fx.job_status("run-z", "running");
     for (task, force) in [(other, false), (other, true), (idle, false), (idle, true)] {
         let error = check_cli_lifecycle_with(board, task, "done", true, force, &child).unwrap_err();
@@ -1345,6 +1345,34 @@ fn a_worker_terminal_may_change_only_the_workers_own_task() {
     assert!(check_cli_lifecycle_with(board, other, "done", true, true, &operator).is_ok());
 }
 
+/// After a re-dispatch, a terminal child left by the earlier run may not
+/// change the task, which its run no longer owns.
+#[test]
+fn a_worker_terminal_of_an_earlier_run_cannot_change_its_task() {
+    let fx = fixture();
+    let store = store(&fx);
+    let board = &store.boards[0];
+    let leftover = caller(&fx, None, Some("main/K-0001/run-old"));
+    for force in [false, true] {
+        let error =
+            check_cli_lifecycle_with(board, &board.tasks[0], "done", true, force, &leftover)
+                .unwrap_err();
+        assert!(
+            error.contains("run run-old, which no longer owns it"),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_unicode_worker_marker_is_malformed() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let marker = OsString::from_vec(b"main/K-0001/run-\xff".to_vec());
+    assert!(matches!(worker_scope(Some(marker)), Some(Err(_))));
+}
+
 #[test]
 fn a_malformed_worker_marker_fails_closed() {
     let fx = fixture();
@@ -1357,9 +1385,10 @@ fn a_malformed_worker_marker_fails_closed() {
         "main/",
         "/K-0001",
         "../K-0001",
-        "main/K-0001/x",
+        "main/K-0001",
+        "main/K-0001/run-a/x",
         "main/K-0001 K-0002",
-        &format!("main/{}", "K".repeat(101)),
+        &format!("main/{}/run-a", "K".repeat(101)),
     ] {
         // A valid binding beside the malformed marker does not lift the refusal,
         // even for the binding's own running task.
@@ -1370,7 +1399,10 @@ fn a_malformed_worker_marker_fails_closed() {
                     let error =
                         check_cli_lifecycle_with(board, task, "block", false, force, &child)
                             .unwrap_err();
-                    assert!(error.contains("is not <board>/<task>"), "{raw:?}: {error}");
+                    assert!(
+                        error.contains("is not <board>/<task>/<run>"),
+                        "{raw:?}: {error}"
+                    );
                 }
             }
         }
@@ -1385,7 +1417,7 @@ fn a_worker_tree_cannot_reach_its_task_id_on_another_board() {
     let side = store.boards.iter().find(|b| b.id == "side").unwrap();
     let side_task = &side.tasks[0];
     assert_eq!(side_task.id, "K-0001");
-    let child = caller(&fx, None, Some("main/K-0001"));
+    let child = caller(&fx, None, Some("main/K-0001/run-a"));
     for force in [false, true] {
         let error =
             check_cli_lifecycle_with(side, side_task, "done", true, force, &child).unwrap_err();
@@ -1467,7 +1499,7 @@ fn a_forged_marker_or_binding_never_beats_having_none() {
     let other = &board.tasks[2];
     fx.job_status("run-z", "running");
     let operator = caller(&fx, None, None);
-    let forged_marker = caller(&fx, None, Some(&format!("main/{}", other.id)));
+    let forged_marker = caller(&fx, None, Some(&format!("main/{}/run-z", other.id)));
     let forged_binding = caller(
         &fx,
         Some(KanbanWorkerBinding {
@@ -1493,7 +1525,7 @@ fn a_forged_marker_or_binding_never_beats_having_none() {
     let own = &board.tasks[0];
     for who in [
         caller(&fx, worker("run-a"), None),
-        caller(&fx, None, Some("main/K-0001")),
+        caller(&fx, None, Some("main/K-0001/run-a")),
     ] {
         let error = check_cli_lifecycle_with(board, own, "block", false, false, &who).unwrap_err();
         assert!(
@@ -1563,10 +1595,11 @@ fn a_long_board_name_still_gives_its_workers_a_scope() {
         assert!(id.len() <= MAX_NAME_CHARS, "{id}");
         assert!(!id.contains("--") && !id.ends_with('-'), "{id}");
         assert_eq!(
-            worker_scope(Some(format!("{id}/K-0001"))),
+            worker_scope(Some(format!("{id}/K-0001/run-a").into())),
             Some(Ok(WorkerScope {
                 board: id.clone(),
                 task: "K-0001".to_string(),
+                run: "run-a".to_string(),
             })),
         );
     }

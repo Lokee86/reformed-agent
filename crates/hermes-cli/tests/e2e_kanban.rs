@@ -383,7 +383,7 @@ async fn a_worker_terminal_with_only_the_marker_is_held_to_its_own_task() {
     let store = home.join("hermes/alpha/kanban/boards.json");
     let before = std::fs::read(&store).unwrap();
     // What the terminal of the worker for K-0001 keeps after the strip.
-    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001")];
+    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001/bg_1")];
     for args in [
         &["done", "K-0002", "x"][..],
         &["done", "K-0002", "x", "--force"],
@@ -402,7 +402,7 @@ async fn a_worker_terminal_with_only_the_marker_is_held_to_its_own_task() {
             &["done", "K-0002", "--force"],
         )
         .await,
-        "is not <board>/<task>",
+        "is not <board>/<task>/<run>",
     );
     // Its own task only once the run has ended, and never with --force.
     refused(
@@ -440,7 +440,7 @@ async fn a_forged_marker_or_binding_never_beats_having_none() {
     two_running_workers(home, "running").await;
     let store = home.join("hermes/alpha/kanban/boards.json");
     let before = std::fs::read(&store).unwrap();
-    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0002")];
+    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0002/bg_2")];
     let binding = [
         ("HERMES_KANBAN_BOARD", "runs"),
         ("HERMES_KANBAN_TASK", "K-0002"),
@@ -480,7 +480,7 @@ async fn a_worker_terminal_cannot_write_the_board_beyond_its_own_lifecycle() {
     let note = note.to_str().unwrap();
     let store = home.join("hermes/alpha/kanban/boards.json");
     let before = std::fs::read(&store).unwrap();
-    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001")];
+    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001/bg_1")];
     let binding = [
         ("HERMES_KANBAN_BOARD", "runs"),
         ("HERMES_KANBAN_TASK", "K-0001"),
@@ -526,7 +526,7 @@ async fn a_worker_terminal_cannot_reach_its_task_id_on_another_board() {
     assert_kanban(home, &["add", "elsewhere", "--lane", "doing"], "K-0001").await;
     let store = home.join("hermes/alpha/kanban/boards.json");
     let before = std::fs::read(&store).unwrap();
-    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001")];
+    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001/bg_1")];
     for args in [
         &["done", "K-0001", "x"][..],
         &["done", "K-0001", "--force"],

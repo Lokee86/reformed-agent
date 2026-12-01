@@ -937,7 +937,7 @@ fn apply_kanban_binding_env(
         }
         cmd.env(
             crate::kanban::ENV_WORKER_SCOPE,
-            format!("{}/{}", binding.board, binding.task),
+            format!("{}/{}/{}", binding.board, binding.task, binding.run),
         );
     }
 }

@@ -10,6 +10,7 @@
 //! the worker's process and registry, so the agent loop marks each call with
 //! its delegate depth and the tools refuse any call made below the top level.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,26 +38,27 @@ pub const ENV_TASK: &str = "HERMES_KANBAN_TASK";
 pub const ENV_RUN_ID: &str = "HERMES_KANBAN_RUN_ID";
 /// Every variable of a worker binding.
 pub const KANBAN_WORKER_ENV: [&str; 3] = [ENV_BOARD, ENV_TASK, ENV_RUN_ID];
-/// `<board>/<task>` of the dispatched worker whose process tree this is.
+/// `<board>/<task>/<run>` of the dispatched worker whose process tree this is.
 /// Unlike the binding it is not stripped from child processes, so a worker's
 /// terminal children keep it and the CLI holds them to the worker's own task
-/// on its own board. It guards against accidents between workers; it is not
+/// on its own board, whilst their run still owns it. It guards against accidents between workers; it is not
 /// an access boundary, as any process of the same OS user can clear it and
 /// act as an operator with `--force`.
 pub const ENV_WORKER_SCOPE: &str = "HERMES_KANBAN_WORKER_SCOPE";
 
-/// The board and task a worker tree is held to.
+/// The board, task and run a worker tree is held to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WorkerScope {
     board: String,
     task: String,
+    run: String,
 }
 
 /// What [`ENV_WORKER_SCOPE`] says about this process: `None` outside a
-/// worker tree, its board and task, or `Err` with a value that is not
-/// `<board>/<task>` of plain ids (which fails closed).
-fn worker_scope(raw: Option<String>) -> Option<Result<WorkerScope, String>> {
-    let raw = raw?;
+/// worker tree, its board, task and run, or `Err` with a value that is not
+/// `<board>/<task>/<run>` of plain ids (which fails closed).
+fn worker_scope(raw: Option<OsString>) -> Option<Result<WorkerScope, String>> {
+    let raw = raw?.to_string_lossy().into_owned();
     let plain = |id: &str| {
         !id.is_empty()
             && id.len() <= MAX_NAME_CHARS
@@ -64,11 +66,15 @@ fn worker_scope(raw: Option<String>) -> Option<Result<WorkerScope, String>> {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     };
-    Some(match raw.trim().split_once('/') {
-        Some((board, task)) if plain(board) && plain(task) => Ok(WorkerScope {
-            board: board.to_string(),
-            task: task.to_string(),
-        }),
+    let mut ids = raw.trim().split('/');
+    Some(match (ids.next(), ids.next(), ids.next(), ids.next()) {
+        (Some(board), Some(task), Some(run), None) if plain(board) && plain(task) && plain(run) => {
+            Ok(WorkerScope {
+                board: board.to_string(),
+                task: task.to_string(),
+                run: run.to_string(),
+            })
+        }
         _ => Err(raw),
     })
 }
@@ -326,7 +332,7 @@ pub fn check_cli_lifecycle(
 ) -> Result<(), String> {
     let caller = CliCaller {
         binding: cli_binding(|key| std::env::var(key).ok()),
-        worker_tree: worker_scope(std::env::var(ENV_WORKER_SCOPE).ok()),
+        worker_tree: worker_scope(std::env::var_os(ENV_WORKER_SCOPE)),
         jobs_dir: background_jobs_path(),
     };
     check_cli_lifecycle_with(board, task, verb, completes, force, &caller)
@@ -394,7 +400,7 @@ fn check_cli_lifecycle_with(
         // A malformed marker refuses every task, a binding beside it or not.
         (_, Some(Err(raw))) => {
             return Err(format!(
-                "Refusing `{command}`: this process runs under a dispatched kanban worker, and its {ENV_WORKER_SCOPE} value `{raw}` is not <board>/<task>, so it may not change any task."
+                "Refusing `{command}`: this process runs under a dispatched kanban worker, and its {ENV_WORKER_SCOPE} value `{raw}` is not <board>/<task>/<run>, so it may not change any task."
             ))
         }
         (Some(_), _) if force => return Err(operators_only()),
@@ -414,6 +420,12 @@ fn check_cli_lifecycle_with(
                 return Err(format!(
                     "Refusing `{command}` on {} (board `{}`): this process runs under the dispatched worker for task {} on board `{}`, which may change only its own task.",
                     task.id, board.id, own.task, own.board
+                ));
+            }
+            if task.background_job_id.as_deref() != Some(own.run.as_str()) {
+                return Err(format!(
+                    "Refusing `{command}` on {}: this process runs under the dispatched worker of run {}, which no longer owns it.",
+                    task.id, own.run
                 ));
             }
             if force {
