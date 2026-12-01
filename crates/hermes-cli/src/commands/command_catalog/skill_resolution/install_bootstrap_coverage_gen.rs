@@ -178,6 +178,88 @@ fn install_skill_files_reports_a_skill_folder_it_cannot_create() {
 }
 
 #[test]
+fn swap_skill_dir_preserves_both_copies_when_the_installed_skill_cannot_move() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let staging = tmp.path().join(".install-x");
+    let target = tmp.path().join("demo");
+    let backup = tmp.path().join(".install-x.old");
+    for (directory, content) in [(&staging, "new"), (&target, "installed")] {
+        std::fs::create_dir(directory).expect("create skill directory");
+        std::fs::write(directory.join("SKILL.md"), content).expect("write skill");
+    }
+
+    let rename_attempts = std::cell::Cell::new(0);
+    let error = swap_skill_dir(&staging, &target, &backup, |from, to| {
+        rename_attempts.set(rename_attempts.get() + 1);
+        assert_eq!((from, to), (target.as_path(), backup.as_path()));
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "fixture move denied",
+        ))
+    })
+    .expect_err("cannot move installed skill");
+    assert_eq!(rename_attempts.get(), 1);
+    assert!(matches!(
+        error,
+        AgentError::Io(message)
+            if message == "Failed to remove existing skill dir: fixture move denied"
+    ));
+    for (directory, expected) in [(&staging, "new"), (&target, "installed")] {
+        let content = std::fs::read_to_string(directory.join("SKILL.md")).expect("skill intact");
+        assert_eq!(content, expected);
+    }
+    assert!(!backup.exists());
+}
+
+#[tokio::test]
+async fn invalid_locked_skill_sources_report_their_own_diagnostics() {
+    let proxy = reqwest::Proxy::all("http://127.0.0.1:0").expect("loopback proxy");
+    let client = reqwest::Client::builder()
+        .proxy(proxy)
+        .build()
+        .expect("client");
+    for (source, identifier, diagnostic) in [
+        ("official", " ", "Missing official skill identifier"),
+        (
+            "skills.sh",
+            "skills.sh/",
+            "Missing skills.sh skill identifier.",
+        ),
+        (
+            "skills-sh",
+            "skills-sh/",
+            "Missing skills.sh skill identifier.",
+        ),
+        (
+            "tap",
+            "calendar",
+            "Skill 'calendar' not found in configured taps.",
+        ),
+    ] {
+        let entry: SkillHubInstalledEntry = serde_json::from_value(serde_json::json!({
+            "name": "calendar",
+            "source": source,
+            "identifier": identifier,
+            "trust_level": "builtin",
+            "scan_verdict": "clean",
+            "content_hash": "sha256:fixture",
+            "install_path": "calendar",
+            "installed_at": "2025-01-01T00:00:00Z",
+            "updated_at": "2025-01-01T00:00:00Z"
+        }))
+        .expect("locked skill entry");
+
+        let error = fetch_bundle_for_lock_entry(&client, &entry, &[])
+            .await
+            .expect_err("unresolvable skill");
+        assert!(
+            matches!(&error, AgentError::Config(message) if message.starts_with(diagnostic)),
+            "{source} returned {error}"
+        );
+    }
+}
+
+#[test]
 fn swap_skill_dir_restores_or_names_the_previous_skill_when_the_new_one_cannot_move_in() {
     if run_isolated(
         "swap_skill_dir_restores_or_names_the_previous_skill_when_the_new_one_cannot_move_in",
