@@ -529,6 +529,54 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
 }
 
 #[tokio::test]
+async fn setup_preserves_the_local_key_source_and_accepts_a_qualified_model() {
+    let catalogue = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "fixture-catalog-model"}]
+        })))
+        .expect(2)
+        .mount(&catalogue)
+        .await;
+    let catalogue_url = format!("{}/v1", catalogue.uri());
+    let model = "ollama-local:fixture-manual-model";
+
+    for (answers, expected_key) in [
+        ("\n", None),
+        ("fixture-manual-value\nn\n", Some("fixture-manual-value")),
+    ] {
+        let sandbox = tempfile::tempdir().expect("temporary CLI home");
+        let mut command = isolated_hermes::isolated_hermes(sandbox.path());
+        command
+            .env("OLLAMA_BASE_URL", &catalogue_url)
+            .env("OLLAMA_API_KEY", "fixture-environment-value")
+            .env("NO_PROXY", "127.0.0.1");
+
+        let stdout = run_authenticated_setup(
+            command,
+            "http://127.0.0.1:1",
+            "Ollama Local",
+            answers,
+            Some(model),
+        )
+        .await;
+        assert!(
+            stdout.contains("Ollama Local API key (optional"),
+            "{stdout}"
+        );
+        let config =
+            hermes_config::load_user_config_file(&sandbox.path().join("hermes/config.yaml"))
+                .expect("generated configuration");
+        assert_eq!(config.model.as_deref(), Some(model));
+        assert_eq!(
+            config.llm_providers["ollama-local"].api_key.as_deref(),
+            expected_key
+        );
+    }
+}
+
+#[tokio::test]
 async fn setup_saves_a_custom_model_when_the_local_catalogue_is_unavailable() {
     let catalogue = MockServer::start().await;
     Mock::given(method("GET"))
