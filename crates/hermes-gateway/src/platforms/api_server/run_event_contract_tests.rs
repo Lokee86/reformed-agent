@@ -254,3 +254,37 @@ async fn api_run_routes_distinguish_missing_runs_and_invalid_input() {
     assert!(state.mailbox.read().await.pending.is_empty());
     assert_eq!(rx.try_recv().unwrap_err(), mpsc::error::TryRecvError::Empty);
 }
+
+#[tokio::test]
+async fn api_run_http_boundaries_close_without_dispatching() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let state = ApiTestState::new(tx);
+
+    assert!(state.roundtrip(String::new(), None).await.is_empty());
+
+    let incomplete = state
+        .roundtrip(
+            "GET /v1/runs/fixture HTTP/1.1\r\nHost: localhost\r\n".to_owned(),
+            None,
+        )
+        .await;
+    assert!(
+        incomplete.starts_with("HTTP/1.1 400 Bad Request"),
+        "{incomplete}"
+    );
+    assert_eq!(
+        json_body(&incomplete)["error"]["message"],
+        "Invalid HTTP request"
+    );
+
+    let unknown = state
+        .roundtrip(empty_request("GET", "/v1/runs/fixture/summary"), None)
+        .await;
+    assert!(unknown.starts_with("HTTP/1.1 404 Not Found"), "{unknown}");
+    assert_eq!(json_body(&unknown)["error"]["type"], "not_found");
+    assert_eq!(json_body(&unknown)["error"]["message"], "Not found");
+
+    assert!(state.run_store.read().await.records.is_empty());
+    assert!(state.mailbox.read().await.pending.is_empty());
+    assert_eq!(rx.try_recv().unwrap_err(), mpsc::error::TryRecvError::Empty);
+}
