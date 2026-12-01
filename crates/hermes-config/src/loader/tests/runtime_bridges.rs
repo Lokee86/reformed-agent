@@ -411,3 +411,29 @@ fn load_config_names_a_yaml_terminal_in_terminal_env() {
         assert_eq!(terminal_env.as_deref(), Ok(want));
     }
 }
+
+/// A `hermes config set` key that routes to `.env` but folds to a name the `.env` writer may not
+/// touch (not a variable name, or one that steers the next process) is refused before anything
+/// is written.
+#[test]
+fn set_user_config_value_refuses_an_env_key_the_writer_may_not_touch() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for key in [
+        "x y_api_key",
+        "a=b_token",
+        "a\nOPENAI_API_KEY",
+        "ld_preload_token",
+        "dyld_insert_api_key",
+        "git_config_key_0_token",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        std::fs::write(&env, "OTHER=keep\n").unwrap();
+        assert!(
+            set_user_config_value(dir.path(), key, "v").is_err(),
+            "{key:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&env).unwrap(), "OTHER=keep\n", "{key:?}");
+        assert!(!dir.path().join("config.yaml").exists(), "{key:?}");
+    }
+}

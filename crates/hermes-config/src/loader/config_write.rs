@@ -72,6 +72,12 @@ pub fn set_user_config_value(
     let bridge_env_key = config_env_bridge_key(key);
     let env_key = config_key_routes_to_env(key).or_else(|| bridge_env_key.clone());
     let writes_config = bridge_env_key.is_some() || env_key.is_none();
+    if let Some(env_key) = env_key.as_deref().filter(|k| !env_name_writable(k)) {
+        return Err(ConfigError::ValidationError(format!(
+            "{env_key:?} cannot be written to .env: it is not a variable name or it steers the \
+             next process"
+        )));
+    }
 
     let mut result = ConfigSetResult {
         config_path: None,
