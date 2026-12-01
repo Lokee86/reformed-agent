@@ -13,10 +13,19 @@ pub const SUBPROCESS_ENV_PASSTHROUGH_VAR: &str = "HERMES_SUBPROCESS_ENV_PASSTHRO
 /// through a passthrough list or a force override.
 pub const KANBAN_BINDING_ENV_PREFIX: &str = "HERMES_KANBAN_";
 
+/// Whether `key` names a kanban binding; on Windows, in any ASCII case (the fold is ASCII only).
+pub fn is_kanban_env_key(key: &str) -> bool {
+    key.get(..KANBAN_BINDING_ENV_PREFIX.len())
+        .is_some_and(|prefix| {
+            prefix == KANBAN_BINDING_ENV_PREFIX
+                || (cfg!(windows) && prefix.eq_ignore_ascii_case(KANBAN_BINDING_ENV_PREFIX))
+        })
+}
+
 pub fn normalize_env_passthrough_name(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty()
-        || trimmed.starts_with(KANBAN_BINDING_ENV_PREFIX)
+        || is_kanban_env_key(trimmed)
         || !trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -47,7 +56,7 @@ pub fn hermes_subprocess_env_with_passthrough(
         keys.extend(parse_subprocess_env_passthrough(&raw));
     }
     for key in keys {
-        if key.starts_with(KANBAN_BINDING_ENV_PREFIX) {
+        if is_kanban_env_key(&key) {
             continue;
         }
         if let Ok(value) = std::env::var(&key) {
@@ -60,7 +69,7 @@ pub fn hermes_subprocess_env_with_passthrough(
         };
         if let Some(target) = key.strip_prefix(SUBPROCESS_ENV_FORCE_PREFIX) {
             if !target.is_empty()
-                && !target.starts_with(KANBAN_BINDING_ENV_PREFIX)
+                && !is_kanban_env_key(target)
                 && should_strip_subprocess_env_key(target, false)
             {
                 env.insert(target.to_string(), value.to_string());
@@ -202,7 +211,11 @@ const SANE_PATH_ENTRIES: &[&str] = &[
 ];
 
 pub fn should_strip_subprocess_env_key(key: &str, inherit_credentials: bool) -> bool {
-    SUBPROCESS_ALWAYS_STRIP_KEYS.contains(&key)
+    // Windows treats different spellings of a binding key as the same variable.
+    let kanban_casefold = cfg!(windows) && is_kanban_env_key(key);
+    SUBPROCESS_ALWAYS_STRIP_KEYS
+        .iter()
+        .any(|blocked| *blocked == key || (kanban_casefold && blocked.eq_ignore_ascii_case(key)))
         || SUBPROCESS_ENV_BLOCKLIST_PREFIXES
             .iter()
             .any(|prefix| key.starts_with(prefix))
@@ -339,6 +352,26 @@ mod tests {
     }
 
     #[test]
+    fn model_facing_force_overrides_cannot_restore_a_kanban_binding() {
+        if std::env::var_os("REFORMED_TEST_CHILD").is_some() {
+            let env = hermes_subprocess_env_with_passthrough(&BTreeSet::new());
+            assert!(!env.contains_key("HERMES_KANBAN_TASK"));
+            assert_eq!(
+                env.get("OPENAI_API_KEY").map(String::as_str),
+                Some("fixture")
+            );
+            return;
+        }
+        assert!(passes_in_child(
+            "subprocess_env::tests::model_facing_force_overrides_cannot_restore_a_kanban_binding",
+            &[
+                ("_HERMES_FORCE_HERMES_KANBAN_TASK".into(), "fixture".into()),
+                ("_HERMES_FORCE_OPENAI_API_KEY".into(), "fixture".into()),
+            ],
+        ));
+    }
+
+    #[test]
     fn provider_keys_are_stripped_by_default() {
         let env = build(
             &[
@@ -392,6 +425,19 @@ mod tests {
         assert_eq!(normalize_env_passthrough_name("HERMES_KANBAN_TASK"), None);
         let names = parse_subprocess_env_passthrough("SAFE_VAR,HERMES_KANBAN_RUN_ID");
         assert_eq!(names.into_iter().collect::<Vec<_>>(), vec!["SAFE_VAR"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_kanban_keys_follow_environment_name_casing() {
+        let task = "Hermes_Kanban_Task";
+        let scope = "Hermes_Kanban_Worker_Scope";
+        let env = build(&[(task, "K-0001"), (scope, "main/K-0001")], true);
+        assert!(!env.contains_key(task));
+        // The worker tree still receives its scope, but a caller cannot replace it.
+        assert_eq!(env.get(scope).map(String::as_str), Some("main/K-0001"));
+        assert_eq!(normalize_env_passthrough_name(task), None);
+        assert_eq!(normalize_env_passthrough_name(scope), None);
     }
 
     #[test]

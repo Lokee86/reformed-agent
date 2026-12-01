@@ -374,4 +374,4 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Native tests
-        run: cargo test --locked --no-fail-fast -p hermes-config -p hermes-environments -p hermes-mcp -p hermes-parity-tools
+        run: cargo test --locked --no-fail-fast -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools
