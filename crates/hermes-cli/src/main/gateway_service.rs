@@ -165,6 +165,46 @@ fn gateway_pid_is_alive(_pid: u32) -> bool {
     false
 }
 
+/// Whether `pid`, read from `gateway.pid`, is the gateway running for `home`, so `gateway stop`
+/// and `restart` may signal it and `run` defers to it. Where the home's `gateway.lock` is in use,
+/// only the pid its live holder names is, so a pid the kernel reused for another process is never
+/// signalled; it must also pass the liveness and command-line check, as a run rewrites the record
+/// only once it holds the lock. A lock that cannot be used, a lock this user cannot write or a
+/// home too deep for local mode, whose run claims no lock, keeps only that check.
+#[cfg(unix)]
+fn gateway_pid_owns_home(home: &Path, pid: u32) -> bool {
+    use hermes_desktop_gateway::local::{self, LockHolder};
+    if !local::control_socket_fits(home) || !lock_writable(home) {
+        return gateway_pid_is_alive(pid);
+    }
+    match local::lock_holder(home) {
+        Ok(LockHolder::Free) => false,
+        Ok(LockHolder::Held(holder)) if holder != Some(pid) => false,
+        // The holder's pid, or a lock the run's claim refuses as well.
+        _ => gateway_pid_is_alive(pid),
+    }
+}
+
+/// Whether a run could claim `<home>/gateway.lock`: it is absent, or this user may open it for
+/// writing. A run that cannot goes on without the lock.
+#[cfg(unix)]
+fn lock_writable(home: &Path) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(home.join("gateway.lock"))
+    {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+#[cfg(not(unix))]
+fn gateway_pid_owns_home(_home: &Path, pid: u32) -> bool {
+    gateway_pid_is_alive(pid)
+}
+
 #[cfg(unix)]
 fn gateway_pid_terminate(pid: u32) -> std::io::Result<()> {
     let r = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };

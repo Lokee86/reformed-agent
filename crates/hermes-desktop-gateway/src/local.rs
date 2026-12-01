@@ -242,21 +242,44 @@ fn open_lock(home: &Path, create: bool) -> std::io::Result<std::fs::File> {
 /// True while a runtime holds `<home>/gateway.lock`. A lock that cannot be tested reads as held,
 /// so a caller waits rather than starting a second owner.
 pub fn lock_held(home: &Path) -> bool {
-    !matches!(lock_state(home), Ok(false))
+    !matches!(lock_holder(home), Ok(LockHolder::Free))
 }
 
-/// Whether a runtime holds `<home>/gateway.lock` (false when there is none), or why the lock
-/// cannot be used safely: a link, a FIFO, another user's file or no `flock`.
-fn lock_state(home: &Path) -> Result<bool, String> {
+/// Who holds `<home>/gateway.lock`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LockHolder {
+    /// No runtime: there is no lock file, or nothing holds it.
+    Free,
+    /// A runtime, and the pid its record names (none while the record is empty, between owners).
+    Held(Option<u32>),
+}
+
+/// Who holds `<home>/gateway.lock`, or why the lock cannot be used safely: a link, a FIFO,
+/// another user's file or no `flock`.
+pub fn lock_holder(home: &Path) -> Result<LockHolder, String> {
     let path = home.join(LOCK);
     match open_lock(home, false) {
         // A shared lock taken here is released when `file` closes.
-        Ok(file) => try_flock(&file, libc::LOCK_SH)
-            .map(|taken| !taken)
+        Ok(mut file) => try_flock(&file, libc::LOCK_SH)
+            .map(|taken| {
+                if taken {
+                    LockHolder::Free
+                } else {
+                    LockHolder::Held(record_pid(&mut file))
+                }
+            })
             .map_err(|e| format!("cannot lock {}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LockHolder::Free),
         Err(e) => Err(format!("cannot use {}: {e}", path.display())),
     }
+}
+
+/// The pid the lock's record names, read from the start of `file`.
+fn record_pid(file: &mut std::fs::File) -> Option<u32> {
+    let mut record = String::new();
+    file.read_to_string(&mut record).ok()?;
+    let pid = serde_json::from_str::<Value>(&record).ok()?["pid"].as_u64()?;
+    u32::try_from(pid).ok()
 }
 
 /// How many times a claim tries a lock held by another descriptor, 20 ms apart: an ensure probing
@@ -285,15 +308,12 @@ fn claim_lock(home: &Path) -> Result<Option<std::fs::File>, String> {
                 continue;
             }
             Ok(false) => {
-                let mut record = String::new();
-                let _ = file.read_to_string(&mut record);
-                let pid = serde_json::from_str::<Value>(&record)
-                    .ok()
-                    .and_then(|r| r["pid"].as_u64());
                 return Err(format!(
                     "a gateway is already running for {}{}",
                     home.display(),
-                    pid.map(|p| format!(" (pid {p})")).unwrap_or_default()
+                    record_pid(&mut file)
+                        .map(|p| format!(" (pid {p})"))
+                        .unwrap_or_default()
                 ));
             }
             Err(e) => {
@@ -1043,9 +1063,9 @@ fn discover(home: &Path) -> Discovery {
         // A lock no runtime can claim is named at once, as upstream's `missing_owner_state`
         // does, instead of read as a start in progress until the deadline.
         Err(Unreachable::NotListening) => {
-            return match lock_state(home) {
-                Ok(true) => Discovery::Starting,
-                Ok(false) => Discovery::Absent,
+            return match lock_holder(home) {
+                Ok(LockHolder::Held(_)) => Discovery::Starting,
+                Ok(LockHolder::Free) => Discovery::Absent,
                 Err(detail) => Discovery::Found(Verdict::inaccessible(detail)),
             }
         }

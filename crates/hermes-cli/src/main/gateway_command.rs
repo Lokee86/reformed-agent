@@ -108,19 +108,23 @@ async fn run_gateway(
                 return Ok(());
             }
             let pid_path = gateway_pid_path_for_cli(&cli);
-            if let Some(pid) = read_gateway_pid(&pid_path) {
-                if gateway_pid_is_alive(pid) {
-                    let _ = gateway_pid_terminate(pid);
-                    cleanup_stale_gateway_metadata(&pid_path);
-                    println!("Stopped existing gateway process {}.", pid);
-                }
+            let home = hermes_state_root(&cli);
+            let signalled =
+                read_gateway_pid(&pid_path).filter(|&pid| gateway_pid_owns_home(&home, pid));
+            if let Some(pid) = signalled {
+                let _ = gateway_pid_terminate(pid);
+                cleanup_stale_gateway_metadata(&pid_path);
+                println!("Stopped existing gateway process {}.", pid);
             }
-            // The old owner holds the home until it has shut down; give it time to finish.
+            // The old owner holds the home until it has shut down, and a run without the lock
+            // lives until then; give it time to finish. A lock that cannot be used is not waited
+            // on for its own sake: the run names the refusal.
             #[cfg(unix)]
             {
-                let home = hermes_state_root(&cli);
+                use hermes_desktop_gateway::local::{lock_holder, LockHolder};
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-                while hermes_desktop_gateway::local::lock_held(&home)
+                while (matches!(lock_holder(&home), Ok(LockHolder::Held(_)))
+                    || signalled.is_some_and(gateway_pid_is_alive))
                     && std::time::Instant::now() < deadline
                 {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -213,7 +217,7 @@ async fn run_gateway(
 
             let pid_path = gateway_pid_path_for_cli(&cli);
             if let Some(pid) = read_gateway_pid(&pid_path) {
-                if gateway_pid_is_alive(pid) {
+                if gateway_pid_owns_home(&hermes_state_root(&cli), pid) {
                     println!(
                         "Gateway already appears to be running (PID {}, file {}). Stop it first or remove a stale PID file.",
                         pid,
@@ -1053,10 +1057,10 @@ async fn run_gateway(
                 );
                 return Ok(());
             };
-            if !gateway_pid_is_alive(pid) {
+            if !gateway_pid_owns_home(&hermes_state_root(&cli), pid) {
                 cleanup_stale_gateway_metadata(&pid_path);
                 println!(
-                    "Gateway stop: process {} not running; removed the stale PID file {}.",
+                    "Gateway stop: process {} is not this home's gateway (not running, or its pid was reused); removed the stale PID file {}.",
                     pid,
                     pid_path.display()
                 );

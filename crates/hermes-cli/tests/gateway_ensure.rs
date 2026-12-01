@@ -178,12 +178,55 @@ fn gateway_run_in_a_home_too_deep_for_a_socket_runs_without_local_mode() {
     }
     // Read before the kill: a stopping gateway removes its pid file.
     let ready = run.try_wait().unwrap().is_none() && pid_file.exists();
+    let lockless = !home.join("gateway.lock").exists();
+    // With no lock to prove it, stop still finds the run by its pid and command line, even
+    // whilst another process holds a gateway.lock the run never claims here.
+    let _lock = hold_lock(&home, std::process::id());
+    let stop = hermes(&home, &["gateway", "stop"]);
     let _ = Command::new("kill").arg(run.id().to_string()).status();
     let output = run.wait_with_output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(ready, "{stderr}");
     assert!(stderr.contains("Desktop local mode is off"), "{stderr}");
-    assert!(!home.join("gateway.lock").exists());
+    assert!(lockless);
+    let stopped = String::from_utf8_lossy(&stop.stdout);
+    assert!(stopped.contains("Sent SIGTERM"), "{stopped}");
+}
+
+/// In a home too deep for local mode a run claims no lock, so a second run defers to the first
+/// by its pid and command line, even whilst another process holds a gateway.lock naming itself.
+#[test]
+fn a_run_in_a_home_too_deep_for_a_socket_defers_to_the_running_gateway() {
+    let (_dir, root) = private_root();
+    let home = root.join("d".repeat(100));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut first = Decoy::start();
+    std::fs::write(home.join("gateway.pid"), format!("{}\n", first.0.id())).unwrap();
+    let _lock = hold_lock(&home, std::process::id());
+    let second = second_run(&home);
+    let stdout = String::from_utf8_lossy(&second.stdout);
+    assert!(second.status.success(), "{second:?}");
+    assert!(stdout.contains("already appears to be running"), "{stdout}");
+    assert!(first.running());
+}
+
+/// Runs `gateway run` in `home` until it exits, or for 30 s: a run that does not defer goes on
+/// serving, so it is ended rather than waited on forever.
+fn second_run(home: &Path) -> Output {
+    let mut run = Command::new(cargo_bin("hermes"))
+        .env("HERMES_HOME", home)
+        .args(["gateway", "run"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while run.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = run.kill();
+    run.wait_with_output().unwrap()
 }
 
 /// `status` and `restart` must leave the lock inode a live owner holds: a new inode would let a
@@ -327,6 +370,306 @@ fn stop_reports_a_run_still_holding_the_lock_as_stopping() {
     let stop = hermes(&home, &["gateway", "stop"]);
     let stdout = String::from_utf8_lossy(&stop.stdout);
     assert!(stdout.contains("nothing to stop"), "{stdout}");
+}
+
+/// A process that reused a dead gateway's pid, as the gateway commands see it: its command line
+/// reads as a gateway run's, but it holds no home's gateway.lock.
+struct Decoy(std::process::Child);
+
+impl Decoy {
+    fn start() -> Self {
+        use std::os::unix::process::CommandExt;
+        let child = Command::new("sleep")
+            .arg0("hermes gateway run")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        Self(child)
+    }
+
+    /// Still running a moment after the command under test returned: a SIGTERM sent to it would
+    /// have ended it by then.
+    fn running(&mut self) -> bool {
+        std::thread::sleep(Duration::from_millis(300));
+        self.0.try_wait().unwrap().is_none()
+    }
+}
+
+impl Drop for Decoy {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn spawn_hermes(home: &Path, args: &[&str]) -> std::process::Child {
+    Command::new(cargo_bin("hermes"))
+        .env("HERMES_HOME", home)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// Whether `child` wrote its pid to `<home>/gateway.pid` within `limit`; ends it either way.
+fn wrote_pid_file_within(home: &Path, mut child: std::process::Child, limit: Duration) -> bool {
+    let wrote = pid_file_names_within(home, &mut child, limit);
+    let _ = child.kill();
+    let _ = child.wait();
+    wrote
+}
+
+/// Whether `child` wrote its pid to `<home>/gateway.pid` within `limit`, leaving it running.
+fn pid_file_names_within(home: &Path, child: &mut std::process::Child, limit: Duration) -> bool {
+    let pid_file = home.join("gateway.pid");
+    let id = child.id();
+    let names_child = || {
+        std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|pid| pid.trim().parse::<u32>().ok())
+            == Some(id)
+    };
+    let deadline = Instant::now() + limit;
+    while !names_child() && child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    names_child()
+}
+
+/// Holds `<home>/gateway.lock` as a run does, its record naming `pid`, until the file is dropped.
+fn hold_lock(home: &Path, pid: u32) -> std::fs::File {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let mut lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(home.join("gateway.lock"))
+        .unwrap();
+    // SAFETY: flock on a descriptor `lock` keeps open; LOCK_NB makes it return at once.
+    assert_eq!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    write!(lock, r#"{{"pid":{pid}}}"#).unwrap();
+    lock
+}
+
+/// A pid file naming a process that is not the home's gateway (its pid reused) must not get that
+/// process signalled: `stop` signals only the pid the live holder of gateway.lock names.
+#[test]
+fn stop_signals_no_pid_the_lock_does_not_name() {
+    let (_dir, home) = private_root();
+    let pid_file = home.join("gateway.pid");
+    let mut decoy = Decoy::start();
+
+    // No run holds the lock.
+    std::fs::write(&pid_file, format!("{}\n", decoy.0.id())).unwrap();
+    let stop = hermes(&home, &["gateway", "stop"]);
+    let stdout = String::from_utf8_lossy(&stop.stdout);
+    assert!(stop.status.success(), "{stop:?}");
+    assert!(!stdout.contains("Sent SIGTERM"), "{stdout}");
+    assert!(decoy.running(), "stop signalled a free lock's stale pid");
+    assert!(!pid_file.exists(), "the stale pid file stayed");
+
+    // Another process holds it.
+    let _lock = hold_lock(&home, std::process::id());
+    std::fs::write(&pid_file, format!("{}\n", decoy.0.id())).unwrap();
+    let stop = hermes(&home, &["gateway", "stop"]);
+    let stdout = String::from_utf8_lossy(&stop.stdout);
+    assert!(!stdout.contains("Sent SIGTERM"), "{stdout}");
+    assert!(
+        decoy.running(),
+        "stop signalled a pid the lock does not name"
+    );
+}
+
+/// `restart` stops only what `stop` would: the decoy in a stale pid file lives on, and the
+/// restarted run becomes the home's gateway.
+#[test]
+fn restart_signals_no_pid_the_lock_does_not_name() {
+    let (_dir, home) = private_root();
+    let mut decoy = Decoy::start();
+    std::fs::write(home.join("gateway.pid"), format!("{}\n", decoy.0.id())).unwrap();
+    let restart = spawn_hermes(&home, &["gateway", "restart"]);
+    let started = wrote_pid_file_within(&home, restart, Duration::from_secs(60));
+    assert!(decoy.running(), "restart signalled the decoy");
+    assert!(started, "the restarted run did not start");
+}
+
+/// A run that owns the home replaces a pid file naming another process instead of reading it as a
+/// gateway already running.
+#[test]
+fn run_replaces_a_pid_file_the_lock_does_not_name() {
+    let (_dir, home) = private_root();
+    let mut decoy = Decoy::start();
+    std::fs::write(home.join("gateway.pid"), format!("{}\n", decoy.0.id())).unwrap();
+    let run = spawn_hermes(&home, &["gateway", "run"]);
+    let started = wrote_pid_file_within(&home, run, Duration::from_secs(60));
+    assert!(started, "the run deferred to the decoy");
+    assert!(decoy.running());
+}
+
+/// A gateway.lock restart cannot use (here a link) is not waited on for restart's full 30 s: the
+/// run starts at once, without local mode, and names the refusal itself.
+#[test]
+fn restart_does_not_wait_on_a_lock_it_cannot_use() {
+    let (_dir, home) = private_root();
+    std::os::unix::fs::symlink(home.join("elsewhere"), home.join("gateway.lock")).unwrap();
+    // A stale pid file, as a crashed run leaves.
+    let mut gone = Command::new("true").spawn().unwrap();
+    let dead = gone.id();
+    gone.wait().unwrap();
+    std::fs::write(home.join("gateway.pid"), format!("{dead}\n")).unwrap();
+    let restart = spawn_hermes(&home, &["gateway", "restart"]);
+    assert!(
+        wrote_pid_file_within(&home, restart, Duration::from_secs(25)),
+        "restart waited on the refused lock"
+    );
+}
+
+/// A run claiming the lock rewrites its record only once it holds the lock, so for a moment the
+/// record still names the crashed owner. Once reused, that pid must not be signalled: the holder's
+/// pid must also read as a gateway process.
+#[test]
+fn stop_signals_no_lock_holder_that_is_not_a_gateway() {
+    let (_dir, home) = private_root();
+    let mut sleeper = Decoy(Command::new("sleep").arg("60").spawn().unwrap());
+    let _lock = hold_lock(&home, sleeper.0.id());
+    std::fs::write(home.join("gateway.pid"), format!("{}\n", sleeper.0.id())).unwrap();
+    let stop = hermes(&home, &["gateway", "stop"]);
+    let stdout = String::from_utf8_lossy(&stop.stdout);
+    assert!(!stdout.contains("Sent SIGTERM"), "{stdout}");
+    assert!(
+        sleeper.running(),
+        "stop signalled a holder that is not a gateway"
+    );
+}
+
+/// A gateway.lock this user cannot write leaves the run without the lock whilst the read-only
+/// probe finds it free, so `stop` must still find the run by its pid and command line.
+#[test]
+fn stop_signals_a_run_a_read_only_lock_left_lockless() {
+    let (_dir, home) = private_root();
+    let lock = home.join("gateway.lock");
+    std::fs::write(&lock, "").unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&lock).is_ok() {
+        eprintln!("skipped: this user can write a mode 0400 file, so the run claims the lock");
+        return;
+    }
+    let mut run = spawn_hermes(&home, &["gateway", "run"]);
+    let ready = pid_file_names_within(&home, &mut run, Duration::from_secs(60));
+    let stop = hermes(&home, &["gateway", "stop"]);
+    let _ = run.kill();
+    let _ = run.wait();
+    assert!(ready, "the run did not start");
+    let stdout = String::from_utf8_lossy(&stop.stdout);
+    assert!(stdout.contains("Sent SIGTERM"), "{stdout}");
+}
+
+/// Holds a mode 0400 `<home>/gateway.lock` exclusively, as another process of this user can
+/// (flock needs no write access), its record naming this test; None when this user can write the
+/// file anyway, so a run would claim it.
+fn hold_read_only_lock(home: &Path) -> Option<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let lock = home.join("gateway.lock");
+    std::fs::write(&lock, format!(r#"{{"pid":{}}}"#, std::process::id())).unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&lock).is_ok() {
+        eprintln!("skipped: this user can write a mode 0400 file, so the run claims the lock");
+        return None;
+    }
+    let file = std::fs::File::open(&lock).unwrap();
+    // SAFETY: flock on a descriptor `file` keeps open; LOCK_NB makes it return at once.
+    assert_eq!(
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    Some(file)
+}
+
+/// A read-only gateway.lock another process holds leaves the run lockless, so `stop` must find the
+/// run by its pid and command line, not by the pid the holder's record names.
+#[test]
+fn stop_signals_a_lockless_run_whilst_another_process_holds_a_read_only_lock() {
+    let (_dir, home) = private_root();
+    let Some(_lock) = hold_read_only_lock(&home) else {
+        return;
+    };
+    let mut run = spawn_hermes(&home, &["gateway", "run"]);
+    let ready = pid_file_names_within(&home, &mut run, Duration::from_secs(60));
+    let stop = hermes(&home, &["gateway", "stop"]);
+    let _ = run.kill();
+    let _ = run.wait();
+    assert!(ready, "the run did not start");
+    let stdout = String::from_utf8_lossy(&stop.stdout);
+    assert!(stdout.contains("Sent SIGTERM"), "{stdout}");
+}
+
+/// Whilst another process holds a read-only gateway.lock, a second run claims no lock either, so
+/// it defers to the running gateway by its pid and command line.
+#[test]
+fn a_run_defers_to_a_lockless_run_whilst_another_process_holds_a_read_only_lock() {
+    let (_dir, home) = private_root();
+    let Some(_lock) = hold_read_only_lock(&home) else {
+        return;
+    };
+    let mut first = Decoy::start();
+    std::fs::write(home.join("gateway.pid"), format!("{}\n", first.0.id())).unwrap();
+    let second = second_run(&home);
+    let stdout = String::from_utf8_lossy(&second.stdout);
+    assert!(second.status.success(), "{second:?}");
+    assert!(stdout.contains("already appears to be running"), "{stdout}");
+    assert!(first.running());
+}
+
+/// A run without the lock (here a refused link) that is slow to stop is waited on before restart
+/// starts the next run, so 2 runs never share the home.
+#[test]
+fn restart_waits_for_a_lockless_run_it_signalled() {
+    use std::os::unix::process::CommandExt;
+    let (_dir, home) = private_root();
+    std::os::unix::fs::symlink(home.join("elsewhere"), home.join("gateway.lock")).unwrap();
+    // A gateway run that takes 10 s to stop on SIGTERM, reaped by a thread so no zombie remains.
+    let mut old = Command::new("sh")
+        .arg0("hermes gateway run")
+        .args([
+            "-c",
+            "trap 'sleep 10; exit 0' TERM; while :; do sleep 0.1; done",
+        ])
+        .spawn()
+        .unwrap();
+    let old_pid = old.id();
+    std::fs::write(home.join("gateway.pid"), format!("{old_pid}\n")).unwrap();
+    let (ended, reaped) = std::sync::mpsc::channel();
+    let reaper = std::thread::spawn(move || {
+        let _ = old.wait();
+        let _ = ended.send(());
+    });
+    let mut restart = spawn_hermes(&home, &["gateway", "restart"]);
+    let started = pid_file_names_within(&home, &mut restart, Duration::from_secs(60));
+    // The reaper reports a moment after the wait returns; without the wait the old run would
+    // still have about 10 s to live.
+    let old_ended_first = reaped.recv_timeout(Duration::from_millis(500)).is_ok();
+    let _ = restart.kill();
+    let _ = restart.wait();
+    if !old_ended_first {
+        let _ = Command::new("kill")
+            .args(["-9", &old_pid.to_string()])
+            .status();
+    }
+    let _ = reaper.join();
+    assert!(started, "the restarted run did not start");
+    assert!(
+        old_ended_first,
+        "restart started a run whilst the old one was stopping"
+    );
 }
 
 /// A run that cannot own the home must leave the owner's pid file alone, even when the file names
