@@ -12,6 +12,8 @@ const LEAVE: &str = "/_matrix/client/v3/rooms/!room:fixture.invalid/leave";
 const UPLOAD: &str = "/_matrix/media/v3/upload";
 const SEND: &str = r"^/_matrix/client/v3/rooms/!room:fixture\.invalid/send/m\.room\.message/[^/]+$";
 const SYNC: &str = "/_matrix/client/v3/sync";
+const DIRECT_ACCOUNT_DATA: &str =
+    "/_matrix/client/v3/user/%40bot%3Afixture.invalid/account_data/m.direct";
 
 fn room_adapter(server: &MockServer) -> MatrixAdapter {
     let mut adapter = MatrixAdapter::new(MatrixConfig {
@@ -175,6 +177,7 @@ async fn room_management_preserves_membership_and_names_across_loopback_requests
             "/_matrix/client/v3/join/!requested:fixture.invalid",
             json!({"room_id": ROOM}),
         ),
+        ("/_matrix/client/v3/join/!room:fixture.invalid", json!({})),
         (LEAVE, json!({})),
     ] {
         Mock::given(method("POST"))
@@ -210,6 +213,7 @@ async fn room_management_preserves_membership_and_names_across_loopback_requests
             .await;
     }
     assert_eq!(adapter.join_room(requested).await.unwrap(), ROOM);
+    assert_eq!(adapter.join_room(ROOM).await.unwrap(), ROOM);
     let members = adapter.get_room_members(ROOM).await.unwrap();
     let members: Vec<_> = members
         .iter()
@@ -279,6 +283,13 @@ async fn room_management_reports_failed_requests_and_uses_available_metadata() {
             "fixture members unavailable",
             1,
         ),
+        (
+            "GET",
+            "/_matrix/client/v3/rooms/!partial:fixture.invalid/state/m.room.power_levels/",
+            503,
+            "fixture power levels unavailable",
+            1,
+        ),
     ] {
         Mock::given(method(verb))
             .and(path(endpoint))
@@ -325,6 +336,15 @@ async fn room_management_reports_failed_requests_and_uses_available_metadata() {
         .unwrap_err()
         .to_string();
     assert!(power.contains("Matrix power levels parse"), "{power}");
+    let unavailable_power = adapter
+        .get_room_power_levels("!partial:fixture.invalid")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        unavailable_power,
+        GatewayError::ConnectionFailed(reason)
+            if reason == "Matrix power levels error: fixture power levels unavailable"
+    ));
     assert_eq!(
         adapter
             .get_room_name("!nameless:fixture.invalid")
@@ -332,4 +352,99 @@ async fn room_management_reports_failed_requests_and_uses_available_metadata() {
             .unwrap(),
         None
     );
+}
+
+#[tokio::test]
+async fn direct_room_recording_preserves_other_rooms_and_avoids_duplicates() {
+    let inviter = "@alice:fixture.invalid";
+    let other_user = "@bob:fixture.invalid";
+    let other_room = "!other:fixture.invalid";
+    for (read, expected) in [
+        (ResponseTemplate::new(404), json!({inviter: [ROOM]})),
+        (
+            ResponseTemplate::new(200)
+                .set_body_json(json!({inviter: "invalid room list", other_user: [other_room]})),
+            json!({inviter: [ROOM], other_user: [other_room]}),
+        ),
+        (
+            ResponseTemplate::new(200)
+                .set_body_json(json!({inviter: [other_room], other_user: [other_room]})),
+            json!({inviter: [other_room, ROOM], other_user: [other_room]}),
+        ),
+        (
+            ResponseTemplate::new(200)
+                .set_body_json(json!({inviter: [other_room, ROOM], other_user: [other_room]})),
+            json!({inviter: [other_room, ROOM], other_user: [other_room]}),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let adapter = room_adapter(&server);
+        Mock::given(method("GET"))
+            .and(path(DIRECT_ACCOUNT_DATA))
+            .and(header("authorization", format!("Bearer {TOKEN}")))
+            .respond_with(read)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(DIRECT_ACCOUNT_DATA))
+            .and(header("authorization", format!("Bearer {TOKEN}")))
+            .and(body_json(expected))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        MatrixAdapter::record_dm_room_with_client(&adapter.client, &adapter.config, ROOM, inviter)
+            .await
+            .expect("record direct room");
+    }
+}
+
+#[tokio::test]
+async fn direct_room_recording_reports_http_failures_and_stops_after_a_failed_read() {
+    let unavailable =
+        ResponseTemplate::new(503).set_body_string("fixture account data unavailable");
+    for (read, operation, writes) in [
+        (unavailable.clone(), "read", 0),
+        (
+            ResponseTemplate::new(200).set_body_json(json!({})),
+            "write",
+            1,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let adapter = room_adapter(&server);
+        Mock::given(method("GET"))
+            .and(path(DIRECT_ACCOUNT_DATA))
+            .and(header("authorization", format!("Bearer {TOKEN}")))
+            .respond_with(read)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(DIRECT_ACCOUNT_DATA))
+            .and(header("authorization", format!("Bearer {TOKEN}")))
+            .respond_with(unavailable.clone())
+            .expect(writes as u64)
+            .mount(&server)
+            .await;
+
+        let error = MatrixAdapter::record_dm_room_with_client(
+            &adapter.client,
+            &adapter.config,
+            ROOM,
+            "@alice:fixture.invalid",
+        )
+        .await
+        .unwrap_err();
+        let GatewayError::ConnectionFailed(reason) = error else {
+            panic!("unexpected account data error: {error}");
+        };
+        assert_eq!(
+            reason,
+            format!("Matrix m.direct {operation} error (503 Service Unavailable): fixture account data unavailable")
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1 + writes);
+    }
 }
