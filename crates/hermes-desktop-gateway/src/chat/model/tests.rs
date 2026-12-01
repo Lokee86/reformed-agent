@@ -683,7 +683,7 @@ fn a_route_never_adds_the_entry_the_turns_provider_reads_under_its_runtime_name(
         return;
     }
     let mut config = GatewayConfig {
-        fallback_models: vec!["kimi:x".into()],
+        fallback_models: vec!["kimi:x".into(), "kimi:y".into()],
         ..GatewayConfig::default()
     };
     let entry = serde_json::from_value(json!({})).unwrap();
@@ -699,36 +699,15 @@ fn a_route_never_adds_the_entry_the_turns_provider_reads_under_its_runtime_name(
         (name.as_str(), entry.api_key.as_deref()),
         ("Kimi-Coding-CN", Some("cn-key"))
     );
-    // Its entry not added, the agent loop finds `Kimi-Coding-CN` for the `kimi` route by its
+    // Their entry not added, the agent loop finds `Kimi-Coding-CN` for both `kimi` routes by
     // canonical id and sends `cn-key`, the key this turn set, which a restart may change: with
-    // no key written on that entry the route then reads its own provider's variables in its own
-    // order (`KIMI_API_KEY` before `KIMI_CN_API_KEY` for `kimi`). It is kept.
-    assert_eq!(config.fallback_models, ["kimi:x"], "kimi route dropped");
-}
-
-#[test]
-fn identical_routes_the_turns_entry_serves_are_treated_alike() {
-    // As above with a second `kimi` route: it reads what the first reads, so it is kept too.
-    let kimi = [
-        "KIMI_API_KEY",
-        "KIMI_CODING_API_KEY",
-        "KIMI_CN_API_KEY",
-        "MOONSHOT_API_KEY",
-    ];
-    if !unset(&kimi) {
-        return;
-    }
-    let mut config = GatewayConfig {
-        fallback_models: vec!["kimi:x".into(), "kimi:y".into()],
-        ..GatewayConfig::default()
-    };
-    let entry = serde_json::from_value(json!({})).unwrap();
-    config.llm_providers.insert("Kimi-Coding-CN".into(), entry);
-    let chat = Chat::new(config);
-    chat.keys.set("KIMI_CN_API_KEY", Some("cn-key".into()));
-    chat.keys.set("KIMI_API_KEY", Some("route-key".into()));
-    let config = chat.turn_config("kimi-coding-cn:m").unwrap();
-    assert_eq!(config.fallback_models, ["kimi:x", "kimi:y"]);
+    // no key written on that entry the routes then read their own provider's variables in their
+    // own order (`KIMI_API_KEY` before `KIMI_CN_API_KEY` for `kimi`). Both are kept.
+    assert_eq!(
+        config.fallback_models,
+        ["kimi:x", "kimi:y"],
+        "kimi route dropped"
+    );
 }
 
 #[test]
