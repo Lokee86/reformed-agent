@@ -192,6 +192,34 @@ fn resume_fixture_cli(profile: &Path) -> Cli {
 
 #[cfg(unix)]
 #[test]
+fn resume_without_home_keeps_profile_lookup_errors() {
+    if !crate::isolated_test_profile::enter(
+        "coverage_gen_main_interactive_resume::resume_without_home_keeps_profile_lookup_errors",
+    ) {
+        return;
+    }
+    std::env::remove_var("HOME");
+    let profile = tempfile::tempdir().unwrap();
+    let sessions = profile.path().join("sessions");
+    let requested = Some("saved");
+    let profile_error = error_text(resolve_resume_session_file(&sessions, requested).unwrap_err());
+    assert!(profile_error.starts_with("io:Failed to read sessions directory"));
+    assert_eq!(
+        error_text(
+            load_resume_payload(&resume_fixture_cli(profile.path()), requested).unwrap_err()
+        ),
+        profile_error
+    );
+    assert_eq!(
+        error_text(
+            resolve_latest_nonempty_session_file_with_legacy_fallback(&sessions).unwrap_err()
+        ),
+        error_text(resolve_latest_nonempty_session_file(&sessions).unwrap_err())
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn resume_latest_recovers_legacy_history_when_profile_snapshot_is_empty() {
     if !crate::isolated_test_profile::enter(
         "coverage_gen_main_interactive_resume::resume_latest_recovers_legacy_history_when_profile_snapshot_is_empty",
@@ -348,9 +376,19 @@ fn match_score_empty_query_is_none() {
 }
 
 #[test]
-fn id_query_skips_non_json_files() {
+fn id_query_uses_a_snapshot_with_a_supported_filename() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("alpha-notes.txt"), "x").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let non_utf8_name = std::ffi::OsStr::from_bytes(b"alpha-\xff.json");
+        std::fs::write(
+            dir.path().join(non_utf8_name),
+            r#"{"session_info":{"session_id":"alpha"},"messages":[]}"#,
+        )
+        .unwrap();
+    }
     write_json(
         dir.path(),
         "alpha-123.json",
@@ -378,6 +416,12 @@ fn resolve_latest_missing_and_empty_dir_errors() {
     assert!(should_resume_fallback_to_fresh(
         None,
         &AgentError::Config(text.trim_start_matches("config:").to_string())
+    ));
+    assert!(!should_resume_fallback_to_fresh(
+        None,
+        &AgentError::Interrupted {
+            message: Some("No saved sessions found".into()),
+        },
     ));
 }
 
