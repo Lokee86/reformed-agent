@@ -149,7 +149,40 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run the tests with line coverage
-        run: cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov
+        id: measure_coverage
+        shell: bash
+        run: |
+          cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
+            2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
+      - name: Identify invalid LLVM raw profiles
+        if: ${{ failure() && steps.measure_coverage.outcome == 'failure' }}
+        shell: bash
+        run: |
+          mapfile -t names < <(sed -nE \
+            's@.*(reformed-agent-[0-9]+-[0-9a-f]+\.profraw): invalid instrumentation profile data.*@\1@p' \
+            "$RUNNER_TEMP/reformed-coverage.log" | sort -u)
+          if ((${#names[@]} == 0)); then exit 0; fi
+
+          dir=target/llvm-cov-target
+          df -h .
+          for name in "${names[@]}"; do
+            raw="$dir/$name"
+            if [[ -f "$raw" ]]; then
+              printf '%s: %s bytes, %s\n' "$name" "$(stat -c %s -- "$raw")" "$(file -b -- "$raw")"
+            else
+              printf 'Raw profile unavailable: %s\n' "$name"
+            fi
+          done
+
+          if [[ ! -d "$dir/debug" ]]; then exit 0; fi
+          while IFS= read -r -d '' binary; do
+            build_id=$(readelf -n -- "$binary" 2>/dev/null | sed -n 's/.*Build ID: //p') || continue
+            for name in "${names[@]}"; do
+              if [[ "$name" == *-"$build_id".profraw ]]; then
+                printf 'ELF matching %s: %s\n' "$name" "$binary"
+              fi
+            done
+          done < <(find "$dir/debug" -maxdepth 2 -type f -executable -print0)
       - name: Keep the coverage report for the Codecov upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
