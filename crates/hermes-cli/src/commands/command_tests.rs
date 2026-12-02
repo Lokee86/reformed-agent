@@ -1252,9 +1252,36 @@ note the fixtures"));
             let config = Arc::make_mut(&mut app.config);
             config.model = Some("fixture-model".into());
             config.system_prompt = Some("Synthetic system prompt.".into());
+            config.llm_providers.insert(
+                "coverage-local".into(),
+                hermes_config::LlmProviderConfig {
+                    base_url: Some("http://127.0.0.1:9/v1".into()),
+                    models: vec!["deterministic".into()],
+                    discover_models: false,
+                    ..Default::default()
+                },
+            );
         }
+        let result = handle_slash_command(&mut app, "/config", &[]).await.unwrap();
+        assert_eq!(result, CommandResult::Handled);
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&latest_ui_assistant_text(&app)).expect("configuration JSON");
+        assert_eq!(snapshot["model"].as_str(), Some("fixture-model"));
+        assert_eq!(
+            snapshot["system_prompt"].as_str(),
+            Some("Synthetic system prompt.")
+        );
+
         for (args, expected) in [
             (&["get", "model"][..], "model = fixture-model"),
+            (
+                &["set", "model", "coverage-local:deterministic"],
+                "Set model = coverage-local:deterministic",
+            ),
+            (
+                &["get", "model"],
+                "model = coverage-local:deterministic",
+            ),
             (
                 &["get", "system_prompt"],
                 "system_prompt = Synthetic system prompt.",
@@ -1295,7 +1322,11 @@ note the fixtures"));
         }
         assert_eq!(app.current_personality.as_deref(), Some("concise"));
         assert_eq!(app.config.max_turns, 42);
-        assert_eq!(app.config.model.as_deref(), Some("fixture-model"));
+        assert_eq!(
+            app.config.model.as_deref(),
+            Some("coverage-local:deterministic")
+        );
+        assert_eq!(app.current_model, "coverage-local:deterministic");
         assert_eq!(
             app.config.system_prompt.as_deref(),
             Some("Synthetic system prompt.")
@@ -1335,6 +1366,18 @@ note the fixtures"));
             .tool_schemas
             .iter()
             .any(|schema| schema.name == "read_file"));
+
+        let path = app.state_root.join("config.yaml");
+        assert!(!path.exists());
+        for args in [&["enable"][..], &["disable", " \t"]] {
+            let result = handle_slash_command(&mut app, "/tools", args).await.unwrap();
+            assert_eq!(result, CommandResult::Handled);
+            assert_eq!(
+                latest_ui_assistant_text(&app),
+                "Usage: /tools [list] [filter] | /tools enable <name> | /tools disable <name>"
+            );
+        }
+        assert!(!path.exists());
 
         handle_slash_command(&mut app, "/tools", &["enable", "read_file"])
             .await
