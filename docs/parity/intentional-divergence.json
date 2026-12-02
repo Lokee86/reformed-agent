@@ -224,6 +224,36 @@
       ]
     },
     {
+      "id": "rust-teams-pipeline-graph-behavior-follow-up",
+      "status": "temporary",
+      "workstream": "WS3",
+      "summary": "Deferred Microsoft Graph client and token behaviours in upstream plugins/teams_pipeline/graph_*.py are not yet ported to crates/hermes-tools/src/teams_pipeline/graph_backend.rs.",
+      "owner": "yungSNAT",
+      "ticket": 3524,
+      "last_reviewed": "2026-12-01",
+      "review_date": "2027-03-01",
+      "rationale": "Whilst crates/hermes-tools/src/teams_pipeline/graph_backend.rs implements MicrosoftGraphTokenProvider and basic Graph REST calls, 5 behaviours from upstream plugins/teams_pipeline/graph_auth.py and plugins/teams_pipeline/graph_client.py remain unported and deferred for follow-up: (1) exponential-backoff transport retries (max_retries = 3), (2) 401 token-cache clear and force_refresh retry, (3) 429/5xx Retry-After retries (graph_backend_coverage_gen.rs currently asserts an immediate 429 error), (4) chunked streaming download_to_file via .part file and atomic replace rather than in-memory download buffering, and (5) 120 s token refresh skew (DEFAULT_TOKEN_SKEW_SECONDS = 120 in graph_auth.py vs 60 s in graph_backend.rs).",
+      "path_prefixes": [
+        "plugins/teams_pipeline/graph_auth.py",
+        "plugins/teams_pipeline/graph_client.py"
+      ]
+    },
+    {
+      "id": "rust-teams-pipeline-graph-parity",
+      "status": "approved",
+      "workstream": "WS3",
+      "summary": "Do not vendor upstream Python plugins/teams_pipeline/graph_*.py; Microsoft Graph auth and client code live in Rust crates/hermes-tools/src/teams_pipeline/graph_backend.rs.",
+      "owner": "yungSNAT",
+      "ticket": 25,
+      "last_reviewed": "2026-12-01",
+      "review_date": "2027-03-01",
+      "rationale": "Language-level module placement only: upstream moved Microsoft Graph token acquisition and client helpers into plugins/teams_pipeline/graph_auth.py and plugins/teams_pipeline/graph_client.py, whilst this codebase keeps Microsoft Graph auth and client code in Rust (crates/hermes-tools/src/teams_pipeline/graph_backend.rs) instead of vendoring Python modules. This entry does not claim behavioural equivalence for transport retries, 401 forced refresh retries, 429/5xx Retry-After retries, streaming download_to_file, or 120 s refresh skew, which remain tracked as unported follow-up in rust-teams-pipeline-graph-behavior-follow-up.",
+      "path_prefixes": [
+        "plugins/teams_pipeline/graph_auth.py",
+        "plugins/teams_pipeline/graph_client.py"
+      ]
+    },
+    {
       "id": "rust-image-provider-plugin-parity",
       "status": "approved",
       "workstream": "WS5",
@@ -408,9 +438,9 @@
       "summary": "Upstream Python plugins and plugin files added after July 2026 are not ported.",
       "owner": "yungSNAT",
       "ticket": 3524,
-      "last_reviewed": "2026-11-18",
-      "review_date": "2027-02-18",
-      "rationale": "Upstream added these Python plugin trees and files between b51fbc73 and v0.23.2: remote configuration backends, chat platforms without a Rust adapter here (A2A, Buzz, Google Chat, Photon, Teams), model providers (Actual, Command Code, Meta AI, Nebius Token Factory, Router, Solstice), web search backends (Keenable, OpenAI native, Perplexity), Meta AI image and OpenRouter video generation, and the shared plugin loader, storage and helper modules. Discord, Signal, QQ Bot, Weixin, BlueBubbles, WhatsApp Cloud, Gemini, LM Studio, Tencent TokenHub and DDGS have Rust implementations here (crates/hermes-gateway/src/platforms, crates/hermes-agent, crates/hermes-tools/src/backends/web.rs); the files upstream added to those plugins are not ported or compared with the Rust code yet. Computer use (cua-driver, crates/hermes-tools/src/backends/computer_use.rs) and subagent delegation (delegate_task) also have Rust implementations; upstream's new plugin wrappers for them (plugins/computer_use, plugins/delegation/default) are not compared. The dashboard session-token auth provider has no Rust counterpart.",
+      "last_reviewed": "2026-12-01",
+      "review_date": "2027-03-01",
+      "rationale": "Upstream added these Python plugin trees and files between b51fbc73 and v0.23.5: remote configuration backends, chat platforms without a Rust adapter here (A2A, Buzz, Google Chat, Photon, Teams), model providers (Actual, Command Code, Google OAuth account plugin, Meta AI, Nebius Token Factory, Router, Solstice), web search backends (Keenable, OpenAI native, Perplexity), Meta AI image and OpenRouter video generation, and the shared plugin loader, storage and helper modules. Discord, Signal, QQ Bot, Weixin, BlueBubbles, WhatsApp Cloud, Gemini/Google AI Studio, LM Studio, Tencent TokenHub and DDGS have Rust implementations here (crates/hermes-gateway/src/platforms, crates/hermes-agent, crates/hermes-tools/src/backends/web.rs); the files upstream added to those plugins (including the v0.23.5 rename from gemini/ to google/ with OAuth account files) are not ported or compared with the Rust code yet. Computer use (cua-driver, crates/hermes-tools/src/backends/computer_use.rs) and subagent delegation (delegate_task) also have Rust implementations; upstream's new plugin wrappers for them (plugins/computer_use, plugins/delegation/default) are not compared. The dashboard session-token auth provider has no Rust counterpart.",
       "path_prefixes": [
         "plugins/AGENTS.md",
         "plugins/browser/_common.py",
@@ -428,6 +458,7 @@
         "plugins/model-providers/actual/",
         "plugins/model-providers/commandcode/",
         "plugins/model-providers/gemini/",
+        "plugins/model-providers/google/",
         "plugins/model-providers/lmstudio/",
         "plugins/model-providers/meta-ai/",
         "plugins/model-providers/nebius-token-factory/",

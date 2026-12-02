@@ -807,6 +807,13 @@
     {
       "classification": "policy_only",
       "owner": "yungSNAT",
+      "path": "plugins/model-providers/README.md",
+      "rationale": "Documentation for writing Python model-provider plugins; upstream updated the example path from plugins/model-providers/gemini/__init__.py to plugins/model-providers/google/api_key.py. The Rust runtime does not load Python model-provider plugins.",
+      "ticket": 3524
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
       "path": "plugins/model-providers/ai-gateway/__init__.py",
       "ticket": 3524,
       "rationale": "Compared this tree's file with v0.23.2 (upstream had no such file at b51fbc73): both define the same profile subclass with the same three reasoning cases (no reasoning support: no extras; a config: passed through; none: enabled at medium effort), the same aliases, headers and auxiliary model. Upstream's copy is shorter; behaviour is the same."

@@ -352,7 +352,8 @@ fn run_writes_full_dashboard() {
     assert!(written.contains("- Parity matrix generated: `2024-01-02`"));
     assert!(written.contains("- Queue snapshot generated: `unknown`"));
     assert!(written.contains("- Release gate: **FAIL**"));
-    assert!(written.contains("- CI/tree-drift gate: **PASS**"));
+    assert!(written.contains("- CI functional gate: **PASS**"));
+    assert!(written.contains("## Tree/Patch Drift"));
     assert!(written.contains("- Test coverage audit: **PASS**"));
     assert!(written.contains("- SOTA harness matrix: **FAIL**"));
     assert!(written.contains("- Behavioral similarity diff: **PASS**"));

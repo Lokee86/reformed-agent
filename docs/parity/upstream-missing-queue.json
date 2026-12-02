@@ -16,17 +16,17 @@
         ".github/ISSUE_TEMPLATE/setup_help.yml",
         ".github/PULL_REQUEST_TEMPLATE.md",
         ".github/actionlint.yaml",
+        ".github/actions/build-termux-deb/action.yml",
         ".github/actions/check-clean-worktree/action.yml",
         ".github/actions/desktop-build-cache/action.yml",
         ".github/actions/detect-changes/action.yml",
         ".github/actions/e2e-screen-record/action.yml",
         ".github/actions/get-app-token/action.yml",
         ".github/actions/nix-setup/action.yml",
-        ".github/actions/plugin-validate/action.yml",
-        ".github/actions/retry/action.yml"
+        ".github/actions/plugin-validate/action.yml"
       ],
-      "files_touched": 26190,
-      "notes": "Not carried: upstream's /api/cloud/agents dashboard route now answers a missing Nous Portal sign-in with 409 instead of 401. This tree has no cloud agents route (no match for cloud/agents or cloud_agents under crates/), so the status change has nothing to apply to.",
+      "files_touched": 27866,
+      "notes": "Not carried: upstream fixes Python curses raw ESC/arrow-sequence decoding in hermes_cli/curses_ui.py, plugins_cmd_toggle.py and sessions_cmd_browse.py. Rust's terminal checklist (crates/hermes-cli/src/checklist.rs) uses crossterm::event::read(); `hermes plugins` toggle uses numbered read_line prompts, whilst `hermes sessions browse` prints a non-interactive numbered table rather than using Python curses.",
       "owner": "rust-runtime",
       "rust_only_guard": {
         "allow_python_test_surfaces": false,
@@ -34,15 +34,15 @@
         "rust_primary_surface_only_commit": false,
         "superseded_by_guard": false
       },
-      "sha": "ae2a81ccc00e9b7c06301523e5bb09608397149c",
-      "subject": "fix(cloud): answer 'not signed in to Nous Portal' with 409, not 401",
+      "sha": "a428f5344f777ccafe389c79d5b09384abef1437",
+      "subject": "fix(cli): decode raw arrows at the read, keep every other key as it was",
       "target_ticket": 20,
       "target_ticket_name": "GPAR-01 tests+CI parity"
     }
   ],
-  "generated_at_utc": "2026-11-24T19:40:09.450721+00:00",
+  "generated_at_utc": "2026-12-01T20:57:38.752547+00:00",
   "refs": {
-    "baseline_start_sha": "ae2a81ccc00e9b7c06301523e5bb09608397149c",
+    "baseline_start_sha": "a428f5344f777ccafe389c79d5b09384abef1437",
     "local_ref": "HEAD",
     "prior_ref": "HEAD",
     "prior_source": "HEAD",

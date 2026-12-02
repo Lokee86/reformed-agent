@@ -1,6 +1,6 @@
 {
   "divergence_file": "docs/parity/intentional-divergence.json",
-  "generated_at_utc": "2026-11-24T19:38:34.979424+00:00",
+  "generated_at_utc": "2026-12-01T20:57:17.004794+00:00",
   "items": [
     {
       "errors": [],
@@ -92,7 +92,7 @@
       "errors": [],
       "id": "rust-gateway-platform-plugin-parity",
       "last_reviewed": "2026-11-24",
-      "matched_files": 135,
+      "matched_files": 137,
       "matched_sample": [
         "plugins/platforms/dingtalk/__init__.py",
         "plugins/platforms/dingtalk/adapter.py",
@@ -108,12 +108,12 @@
         "plugins/platforms/feishu/adapter_choice_cards.py",
         "plugins/platforms/feishu/adapter_hint.py",
         "plugins/platforms/feishu/adapter_synthetic_events.py",
+        "plugins/platforms/feishu/cards/__init__.py",
+        "plugins/platforms/feishu/cards/authz.py",
         "plugins/platforms/feishu/dashboard_card.py",
         "plugins/platforms/feishu/feishu_admission_diagnostics.py",
         "plugins/platforms/feishu/feishu_comment.py",
-        "plugins/platforms/feishu/feishu_comment_rules.py",
-        "plugins/platforms/feishu/feishu_meeting_invite.py",
-        "plugins/platforms/feishu/gateway_env.py"
+        "plugins/platforms/feishu/feishu_comment_rules.py"
       ],
       "overdue": false,
       "owner": "yungSNAT",
@@ -217,7 +217,7 @@
       "errors": [],
       "id": "rust-cli-tui-primary-ux-surface",
       "last_reviewed": "2026-11-10",
-      "matched_files": 1830,
+      "matched_files": 1843,
       "matched_sample": [
         "ui-tui/.gitignore",
         "ui-tui/.npmrc",
@@ -268,6 +268,54 @@
       "review_date": "2027-02-10",
       "status": "approved",
       "ticket": 700,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "id": "rust-dashboard-oidc-parity",
+      "last_reviewed": "2026-11-30",
+      "matched_files": 2,
+      "matched_sample": [
+        "plugins/dashboard_auth/self_hosted/__init__.py",
+        "plugins/dashboard_auth/self_hosted/plugin.yaml"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-02-28",
+      "status": "approved",
+      "ticket": 25,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "id": "rust-teams-pipeline-graph-behavior-follow-up",
+      "last_reviewed": "2026-12-01",
+      "matched_files": 2,
+      "matched_sample": [
+        "plugins/teams_pipeline/graph_auth.py",
+        "plugins/teams_pipeline/graph_client.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-01",
+      "status": "temporary",
+      "ticket": 3524,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "id": "rust-teams-pipeline-graph-parity",
+      "last_reviewed": "2026-12-01",
+      "matched_files": 2,
+      "matched_sample": [
+        "plugins/teams_pipeline/graph_auth.py",
+        "plugins/teams_pipeline/graph_client.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-01",
+      "status": "approved",
+      "ticket": 25,
       "warnings": []
     },
     {
@@ -476,8 +524,8 @@
     {
       "errors": [],
       "id": "python-plugins-not-ported",
-      "last_reviewed": "2026-11-18",
-      "matched_files": 215,
+      "last_reviewed": "2026-12-01",
+      "matched_files": 221,
       "matched_sample": [
         "plugins/AGENTS.md",
         "plugins/browser/_common.py",
@@ -502,7 +550,7 @@
       ],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2027-02-18",
+      "review_date": "2027-03-01",
       "status": "temporary",
       "ticket": 3524,
       "warnings": []
@@ -544,11 +592,11 @@
   ],
   "summary": {
     "errors": 0,
-    "items": 23,
-    "local_paths": 3763,
+    "items": 26,
+    "local_paths": 4059,
     "review_overdue": 0,
     "unowned": 0,
-    "upstream_paths": 26190,
+    "upstream_paths": 27866,
     "warnings": 1
   }
 }

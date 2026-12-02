@@ -456,14 +456,14 @@ fn assert_deferred_row_is_explained(source: &str, row: &Value) {
     );
 }
 
-/// Deferred rows allowed at the v0.23.2 pin. Each count must equal the rows left deferred:
+/// Deferred rows allowed at the v0.23.5 pin. Each count must equal the rows left deferred:
 /// a change that resolves rows lowers its number here, and one that raises a number is a
 /// governance change reviewers see in this file.
 const DEFERRED_SHARED_DIFF: u64 = 22;
 const DEFERRED_MANIFEST_ROWS: [(&str, u64); 3] = [
-    ("python-test-suite-coverage.json", 46),
-    ("hermes-cli-test-coverage.json", 36),
-    ("ui-tui-source-coverage.json", 59),
+    ("python-test-suite-coverage.json", 44),
+    ("hermes-cli-test-coverage.json", 35),
+    ("ui-tui-source-coverage.json", 61),
 ];
 
 #[test]
@@ -520,7 +520,7 @@ fn test_deferred_rows_are_explained_and_match_the_ratchet() {
 /// a recheck removes the field and lowers its number here. A re-pin's review sets the field:
 /// nothing here detects a covered row whose upstream file changes after that.
 const NOT_RECHECKED_MANIFEST_ROWS: [(&str, u64); 3] = [
-    ("python-test-suite-coverage.json", 131),
+    ("python-test-suite-coverage.json", 126),
     ("hermes-cli-test-coverage.json", 110),
     ("ui-tui-source-coverage.json", 96),
 ];
@@ -709,4 +709,58 @@ fn test_ci_and_release_profiles_share_the_functional_policy() {
             "release limit for {metric} ({release_limit}) must be at least as strict as the CI profile limit ({limit})"
         );
     }
+}
+
+#[test]
+fn test_teams_pipeline_graph_divergence_separates_language_from_unported_behaviors() {
+    let payload = read_json("docs/parity/intentional-divergence.json");
+    let items = payload["items"].as_array().expect("items should be array");
+    let find = |id: &str| {
+        items
+            .iter()
+            .position(|item| item["id"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("missing divergence entry: {id}"))
+    };
+
+    let follow_up_idx = find("rust-teams-pipeline-graph-behavior-follow-up");
+    let language_idx = find("rust-teams-pipeline-graph-parity");
+    assert!(
+        follow_up_idx < language_idx,
+        "temporary follow-up must precede language-level entry so surface gate attributes graph_* files to follow-up"
+    );
+
+    let follow_up = &items[follow_up_idx];
+    assert_eq!(follow_up["status"].as_str(), Some("temporary"));
+    let expected_paths = vec![
+        Value::String("plugins/teams_pipeline/graph_auth.py".into()),
+        Value::String("plugins/teams_pipeline/graph_client.py".into()),
+    ];
+    assert_eq!(follow_up["path_prefixes"].as_array(), Some(&expected_paths));
+    let follow_up_rationale = follow_up["rationale"].as_str().unwrap_or_default();
+    for needle in [
+        "transport retries",
+        "401",
+        "429/5xx",
+        "download_to_file",
+        "120 s",
+        "60 s",
+    ] {
+        assert!(
+            follow_up_rationale.contains(needle),
+            "follow-up rationale must name unported behavior `{needle}`"
+        );
+    }
+
+    let language = &items[language_idx];
+    assert_eq!(language["status"].as_str(), Some("approved"));
+    assert_eq!(language["path_prefixes"].as_array(), Some(&expected_paths));
+    let language_rationale = language["rationale"].as_str().unwrap_or_default();
+    assert!(
+        language_rationale.contains("rust-teams-pipeline-graph-behavior-follow-up"),
+        "language-level divergence must cross-reference the unported follow-up entry"
+    );
+    assert!(
+        language_rationale.contains("does not claim behavioural equivalence"),
+        "language-level divergence must disclaim behavioural equivalence for unported features"
+    );
 }

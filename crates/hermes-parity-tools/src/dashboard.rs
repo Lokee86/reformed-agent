@@ -241,7 +241,7 @@ fn render(sources: &Sources) -> Result<String, String> {
     let harness_gate = child(&sources.harness, "gate");
     for (title, gate) in [
         ("Release gate", release_gate),
-        ("CI/tree-drift gate", ci_gate),
+        ("CI functional gate", ci_gate),
         ("Test coverage audit", coverage_gate),
         ("SOTA harness matrix", harness_gate),
         (

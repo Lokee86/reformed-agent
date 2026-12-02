@@ -1,7 +1,7 @@
 # Workstream Status
 
-- Local HEAD: `a01fde01c9422b49e1d88c6440b0abe27fa7c71a`
-- Upstream: `upstream/parity-reference` (`ae2a81ccc00e9b7c06301523e5bb09608397149c`)
+- Local HEAD: `0d9d112d1cad9f3b9c6361f77ed6e85f8028fec4`
+- Upstream: `upstream/parity-reference` (`a428f5344f777ccafe389c79d5b09384abef1437`)
 
 | Workstream | Title | State |
 | --- | --- | --- |
@@ -41,15 +41,15 @@
 - State: **in_progress**
 - Rust CLI/TUI runtime validated through e2e_cli and gateway e2e smoke tests.
 - Web/UI upstream trees classified as intentional divergence in Rust-first mode.
-- 155 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"divergence_documented": true, "e2e_cli_tests": 17, "rows_not_shown_matching": 155}`
+- 157 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"divergence_documented": true, "e2e_cli_tests": 22, "rows_not_shown_matching": 157}`
 
 ## WS6 — Tests and CI parity
 
 - State: **in_progress**
 - CI workflow enforces format, clippy gate, placeholder gate, workspace tests, parity fixture tests.
-- 336 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"ci_jobs": 0, "parity_gate_present": true, "rows_not_shown_matching": 336}`
+- 328 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"ci_jobs": 0, "parity_gate_present": true, "rows_not_shown_matching": 328}`
 
 ## WS7 — Security/secrets/store/webhook parity
 
@@ -64,5 +64,5 @@
 - State: **complete**
 - Compatibility policy defines rust-native default, bounded FFI fallback, and divergence governance.
 - Intentional divergences are codified in docs/parity/intentional-divergence.json.
-- Metrics: `{"divergence_items": 23, "policy_exists": true}`
+- Metrics: `{"divergence_items": 26, "policy_exists": true}`
 

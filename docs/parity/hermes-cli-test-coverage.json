@@ -27,7 +27,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_ai_gateway_models.py",
@@ -87,7 +87,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -132,7 +132,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_anthropic_provider_persistence.py",
@@ -198,7 +198,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -226,7 +226,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_at_context_completion_filter.py",
@@ -286,7 +286,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -326,7 +326,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -335,7 +335,7 @@
         "model/provider/models_dev"
       ],
       "path": "tests/hermes_cli/test_auth_nous_provider.py",
-      "rationale": "Rechecked at v0.23.2 (R3847). The listed Rust tests exercise 5 of the file's 30 tests: test_device_login_refuses_portal_inference_url_outside_allowlist, test_device_login_refuses_non_https_portal_inference_url and test_device_login_keeps_allowlisted_portal_inference_url (the device login checks the Portal-returned inference URL against the Nous host allowlist and HTTPS, falling back to the requested URL), test_migrates_stale_portal_url_on_load and test_runtime_credentials_rejects_http_for_production_portal (a stale or plain-HTTP stored Portal URL heals to the default; Rust heals it when the stored state is read, before the refresh that posts to it). They also apply the same inference URL check on refresh and to stored state, as upstream's refresh and routing do. The other 25 tests (CA bundle, credential pool, shared store, refresh error classification and the poll timeout) are not claimed by these citations.",
+      "rationale": "Rechecked at v0.23.5 (R6403). The listed Rust tests exercise 5 of the file's 31 tests: test_device_login_refuses_portal_inference_url_outside_allowlist, test_device_login_refuses_non_https_portal_inference_url and test_device_login_keeps_allowlisted_portal_inference_url (the device login checks the Portal-returned inference URL against the Nous host allowlist and HTTPS, falling back to the requested URL), test_migrates_stale_portal_url_on_load and test_runtime_credentials_rejects_http_for_production_portal (a stale or plain-HTTP stored Portal URL heals to the default; Rust heals it when the stored state is read, before the refresh that posts to it). They also apply the same inference URL check on refresh and to stored state, as upstream's refresh and routing do. The other 26 tests (CA bundle, credential pool, shared store, refresh error classification, the poll timeout and the new v0.23.5 clock-skew regression test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead) are not claimed by these citations. Follow-up for R6403 Part 2: crates/hermes-cli/src/auth.rs (nous_invoke_jwt_status) still compares JWT exp against jiff::Timestamp::now() rather than issued lifetime from obtained_at / agent_key_obtained_at, so test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead remains unported.",
       "rust_tests": [
         {
           "file": "crates/hermes-cli/src/auth/tests.rs",
@@ -419,7 +419,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -464,7 +464,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -509,7 +509,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_auth_toctou_file_modes.py",
@@ -560,7 +560,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -604,7 +604,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -636,7 +636,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -665,7 +665,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -697,7 +697,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_chat_skills_flag.py",
@@ -748,7 +748,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -780,7 +780,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -812,7 +812,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -856,7 +856,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -900,7 +900,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -928,7 +928,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -964,7 +964,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1000,7 +1000,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_config_env_refs.py",
@@ -1051,7 +1051,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_container_aware_cli.py",
@@ -1102,7 +1102,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1130,7 +1130,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_curator_recent_run_notice.py",
@@ -1234,7 +1234,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1274,7 +1274,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1306,7 +1306,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1334,7 +1334,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_destructive_slash_confirm_gate.py",
@@ -1373,7 +1373,7 @@
           "name": "detect_api_mode_rejects_host_suffix_and_path_false_positives"
         }
       ],
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_determine_api_mode_hostname.py",
@@ -1450,7 +1450,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1495,7 +1495,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_doctor_dedicated_provider_skip.py",
@@ -1553,7 +1553,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1593,7 +1593,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1625,7 +1625,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1657,7 +1657,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1697,7 +1697,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1737,22 +1737,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
-    },
-    {
-      "path": "tests/hermes_cli/test_gemini_free_tier_setup_block.py",
-      "classification_path": "tests/hermes_cli",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_gemini_free_tier_setup_block",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for the Gemini free-tier block in the setup wizard.'; it has 3 test functions (for example test_free_tier_key_is_blocked, test_paid_tier_key_proceeds, test_non_gemini_provider_skips_probe). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1780,7 +1765,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1820,7 +1805,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1848,7 +1833,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1876,7 +1861,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1912,7 +1897,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1948,7 +1933,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -1984,7 +1969,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2020,7 +2005,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2056,7 +2041,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2092,7 +2077,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2112,7 +2097,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_kanban_specify_db.py",
@@ -2123,7 +2108,7 @@
         "test_kanban_specify_db",
         "repin_v0_23_2"
       ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for kb.specify_triage_task — the DB-layer atomic promotion from the triage column to todo. LLM-free by design.'; it has 3 test functions (for example test_specify_promotes_triage_to_todo, test_specify_rejects_blank_title, test_specify_records_audit_comment_only_when_author_given). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
+      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for kb.specify_triage_task \u2014 the DB-layer atomic promotion from the triage column to todo. LLM-free by design.'; it has 3 test functions (for example test_specify_promotes_triage_to_todo, test_specify_rejects_blank_title, test_specify_records_audit_comment_only_when_author_given). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
       "rust_tests": [],
       "ticket": 3524,
       "ledger": "R2338",
@@ -2159,7 +2144,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2191,7 +2176,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2227,7 +2212,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2263,7 +2248,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2308,7 +2293,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_model_picker_viewport.py",
@@ -2367,7 +2352,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2391,7 +2376,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2435,7 +2420,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_model_switch_opencode_anthropic.py",
@@ -2509,7 +2494,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2549,7 +2534,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_nous_hermes_non_agentic.py",
@@ -2604,7 +2589,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2649,7 +2634,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2693,7 +2678,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_openai_codex_model_validation_fallback.py",
@@ -2767,7 +2752,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_opencode_go_validation_fallback.py",
@@ -2826,7 +2811,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2858,7 +2843,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_pin_kanban_board_env.py",
@@ -2905,7 +2890,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2937,7 +2922,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -2969,7 +2954,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3001,7 +2986,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_post_setup_gating.py",
@@ -3052,7 +3037,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3097,7 +3082,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3133,7 +3118,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3173,7 +3158,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3218,7 +3203,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3254,7 +3239,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3298,7 +3283,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_redact_config_bridge.py",
@@ -3324,7 +3309,7 @@
         "test_relaunch",
         "repin_v0_23_2"
       ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for hermes_cli.relaunch — unified self-relaunch utility.'; it has 15 test functions (for example test_prefers_absolute_argv0_when_executable, test_resolves_relative_argv0, test_falls_back_to_path_which). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
+      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for hermes_cli.relaunch \u2014 unified self-relaunch utility.'; it has 15 test functions (for example test_prefers_absolute_argv0_when_executable, test_resolves_relative_argv0, test_falls_back_to_path_which). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
       "rust_tests": [],
       "ticket": 3524,
       "ledger": "R2338",
@@ -3375,7 +3360,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3403,7 +3388,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3439,7 +3424,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_setup_agent_settings.py",
@@ -3490,7 +3475,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3526,7 +3511,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3571,7 +3556,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3607,7 +3592,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3643,7 +3628,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3688,7 +3673,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3733,7 +3718,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3765,7 +3750,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3810,7 +3795,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3842,7 +3827,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3874,7 +3859,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3902,7 +3887,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_startup_plugin_gating.py",
@@ -3949,7 +3934,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -3994,7 +3979,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_teams_pipeline_plugin_cli.py",
@@ -4045,7 +4030,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4081,7 +4066,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4117,7 +4102,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4162,7 +4147,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4186,7 +4171,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4222,7 +4207,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4254,7 +4239,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4286,7 +4271,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4319,7 +4304,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4351,7 +4336,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4396,7 +4381,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4440,7 +4425,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/hermes_cli/test_voice_wrapper.py",
@@ -4451,7 +4436,7 @@
         "test_voice_wrapper",
         "repin_v0_23_2"
       ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for ``hermes_cli.voice`` — the TUI gateway's voice wrapper.'; it has 20 test functions (for example test_non_string_falls_back_to_default, test_super_win_fall_back_to_default_in_cli, test_pt_key_to_sequence). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
+      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for ``hermes_cli.voice`` \u2014 the TUI gateway's voice wrapper.'; it has 20 test functions (for example test_non_string_falls_back_to_default, test_super_win_fall_back_to_default_in_cli, test_pt_key_to_sequence). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
       "rust_tests": [],
       "ticket": 3524,
       "ledger": "R2338",
@@ -4495,7 +4480,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4535,7 +4520,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4575,7 +4560,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "coverage_kind": "rust_contract_or_documented_divergence",
@@ -4615,7 +4600,7 @@
         }
       ],
       "status": "not_rechecked_since_upstream_changed",
-      "not_rechecked_at_pin": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     }
   ],
   "generated_at_utc": "2026-06-02T22:34:52.298760+00:00",
@@ -4626,7 +4611,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/hermes_cli_test_coverage_contract.rs",
     "provider_api_mode_bridge_added": true,
     "required_backlog_classification_path": "tests/hermes_cli",
-    "deferred_paths": 36,
+    "deferred_paths": 35,
     "not_rechecked_paths": 110
   }
 }

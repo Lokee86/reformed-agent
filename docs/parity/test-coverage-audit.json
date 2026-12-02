@@ -1,17 +1,17 @@
 {
   "advisory_gaps": [
     {
-      "count": 46,
+      "count": 44,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/python-test-suite-coverage.json has rows deferred without Rust test coverage"
     },
     {
-      "count": 131,
+      "count": 126,
       "kind": "coverage_manifest_not_rechecked",
       "message": "docs/parity/python-test-suite-coverage.json has rows whose upstream file changed after their Rust tests were cited, so they do not count as covered"
     },
     {
-      "count": 36,
+      "count": 35,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/hermes-cli-test-coverage.json has rows deferred without Rust test coverage"
     },
@@ -21,7 +21,7 @@
       "message": "docs/parity/hermes-cli-test-coverage.json has rows whose upstream file changed after their Rust tests were cited, so they do not count as covered"
     },
     {
-      "count": 59,
+      "count": 61,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/ui-tui-source-coverage.json has rows deferred without Rust test coverage"
     },
@@ -46,7 +46,7 @@
       "kind": "nonzero_tree_drift",
       "message": "max_files_only_upstream remains nonzero in parity matrix",
       "metric": "max_files_only_upstream",
-      "value": 24472.0
+      "value": 26165.0
     }
   ],
   "audit_gate": {
@@ -120,8 +120,6 @@
         "tests/tools/test_mcp_reconnect_signal.py",
         "tests/tools/test_mcp_sse_transport.py",
         "tests/tools/test_mcp_tool_401_handling.py",
-        "tests/tools/test_microsoft_graph_auth.py",
-        "tests/tools/test_microsoft_graph_client.py",
         "tests/tools/test_modal_snapshot_isolation.py",
         "tests/tools/test_parse_env_var.py",
         "tests/tools/test_slash_confirm.py",
@@ -134,7 +132,7 @@
         "tests/tools/test_vercel_sandbox_environment.py",
         "tests/website/test_generate_skill_docs.py"
       ],
-      "entries": 177,
+      "entries": 170,
       "missing_rust_test_refs": [],
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [
@@ -147,9 +145,6 @@
         "tests/agent/test_curator_reports.py",
         "tests/agent/test_external_skills.py",
         "tests/agent/test_external_skills_dirs_cache.py",
-        "tests/agent/test_gemini_free_tier_gate.py",
-        "tests/agent/test_gemini_native_adapter.py",
-        "tests/agent/test_gemini_schema.py",
         "tests/agent/test_i18n.py",
         "tests/agent/test_insights.py",
         "tests/agent/test_local_stream_timeout.py",
@@ -170,7 +165,6 @@
         "tests/agent/transports/test_types.py",
         "tests/conftest.py",
         "tests/e2e/conftest.py",
-        "tests/hermes_state/test_resolve_resume_session_id.py",
         "tests/plugins/image_gen/test_openai_codex_provider.py",
         "tests/plugins/image_gen/test_openai_provider.py",
         "tests/plugins/image_gen/test_xai_provider.py",
@@ -206,7 +200,6 @@
         "tests/tools/test_browser_hybrid_routing.py",
         "tests/tools/test_browser_ssrf_local.py",
         "tests/tools/test_budget_config.py",
-        "tests/tools/test_checkpoint_manager.py",
         "tests/tools/test_clipboard.py",
         "tests/tools/test_code_execution_modes.py",
         "tests/tools/test_code_execution_windows_env.py",
@@ -271,10 +264,10 @@
         "tests/tui_gateway/test_review_summary_callback.py"
       ],
       "path": "docs/parity/python-test-suite-coverage.json",
-      "referenced_rust_tests": 105,
+      "referenced_rust_tests": 95,
       "status_counts": {
-        "deferred_not_covered": 46,
-        "not_rechecked_since_upstream_changed": 131
+        "deferred_not_covered": 44,
+        "not_rechecked_since_upstream_changed": 126
       },
       "valid_entries_with_rust_tests": 0
     },
@@ -298,7 +291,6 @@
         "tests/hermes_cli/test_discord_skill_clamp_warning.py",
         "tests/hermes_cli/test_doctor_dedicated_provider_skip.py",
         "tests/hermes_cli/test_env_sanitize_on_load.py",
-        "tests/hermes_cli/test_gemini_free_tier_setup_block.py",
         "tests/hermes_cli/test_kanban_specify_db.py",
         "tests/hermes_cli/test_model_picker_viewport.py",
         "tests/hermes_cli/test_model_switch_opencode_anthropic.py",
@@ -317,7 +309,7 @@
         "tests/hermes_cli/test_teams_pipeline_plugin_cli.py",
         "tests/hermes_cli/test_voice_wrapper.py"
       ],
-      "entries": 147,
+      "entries": 146,
       "missing_rust_test_refs": [],
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [
@@ -436,7 +428,7 @@
       "referenced_rust_tests": 98,
       "status_counts": {
         "covered_by_rust_contracts": 1,
-        "deferred_not_covered": 36,
+        "deferred_not_covered": 35,
         "not_rechecked_since_upstream_changed": 110
       },
       "valid_entries_with_rust_tests": 1
@@ -452,6 +444,7 @@
         "ui-tui/packages/hermes-ink/src/ink/render-border.ts",
         "ui-tui/packages/hermes-ink/src/ink/screen.ts",
         "ui-tui/packages/hermes-ink/src/ink/selection.ts",
+        "ui-tui/packages/hermes-ink/src/ink/squash-text-nodes.ts",
         "ui-tui/packages/hermes-ink/src/ink/terminal.test.ts",
         "ui-tui/packages/hermes-ink/src/ink/terminal.ts",
         "ui-tui/packages/hermes-ink/src/ink/termio/parser.ts",
@@ -472,6 +465,7 @@
         "ui-tui/src/__tests__/useQueue.test.ts",
         "ui-tui/src/__tests__/useVirtualHistoryHeights.test.ts",
         "ui-tui/src/__tests__/wheelAccel.test.ts",
+        "ui-tui/src/app.tsx",
         "ui-tui/src/app/delegationStore.ts",
         "ui-tui/src/app/inputSelectionStore.ts",
         "ui-tui/src/app/scroll.ts",
@@ -503,7 +497,7 @@
         "ui-tui/src/lib/todo.ts",
         "ui-tui/src/lib/viewportStore.ts"
       ],
-      "entries": 177,
+      "entries": 179,
       "missing_rust_test_refs": [],
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [
@@ -608,7 +602,7 @@
       "referenced_rust_tests": 68,
       "status_counts": {
         "covered_by_rust_primary_tui_contracts": 22,
-        "deferred_not_covered": 59,
+        "deferred_not_covered": 61,
         "not_rechecked_since_upstream_changed": 96
       },
       "valid_entries_with_rust_tests": 22
@@ -720,10 +714,10 @@
     "upstream_missing_queue": "docs/parity/upstream-missing-queue.json"
   },
   "summary": {
-    "coverage_manifest_deferred_entries": 141,
-    "coverage_manifest_entries": 501,
+    "coverage_manifest_deferred_entries": 140,
+    "coverage_manifest_entries": 495,
     "coverage_manifest_entries_with_valid_rust_tests": 23,
-    "coverage_manifest_not_rechecked_entries": 337,
+    "coverage_manifest_not_rechecked_entries": 332,
     "covered_behavior_rows": 33,
     "divergence_errors": 0,
     "divergence_review_overdue": 0,
@@ -734,7 +728,7 @@
     "test_intent_mapping_ratio": 1.0,
     "test_intents_mapped": 10,
     "test_intents_total": 10,
-    "tracked_behavior_coverage_ratio": 0.0646,
-    "tracked_behavior_rows": 511
+    "tracked_behavior_coverage_ratio": 0.0653,
+    "tracked_behavior_rows": 505
   }
 }

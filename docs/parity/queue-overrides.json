@@ -2882,7 +2882,7 @@
     },
     "5f6be7f31bd7": {
       "disposition": "ported",
-      "notes": "Ported/superseded by Rust-native Microsoft Teams pipeline in crates/hermes-tools/src/teams_pipeline.rs, including Graph auth/download, meeting jobs, Teams sink writer, and tests.",
+      "notes": "Ported/superseded by Rust-native Microsoft Teams pipeline in crates/hermes-tools/src/teams_pipeline.rs (token acquisition, Graph REST requests, meeting jobs, Teams sink writer, and tests); unported upstream graph_auth.py/graph_client.py transport retries, 401 refresh, 429/5xx retries, streaming download_to_file, and 120 s skew remain tracked in rust-teams-pipeline-graph-behavior-follow-up.",
       "owner": "rust-runtime"
     },
     "5f91b1a48b06": {
@@ -4852,6 +4852,11 @@
     "a40f22798ec6b5877958f6dbe5aeda8468e7d628": {
       "disposition": "superseded",
       "notes": "Upstream installer managed-clone reset is shell/PowerShell installer behavior; Hermes Ultra release/install flow is Rust-first and handled by local installer scripts outside the Rust runtime queue.",
+      "owner": "rust-runtime"
+    },
+    "a428f5344f777ccafe389c79d5b09384abef1437": {
+      "disposition": "superseded",
+      "notes": "Not carried: upstream fixes Python curses raw ESC/arrow-sequence decoding in hermes_cli/curses_ui.py, plugins_cmd_toggle.py and sessions_cmd_browse.py. Rust's terminal checklist (crates/hermes-cli/src/checklist.rs) uses crossterm::event::read(); `hermes plugins` toggle uses numbered read_line prompts, whilst `hermes sessions browse` prints a non-interactive numbered table rather than using Python curses.",
       "owner": "rust-runtime"
     },
     "a488fcf107d1c61400db4274c0baf357b908c772": {

@@ -12,7 +12,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "7623b81c2bd0385087869ff064282baa656f48fe",
+      "upstream_blob": "778a2f79ffba302c742258ac81290da153bbb68b",
       "workstream": "WS8"
     },
     {
@@ -20,7 +20,7 @@
       "classification": "policy_only",
       "classification_path": ".github/dependabot.yml",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "e7b451d498dc61d2883863381561bfdcbb40c872",
+      "local_blob": "2ad9d4c82d6567764cefa88e3773feaf5d35ad21",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": ".github/dependabot.yml",
@@ -50,14 +50,14 @@
       "classification": "policy_only",
       "classification_path": "AGENTS.md",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "041ebc787a5b48bec32c1b29a8f10b25de1970fc",
+      "local_blob": "b997a7a0f56bf08297ca0cf086e27165a9fdabf4",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "AGENTS.md",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "b78c10153e42ebe3767004d873873231f8b0689c",
+      "upstream_blob": "4da6c2df0097787149ca51c8c290dcdd0d52eb17",
       "workstream": "WS8"
     },
     {
@@ -72,7 +72,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "2f7700b20ceacc00d7434a67485a24f2ee71519c",
+      "upstream_blob": "218bacfa7a1bbca07416f21a3be6d7c2031c0204",
       "workstream": "WS8"
     },
     {
@@ -80,7 +80,7 @@
       "classification": "intentional_divergence",
       "classification_path": "Dockerfile",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "f2567005d23f10fbcea015cbac6efc77f1a1b1f4",
+      "local_blob": "f5aa8cd0f6ae2698490f80ac3287c6df2ac8ad52",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "Dockerfile",
@@ -110,7 +110,7 @@
       "classification": "intentional_divergence",
       "classification_path": "README.md",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "38e1af6ae008da0d2d3b3e56e90484739d2cbd3b",
+      "local_blob": "7a80839e229bbb7d96f8f5de933b139cd40d94b2",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "README.md",
@@ -147,7 +147,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 305,
-      "upstream_blob": "04957d422318426587f5771c56819dffc92b243d",
+      "upstream_blob": "3b2633502e4436311688ed27fa921305eb5fe20f",
       "workstream": "WS8"
     },
     {
@@ -170,7 +170,7 @@
       "classification": "intentional_divergence",
       "classification_path": "docker/entrypoint.sh",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "7fe71f70b8657255cb595b82b6b8d8cac930eb80",
+      "local_blob": "f1972e18543b1248517cbf24eae03345cba2aee2",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "docker/entrypoint.sh",
@@ -732,7 +732,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "56de6dd1c5cdbf7ba70067cdcb9902990ac1da9f",
+      "upstream_blob": "0894e4539118cb2cf0b9d8ec8c1ad04518feb89c",
       "workstream": "WS4"
     },
     {
@@ -747,7 +747,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "7c326ae7e4b8d1fdaeaafc50ba727fe938263c69",
+      "upstream_blob": "ad5d82d9bcbb8eefd8c018436390c9f541f2787c",
       "workstream": "WS4"
     },
     {
@@ -1062,7 +1062,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 3524,
-      "upstream_blob": "78e55cea719eaa0c805997cf09f3412bcfe2b8d1",
+      "upstream_blob": "b650e6421d83a5f28f516d7db41adc000a49c98d",
       "workstream": "WS4"
     },
     {
@@ -1632,7 +1632,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "ba0b5cc0cc77faf4bd6f71ffb3e769a793e08aa6",
+      "upstream_blob": "a8a7c8bbf927e78d0502f47e3c300d2152c7e32d",
       "workstream": "WS4"
     },
     {
@@ -1812,7 +1812,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "7513a020ee859d6987fa33aa62c41b416ccc2e7d",
+      "upstream_blob": "5b3dceb1e2bc9d6fc3dfa5e357d6a1026fcf2b24",
       "workstream": "WS4"
     },
     {
@@ -2067,7 +2067,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "41a431a7ade44af53c7f1e414d5b9f9266764727",
+      "upstream_blob": "1e4ed9a0afe71c51476d6a56fe05537cfbe0bacc",
       "workstream": "WS4"
     },
     {
@@ -2217,7 +2217,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "3dc69fbb5a4d343fa0483907049ceca8df888b30",
+      "upstream_blob": "2464f502bbd03e0d369a70e59626138309f85d07",
       "workstream": "WS4"
     },
     {
@@ -2278,6 +2278,21 @@
       "status": "cleared_intentional_divergence",
       "ticket": 3524,
       "upstream_blob": "a5e2e79c467145e4673311c5da953503162eeb4e",
+      "workstream": "WS4"
+    },
+    {
+      "action": "No vendoring; verify approved divergence remains current.",
+      "classification": "intentional_divergence",
+      "classification_path": "optional-skills/web-development",
+      "existing_coverage": "claimed_by_shared_diff_classification",
+      "local_blob": "2218802a8ef2ce42d674c32a3c22ae56c251cb88",
+      "necessity": "approved_divergence",
+      "owner": "yungSNAT",
+      "path": "optional-skills/web-development/publish-site/SKILL.md",
+      "rust_requirement": "not_required_for_runtime",
+      "status": "cleared_intentional_divergence",
+      "ticket": 3524,
+      "upstream_blob": "e7c9dd6db3643d6ddd8bb9b9d15323263c023279",
       "workstream": "WS4"
     },
     {
@@ -2382,7 +2397,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "00cd8726536dd5aaa66411dc6bb37176f80e215c",
+      "upstream_blob": "54fb4d4411e48f89d69950bdc7e7f8b7d7cc7385",
       "workstream": "WS3"
     },
     {
@@ -2401,21 +2416,6 @@
       "status": "deferred_review",
       "ticket": 3524,
       "upstream_blob": "2aef36813d1a46113435d980269e327194b9686c",
-      "workstream": "WS3"
-    },
-    {
-      "action": "No vendoring; verify approved divergence remains current.",
-      "classification": "intentional_divergence",
-      "classification_path": "plugins/dashboard_auth/self_hosted/__init__.py",
-      "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "4a08074e593795e7aae8ad4577014e3c87545fcc",
-      "necessity": "approved_divergence",
-      "owner": "sheawinkler",
-      "path": "plugins/dashboard_auth/self_hosted/__init__.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_intentional_divergence",
-      "ticket": 25,
-      "upstream_blob": "f65a24ec34882687bc6558410f882c2d4479fb3e",
       "workstream": "WS3"
     },
     {
@@ -2445,7 +2445,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 304,
-      "upstream_blob": "c8dc4b734ffeff315bb2cbffe8e71af68ef33e25",
+      "upstream_blob": "13a9a6589f796f7266f24bc8a515ff9869fdc9dc",
       "workstream": "WS3"
     },
     {
@@ -2460,7 +2460,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "f911197ae3e226d94d1d4ba2418b9299d8ac18b2",
+      "upstream_blob": "722bedacfeb578f966fb74dae9c3b9952eab3567",
       "workstream": "WS3"
     },
     {
@@ -2805,7 +2805,7 @@
       "rust_requirement": "rust_native_runtime_parity_required_if_needed",
       "status": "deferred_review",
       "ticket": 3524,
-      "upstream_blob": "fa09358fd1342f2ec85fb3e300573807b6d85fe5",
+      "upstream_blob": "f46da012ccd479e067cd27e7122c8705b9555eb3",
       "workstream": "WS3"
     },
     {
@@ -2820,7 +2820,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 3524,
-      "upstream_blob": "d135c200ccc3c2db7fc70e200a7acd892540c382",
+      "upstream_blob": "0fb36e5289b9445cbc78fc0412300d004d808a63",
       "workstream": "WS3"
     },
     {
@@ -2985,7 +2985,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "5d985481a26eacfba3427056e6665ad828a5ef00",
+      "upstream_blob": "64fa1d70c0293e3c13c4192a50a168d2bd377159",
       "workstream": "WS3"
     },
     {
@@ -3031,6 +3031,21 @@
       "status": "cleared_non_runtime",
       "ticket": 3524,
       "upstream_blob": "743581cd1026cce68cec34ca88606d1a9f2a6278",
+      "workstream": "WS3"
+    },
+    {
+      "action": "No runtime implementation; keep rationale current.",
+      "classification": "policy_only",
+      "classification_path": "plugins/model-providers/README.md",
+      "existing_coverage": "claimed_by_shared_diff_classification",
+      "local_blob": "d1d1025f473263aaae05a845c0cb7d23497bfb5f",
+      "necessity": "not_runtime_required",
+      "owner": "yungSNAT",
+      "path": "plugins/model-providers/README.md",
+      "rust_requirement": "not_required_for_runtime",
+      "status": "cleared_non_runtime",
+      "ticket": 3524,
+      "upstream_blob": "5db8b9549176e4b79f620445562e2f65541bff26",
       "workstream": "WS3"
     },
     {
@@ -3189,21 +3204,6 @@
     {
       "action": "No vendoring; verify approved divergence remains current.",
       "classification": "intentional_divergence",
-      "classification_path": "plugins/model-providers/gemini/__init__.py",
-      "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "0812f07ba5f127b01433e9c27aed8f1c6d61ea84",
-      "necessity": "approved_divergence",
-      "owner": "sheawinkler",
-      "path": "plugins/model-providers/gemini/__init__.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_intentional_divergence",
-      "ticket": 25,
-      "upstream_blob": "dca964f9ac09067a5f787d091cc16d4bc30e70ab",
-      "workstream": "WS3"
-    },
-    {
-      "action": "No vendoring; verify approved divergence remains current.",
-      "classification": "intentional_divergence",
       "classification_path": "plugins/model-providers/gmi/__init__.py",
       "existing_coverage": "claimed_by_shared_diff_classification",
       "local_blob": "fb0220708038ec3e4460b9556271964493953ba4",
@@ -3288,7 +3288,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 304,
-      "upstream_blob": "ae66f2acdbebf904680deaf839293d05d2e304b0",
+      "upstream_blob": "ff66cb146ecfcd154a13012a7aef6319504293ee",
       "workstream": "WS3"
     },
     {
@@ -3468,7 +3468,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 304,
-      "upstream_blob": "358a43c5053389e512492ac08aad4949a4abb3e3",
+      "upstream_blob": "1994b02d27e34b90af25318a07303830860222f1",
       "workstream": "WS3"
     },
     {
@@ -3501,7 +3501,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 304,
-      "upstream_blob": "4de88f2039ddc5f5cb5ca7c861b85efd23327172",
+      "upstream_blob": "e5231ea79409f9071b5c1a349937225e281aff63",
       "workstream": "WS3"
     },
     {
@@ -3606,7 +3606,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "bb9ce263b060644121fbec24fd3363b968e9b70c",
+      "upstream_blob": "250e6ec8d01409b365342d2b0b070983271adfa0",
       "workstream": "WS3"
     },
     {
@@ -3614,14 +3614,14 @@
       "classification": "intentional_divergence",
       "classification_path": "plugins/platforms/photon",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "502a6349ea597342dbce645f49f14ae529653b23",
+      "local_blob": "98dc7673f0e9c309c89ff0af08d337ed435b00c3",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "plugins/platforms/photon/auth.py",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "9727562a855c532516c4a5323e69b030dbd0ac40",
+      "upstream_blob": "c24c6baa8e6b6ae24ad278d4b5cd3f3432a6de3b",
       "workstream": "WS3"
     },
     {
@@ -3689,7 +3689,7 @@
       "classification": "intentional_divergence",
       "classification_path": "plugins/platforms/photon",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "d2a4c3c6470dbd72da9264383fbff5e29fb550f2",
+      "local_blob": "cca25461bb84df61e17cba2f5e7656f5dd1d7a80",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "plugins/platforms/photon/sidecar/package-lock.json",
@@ -3834,7 +3834,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 304,
-      "upstream_blob": "c844e9c25d6add58163b41f44504869b78a30880",
+      "upstream_blob": "e3484b79007057125041de7af4a6349da78f9ac3",
       "workstream": "WS3"
     },
     {
@@ -3849,7 +3849,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 304,
-      "upstream_blob": "114f1849fed669520e30f783723414424ef5ff71",
+      "upstream_blob": "8fd30ab31076bf0332104ff8bd1c0705410d9890",
       "workstream": "WS3"
     },
     {
@@ -3924,7 +3924,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "0e1867c3197c47587845c29d932b5c505ecb45e4",
+      "upstream_blob": "89681435f4b82564062ec3487675469112d612c4",
       "workstream": "WS3"
     },
     {
@@ -3939,7 +3939,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "38f573ca695f19b5899227891b73e4e196ebf3cf",
+      "upstream_blob": "e9513818e41be85c8e5fbcd439436f4016688e5e",
       "workstream": "WS3"
     },
     {
@@ -4015,36 +4015,6 @@
       "status": "cleared_intentional_divergence",
       "ticket": 25,
       "upstream_blob": "a61664f99b357449d905466e9aff2b1ee77db599",
-      "workstream": "WS3"
-    },
-    {
-      "action": "No runtime implementation; keep rationale current.",
-      "classification": "policy_only",
-      "classification_path": "plugins/web/ddgs/__init__.py",
-      "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "26eb6407ef8d0dfc0868690435fdf856928fe210",
-      "necessity": "not_runtime_required",
-      "owner": "yungSNAT",
-      "path": "plugins/web/ddgs/__init__.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_non_runtime",
-      "ticket": 3524,
-      "upstream_blob": "f6ad740c9f288d2d5675f3acf422181aef3c4e2a",
-      "workstream": "WS3"
-    },
-    {
-      "action": "No vendoring; verify approved divergence remains current.",
-      "classification": "intentional_divergence",
-      "classification_path": "plugins/web/ddgs/provider.py",
-      "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "e8846236a24db13e0736fc0aeaf79a17de7ce8fb",
-      "necessity": "approved_divergence",
-      "owner": "sheawinkler",
-      "path": "plugins/web/ddgs/provider.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_intentional_divergence",
-      "ticket": 25,
-      "upstream_blob": "49cf6d352aa47f4771bafbcd965671a203a704c8",
       "workstream": "WS3"
     },
     {
@@ -4262,7 +4232,7 @@
       "classification": "intentional_divergence",
       "classification_path": "scripts/install.ps1",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "c90608a44bce9ed5204d0f8759ccc101100c2d6e",
+      "local_blob": "cb7d0f7b5235b6c925457e3b2c177cbec5edb8ff",
       "necessity": "approved_divergence",
       "owner": "yungSNAT",
       "path": "scripts/install.ps1",
@@ -4277,7 +4247,7 @@
       "classification": "intentional_divergence",
       "classification_path": "scripts/install.sh",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "cbfc9eda580b8d1be508927043a727d8268d825c",
+      "local_blob": "d68b2dbc311c467c5f07f68099675f5574ad6bef",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "scripts/install.sh",
@@ -4337,7 +4307,7 @@
       "classification": "intentional_divergence",
       "classification_path": "skills/autonomous-ai-agents",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "a8d67e2cb468cf79b4a60fdcfa0d327a894750ee",
+      "local_blob": "e481e14e515fbf442d7d498897ff330317c7aad1",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "skills/autonomous-ai-agents/hermes-agent/SKILL.md",
@@ -4434,7 +4404,22 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "6059efa1a13975c23aaf58809f589fa029472c00",
+      "upstream_blob": "1e775451dbd7a67b8dd0f528d871bd93c0d9b6d2",
+      "workstream": "WS4"
+    },
+    {
+      "action": "No vendoring; verify approved divergence remains current.",
+      "classification": "intentional_divergence",
+      "classification_path": "skills/creative",
+      "existing_coverage": "claimed_by_shared_diff_classification",
+      "local_blob": "882eb19d34ed6f12a5db57ebe0bb5efdd915fe5c",
+      "necessity": "approved_divergence",
+      "owner": "sheawinkler",
+      "path": "skills/creative/manim-video/references/rendering.md",
+      "rust_requirement": "not_required_for_runtime",
+      "status": "cleared_intentional_divergence",
+      "ticket": 25,
+      "upstream_blob": "06eb8e7c6d9946a5577bd65db5c53491593cde48",
       "workstream": "WS4"
     },
     {
@@ -5619,7 +5604,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "0dcfae3084b22544c3d250f5265c5964325543eb",
+      "upstream_blob": "da660952d889d79821f4cac89d511b4aa4aab0a4",
       "workstream": "WS4"
     },
     {
@@ -5844,7 +5829,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "ed419ff14d8c0a5c124f5f8a775de3f6ce373353",
+      "upstream_blob": "cab97ca9d94662515038961452c4aec5241c6619",
       "workstream": "WS6"
     },
     {
@@ -5942,51 +5927,6 @@
       "classification": "intentional_divergence",
       "classification_path": "tests/agent",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "bbd74389f538bf6c290b69bcbefca4833cc7734c",
-      "necessity": "approved_divergence",
-      "owner": "sheawinkler",
-      "path": "tests/agent/test_gemini_free_tier_gate.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_intentional_divergence",
-      "ticket": 25,
-      "upstream_blob": "f3972db0f035c689389cec1e154571a817bd58a5",
-      "workstream": "WS6"
-    },
-    {
-      "action": "No vendoring; verify approved divergence remains current.",
-      "classification": "intentional_divergence",
-      "classification_path": "tests/agent",
-      "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "4b066b4f454cb752d3daf4d4e04db9980f244d5b",
-      "necessity": "approved_divergence",
-      "owner": "sheawinkler",
-      "path": "tests/agent/test_gemini_native_adapter.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_intentional_divergence",
-      "ticket": 25,
-      "upstream_blob": "22df5df5e61ff756a855189278309fc1169f5368",
-      "workstream": "WS6"
-    },
-    {
-      "action": "No vendoring; verify approved divergence remains current.",
-      "classification": "intentional_divergence",
-      "classification_path": "tests/agent",
-      "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "069c99a21809422ef167345c14e9ba1b877db2ae",
-      "necessity": "approved_divergence",
-      "owner": "sheawinkler",
-      "path": "tests/agent/test_gemini_schema.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_intentional_divergence",
-      "ticket": 25,
-      "upstream_blob": "9de9f14d614e0c962c5264525402859f830dd6c2",
-      "workstream": "WS6"
-    },
-    {
-      "action": "No vendoring; verify approved divergence remains current.",
-      "classification": "intentional_divergence",
-      "classification_path": "tests/agent",
-      "existing_coverage": "claimed_by_shared_diff_classification",
       "local_blob": "f59d3fb430daf4081e097999c87ab3f77ea752b7",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
@@ -6024,7 +5964,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "60ff979af5fe06527172d2cd5666da4319906886",
+      "upstream_blob": "90ac1903cb054df1b0ed25ef0c3bf04771744092",
       "workstream": "WS6"
     },
     {
@@ -6069,7 +6009,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "5dac279589411637b5f12cb451d3cecfa1fdca0a",
+      "upstream_blob": "faa3402409459b60fba423c6cd832e7056f94f71",
       "workstream": "WS6"
     },
     {
@@ -6077,7 +6017,7 @@
       "classification": "intentional_divergence",
       "classification_path": "tests/agent",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "61cd6edbafd265ecf9fc9d2470b23c56119d48ac",
+      "local_blob": "65c0c4b99adf3283fb926fe3a7729aa1b8263af6",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "tests/agent/test_memory_session_switch.py",
@@ -6204,7 +6144,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "0b5d7589bbd56f0737eb99bf1e7cef41c7638635",
+      "upstream_blob": "e743412056e53ba4039855321e133bb092ac233b",
       "workstream": "WS6"
     },
     {
@@ -6324,7 +6264,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "76aff473d36d8d7dee1b7f3187efff00ec7a73ec",
+      "upstream_blob": "9f9d60179a502b0dd69f793697a3fad189c46c03",
       "workstream": "WS6"
     },
     {
@@ -6339,7 +6279,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "0315ac2d687e9e1400e8211ea819b0974706d20c",
+      "upstream_blob": "ee65cfbe8e3ea3cdb1f8b83d3db336312ec4647d",
       "workstream": "WS6"
     },
     {
@@ -6384,7 +6324,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "fc4e57030a08b51b06ca5698b156ca88509ba828",
+      "upstream_blob": "85c5bed61768247206a337649557df1bfffd23f9",
       "workstream": "WS6"
     },
     {
@@ -6510,7 +6450,7 @@
       "rust_requirement": "rust_equivalent_or_contract_test_required",
       "status": "deferred_review",
       "ticket": 3524,
-      "upstream_blob": "b9e7725171a1bdc2ae7833dcf409c156638693fa",
+      "upstream_blob": "4171875c13bf18e1bf1b40983eecfee2328ce2f6",
       "workstream": "WS6"
     },
     {
@@ -6576,7 +6516,7 @@
       "rust_requirement": "rust_equivalent_or_contract_test_required",
       "status": "deferred_review",
       "ticket": 3524,
-      "upstream_blob": "d0d6a322252153a96a5618f64f0c616fe88166c0",
+      "upstream_blob": "89223ada54e9e14313ade36bcbb0e874cb66f0cc",
       "workstream": "WS6"
     },
     {
@@ -6926,14 +6866,14 @@
       "classification": "intentional_divergence",
       "classification_path": "tests/hermes_cli",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "bd6098d3746e84a040c87f80566d2f64c19aef83",
+      "local_blob": "20e78171a10bac17ee64c2bc81a6cdf553ad6323",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "tests/hermes_cli/test_auth_nous_provider.py",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "599d7c7facf31bc2c30e5d089cc322ff6e8695c4",
+      "upstream_blob": "f66fe741a6f5a91abde5c0bef2ed988e285cbcc6",
       "workstream": "WS6"
     },
     {
@@ -7038,7 +6978,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "2302a764dd496ffbefc1397ff346bbf5ccd2a3f1",
+      "upstream_blob": "0405152e4212613ef4d8e826a49b0fea76119de6",
       "workstream": "WS6"
     },
     {
@@ -7158,7 +7098,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "5fad0bf3c627a36bbdcf2114051eb88b1683905a",
+      "upstream_blob": "824ebe924ad92e57b734505ff4313ca49422d1c3",
       "workstream": "WS6"
     },
     {
@@ -7481,7 +7421,7 @@
       "classification": "intentional_divergence",
       "classification_path": "tests/hermes_cli",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "34e75045eff7dda76e7450d3bfe3d32c6492afdb",
+      "local_blob": "d4a219d3bb3b149bd5d45da8a08e87c8f6a956a7",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "tests/hermes_cli/test_doctor.py",
@@ -7503,7 +7443,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "1ba0cb9dbb2911fbafb49d9f0097bf1aeb2f142a",
+      "upstream_blob": "940c9d48af2c0cefb3bf35292720a5eca8541d48",
       "workstream": "WS6"
     },
     {
@@ -7563,7 +7503,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "0bf189f1e3babeec0c99c5af44352bb3ac7e6743",
+      "upstream_blob": "7b39cee460dc968fc68daffacf502dc9bb6ec017",
       "workstream": "WS6"
     },
     {
@@ -7631,21 +7571,6 @@
       "classification": "intentional_divergence",
       "classification_path": "tests/hermes_cli",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "c4ebdd08ebdf1abb6a5ff3aa8ba33da75351a6d6",
-      "necessity": "approved_divergence",
-      "owner": "sheawinkler",
-      "path": "tests/hermes_cli/test_gemini_free_tier_setup_block.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_intentional_divergence",
-      "ticket": 25,
-      "upstream_blob": "568d25274bde803a3f8a83ccb3ad2d4f66dba9d9",
-      "workstream": "WS6"
-    },
-    {
-      "action": "No vendoring; verify approved divergence remains current.",
-      "classification": "intentional_divergence",
-      "classification_path": "tests/hermes_cli",
-      "existing_coverage": "claimed_by_shared_diff_classification",
       "local_blob": "b5afd716c9ed6c5442f60ac2a59cc146f95b9069",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
@@ -7653,7 +7578,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "32113fbdcd31b689d6ec7cee9cd735db3a3712d8",
+      "upstream_blob": "f7f6731c504092cb02fe9758ea00bfb959b1cd40",
       "workstream": "WS6"
     },
     {
@@ -7758,7 +7683,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "4e75f64ed186df6e3567a62f5b040215f7d9ebcb",
+      "upstream_blob": "62bc85545bafa1f8c0367f39b1c4a6ee933b8afd",
       "workstream": "WS6"
     },
     {
@@ -8051,7 +7976,7 @@
       "classification": "intentional_divergence",
       "classification_path": "tests/hermes_cli",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "760832523cd8bf09d7c31595c9533eecb220a6bf",
+      "local_blob": "86dec8ee078533a2613eaaa1e1339fcadd1f41cd",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "tests/hermes_cli/test_ollama_cloud_auth.py",
@@ -8066,7 +7991,7 @@
       "classification": "intentional_divergence",
       "classification_path": "tests/hermes_cli",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "e40ba8ccc867c439b4afc7cac5514f91ee90049d",
+      "local_blob": "bbd5fee8f64b5f09d052911d81580758730e6620",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "tests/hermes_cli/test_ollama_cloud_provider.py",
@@ -8231,14 +8156,14 @@
       "classification": "intentional_divergence",
       "classification_path": "tests/hermes_cli",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "180646c935d5a3275f10c4078b9760f011c25559",
+      "local_blob": "44b7506718631a5cfe9d9d7a60a9db28c7834e5e",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
       "path": "tests/hermes_cli/test_plugins_cmd.py",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "5fc6c2d7d4fc58c82f5eb3e9bc956362b9e69f19",
+      "upstream_blob": "c23f5bdd0d219437e909ea83f847ecc8264d3ce2",
       "workstream": "WS6"
     },
     {
@@ -8283,7 +8208,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "cced7bac84f23d6754ac399b45c28cebc914ccb1",
+      "upstream_blob": "c4299ab66291d3689019de18bcb55355bfc28aae",
       "workstream": "WS6"
     },
     {
@@ -8298,7 +8223,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "617ecffa3acb5729103a76e02ace735b103bf925",
+      "upstream_blob": "c04d196742b2e28f0a568324ae2fcf9ce267f973",
       "workstream": "WS6"
     },
     {
@@ -8403,7 +8328,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "f78c5f09e0fe79bc592f13ffc5ffbb058c363445",
+      "upstream_blob": "2d5d09dd07812d157c8af955831cbb8eb5ef5d25",
       "workstream": "WS6"
     },
     {
@@ -8418,7 +8343,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "438eafd1633c227fcfa398af119c3865506896cd",
+      "upstream_blob": "e334bc79b1aca7ddac0878dae19f327422287169",
       "workstream": "WS6"
     },
     {
@@ -8433,7 +8358,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "acd3f5b9de8c8c520b063cf26d55015c678dcffa",
+      "upstream_blob": "b619e5c0ebc6a5d5a980cf075ad2ab605fe9fcea",
       "workstream": "WS6"
     },
     {
@@ -8553,7 +8478,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "afbf3711d28212ecc6f7fc71f1c02de69779247d",
+      "upstream_blob": "4f58347e05b518385fc883db6ec57d44ab4a167b",
       "workstream": "WS6"
     },
     {
@@ -8673,7 +8598,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "da252cf8f30b7b08090388ef34df51fc7ae6a902",
+      "upstream_blob": "4e86b24251d6b24db6d9e9aa236e4d97fbd78cca",
       "workstream": "WS6"
     },
     {
@@ -8913,7 +8838,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "0964996b7346e26b3e71c098be4dd82cf61b37f8",
+      "upstream_blob": "c7b77d946ebf9b451d7563c7d322f684e7496b44",
       "workstream": "WS6"
     },
     {
@@ -8959,21 +8884,6 @@
       "status": "cleared_intentional_divergence",
       "ticket": 25,
       "upstream_blob": "e6929e59475b4761367ea3ca796bd9804395ca0b",
-      "workstream": "WS6"
-    },
-    {
-      "action": "No vendoring; verify approved divergence remains current.",
-      "classification": "intentional_divergence",
-      "classification_path": "tests",
-      "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "ec637c6d2052c2b56a15f6a10451c72413187305",
-      "necessity": "approved_divergence",
-      "owner": "sheawinkler",
-      "path": "tests/hermes_state/test_resolve_resume_session_id.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_intentional_divergence",
-      "ticket": 25,
-      "upstream_blob": "4ffc44959608087f8fd4883fbb98cfa85a89fbf2",
       "workstream": "WS6"
     },
     {
@@ -9033,7 +8943,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "b945a160c02f1c95f189de5fb5ef95376e9b06af",
+      "upstream_blob": "a04efce273154b8375857a6af8d4a823553c9417",
       "workstream": "WS6"
     },
     {
@@ -9048,7 +8958,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "951e876115d971e4d432948664f245b2f02c6ef4",
+      "upstream_blob": "858fb0b5fe942abd0f3bf1ee034b0d2552182ec4",
       "workstream": "WS6"
     },
     {
@@ -9656,21 +9566,6 @@
       "classification": "intentional_divergence",
       "classification_path": "tests/tools",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "84955f224dee2b8cde9f6141d5da3160690e7f52",
-      "necessity": "approved_divergence",
-      "owner": "sheawinkler",
-      "path": "tests/tools/test_checkpoint_manager.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_intentional_divergence",
-      "ticket": 25,
-      "upstream_blob": "b3f7b387fee8ebfbd8612d684bd967fc8b21350a",
-      "workstream": "WS6"
-    },
-    {
-      "action": "No vendoring; verify approved divergence remains current.",
-      "classification": "intentional_divergence",
-      "classification_path": "tests/tools",
-      "existing_coverage": "claimed_by_shared_diff_classification",
       "local_blob": "90e2ea847f8de9009f7c125cdc5f3070abef67c5",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
@@ -9723,7 +9618,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "5871fcf9b050752820ae19229751a966c7b1f4df",
+      "upstream_blob": "bf202e6f421ed5336859bf534f351c918bc39cf9",
       "workstream": "WS6"
     },
     {
@@ -9798,7 +9693,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "26bf31efabb2a09506a7ff4415923cdec88892de",
+      "upstream_blob": "b1d333c0727f49de73ad26b0ec26f64f2bf12273",
       "workstream": "WS6"
     },
     {
@@ -9873,7 +9768,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "2b8bc3cfb07f145d7c2948428b114ba348e97cd3",
+      "upstream_blob": "11b80b6d87fdeea1a7d0bf906c126cd47e88bd34",
       "workstream": "WS6"
     },
     {
@@ -9993,7 +9888,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "19b882ec06b961e5627ea826f7c3c458f2bc5d08",
+      "upstream_blob": "f880a61457c80ef36e764da37baf61644bfb2058",
       "workstream": "WS6"
     },
     {
@@ -10068,7 +9963,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "2d5a50f58492bff46949b5521d649d2c22ca5edb",
+      "upstream_blob": "c3cf4f6859a9a903a07c5f88128aa90a40be831b",
       "workstream": "WS6"
     },
     {
@@ -10083,7 +9978,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "bdeb2d672b2918de69b3db6a8f7a87ad11904d1b",
+      "upstream_blob": "fa719650f0144a208013bd02c34f83e3393cbdd9",
       "workstream": "WS6"
     },
     {
@@ -10436,36 +10331,6 @@
       "classification": "intentional_divergence",
       "classification_path": "tests/tools",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "4c45ca2c29e5d0c10e73ddc9b7b8954d21745ed4",
-      "necessity": "approved_divergence",
-      "owner": "sheawinkler",
-      "path": "tests/tools/test_microsoft_graph_auth.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_intentional_divergence",
-      "ticket": 25,
-      "upstream_blob": "90513f7647d1d7dd6c3f71937294e9f0889ac49c",
-      "workstream": "WS6"
-    },
-    {
-      "action": "No vendoring; verify approved divergence remains current.",
-      "classification": "intentional_divergence",
-      "classification_path": "tests/tools",
-      "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "b0f6ba31e3a228d6f70ab872395cceb231cba9cc",
-      "necessity": "approved_divergence",
-      "owner": "sheawinkler",
-      "path": "tests/tools/test_microsoft_graph_client.py",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_intentional_divergence",
-      "ticket": 25,
-      "upstream_blob": "e053eab74491d312e1128019e920b9c6c1413c8b",
-      "workstream": "WS6"
-    },
-    {
-      "action": "No vendoring; verify approved divergence remains current.",
-      "classification": "intentional_divergence",
-      "classification_path": "tests/tools",
-      "existing_coverage": "claimed_by_shared_diff_classification",
       "local_blob": "e179e702aa290afb4e5bc0a1f31360aafe0141c7",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
@@ -10503,7 +10368,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "1c69156cd129920822152c3d2bc97967e550abd3",
+      "upstream_blob": "fa4a5ab9170adff99358f3d3452bc73792d084a9",
       "workstream": "WS6"
     },
     {
@@ -10578,7 +10443,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "cbba3a4f4c5d9aa90ea865cea42199e6313dfa1f",
+      "upstream_blob": "d751d2de3664c4720fb3658c5f1dc6176221d806",
       "workstream": "WS6"
     },
     {
@@ -10938,7 +10803,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "22ac870f87494705baf6a7d8f88caa36e8f871b1",
+      "upstream_blob": "e03dd3ee2286714e8b5ae5f398bdd8f4f2e77f0b",
       "workstream": "WS6"
     },
     {
@@ -10968,7 +10833,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "fc87c09de8c4e5912d4c4364efd482f0212b5deb",
+      "upstream_blob": "78ed872e777753f6cb4187b613ac801216bb056b",
       "workstream": "WS6"
     },
     {
@@ -11486,6 +11351,21 @@
       "classification": "intentional_divergence",
       "classification_path": "ui-tui/packages",
       "existing_coverage": "claimed_by_shared_diff_classification",
+      "local_blob": "edb26b3b694a1444c8088331345163d80b15d281",
+      "necessity": "approved_divergence",
+      "owner": "sheawinkler",
+      "path": "ui-tui/packages/hermes-ink/src/ink/squash-text-nodes.ts",
+      "rust_requirement": "not_required_for_runtime",
+      "status": "cleared_intentional_divergence",
+      "ticket": 25,
+      "upstream_blob": "0da656959d90e178e7344bcefe458c5d9dad4bfd",
+      "workstream": "WS5"
+    },
+    {
+      "action": "No vendoring; verify approved divergence remains current.",
+      "classification": "intentional_divergence",
+      "classification_path": "ui-tui/packages",
+      "existing_coverage": "claimed_by_shared_diff_classification",
       "local_blob": "6c4f117f92101d897574cba4eccfafa0c8c181b1",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
@@ -11778,7 +11658,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "b9e90ef56445187e9fcdaa2b3300600232bdf89f",
+      "upstream_blob": "b85b89bdcf707d7434c0e9a8f52c555257c6ee3e",
       "workstream": "WS5"
     },
     {
@@ -11808,7 +11688,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "0e3c04b70deddf75e495b66f412aeac7cb703697",
+      "upstream_blob": "299948bd4f69235ab526ffb5b88795c68d4daec1",
       "workstream": "WS5"
     },
     {
@@ -12123,7 +12003,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "c39fd57d6509ba1191dad6bfae01a6e7d2641de2",
+      "upstream_blob": "ad2126a98b57b725521ffcee7acf71cf6477ecb1",
       "workstream": "WS5"
     },
     {
@@ -12251,6 +12131,21 @@
       "classification": "intentional_divergence",
       "classification_path": "ui-tui/src",
       "existing_coverage": "claimed_by_shared_diff_classification",
+      "local_blob": "5fc0ba988880c9fcace8dd0c0bf1312bf7eb48af",
+      "necessity": "approved_divergence",
+      "owner": "sheawinkler",
+      "path": "ui-tui/src/app.tsx",
+      "rust_requirement": "not_required_for_runtime",
+      "status": "cleared_intentional_divergence",
+      "ticket": 25,
+      "upstream_blob": "f19673b38677082f9366c653840ab742a55bd341",
+      "workstream": "WS5"
+    },
+    {
+      "action": "No vendoring; verify approved divergence remains current.",
+      "classification": "intentional_divergence",
+      "classification_path": "ui-tui/src",
+      "existing_coverage": "claimed_by_shared_diff_classification",
       "local_blob": "cb60b2aefbc83bb73db9f4b1ba1b758eacacb315",
       "necessity": "approved_divergence",
       "owner": "sheawinkler",
@@ -12258,7 +12153,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "2244a44c6e00c9604f576c1e8bcf679f33383d31",
+      "upstream_blob": "8a87d102ba84005dfbfeb75995c00806cb8b3f44",
       "workstream": "WS5"
     },
     {
@@ -12498,7 +12393,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "71449a9a79344e464303fb0e72379088bd885c3b",
+      "upstream_blob": "f6a7b2c5a4b444b821773391a79929a9c2df7544",
       "workstream": "WS5"
     },
     {
@@ -12543,7 +12438,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "6e1a5a2ed54e8c85a8fea50711d73f44216f246d",
+      "upstream_blob": "869c39f3b962e8a79df9ed867f6c796ab321935f",
       "workstream": "WS5"
     },
     {
@@ -12573,7 +12468,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "1c38846c2cd9cc7b8b80ab36adf0e28714e90434",
+      "upstream_blob": "187d720be512bc60fa5f1f42eac953db1d66600d",
       "workstream": "WS5"
     },
     {
@@ -12588,7 +12483,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "62870429d2f560dda8b4fa694563180c95f5f534",
+      "upstream_blob": "fbcc42fdc30d7946f759e4cd700d3112360870fb",
       "workstream": "WS5"
     },
     {
@@ -13038,7 +12933,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "ff9772396aa75f8f99e65585cadea159b345af6e",
+      "upstream_blob": "e8cd370966a015ed0bce18faa5b33520c33a574c",
       "workstream": "WS5"
     },
     {
@@ -13083,7 +12978,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_intentional_divergence",
       "ticket": 25,
-      "upstream_blob": "210889d72a487122bb737da2b55ca943d186e5a3",
+      "upstream_blob": "961ddff0222e40d2297722e6c22df0248a34cd48",
       "workstream": "WS5"
     },
     {
@@ -13698,7 +13593,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "0e619ccddb8d44bb4c248f1b335452b96b8460c3",
+      "upstream_blob": "4e2d50f22db907a1c66104714687213643dd3144",
       "workstream": "WS5"
     },
     {
@@ -13713,7 +13608,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "d0fb92ecfccf928fc0a894ab693210990c60acdb",
+      "upstream_blob": "e9a73c511f26beb23387e1763d9643d38636fb0e",
       "workstream": "WS5"
     },
     {
@@ -13758,7 +13653,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "e43afe0de936b01d37a3a54fc8ad75912e1fc91b",
+      "upstream_blob": "be7646123ad6fefc3e6be9aedd5e73c2b53b614b",
       "workstream": "WS5"
     },
     {
@@ -13773,7 +13668,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "23ce42e2ef917de017fcb1638e59488479538368",
+      "upstream_blob": "4c3f7f393ffcec54a6ce14b255ccbbbc28d808eb",
       "workstream": "WS5"
     },
     {
@@ -13803,7 +13698,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "d2c80435c6f0959bf656b450261215e5db3d88eb",
+      "upstream_blob": "04e9b95958d026286ad5d04f3d33558bba59c179",
       "workstream": "WS5"
     },
     {
@@ -13818,7 +13713,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "1fae25c8b207f02bdf7bb2d408d24c7a75973024",
+      "upstream_blob": "cc77e98af9ef3a2346cb782187a9bf8a90a98186",
       "workstream": "WS5"
     },
     {
@@ -13833,7 +13728,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "f5d4ee14521d5cfa81e8a6a1fe2de4a74e739fc9",
+      "upstream_blob": "39f31d0e4832447e8a9f7bcddcee2af7a1ea0d5b",
       "workstream": "WS5"
     },
     {
@@ -13893,7 +13788,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "b2e97d173195ae13a62f92db5bda0da4696c0be5",
+      "upstream_blob": "a2dd80c0e3b84929607816ca9917c5771c7d924f",
       "workstream": "WS5"
     },
     {
@@ -13908,7 +13803,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "6b1edf902f79e6cae58b4ce525c56226caabb587",
+      "upstream_blob": "411f9f9f7f7545b18b8d6479061f7c717ddc5090",
       "workstream": "WS5"
     },
     {
@@ -13923,7 +13818,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "5cae84a60fb2adcacd56582e9302f5dd8f5b21a2",
+      "upstream_blob": "83282891cb5521cf059cd797a298cd2dc9af9422",
       "workstream": "WS5"
     },
     {
@@ -13938,7 +13833,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "78942db3e1b24afa927aae63db73ca7e165091c8",
+      "upstream_blob": "e52e824e0fd37a4f0daa4bc5128ffd99b8b2dd96",
       "workstream": "WS5"
     },
     {
@@ -13998,7 +13893,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "a07e398598adc23d52d9b22f19f3de1e56e6dfd7",
+      "upstream_blob": "768537e606637b8f9be1fdb3618c5e142a0cb792",
       "workstream": "WS5"
     },
     {
@@ -14036,14 +13931,14 @@
       "classification": "policy_only",
       "classification_path": "website/docs",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "f7c25abe01e0a1a09c15d9d62cb0fd079d9f12fc",
+      "local_blob": "28400faaa52d6a4327412df03888324c27602aee",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/docs/getting-started/installation.md",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "86d20858d488548a292fb62201d66d6bc4bb2508",
+      "upstream_blob": "ca083a9309fb989d3603d06bef53643a29094d2f",
       "workstream": "WS5"
     },
     {
@@ -14073,7 +13968,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "ccff056839e8758d029d0e554c9a389f4bf4f1ec",
+      "upstream_blob": "d0265aa4b9933828cbb928c2ea88445e8f5c5869",
       "workstream": "WS5"
     },
     {
@@ -14088,7 +13983,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "0d7c3a7e542ecbb10ad77544edde7175fa12f616",
+      "upstream_blob": "18d454ef20cdbe9f1a24faa68ca2d74f8c54ed27",
       "workstream": "WS5"
     },
     {
@@ -14118,7 +14013,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "aab6ef5938b10ec5cae5d68207ec8d6998a0f84a",
+      "upstream_blob": "690bbf2eda4656dde30d4ff469a6448cd9b61567",
       "workstream": "WS5"
     },
     {
@@ -14208,7 +14103,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "14a7aef87f8da9b8ca3b244ab822a41c7c664160",
+      "upstream_blob": "b90b3be17312260523a9b7de8f5454a23d68148d",
       "workstream": "WS5"
     },
     {
@@ -14238,7 +14133,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "4713609873ee32dbaa6b8072c538ef3e648fbcce",
+      "upstream_blob": "44c402ab41e3d5a3bdc7cb0e25bc58b3442f403e",
       "workstream": "WS5"
     },
     {
@@ -14268,7 +14163,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "7c8b2658a7f8338662981aa63e11ca72283c3613",
+      "upstream_blob": "61d8f4457d26bad5845c946a1f3a58825e0c8bb1",
       "workstream": "WS5"
     },
     {
@@ -14299,6 +14194,21 @@
       "status": "cleared_non_runtime",
       "ticket": 25,
       "upstream_blob": "84dbf8f4682b06da97b3c97591834fc19f819f44",
+      "workstream": "WS5"
+    },
+    {
+      "action": "No runtime implementation; keep rationale current.",
+      "classification": "policy_only",
+      "classification_path": "website/docs",
+      "existing_coverage": "claimed_by_shared_diff_classification",
+      "local_blob": "70de0498cfedc9f9687eb0dc5961c80842f5304a",
+      "necessity": "not_runtime_required",
+      "owner": "sheawinkler",
+      "path": "website/docs/guides/microsoft-graph-app-registration.md",
+      "rust_requirement": "not_required_for_runtime",
+      "status": "cleared_non_runtime",
+      "ticket": 25,
+      "upstream_blob": "0edcd914902ce5611707e6c5fbcd2f8a562e95e3",
       "workstream": "WS5"
     },
     {
@@ -14478,7 +14388,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "2a44cef7cf775b454755a68e1d00cb725b12d5c3",
+      "upstream_blob": "7af3a5cd685365e4508919e4447a2a6540dab600",
       "workstream": "WS5"
     },
     {
@@ -14493,7 +14403,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "ed15735a0553741dba5a76e823c5737a19f6dc5d",
+      "upstream_blob": "c3c88b9f6ca02369fdd1c320537b07e83899719a",
       "workstream": "WS5"
     },
     {
@@ -14501,14 +14411,14 @@
       "classification": "policy_only",
       "classification_path": "website/docs",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "a481885cd3099a0cc759b49fec3038c3b0f65b8a",
+      "local_blob": "274705769962808aa820a7591cb95ec528ab135b",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/docs/reference/cli-commands.md",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "5febec2160e252ccfcc4e17aecf15acedd3624f3",
+      "upstream_blob": "0d18c4454d701ae55c9aa70b3380e2b3c84f1a44",
       "workstream": "WS5"
     },
     {
@@ -14523,7 +14433,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "7da88fdb5bc1882cda33d4e14779496605341665",
+      "upstream_blob": "195fb6574b54489690e2169f0725abe4b4cd2221",
       "workstream": "WS5"
     },
     {
@@ -14538,7 +14448,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "4175d2f59515142508563f934bc8330255b4fd57",
+      "upstream_blob": "9534a4306bfc92bdebaf3ff883464743dd0e1836",
       "workstream": "WS5"
     },
     {
@@ -14553,7 +14463,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "48e0c66eb13514cc3d194dfa1ed74afeaf0995f7",
+      "upstream_blob": "8a5eda27f38a520e4d7a6a46421dc15705328916",
       "workstream": "WS5"
     },
     {
@@ -14621,7 +14531,7 @@
       "classification": "policy_only",
       "classification_path": "website/docs",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "4e59f2c40524a2f7f083d45835809fafb7579466",
+      "local_blob": "c26f373438d7a0e4d7b202c9640fca245344dc5c",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/docs/reference/slash-commands.md",
@@ -14636,14 +14546,14 @@
       "classification": "policy_only",
       "classification_path": "website/docs",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "266e267cadc40cdf49b60a1a08a3220fe5e54b04",
+      "local_blob": "bee22a22d7459dbe1b4b665f16f768cfaa9db256",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/docs/reference/tools-reference.md",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "49d01eabbc844f52d31fda378a10dcb8a78c71bd",
+      "upstream_blob": "541281e816e7ebbba56e0ea94aac1284e6325d7b",
       "workstream": "WS5"
     },
     {
@@ -14696,14 +14606,14 @@
       "classification": "policy_only",
       "classification_path": "website/docs",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "f7869b9e3a9e271f4a0eb192f9e3038e8928ae9d",
+      "local_blob": "8b8fa67b7e603ed9864b914fe87171bddbde59db",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/docs/user-guide/configuration.md",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "50589708ce372a2c2b5d9d1ef72c413da594cee6",
+      "upstream_blob": "0170f1b23f445821d2abf328216eb563288d5988",
       "workstream": "WS5"
     },
     {
@@ -14726,14 +14636,14 @@
       "classification": "policy_only",
       "classification_path": "website/docs",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "fafcd536f90941e106b2546a67e233c0ec176970",
+      "local_blob": "5f8ff77010d811c79484407b2fc2675b78f41178",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/docs/user-guide/docker.md",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "90582abc245c2b117d17186abd94db03a19531e4",
+      "upstream_blob": "1bbca8db386d13d6eaa4133a197d597111526bf6",
       "workstream": "WS5"
     },
     {
@@ -14763,7 +14673,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "e927f32e92dd71f16055c92d25284501071c8f28",
+      "upstream_blob": "82c591d3afadd1060d870652f7c350b0a53a6253",
       "workstream": "WS5"
     },
     {
@@ -14808,7 +14718,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "43a033d62ef4a64d7776b7dd90305c1428b943a5",
+      "upstream_blob": "eaecd518f9165671271a514ceea757bebfd3e27e",
       "workstream": "WS5"
     },
     {
@@ -14868,7 +14778,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "fe4038ec0fa34aa05c06a08467cfec8552a9ce4d",
+      "upstream_blob": "bed9971d5cbf2492125a6f35af4133f4718d2b88",
       "workstream": "WS5"
     },
     {
@@ -14883,7 +14793,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "f690b70ac2298d047d38aff21f459e69b50daac3",
+      "upstream_blob": "94aba2b8d4d2678c0afd4b86ba845cb86f9e23e4",
       "workstream": "WS5"
     },
     {
@@ -14913,7 +14823,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "06b460f93c697fa63292a4f3d99d80644c441b76",
+      "upstream_blob": "1dc04da6666f647b6a560259fcb45adc11b69c0e",
       "workstream": "WS5"
     },
     {
@@ -14928,7 +14838,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "51d8ab83313ea64cd70d4dbdea30cb523a5556b8",
+      "upstream_blob": "e644e396a79647051182ea05cf29faac328cbdb3",
       "workstream": "WS5"
     },
     {
@@ -14943,7 +14853,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "c86b51daa68ce289d5e6b66147b59e9af3c674db",
+      "upstream_blob": "f1678b20db2d6b45d39e3888e28ad434a3c2bf03",
       "workstream": "WS5"
     },
     {
@@ -14958,7 +14868,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "0d14b82442561186b4bd088dc8de4483ea64f98f",
+      "upstream_blob": "6f5626ae68f9512b8edf6838b704f1e562c33447",
       "workstream": "WS5"
     },
     {
@@ -14988,7 +14898,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "7b2fd7a20e11c46e287675afe31996ee1309e76c",
+      "upstream_blob": "75765efd2be2964592c5e757027a52586b120bda",
       "workstream": "WS5"
     },
     {
@@ -15003,7 +14913,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "8badf33d14f9fcb368d9f0d697264037cce38532",
+      "upstream_blob": "8f30534b042fb664b01d2378be36003c640da1ca",
       "workstream": "WS5"
     },
     {
@@ -15048,7 +14958,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "3808b4a4f908b620ee4d4d9dec9ad862398db3f9",
+      "upstream_blob": "879b3fde1db6980431dfb8524561547c913d1318",
       "workstream": "WS5"
     },
     {
@@ -15063,7 +14973,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "9e68ace72117672084e9a9e2ebe18c8b37a7e015",
+      "upstream_blob": "f5b4d653c61622dc89f22a1892d189da72c7ac37",
       "workstream": "WS5"
     },
     {
@@ -15071,7 +14981,7 @@
       "classification": "policy_only",
       "classification_path": "website/docs",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "d4b4ff5fe86e8df20aada76150308e29b3285407",
+      "local_blob": "39b02920eba6cdb13723d6786fdbbe39195eee4b",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/docs/user-guide/features/memory-providers.md",
@@ -15108,7 +15018,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "6a5922c651139568d6ff324234d516fff478d394",
+      "upstream_blob": "8a51fb6348d66e78f2808c698aa1d52c932a41b2",
       "workstream": "WS5"
     },
     {
@@ -15138,7 +15048,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "94a36c5bf76106517e5f38501d0ba948575249db",
+      "upstream_blob": "c672da333ff0da36c99c987c2ac49b4c73d8c63f",
       "workstream": "WS5"
     },
     {
@@ -15168,7 +15078,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "2b555e553c7ec140d4b3d4a0be3ba5a6448c2854",
+      "upstream_blob": "79aef55a9ce464355e5c4f1a242a08ac665ed4b0",
       "workstream": "WS5"
     },
     {
@@ -15258,7 +15168,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "4b466ce0f8a4178909adc1fb51cf421a431c5542",
+      "upstream_blob": "6e8063cef1373965c18ab79dfb7796685281390c",
       "workstream": "WS5"
     },
     {
@@ -15288,7 +15198,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "138a7f6a09155267f1957b2ca747920d26067138",
+      "upstream_blob": "d14939434789e4bd6a4e6bc2e8a1731593f69aca",
       "workstream": "WS5"
     },
     {
@@ -15431,14 +15341,14 @@
       "classification": "policy_only",
       "classification_path": "website/docs",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "497f8636dc5379c0b00cdb08212982b32780d341",
+      "local_blob": "5089f3f8f4ce2373004322278addb84c4108f044",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/docs/user-guide/messaging/index.md",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "65fb8244eb11f978468cdc593921208e68558895",
+      "upstream_blob": "a03443389e69d818483fbae7a57500a27ec164ad",
       "workstream": "WS5"
     },
     {
@@ -15768,7 +15678,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "74c56ddb56ddcd775f36139f0f48e6915d51a225",
+      "upstream_blob": "a2f53ee93583a96aff303f31f0c8dce6d9407c82",
       "workstream": "WS5"
     },
     {
@@ -15783,7 +15693,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "c9debd3173606ed7ecc11c579f1287527e06799d",
+      "upstream_blob": "b6e43fbafe3be1ef6de85a6d6fa7b6f588d9fe0b",
       "workstream": "WS5"
     },
     {
@@ -15978,7 +15888,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "f22a7005d822b5d3be22fa74a882fbce5073e364",
+      "upstream_blob": "3164639b7c94a0a03748fd5893d49bb9257d81da",
       "workstream": "WS5"
     },
     {
@@ -16368,7 +16278,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "9d2fc7f7523baaad78fc64fd2c957fe43ce194db",
+      "upstream_blob": "7e74cae174687d4cc2ce61a83b9cc0d754540f72",
       "workstream": "WS5"
     },
     {
@@ -16938,7 +16848,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "ec08e6c7bb0e49e2041eff08513bf4e6e50b195b",
+      "upstream_blob": "1b16b8d2ea19252b8320fc2456bd4abbb05b2db4",
       "workstream": "WS5"
     },
     {
@@ -17013,7 +16923,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "2cefd00a1571d1738f0cbefe4c7cd70ee8ccfa5a",
+      "upstream_blob": "8cc2b0a5f576dc81400f2739b48cbbcfbcb83565",
       "workstream": "WS5"
     },
     {
@@ -17133,7 +17043,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "d7cd8383ddbbf9a997df7c61b31da5e43b57e6fc",
+      "upstream_blob": "fdb48347aa51a2a3d12c09b22f50e737d98cfa8b",
       "workstream": "WS5"
     },
     {
@@ -17163,7 +17073,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "bb1aa585ac8bf9e3ddac4c04eb22cb36ab27663e",
+      "upstream_blob": "549062c63a0a5a306e9605df92435d385ecc3148",
       "workstream": "WS5"
     },
     {
@@ -17216,14 +17126,14 @@
       "classification": "policy_only",
       "classification_path": "website",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "3c0fd91b597bd6bd882d6cf78ca9a7c0a4ecf673",
+      "local_blob": "28d574eeb305e94d2562ee459f0d241dddd7eb01",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/package-lock.json",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "2b2aff6dc9fe19e2fa460673bb3798fed66b0d8c",
+      "upstream_blob": "3c8137aba241aef79336354e82e037fab0c55fd2",
       "workstream": "WS5"
     },
     {
@@ -17231,14 +17141,14 @@
       "classification": "policy_only",
       "classification_path": "website",
       "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "5b92e9a961332f890375004c8f75d3bad3911c9a",
+      "local_blob": "ea6eddc69bb74ab78b5bee357633a3315960948e",
       "necessity": "not_runtime_required",
       "owner": "sheawinkler",
       "path": "website/package.json",
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "66e5bbd7b7e457bf9fc307e7cbcd953c4d4aa69e",
+      "upstream_blob": "50228a3e717e8f2fee16c08d4822c37fa3d732e0",
       "workstream": "WS5"
     },
     {
@@ -17253,7 +17163,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "ef52a0e541fdfd598d3fb5d12c50fe3a554e6cef",
+      "upstream_blob": "39181fee375d7743ce47af731ee0b193fb198876",
       "workstream": "WS5"
     },
     {
@@ -17268,7 +17178,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 25,
-      "upstream_blob": "e121cf5be7de94e969629f7145f44ba4f8c2d47f",
+      "upstream_blob": "e4cc531dec459847b1efe990df44d6a7c18a8447",
       "workstream": "WS5"
     },
     {
@@ -17334,36 +17244,6 @@
     {
       "action": "No runtime implementation; keep rationale current.",
       "classification": "policy_only",
-      "classification_path": "website/src",
-      "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "d990512d0d680845b1afb2f36e49d32c1246904b",
-      "necessity": "not_runtime_required",
-      "owner": "sheawinkler",
-      "path": "website/src/pages/skills/index.tsx",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_non_runtime",
-      "ticket": 25,
-      "upstream_blob": "bafdf5785eabbc461699d7916d159bb0d977938a",
-      "workstream": "WS5"
-    },
-    {
-      "action": "No runtime implementation; keep rationale current.",
-      "classification": "policy_only",
-      "classification_path": "website/src",
-      "existing_coverage": "claimed_by_shared_diff_classification",
-      "local_blob": "fcdf4d3743aa9dc67373739472b81f6ad9ed8117",
-      "necessity": "not_runtime_required",
-      "owner": "sheawinkler",
-      "path": "website/src/pages/skills/styles.module.css",
-      "rust_requirement": "not_required_for_runtime",
-      "status": "cleared_non_runtime",
-      "ticket": 25,
-      "upstream_blob": "a1bba33efd9c66f7dad05ab04f12001ca06a04c8",
-      "workstream": "WS5"
-    },
-    {
-      "action": "No runtime implementation; keep rationale current.",
-      "classification": "policy_only",
       "classification_path": "website/static",
       "existing_coverage": "claimed_by_shared_diff_classification",
       "local_blob": "067b8db9d6d4bb9e1626cd340f1cd209df3f250b",
@@ -17373,7 +17253,7 @@
       "rust_requirement": "not_required_for_runtime",
       "status": "cleared_non_runtime",
       "ticket": 3524,
-      "upstream_blob": "86e6713e503fbed9c73079419cfbd526f9e3ee36",
+      "upstream_blob": "849f0317805d9c86310e9e80aabae06713bfea3a",
       "workstream": "WS5"
     },
     {
@@ -17497,42 +17377,42 @@
       "workstream": "WS5"
     }
   ],
-  "generated_at_utc": "2026-11-24T19:40:06.938802+00:00",
+  "generated_at_utc": "2026-12-01T20:57:37.932473+00:00",
   "refs": {
     "local_ref": "HEAD",
-    "local_sha": "a01fde01c9422b49e1d88c6440b0abe27fa7c71a",
+    "local_sha": "0d9d112d1cad9f3b9c6361f77ed6e85f8028fec4",
     "upstream_ref": "upstream/parity-reference",
-    "upstream_sha": "ae2a81ccc00e9b7c06301523e5bb09608397149c"
+    "upstream_sha": "a428f5344f777ccafe389c79d5b09384abef1437"
   },
   "summary": {
     "by_classification": {
       "branding_only": 1,
       "deferred": 22,
-      "intentional_divergence": 837,
-      "policy_only": 302
+      "intentional_divergence": 830,
+      "policy_only": 301
     },
     "by_rust_requirement": {
-      "not_required_for_runtime": 1140,
+      "not_required_for_runtime": 1132,
       "rust_equivalent_or_contract_test_required": 13,
       "rust_native_runtime_parity_required_if_needed": 9
     },
     "by_status": {
-      "cleared_intentional_divergence": 837,
-      "cleared_non_runtime": 303,
+      "cleared_intentional_divergence": 830,
+      "cleared_non_runtime": 302,
       "deferred_review": 22
     },
     "by_workstream": {
-      "WS3": 130,
-      "WS4": 231,
-      "WS5": 433,
-      "WS6": 353,
+      "WS3": 127,
+      "WS4": 233,
+      "WS5": 434,
+      "WS6": 345,
       "WS8": 15
     },
-    "cleared_intentional_divergence": 837,
-    "cleared_non_runtime": 303,
+    "cleared_intentional_divergence": 830,
+    "cleared_non_runtime": 302,
     "deferred_review": 22,
     "pending_classification": 0,
     "pending_review": 0,
-    "total_shared_different": 1162
+    "total_shared_different": 1154
   }
 }
