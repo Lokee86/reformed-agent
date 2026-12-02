@@ -327,14 +327,7 @@ fn a_run_signalled_once_its_pid_file_appears_still_shuts_down() {
         .status()
         .unwrap();
     assert!(signalled.success());
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let status = loop {
-        if let Some(status) = run.try_wait().unwrap() {
-            break status;
-        }
-        assert!(Instant::now() < deadline, "the run ignored the signal");
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let status = wait_for_signalled_gateway(&mut run);
     assert!(status.success(), "the run ended on the signal: {status:?}");
     assert!(!home.join("gateway.sock").exists(), "the socket was left");
     assert!(!home.join("gateway_state.json").exists());
@@ -411,6 +404,21 @@ fn spawn_hermes(home: &Path, args: &[&str]) -> std::process::Child {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap()
+}
+
+fn wait_for_signalled_gateway(child: &mut std::process::Child) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("gateway did not exit after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Whether `child` wrote its pid to `<home>/gateway.pid` within `limit`; ends it either way.
@@ -566,11 +574,11 @@ fn stop_signals_a_run_a_read_only_lock_left_lockless() {
     let mut run = spawn_hermes(&home, &["gateway", "run"]);
     let ready = pid_file_names_within(&home, &mut run, Duration::from_secs(60));
     let stop = hermes(&home, &["gateway", "stop"]);
-    let _ = run.kill();
-    let _ = run.wait();
+    let status = wait_for_signalled_gateway(&mut run);
     assert!(ready, "the run did not start");
     let stdout = String::from_utf8_lossy(&stop.stdout);
     assert!(stdout.contains("Sent SIGTERM"), "{stdout}");
+    assert!(status.success(), "the run ended on the signal: {status:?}");
 }
 
 /// Holds a mode 0400 `<home>/gateway.lock` exclusively, as another process of this user can
@@ -605,11 +613,11 @@ fn stop_signals_a_lockless_run_whilst_another_process_holds_a_read_only_lock() {
     let mut run = spawn_hermes(&home, &["gateway", "run"]);
     let ready = pid_file_names_within(&home, &mut run, Duration::from_secs(60));
     let stop = hermes(&home, &["gateway", "stop"]);
-    let _ = run.kill();
-    let _ = run.wait();
+    let status = wait_for_signalled_gateway(&mut run);
     assert!(ready, "the run did not start");
     let stdout = String::from_utf8_lossy(&stop.stdout);
     assert!(stdout.contains("Sent SIGTERM"), "{stdout}");
+    assert!(status.success(), "the run ended on the signal: {status:?}");
 }
 
 /// Whilst another process holds a read-only gateway.lock, a second run claims no lock either, so
