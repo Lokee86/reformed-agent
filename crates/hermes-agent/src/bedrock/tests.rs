@@ -659,6 +659,34 @@ fn aws_event_stream_decoder_maps_payload_exceptions() {
 }
 
 #[tokio::test]
+async fn bedrock_converse_reports_malformed_response_json() {
+    let _lock = bedrock_env_lock().lock().await;
+    let _token = ScopedEnv::set("AWS_BEARER_TOKEN_BEDROCK", "test-token");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/model/fixture-model/converse"))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("{", "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = BedrockProvider::default()
+        .with_model("fixture-model")
+        .with_base_url(server.uri());
+
+    let result = provider
+        .chat_completion(&[Message::user("hello")], &[], None, None, Some(" "), None)
+        .await;
+    assert!(matches!(
+        result,
+        Err(AgentError::LlmApi(message))
+            if message.starts_with("Bedrock response JSON parse failed: ")
+                && message.ends_with("; body={")
+    ));
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn bedrock_chat_completion_stream_uses_converse_stream_transport() {
     let _lock = bedrock_env_lock().lock().await;
     let _token = ScopedEnv::set("AWS_BEARER_TOKEN_BEDROCK", "test-token");
