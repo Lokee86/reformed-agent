@@ -131,6 +131,86 @@
         assert_eq!(store.session_spend_usd(&resumed.session_id).unwrap(), 0.0);
     }
 
+    #[tokio::test]
+    async fn init_at_the_spend_cap_records_the_prompt_and_reports_the_refusal() {
+        use hermes_core::MessageRole;
+
+        const TEST: &str =
+            "app::tests::init_at_the_spend_cap_records_the_prompt_and_reports_the_refusal";
+        const COMMAND: &str = "/init note the fixtures";
+        const CAP: f64 = 0.01;
+        if !crate::isolated_test_profile::enter(TEST) {
+            return;
+        }
+        std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "off");
+
+        for tui in [false, true] {
+            let root = tempfile::tempdir_in(hermes_home_dir()).unwrap();
+            let mut app = build_minimal_test_app_with_memory(root.path().into(), false);
+            app.current_model = "ollama-local:fixture-model".into();
+            Arc::make_mut(&mut app.config).streaming.enabled = false;
+            let mut config = build_agent_config(&app.config, &app.current_model);
+            config.skip_memory = true;
+            config.skip_context_files = true;
+            config.background_review_enabled = false;
+            config.max_cost_usd = Some(CAP);
+            let recorder = Arc::new(OfferedToolsRecorder::default());
+            app.agent = Arc::new(AgentLoop::new(
+                config,
+                Arc::new(bridge_tool_registry(&app.tool_registry)),
+                recorder.clone(),
+            ));
+            app.session_cost_usd = CAP;
+
+            let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+            if tui {
+                app.set_stream_handle(Some(StreamHandle::from(tx)));
+                app.handle_input_with_charge_key(COMMAND, None).await.unwrap();
+            } else {
+                app.handle_input("  /init note the fixtures  ")
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(app.input_history, [COMMAND]);
+
+            let saved = SessionPersistence::new(root.path())
+                .load_session(&app.session_id)
+                .unwrap();
+            let mut users = saved
+                .iter()
+                .filter(|message| message.role == MessageRole::User);
+            let prompt = users.next().unwrap().content.as_deref().unwrap();
+            assert!(prompt.starts_with("[/init]") && prompt.ends_with("note the fixtures"));
+            assert!(users.next().is_none());
+            let refusal = saved.last().unwrap();
+            assert_eq!(refusal.role, MessageRole::System);
+            let note = refusal.content.as_deref().unwrap();
+            assert!(note.starts_with("Cost guard tripped") && note.contains("before this run"));
+
+            let notice = format!("[{note}]");
+            let ui_count = |role, text: &str| {
+                app.ui_messages
+                    .iter()
+                    .filter(|entry| {
+                        entry.message.role == role && entry.message.content.as_deref() == Some(text)
+                    })
+                    .count()
+            };
+            assert_eq!(ui_count(MessageRole::User, COMMAND), usize::from(tui));
+            assert_eq!(ui_count(MessageRole::Assistant, &notice), usize::from(tui));
+            assert!(saved
+                .iter()
+                .all(|message| message.content.as_deref() != Some(notice.as_str())));
+            let done = std::iter::from_fn(|| events.try_recv().ok())
+                .filter(|event| matches!(event, crate::tui::Event::AgentDone))
+                .count();
+            assert_eq!(done, usize::from(tui));
+            assert!(app.pending_agent_seed.is_none());
+            assert_eq!(app.session_cost_usd, CAP);
+            assert!(recorder.offered.lock().unwrap().is_empty());
+        }
+    }
+
     /// Runs whose results are never applied (objective continuations, quorum
     /// voters) still count towards the session's spend cap.
     #[test]
