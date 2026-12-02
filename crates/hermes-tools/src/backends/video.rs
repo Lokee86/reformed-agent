@@ -221,9 +221,10 @@ mod sampling_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    #[tokio::test]
-    async fn video_source_validation_accepts_supported_files_and_reports_invalid_paths() {
+    fn source_validation_backend() -> VisionFrameSamplingVideoBackend {
         struct UnusedVision;
 
         #[async_trait]
@@ -237,8 +238,13 @@ mod tests {
             }
         }
 
+        VisionFrameSamplingVideoBackend::new(Arc::new(UnusedVision))
+    }
+
+    #[tokio::test]
+    async fn video_source_validation_accepts_supported_files_and_reports_invalid_paths() {
         let work_dir = tempfile::tempdir().unwrap();
-        let backend = VisionFrameSamplingVideoBackend::new(Arc::new(UnusedVision));
+        let backend = source_validation_backend();
         let local = work_dir.path().join("fixture.MP4");
         let unsupported = work_dir.path().join("fixture.txt");
         let missing = work_dir.path().join("missing.mp4");
@@ -261,6 +267,87 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn remote_video_source_writes_bytes_and_reports_download_errors() {
+        let server = MockServer::start().await;
+        let bytes = [0_u8, 1, 2, 3];
+        Mock::given(method("GET"))
+            .and(path("/clip.mp4"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.to_vec()))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/missing.mp4"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let work_dir = tempfile::tempdir().unwrap();
+        let backend = source_validation_backend();
+        let clip = format!("{}/clip.mp4", server.uri());
+        let materialized = backend
+            .materialize_source(&clip, work_dir.path())
+            .await
+            .unwrap();
+        assert_eq!(materialized, work_dir.path().join("input_video.bin"));
+        assert_eq!(std::fs::read(materialized).unwrap(), bytes);
+
+        let missing = format!("{}/missing.mp4", server.uri());
+        for (source, dir, message) in [
+            (missing.as_str(), work_dir.path().to_path_buf(), "404"),
+            (
+                "https://",
+                work_dir.path().to_path_buf(),
+                "video download failed",
+            ),
+            (
+                clip.as_str(),
+                work_dir.path().join("absent"),
+                "failed to persist downloaded video",
+            ),
+        ] {
+            let error = backend.materialize_source(source, &dir).await.unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_video_download_reports_read_error_before_writing() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}/clip.mp4", listener.local_addr().unwrap());
+        let serve = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = socket.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            assert_eq!(
+                lines.next_line().await.unwrap().unwrap(),
+                "GET /clip.mp4 HTTP/1.1"
+            );
+            while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+            writer
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nab")
+                .await
+                .unwrap();
+        };
+        let work_dir = tempfile::tempdir().unwrap();
+        let backend = source_validation_backend();
+        let ((), result) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(serve, backend.materialize_source(&url, work_dir.path()))
+        })
+        .await
+        .expect("loopback video transfer finishes");
+        assert!(
+            matches!(result, Err(ToolError::ExecutionFailed(message)) if message.starts_with("video download read failed:"))
+        );
+        assert!(!work_dir.path().join("input_video.bin").exists());
     }
 
     #[test]
