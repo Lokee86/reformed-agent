@@ -194,7 +194,7 @@ jobs:
   # whilst test code runs. A Codecov outage must not block merges.
   codecov:
     name: upload coverage to Codecov
-    needs: coverage
+    needs: [coverage, windows-test]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -210,10 +210,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-rust
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-rust-windows
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
-          files: coverage-rust.lcov
+          files: coverage-rust.lcov,coverage-rust-windows.lcov
           disable_search: true
           fail_ci_if_error: true
 
@@ -397,16 +400,39 @@ jobs:
   windows-test:
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
+        run: rustup toolchain install --component llvm-tools
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov@0.9.1
+          fallback: none
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Native tests
-        run: cargo test --locked --no-fail-fast -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools
+      - name: Native tests with line coverage
+        id: windows_coverage
+        run: >-
+          cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov
+          -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
+      - name: Native documentation tests
+        if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
+        run: >-
+          cargo test --locked --no-fail-fast --doc
+          -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
+      - name: Keep the Windows coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rust-windows
+          path: coverage-rust-windows.lcov
+          if-no-files-found: error
+          retention-days: 1

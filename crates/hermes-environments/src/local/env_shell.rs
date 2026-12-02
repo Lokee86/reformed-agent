@@ -677,7 +677,7 @@ fn shell_command(script: &str) -> Result<(TokioCommand, Option<tempfile::TempPat
         let mut file = tempfile::Builder::new()
             .prefix("hermes-command-")
             .suffix(".sh")
-            .make(|path| hermes_config::owner_only::create_new(path))
+            .make(hermes_config::owner_only::create_new)
             .map_err(script_error)?;
         file.write_all(script.as_bytes()).map_err(script_error)?;
         let path = file.into_temp_path();
