@@ -33,7 +33,7 @@ pub mod managed_modal;
 #[cfg(feature = "singularity")]
 pub mod singularity;
 
-#[cfg(any(feature = "docker", feature = "ssh", feature = "singularity"))]
+#[cfg(any(test, feature = "docker", feature = "ssh", feature = "singularity"))]
 mod shell;
 
 pub mod training;

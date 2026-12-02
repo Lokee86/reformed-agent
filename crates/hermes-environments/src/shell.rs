@@ -4,9 +4,13 @@
 //! The quoted form is read the same way by a POSIX shell, which is what these
 //! backends assume, and by zsh and fish.
 
+#[cfg(any(feature = "docker", feature = "ssh", feature = "singularity"))]
 use hermes_core::AgentError;
+#[cfg(any(unix, feature = "docker", feature = "ssh", feature = "singularity"))]
 use std::process::{Output, Stdio};
+#[cfg(any(unix, feature = "docker", feature = "ssh", feature = "singularity"))]
 use tokio::io::AsyncWriteExt;
+#[cfg(any(unix, feature = "docker", feature = "ssh", feature = "singularity"))]
 use tokio::process::Command;
 
 /// Quotes `word` as one shell argument, as Python's `shlex.quote` does, with
@@ -81,6 +85,7 @@ pub(crate) fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) 
 /// `<path>.hermes-tmp.<pid>`) or the copy into it fails (an unreadable target,
 /// a full disk), the write fails and leaves `path` as it was. The staging directory is removed when the script stops short,
 /// unless the shell itself is killed (SIGKILL).
+#[cfg(any(unix, feature = "docker", feature = "ssh", feature = "singularity"))]
 pub(crate) fn write_command(path: &str, len: usize) -> String {
     let path = quote_path(path);
     [
@@ -112,6 +117,7 @@ fi"#
 
 /// Runs `operation`, or fails with a timeout after `secs` seconds. Dropping
 /// the operation kills its child only if the caller made it `kill_on_drop`.
+#[cfg(any(feature = "docker", feature = "ssh", feature = "singularity"))]
 pub(crate) async fn bounded<T>(
     secs: u64,
     what: &str,
@@ -129,6 +135,7 @@ pub(crate) async fn bounded<T>(
 /// Runs `command` with `content` on its standard input, so no shell parses the
 /// content, and waits for it to exit. A failed write is an error only when the
 /// command still exits 0; otherwise its exit status and stderr say why.
+#[cfg(any(unix, feature = "docker", feature = "ssh", feature = "singularity"))]
 pub(crate) async fn output_with_stdin(
     command: &mut Command,
     content: &[u8],
@@ -138,7 +145,11 @@ pub(crate) async fn output_with_stdin(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = command.spawn()?;
+    let mut child = {
+        #[cfg(unix)]
+        let _spawn_guard = crate::local::process_tree::read_fd_allocation_guard();
+        command.spawn()?
+    };
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let (written, output) = tokio::join!(
         // Dropping stdin after the write sends end of input.

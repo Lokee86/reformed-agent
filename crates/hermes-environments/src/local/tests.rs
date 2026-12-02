@@ -11,7 +11,7 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+pub(super) fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1198,6 +1198,21 @@ async fn test_background_process_not_found_contract() {
     assert_eq!(submit["status"], "not_found");
     let close = backend.close_process_stdin("proc_missing").await.unwrap();
     assert_eq!(close["status"], "not_found");
+    #[cfg(target_os = "macos")]
+    {
+        let (tx1, _rx1) = tokio::sync::oneshot::channel();
+        let panicked = tokio::spawn(async { panic!("injected close panic") });
+        assert!(matches!(
+            LocalBackend::await_stdin_close("proc_missing", panicked, tx1).await,
+            Err(AgentError::Io(_))
+        ));
+        let (tx2, _rx2) = tokio::sync::oneshot::channel();
+        let failed = tokio::spawn(async { Err(std::io::Error::other("injected close io")) });
+        assert!(matches!(
+            LocalBackend::await_stdin_close("proc_missing", failed, tx2).await,
+            Err(AgentError::Io(_))
+        ));
+    }
 }
 
 #[tokio::test]
@@ -1252,7 +1267,7 @@ fn not_utf8(prefix: &str) -> std::ffi::OsString {
     }
 }
 
-fn child_test_command(
+pub(super) fn child_test_command(
     test: &str,
     envs: &[(std::ffi::OsString, std::ffi::OsString)],
 ) -> std::process::Command {
@@ -1263,7 +1278,7 @@ fn child_test_command(
     cmd
 }
 
-fn child_passed(mut cmd: std::process::Command) -> bool {
+pub(super) fn child_passed(mut cmd: std::process::Command) -> bool {
     let output = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let ok = output.status.success() && stdout.contains("1 passed");
@@ -1887,4 +1902,758 @@ async fn test_write_file_refuses_leaf_symlink() {
         .unwrap_err();
     assert!(err_tool.to_string().contains("symlink"), "{err_tool}");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+}
+
+#[tokio::test]
+async fn finish_or_abort_readers_handles_empty_and_lingering_handles() {
+    LocalBackend::await_reader(None).await;
+    LocalBackend::finish_or_abort_readers(None, None).await;
+    LocalBackend::finish_or_abort_readers(Some(tokio::spawn(std::future::pending::<()>())), None)
+        .await;
+}
+
+pub(super) fn clean_test_backend() -> LocalBackend {
+    LocalBackend::new_with_shell_init(10, 1_048_576, Vec::new(), false, Vec::new())
+}
+
+pub(super) fn started_session_id(started: &CommandOutput) -> String {
+    let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
+    payload["session_id"]
+        .as_str()
+        .expect("session_id")
+        .to_string()
+}
+
+pub(super) async fn assert_wait_exited(
+    backend: &LocalBackend,
+    session_id: &str,
+    timeout: u64,
+) -> Value {
+    let waited = backend
+        .wait_process(session_id, Some(timeout))
+        .await
+        .unwrap();
+    assert_eq!(waited["status"], "exited", "{waited}");
+    assert_eq!(waited["exit_code"], 0, "{waited}");
+    waited
+}
+
+#[cfg(unix)]
+pub(super) async fn wait_for_process_log(
+    backend: &LocalBackend,
+    session_id: &str,
+    needle: &str,
+    msg: &str,
+) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let log = backend
+                .read_process_log(session_id, None, None)
+                .await
+                .unwrap();
+            if log["output"].as_str().unwrap_or_default().contains(needle) {
+                break log;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect(msg)
+}
+
+#[tokio::test]
+async fn spawn_helpers_report_missing_binary_error() {
+    let fg_cmd = TokioCommand::new("/nonexistent-hermes-binary-for-test");
+    let err = LocalBackend::default()
+        .collect_foreground_child(fg_cmd, 5, None, false)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Failed to spawn command"), "{err}");
+
+    let output = Arc::new(Mutex::new(String::new()));
+    let mut bg_cmd = TokioCommand::new("/nonexistent-hermes-binary-for-test");
+    let bg_err = LocalBackend::spawn_background_child(&mut bg_cmd, false, &output, 1024)
+        .err()
+        .expect("missing binary should fail background spawn");
+    assert!(
+        bg_err.to_string().contains("Failed to spawn command"),
+        "{bg_err}"
+    );
+}
+
+#[tokio::test]
+async fn test_execute_command_with_stdin_background() {
+    let backend = clean_test_backend();
+    let started = backend
+        .execute_command_with_stdin("cat", Some(10), None, true, false, Some("bg-stdin\n"))
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+    let waited = assert_wait_exited(&backend, &session_id, 10).await;
+    assert!(
+        waited["output"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("bg-stdin"),
+        "{waited}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
+    let backend = clean_test_backend();
+
+    let fg_null = backend
+        .execute_command("cat", Some(10), None, false, true)
+        .await
+        .unwrap();
+    assert_eq!(fg_null.exit_code, 0, "{fg_null:?}");
+    assert_eq!(fg_null.stdout, "", "{fg_null:?}");
+
+    let fg_null_literal = backend
+        .execute_command("printf '^D\\b\\bpre\\n'", Some(10), None, false, true)
+        .await
+        .unwrap();
+    assert_eq!(fg_null_literal.exit_code, 0, "{fg_null_literal:?}");
+    assert!(
+        fg_null_literal.stdout.contains("^D\x08\x08pre"),
+        "{fg_null_literal:?}"
+    );
+    assert_eq!(
+        fg_null_literal.stdout.matches("^D\x08\x08").count(),
+        1,
+        "{fg_null_literal:?}"
+    );
+
+    let fg_stdin = backend
+        .execute_command_with_stdin("cat", Some(10), None, false, true, Some("pty-fg-line\n"))
+        .await
+        .unwrap();
+    assert_eq!(fg_stdin.exit_code, 0, "{fg_stdin:?}");
+    assert!(fg_stdin.stdout.contains("pty-fg-line"), "{fg_stdin:?}");
+    assert!(!fg_stdin.stdout.contains("^D\x08\x08"), "{fg_stdin:?}");
+
+    let fg_stdin_literal = backend
+        .execute_command_with_stdin(
+            "printf '^D\\b\\bpre\\n'; cat",
+            Some(10),
+            None,
+            false,
+            true,
+            Some("pty-fg-post\n"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fg_stdin_literal.exit_code, 0, "{fg_stdin_literal:?}");
+    assert!(
+        fg_stdin_literal.stdout.contains("^D\x08\x08pre"),
+        "{fg_stdin_literal:?}"
+    );
+    assert!(
+        fg_stdin_literal.stdout.contains("pty-fg-post"),
+        "{fg_stdin_literal:?}"
+    );
+    assert_eq!(
+        fg_stdin_literal.stdout.matches("^D\x08\x08").count(),
+        1,
+        "{fg_stdin_literal:?}"
+    );
+
+    let started = backend
+        .execute_command("printf '^D\\b\\bready\\n'; cat", Some(10), None, true, true)
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+    let live = wait_for_process_log(
+        &backend,
+        &session_id,
+        "ready",
+        "background PTY process did not emit pre-close marker",
+    )
+    .await;
+    assert!(
+        live["output"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("^D\x08\x08ready"),
+        "marker printed while stdin was open was stripped: {live}"
+    );
+
+    let write = backend
+        .write_process_stdin(&session_id, "pty-bg-line\n")
+        .await
+        .unwrap();
+    assert_eq!(write["status"], "ok", "{write}");
+    let close = backend.close_process_stdin(&session_id).await.unwrap();
+    assert_eq!(close["status"], "ok", "{close}");
+    assert_eq!(close["closed"], true, "{close}");
+
+    let waited = assert_wait_exited(&backend, &session_id, 10).await;
+    let output = waited["output"].as_str().unwrap_or_default();
+    assert!(output.contains("pty-bg-line"), "{waited}");
+    assert_eq!(output.matches("^D\x08\x08").count(), 1, "{waited}");
+
+    let bg_immediate = backend
+        .execute_command_with_stdin(
+            "printf '^D\\b\\bbuf-pre\\n'; cat",
+            Some(10),
+            None,
+            true,
+            true,
+            Some("pty-buf-in\n"),
+        )
+        .await
+        .unwrap();
+    let imm_id = started_session_id(&bg_immediate);
+    let imm_wait = assert_wait_exited(&backend, &imm_id, 10).await;
+    let imm_out = imm_wait["output"].as_str().unwrap_or_default();
+    assert!(imm_out.contains("^D\x08\x08buf-pre"), "{imm_wait}");
+    assert!(imm_out.contains("pty-buf-in"), "{imm_wait}");
+    assert_eq!(imm_out.matches("^D\x08\x08").count(), 1, "{imm_wait}");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn test_macos_pty_stdin_without_trailing_newline() {
+    let backend = clean_test_backend();
+
+    let fg = backend
+        .execute_command_with_stdin(
+            "tr a-z A-Z",
+            Some(10),
+            None,
+            false,
+            true,
+            Some("pty-fg-no-nl"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fg.exit_code, 0, "{fg:?}");
+    assert!(fg.stdout.contains("PTY-FG-NO-NL"), "{fg:?}");
+    assert!(!fg.stdout.contains("^D\x08\x08"), "{fg:?}");
+
+    let started = backend
+        .execute_command(
+            "printf '^D\\b\\bready\\n'; tr a-z A-Z",
+            Some(10),
+            None,
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+    wait_for_process_log(
+        &backend,
+        &session_id,
+        "ready",
+        "background PTY process did not emit pre-close marker",
+    )
+    .await;
+
+    let write = backend
+        .write_process_stdin(&session_id, "pty-bg-no-nl")
+        .await
+        .unwrap();
+    assert_eq!(write["status"], "ok", "{write}");
+    let close = backend.close_process_stdin(&session_id).await.unwrap();
+    assert_eq!(close["status"], "ok", "{close}");
+    assert_eq!(close["closed"], true, "{close}");
+
+    let waited = assert_wait_exited(&backend, &session_id, 10).await;
+    let output = waited["output"].as_str().unwrap_or_default();
+    assert!(output.contains("PTY-BG-NO-NL"), "{waited}");
+    assert_eq!(output.matches("^D\x08\x08").count(), 1, "{waited}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn non_pty_background_descendant_keeps_output_after_parent_exits() {
+    let backend = clean_test_backend();
+    let started = backend
+        .execute_command(
+            "(sleep 0.35; echo late-after-300ms) &",
+            Some(10),
+            None,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+
+    let polled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let poll = backend.poll_process(&session_id).await.unwrap();
+            if poll["status"] == "exited" {
+                break poll;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("parent shell did not mark exited while descendant kept pipe open");
+    assert_eq!(polled["exit_code"], 0, "{polled}");
+
+    assert_wait_exited(&backend, &session_id, 0).await;
+
+    let late = wait_for_process_log(
+        &backend,
+        &session_id,
+        "late-after-300ms",
+        "background reader stopped before descendant output after 300 ms",
+    )
+    .await;
+    assert_eq!(late["status"], "exited", "{late}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
+    let backend = Arc::new(clean_test_backend());
+    let started = backend
+        .execute_command(
+            "({ sleep 2.2; echo drain-tail; } </dev/null &); echo STARTED; read -r _",
+            Some(10),
+            None,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+
+    wait_for_process_log(
+        &backend,
+        &session_id,
+        "STARTED",
+        "background shell did not print STARTED",
+    )
+    .await;
+
+    let wait_start = std::time::Instant::now();
+    let trigger_backend = Arc::clone(&backend);
+    let trigger_id = session_id.clone();
+    let trigger = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(850)).await;
+        let wrote = trigger_backend
+            .write_process_stdin(&trigger_id, "go\n")
+            .await
+            .unwrap();
+        assert_eq!(wrote["status"], "ok", "{wrote}");
+    });
+
+    assert_wait_exited(&backend, &session_id, 1).await;
+    let elapsed = wait_start.elapsed();
+    trigger.await.unwrap();
+    assert!(
+        elapsed >= std::time::Duration::from_millis(950)
+            && elapsed < std::time::Duration::from_millis(1800),
+        "wait_process did not overlap deadline with drain window: {elapsed:?}"
+    );
+
+    let drained = wait_for_process_log(
+        &backend,
+        &session_id,
+        "drain-tail",
+        "background reader lost descendant output during deadline wait",
+    )
+    .await;
+    assert_eq!(drained["status"], "exited", "{drained}");
+}
+
+#[cfg(unix)]
+fn assert_cloexec_pipe_round() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let (rx, tx) = {
+        let _guard = process_tree::lock_fd_allocation();
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: `fds` holds two descriptors.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: `pipe` returned two new open descriptors.
+        let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        std::thread::sleep(std::time::Duration::from_millis(4));
+        for fd in [rx.as_raw_fd(), tx.as_raw_fd()] {
+            // SAFETY: `fd` is open.
+            unsafe {
+                assert_eq!(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC), 0);
+                assert_ne!(libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC, 0);
+            }
+        }
+        (rx, tx)
+    };
+    drop(tx);
+    let mut pfd = libc::pollfd {
+        fd: rx.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: single open `pollfd`.
+    assert_eq!(
+        unsafe { libc::poll(&mut pfd, 1, 200) },
+        1,
+        "concurrent child kept pipe write-end open"
+    );
+    assert_ne!(pfd.revents & libc::POLLHUP, 0);
+}
+
+#[cfg(unix)]
+fn await_worker_start(spawned_count: &std::sync::atomic::AtomicUsize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while spawned_count.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "spawn worker failed to start within 5s"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(unix)]
+fn assert_pipe_cloexec_not_inherited_while_spawning(
+    test_name: &str,
+    spawn_worker: impl FnOnce(Arc<std::sync::atomic::AtomicBool>, Arc<std::sync::atomic::AtomicUsize>)
+        + Send
+        + 'static,
+) {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
+        assert!(child_passed(child_test_command(test_name, &[])));
+        return;
+    }
+
+    struct WorkerGuard(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+    impl Drop for WorkerGuard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.1.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    let (stop, spawned_count) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (worker_stop, worker_count) = (Arc::clone(&stop), Arc::clone(&spawned_count));
+    let mut guard = WorkerGuard(
+        stop,
+        Some(std::thread::spawn(move || {
+            spawn_worker(worker_stop, worker_count)
+        })),
+    );
+    await_worker_start(&spawned_count);
+    for _ in 0..20 {
+        assert_cloexec_pipe_round();
+    }
+    guard.0.store(true, Ordering::Relaxed);
+    if let Some(handle) = guard.1.take() {
+        handle.join().unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn process_tree_spawn_respects_fd_allocation_cloexec_lock() {
+    use std::sync::atomic::Ordering;
+
+    assert_pipe_cloexec_not_inherited_while_spawning(
+        "local::tests::process_tree_spawn_respects_fd_allocation_cloexec_lock",
+        move |worker_stop, worker_count| {
+            block_on(async {
+                let mut children = Vec::new();
+                while !worker_stop.load(Ordering::Relaxed) {
+                    let mut cmd = TokioCommand::new("sh");
+                    cmd.args(["-c", "sleep 0.35"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    if let Ok((child, tree)) = process_tree::spawn(&mut cmd) {
+                        worker_count.fetch_add(1, Ordering::Relaxed);
+                        children.push((child, tree));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                }
+                for (mut child, tree) in children {
+                    let _ = tree.kill();
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                }
+            });
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_output_with_stdin_respects_fd_allocation_cloexec_lock() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let errors = Arc::new(AtomicUsize::new(0));
+    let worker_errors = Arc::clone(&errors);
+    assert_pipe_cloexec_not_inherited_while_spawning(
+        "local::tests::shell_output_with_stdin_respects_fd_allocation_cloexec_lock",
+        move |worker_stop, worker_count| {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("shell worker runtime");
+            let mut tasks = Vec::new();
+            while !worker_stop.load(Ordering::Relaxed) {
+                let count = Arc::clone(&worker_count);
+                let errs = Arc::clone(&worker_errors);
+                tasks.push(rt.spawn(async move {
+                    let mut cmd = TokioCommand::new("sh");
+                    cmd.args(["-c", "sleep 0.35"]);
+                    count.fetch_add(1, Ordering::Relaxed);
+                    if !matches!(
+                        crate::shell::output_with_stdin(&mut cmd, b"").await,
+                        Ok(out) if out.status.success()
+                    ) {
+                        errs.fetch_add(1, Ordering::Relaxed);
+                    }
+                }));
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+            rt.block_on(async {
+                for task in tasks {
+                    let _ = task.await;
+                }
+            });
+        },
+    );
+    assert_eq!(errors.load(Ordering::Relaxed), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn background_sessions_release_stdin_and_fds_on_exit() {
+    fn open_fd_count() -> usize {
+        #[cfg(target_os = "macos")]
+        const FD_DIR: &str = "/dev/fd";
+        #[cfg(not(target_os = "macos"))]
+        const FD_DIR: &str = "/proc/self/fd";
+        std::fs::read_dir(FD_DIR)
+            .expect("fd dir")
+            .filter_map(Result::ok)
+            .count()
+    }
+
+    if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
+        assert!(child_passed(child_test_command(
+            "local::tests::background_sessions_release_stdin_and_fds_on_exit",
+            &[],
+        )));
+        return;
+    }
+
+    block_on(async {
+        let backend = clean_test_backend();
+        for warm_pty in [false, true] {
+            let warm = backend
+                .execute_command("echo warm", Some(10), None, true, warm_pty)
+                .await
+                .unwrap();
+            let warm_id = started_session_id(&warm);
+            assert_wait_exited(&backend, &warm_id, 10).await;
+        }
+
+        let before = open_fd_count();
+        for pty in [false, true] {
+            for i in 0..15 {
+                let started = backend
+                    .execute_command(&format!("echo done-{pty}-{i}"), Some(10), None, true, pty)
+                    .await
+                    .unwrap();
+                let session_id = started_session_id(&started);
+                assert_wait_exited(&backend, &session_id, 10).await;
+
+                assert!(
+                    backend
+                        .get_session(&session_id)
+                        .unwrap()
+                        .stdin
+                        .lock()
+                        .await
+                        .is_none(),
+                    "background session retained stdin after exit"
+                );
+                let close = backend.close_process_stdin(&session_id).await.unwrap();
+                assert_eq!(close["status"], "ok", "{close}");
+                assert_eq!(close["closed"], false, "{close}");
+
+                let log = backend
+                    .read_process_log(&session_id, None, None)
+                    .await
+                    .unwrap();
+                assert_eq!(log["status"], "exited", "{log}");
+                assert!(
+                    log["output"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains(&format!("done-{pty}-{i}")),
+                    "{log}"
+                );
+            }
+        }
+
+        let after = open_fd_count();
+        assert!(
+            after <= before + 2,
+            "background sessions leaked descriptors: before={before}, after={after}"
+        );
+    });
+}
+
+#[tokio::test]
+async fn test_write_process_stdin_after_close_returns_error() {
+    let backend = clean_test_backend();
+    let started = backend
+        .execute_command("sleep 10", Some(10), None, true, false)
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+    let close = backend.close_process_stdin(&session_id).await.unwrap();
+    assert_eq!(close["status"], "ok", "{close}");
+    assert_eq!(close["closed"], true, "{close}");
+
+    let write = backend
+        .write_process_stdin(&session_id, "after-close\n")
+        .await
+        .unwrap();
+    assert_eq!(write["status"], "error", "{write}");
+    assert_eq!(
+        write["error"], "Process stdin not available (stdin closed)",
+        "{write}"
+    );
+    let killed = backend.kill_process(&session_id).await.unwrap();
+    assert_eq!(killed["status"], "killed", "{killed}");
+}
+
+#[tokio::test]
+async fn test_foreground_stdin_write_error_terminates_child() {
+    let dir = tempdir().unwrap();
+    let marker = dir.path().join("survivor");
+    let ready = marker.with_extension("ready");
+    let marker_slash = marker.to_string_lossy().replace('\\', "/");
+    let ready_slash = ready.to_string_lossy().replace('\\', "/");
+    let command = format!(
+        "sh -c 'trap \"\" TERM; : > \"{ready_slash}\"; sleep 2; echo survived > \"{marker_slash}\"' </dev/null >/dev/null 2>&1 & while [ ! -f \"{ready_slash}\" ]; do sleep 0.01; done; exit 0"
+    );
+    let backend = clean_test_backend();
+    let payload = "x".repeat(512 * 1024);
+    let started = std::time::Instant::now();
+    let result = backend
+        .execute_command_with_stdin(&command, Some(10), None, false, false, Some(&payload))
+        .await;
+    let elapsed = started.elapsed();
+
+    assert!(matches!(result, Err(AgentError::Io(_))), "{result:?}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "child survived early stdin write error: {elapsed:?}"
+    );
+    assert!(ready.exists(), "grandchild never started before shell exit");
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    assert!(
+        !marker.exists(),
+        "descendant survived foreground stdin write error and wrote {}",
+        marker.display()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_process_stdin_reports_epipe_when_child_closes_stdin() {
+    let backend = clean_test_backend();
+    let started = backend
+        .execute_command(
+            "exec 0<&-; echo closed; sleep 5",
+            Some(10),
+            None,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+    wait_for_process_log(&backend, &session_id, "closed", "child closed stdin").await;
+
+    let payload = "x".repeat(256 * 1024);
+    let err = backend
+        .write_process_stdin(&session_id, &payload)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AgentError::Io(ref msg) if msg.contains(&session_id)),
+        "{err:?}"
+    );
+    let killed = backend.kill_process(&session_id).await.unwrap();
+    assert_eq!(killed["status"], "killed", "{killed}");
+}
+
+#[tokio::test]
+async fn await_stdin_write_maps_aborted_task_error() {
+    let handle = tokio::spawn(std::future::pending::<Result<bool, AgentError>>());
+    handle.abort();
+    let (cancel_tx, _cancel_rx) = tokio::sync::oneshot::channel();
+    let err = LocalBackend::await_stdin_write("test", handle, cancel_tx)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AgentError::Io(ref msg) if msg.contains("Failed writing stdin for test")),
+        "{err:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelled_saturated_background_pipe_write_releases_stdin_mutex() {
+    let backend = clean_test_backend();
+    let started = backend
+        .execute_command("echo ready; exec sleep 30", Some(10), None, true, false)
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+    wait_for_process_log(&backend, &session_id, "ready", "sleep ready").await;
+
+    let payload = "x".repeat(256 * 1024);
+    let mut write_fut = Box::pin(backend.write_process_stdin(&session_id, &payload));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut write_fut)
+            .await
+            .is_err(),
+        "256 KiB pipe write unexpectedly finished with non-reading child"
+    );
+    drop(write_fut);
+
+    let close = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        backend.close_process_stdin(&session_id),
+    )
+    .await
+    .expect("close_process_stdin stalled after cancelling saturated pipe write")
+    .unwrap();
+    assert_eq!(close["status"], "ok", "{close}");
+    assert_eq!(close["closed"], true, "{close}");
+
+    let killed = backend.kill_process(&session_id).await.unwrap();
+    assert_eq!(killed["status"], "killed", "{killed}");
+}
+
+#[cfg(not(unix))]
+#[tokio::test]
+async fn non_unix_pty_request_falls_back_to_standard_shell() {
+    let backend = clean_test_backend();
+    let out = backend
+        .execute_command("echo pty-fallback", Some(10), None, false, true)
+        .await
+        .unwrap();
+    assert_eq!(out.exit_code, 0, "{out:?}");
+    assert!(out.stdout.contains("pty-fallback"), "{out:?}");
 }

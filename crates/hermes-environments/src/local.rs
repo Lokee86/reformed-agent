@@ -18,14 +18,16 @@ use tokio::task::JoinHandle;
 use hermes_config::{TerminalConfig, TerminalHomeMode};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
-mod process_tree;
+#[cfg(target_os = "macos")]
+mod macos_pty;
+pub(crate) mod process_tree;
 use process_tree::ProcessTree;
 
 const PROCESS_OUTPUT_WINDOW_CHARS: usize = 200_000;
 const PROCESS_PREVIEW_CHARS: usize = 1_000;
 const PROCESS_WAIT_OUTPUT_CHARS: usize = 2_000;
 const PROCESS_LOG_DEFAULT_LINES: usize = 200;
-const FOREGROUND_DRAIN_GRACE_MS: u64 = 120;
+const READER_DRAIN_TIMEOUT_MS: u64 = 170;
 
 /// Reaps a child whose exit could not be seen unreaped, checking with its
 /// non-blocking `try_wait`, and returns the lock's guard once it has.
@@ -56,6 +58,20 @@ const PROCESS_TREE_TERM_GRACE: std::time::Duration = std::time::Duration::from_m
 
 static NEXT_PROCESS_ID: AtomicU64 = AtomicU64::new(1);
 
+enum ProcessStdin {
+    Pipe(ChildStdin),
+    #[cfg(target_os = "macos")]
+    Pty(macos_pty::MacosPtyStdin),
+}
+
+struct SpawnedChild {
+    child: tokio::process::Child,
+    tree: ProcessTree,
+    stdout_task: Option<JoinHandle<()>>,
+    stderr_task: Option<JoinHandle<()>>,
+    stdin: Option<ProcessStdin>,
+}
+
 #[derive(Clone)]
 struct ProcessSession {
     id: String,
@@ -67,8 +83,11 @@ struct ProcessSession {
     signal_lock: Arc<AsyncMutex<()>>,
     started_at: u64,
     status: Arc<Mutex<ProcessStatus>>,
+    exited_tx: tokio::sync::watch::Sender<bool>,
+    exited_rx: tokio::sync::watch::Receiver<bool>,
+    readers_done: tokio::sync::watch::Receiver<bool>,
     output: Arc<Mutex<String>>,
-    stdin: Arc<AsyncMutex<Option<ChildStdin>>>,
+    stdin: Arc<AsyncMutex<Option<ProcessStdin>>>,
 }
 
 #[derive(Clone, Default)]
@@ -191,8 +210,7 @@ impl LocalBackend {
         let mut guard = output.lock().unwrap_or_else(|e| e.into_inner());
         guard.push_str(text);
         if guard.len() > max_chars {
-            let trimmed = Self::slice_to_tail_chars(&guard, max_chars);
-            *guard = trimmed;
+            *guard = Self::slice_to_tail_chars(&guard, max_chars);
         }
     }
 
@@ -297,10 +315,16 @@ impl LocalBackend {
         String::from_utf8_lossy(&guard).to_string()
     }
 
-    async fn finish_or_abort_reader(mut handle: JoinHandle<()>) {
-        if tokio::time::timeout(std::time::Duration::from_millis(50), &mut handle)
-            .await
-            .is_err()
+    async fn finish_or_abort_reader(handle: Option<JoinHandle<()>>) {
+        let Some(mut handle) = handle else {
+            return;
+        };
+        if tokio::time::timeout(
+            std::time::Duration::from_millis(READER_DRAIN_TIMEOUT_MS),
+            &mut handle,
+        )
+        .await
+        .is_err()
         {
             // A shell-backgrounded grandchild may still hold the pipe open
             // after the parent shell exits. Abort the reader instead of
@@ -310,86 +334,376 @@ impl LocalBackend {
         }
     }
 
-    async fn collect_foreground_child(
+    async fn await_reader(handle: Option<JoinHandle<()>>) {
+        if let Some(handle) = handle {
+            let _ = handle.await;
+        }
+    }
+
+    async fn finish_or_abort_readers(
+        stdout: Option<JoinHandle<()>>,
+        stderr: Option<JoinHandle<()>>,
+    ) {
+        tokio::join!(
+            Self::finish_or_abort_reader(stdout),
+            Self::finish_or_abort_reader(stderr),
+        );
+    }
+
+    async fn prepare_command(
         &self,
-        mut cmd: TokioCommand,
-        timeout_secs: u64,
-        stdin_payload: Option<Vec<u8>>,
+        command: &str,
+        pty: bool,
+        workdir: Option<&str>,
+    ) -> Result<(String, TokioCommand, Option<tempfile::TempPath>, bool), AgentError> {
+        let rewritten_command = rewrite_compound_background(command);
+        let workdir = guard_command(&rewritten_command, workdir).await?;
+        let subprocess_home = subprocess_home_for_mode(self.home_mode);
+        let command_with_profiles = with_login_profile_sources(
+            &rewritten_command,
+            &self.shell_init_files,
+            self.auto_source_bashrc,
+            &self.env_passthrough,
+            subprocess_home.as_deref(),
+        );
+        #[cfg(unix)]
+        let (mut cmd, script_file, effective_pty) = if pty {
+            (pty_command(&command_with_profiles)?, None, true)
+        } else {
+            let (cmd, script_file) = shell_command(&command_with_profiles)?;
+            (cmd, script_file, false)
+        };
+        #[cfg(not(unix))]
+        let (mut cmd, script_file, effective_pty) = {
+            if pty {
+                tracing::warn!(
+                    "PTY mode is not supported on this platform; using standard shell execution"
+                );
+            }
+            let (cmd, script_file) = shell_command(&command_with_profiles)?;
+            (cmd, script_file, false)
+        };
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        scrub_subprocess_env(&mut cmd, &self.env_passthrough);
+        apply_subprocess_home_policy(&mut cmd, subprocess_home.as_ref());
+        if let Some(dir) = workdir {
+            cmd.current_dir(dir);
+        }
+        cmd.suppress_windows_console();
+        Ok((rewritten_command, cmd, script_file, effective_pty))
+    }
+
+    fn take_child_pipes(
+        child: &mut tokio::process::Child,
+        stdout: &Arc<Mutex<Vec<u8>>>,
+        stderr: &Arc<Mutex<Vec<u8>>>,
+        max_bytes: usize,
+    ) -> (
+        Option<JoinHandle<()>>,
+        Option<JoinHandle<()>>,
+        Option<ChildStdin>,
+    ) {
+        let pipe_stdin = child.stdin.take();
+        let stdout_task = child.stdout.take().map(|stream| {
+            let stdout = stdout.clone();
+            tokio::spawn(async move {
+                Self::read_stream_to_bytes(stream, stdout, max_bytes).await;
+            })
+        });
+        let stderr_task = child.stderr.take().map(|stream| {
+            let stderr = stderr.clone();
+            tokio::spawn(async move {
+                Self::read_stream_to_bytes(stream, stderr, max_bytes).await;
+            })
+        });
+        (stdout_task, stderr_task, pipe_stdin)
+    }
+
+    fn spawn_buffer_reader<R: AsyncRead + Unpin + Send + 'static>(
+        stream: Option<R>,
+        output: &Arc<Mutex<String>>,
+        max_output_chars: usize,
+    ) -> Option<JoinHandle<()>> {
+        stream.map(|stream| {
+            let output = output.clone();
+            tokio::spawn(async move {
+                Self::read_stream_to_buffer(stream, output, max_output_chars).await;
+            })
+        })
+    }
+
+    #[allow(unused_variables)]
+    fn spawn_foreground_child(
+        cmd: &mut TokioCommand,
+        pty: bool,
+        piped_stdin: bool,
+        stdout: &Arc<Mutex<Vec<u8>>>,
+        stderr: &Arc<Mutex<Vec<u8>>>,
+        max_bytes: usize,
         spawn_label: &str,
-        timeout_label: &str,
-    ) -> Result<CommandOutput, AgentError> {
-        let (child, tree) = process_tree::spawn(&mut cmd)
+    ) -> Result<SpawnedChild, AgentError> {
+        #[cfg(target_os = "macos")]
+        if pty {
+            let stdout_sink = stdout.clone();
+            let (child, tree, stdout_task, pty_stdin) =
+                macos_pty::spawn(cmd, piped_stdin, move |chunk| {
+                    Self::append_bytes(&stdout_sink, chunk, max_bytes);
+                })
+                .map_err(|e| AgentError::Io(format!("Failed to spawn {spawn_label}: {e}")))?;
+            return Ok(SpawnedChild {
+                child,
+                tree,
+                stdout_task: Some(stdout_task),
+                stderr_task: None,
+                stdin: pty_stdin.map(ProcessStdin::Pty),
+            });
+        }
+        let (mut child, tree) = process_tree::spawn(cmd)
             .map_err(|e| AgentError::Io(format!("Failed to spawn {spawn_label}: {e}")))?;
-        let mut child_guard = ForegroundChildGuard::new(child, tree);
-        if let Some(payload) = stdin_payload {
-            if let Some(mut stdin) = child_guard.child_mut().stdin.take() {
+        let (stdout_task, stderr_task, pipe_stdin) =
+            Self::take_child_pipes(&mut child, stdout, stderr, max_bytes);
+        Ok(SpawnedChild {
+            child,
+            tree,
+            stdout_task,
+            stderr_task,
+            stdin: pipe_stdin.map(ProcessStdin::Pipe),
+        })
+    }
+
+    #[allow(unused_variables)]
+    fn spawn_background_child(
+        cmd: &mut TokioCommand,
+        pty: bool,
+        output: &Arc<Mutex<String>>,
+        max_output_chars: usize,
+    ) -> Result<SpawnedChild, AgentError> {
+        #[cfg(target_os = "macos")]
+        if pty {
+            let output_sink = output.clone();
+            let (child, tree, stdout_task, pty_stdin) = macos_pty::spawn(cmd, true, move |chunk| {
+                let text = String::from_utf8_lossy(chunk);
+                Self::append_output(&output_sink, &text, max_output_chars);
+            })
+            .map_err(|e| AgentError::Io(format!("Failed to spawn command: {e}")))?;
+            return Ok(SpawnedChild {
+                child,
+                tree,
+                stdout_task: Some(stdout_task),
+                stderr_task: None,
+                stdin: pty_stdin.map(ProcessStdin::Pty),
+            });
+        }
+        let (mut child, tree) = process_tree::spawn(cmd)
+            .map_err(|e| AgentError::Io(format!("Failed to spawn command: {e}")))?;
+        let stdin = child.stdin.take().map(ProcessStdin::Pipe);
+        let stdout_task = Self::spawn_buffer_reader(child.stdout.take(), output, max_output_chars);
+        let stderr_task = Self::spawn_buffer_reader(child.stderr.take(), output, max_output_chars);
+        Ok(SpawnedChild {
+            child,
+            tree,
+            stdout_task,
+            stderr_task,
+            stdin,
+        })
+    }
+
+    async fn write_and_flush_pipe(
+        stdin: &mut ChildStdin,
+        bytes: &[u8],
+        write_prefix: &str,
+        flush_prefix: &str,
+    ) -> Result<(), AgentError> {
+        let write_err = |e| AgentError::Io(format!("{write_prefix}: {e}"));
+        let flush_err = |e| AgentError::Io(format!("{flush_prefix}: {e}"));
+        stdin.write_all(bytes).await.map_err(write_err)?;
+        stdin.flush().await.map_err(flush_err)
+    }
+
+    fn spawn_stdin_write(
+        mut stdin_guard: tokio::sync::OwnedMutexGuard<Option<ProcessStdin>>,
+        write_id: String,
+        bytes: Vec<u8>,
+        cancel_rx: tokio::sync::oneshot::Receiver<()>,
+    ) -> JoinHandle<Result<bool, AgentError>> {
+        // Run the write transaction in a task that owns `stdin_guard` so
+        // caller cancellation signals `cancel_rx` without releasing `session.stdin` mid-write.
+        tokio::spawn(async move {
+            let Some(stdin) = stdin_guard.as_mut() else {
+                return Ok(false);
+            };
+            match stdin {
+                ProcessStdin::Pipe(stdin) => {
+                    let write_prefix = format!("Failed writing stdin for {write_id}");
+                    let flush_prefix = format!("Failed flushing stdin for {write_id}");
+                    tokio::select! {
+                        biased;
+                        _ = cancel_rx => return Ok(false),
+                        res = Self::write_and_flush_pipe(
+                            stdin,
+                            &bytes,
+                            &write_prefix,
+                            &flush_prefix,
+                        ) => res?,
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                ProcessStdin::Pty(stdin) => {
+                    stdin
+                        .write_all_cancellable(&bytes, Some(cancel_rx))
+                        .await
+                        .map_err(|e| {
+                            AgentError::Io(format!("Failed writing stdin for {write_id}: {e}"))
+                        })?;
+                }
+            }
+            Ok(true)
+        })
+    }
+
+    async fn await_stdin_write(
+        session_id: &str,
+        writing: JoinHandle<Result<bool, AgentError>>,
+        cancel_tx: tokio::sync::oneshot::Sender<()>,
+    ) -> Result<bool, AgentError> {
+        let res = writing.await;
+        drop(cancel_tx);
+        res.map_err(|e| AgentError::Io(format!("Failed writing stdin for {session_id}: {e}")))?
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn await_stdin_close(
+        session_id: &str,
+        closing: JoinHandle<std::io::Result<bool>>,
+        cancel_tx: tokio::sync::oneshot::Sender<()>,
+    ) -> Result<bool, AgentError> {
+        let io_err = |err: &dyn std::fmt::Display| {
+            AgentError::Io(format!("Failed to close stdin for {session_id}: {err}"))
+        };
+        let res = closing.await;
+        drop(cancel_tx);
+        res.map_err(|e| io_err(&e))?.map_err(|e| io_err(&e))
+    }
+
+    async fn deliver_foreground_stdin(
+        stdin_payload: Option<Vec<u8>>,
+        foreground_stdin: Option<ProcessStdin>,
+    ) -> Result<(), AgentError> {
+        let Some((payload, stdin)) = stdin_payload.zip(foreground_stdin) else {
+            return Ok(());
+        };
+        match stdin {
+            ProcessStdin::Pipe(mut stdin) => {
+                Self::write_and_flush_pipe(
+                    &mut stdin,
+                    &payload,
+                    "Failed to write stdin",
+                    "Failed to flush stdin",
+                )
+                .await
+            }
+            #[cfg(target_os = "macos")]
+            ProcessStdin::Pty(mut stdin) => {
                 stdin
                     .write_all(&payload)
                     .await
                     .map_err(|e| AgentError::Io(format!("Failed to write stdin: {e}")))?;
                 stdin
-                    .flush()
+                    .close()
                     .await
-                    .map_err(|e| AgentError::Io(format!("Failed to flush stdin: {e}")))?;
+                    .map_err(|e| AgentError::Io(format!("Failed to flush stdin: {e}")))
             }
         }
+    }
 
+    async fn run_foreground_to_exit(
+        child_guard: &mut ForegroundChildGuard,
+        stdin_payload: Option<Vec<u8>>,
+        foreground_stdin: Option<ProcessStdin>,
+        spawn_label: &str,
+    ) -> Result<std::process::ExitStatus, AgentError> {
+        Self::deliver_foreground_stdin(stdin_payload, foreground_stdin).await?;
+        child_guard
+            .child_mut()
+            .wait()
+            .await
+            .map_err(|e| AgentError::Io(format!("Failed to wait for {spawn_label}: {e}")))
+    }
+
+    async fn finish_foreground_outcome(
+        wait_result: Result<
+            Result<std::process::ExitStatus, AgentError>,
+            tokio::time::error::Elapsed,
+        >,
+        mut child_guard: ForegroundChildGuard,
+        stdout: &Arc<Mutex<Vec<u8>>>,
+        stderr: &Arc<Mutex<Vec<u8>>>,
+        readers: (Option<JoinHandle<()>>, Option<JoinHandle<()>>),
+        timeout_msg: String,
+    ) -> Result<CommandOutput, AgentError> {
+        let (stdout_task, stderr_task) = readers;
+        let err = match wait_result {
+            Ok(Ok(status)) => {
+                Self::finish_or_abort_readers(stdout_task, stderr_task).await;
+                child_guard.disarm();
+                return Ok(CommandOutput {
+                    exit_code: status.code().unwrap_or(-1),
+                    stdout: Self::decode_output(stdout),
+                    stderr: Self::decode_output(stderr),
+                });
+            }
+            Ok(Err(err)) => err,
+            Err(_) => AgentError::Timeout(timeout_msg),
+        };
+        child_guard.terminate().await;
+        Self::finish_or_abort_readers(stdout_task, stderr_task).await;
+        Err(err)
+    }
+
+    async fn collect_foreground_child(
+        &self,
+        mut cmd: TokioCommand,
+        timeout_secs: u64,
+        stdin_payload: Option<Vec<u8>>,
+        pty: bool,
+    ) -> Result<CommandOutput, AgentError> {
+        let (spawn_label, timeout_label) = if pty {
+            ("PTY command", "PTY command")
+        } else {
+            ("command", "Command")
+        };
         let stdout = Arc::new(Mutex::new(Vec::new()));
         let stderr = Arc::new(Mutex::new(Vec::new()));
-        let mut stdout_task = child_guard.child_mut().stdout.take().map(|stream| {
-            let stdout = stdout.clone();
-            let max = self.max_output_size;
-            tokio::spawn(async move {
-                Self::read_stream_to_bytes(stream, stdout, max).await;
-            })
-        });
-        let mut stderr_task = child_guard.child_mut().stderr.take().map(|stream| {
-            let stderr = stderr.clone();
-            let max = self.max_output_size;
-            tokio::spawn(async move {
-                Self::read_stream_to_bytes(stream, stderr, max).await;
-            })
-        });
-
-        let wait_result = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            child_guard.child_mut().wait(),
+        let spawned = Self::spawn_foreground_child(
+            &mut cmd,
+            pty,
+            stdin_payload.is_some(),
+            &stdout,
+            &stderr,
+            self.max_output_size,
+            spawn_label,
+        )?;
+        let mut child_guard = ForegroundChildGuard::new(spawned.child, spawned.tree);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+        let wait_result = tokio::time::timeout_at(
+            deadline,
+            Self::run_foreground_to_exit(
+                &mut child_guard,
+                stdin_payload,
+                spawned.stdin,
+                spawn_label,
+            ),
         )
         .await;
-
-        match wait_result {
-            Ok(Ok(status)) => {
-                tokio::time::sleep(std::time::Duration::from_millis(FOREGROUND_DRAIN_GRACE_MS))
-                    .await;
-                if let Some(handle) = stdout_task.take() {
-                    Self::finish_or_abort_reader(handle).await;
-                }
-                if let Some(handle) = stderr_task.take() {
-                    Self::finish_or_abort_reader(handle).await;
-                }
-                child_guard.disarm();
-                Ok(CommandOutput {
-                    exit_code: status.code().unwrap_or(-1),
-                    stdout: Self::decode_output(&stdout),
-                    stderr: Self::decode_output(&stderr),
-                })
-            }
-            Ok(Err(e)) => Err(AgentError::Io(format!(
-                "Failed to wait for {spawn_label}: {e}"
-            ))),
-            Err(_) => {
-                child_guard.terminate().await;
-                if let Some(handle) = stdout_task.take() {
-                    Self::finish_or_abort_reader(handle).await;
-                }
-                if let Some(handle) = stderr_task.take() {
-                    Self::finish_or_abort_reader(handle).await;
-                }
-                Err(AgentError::Timeout(format!(
-                    "{timeout_label} timed out after {timeout_secs} seconds"
-                )))
-            }
-        }
+        Self::finish_foreground_outcome(
+            wait_result,
+            child_guard,
+            &stdout,
+            &stderr,
+            (spawned.stdout_task, spawned.stderr_task),
+            format!("{timeout_label} timed out after {timeout_secs} seconds"),
+        )
+        .await
     }
 }
 
@@ -429,6 +743,35 @@ async fn write_resolved_file(
     .map_err(|error| AgentError::Io(format!("Failed to write file '{requested}': {error}")))
 }
 
+/// `sh -c <script_body>` in a pseudo-terminal, as standard mode does: the
+/// command is POSIX sh, whilst `$SHELL` may be fish. macOS runs `sh -c`
+/// inside `macos_pty` so closing stdin sends silent `VEOF` with no `^D\x08\x08`
+/// echo. util-linux `script` takes `-c`, runs it under `$SHELL` and exits 0
+/// unless given `-e`, so `SHELL` names sh for `script` and the command gets
+/// the caller's `SHELL` back.
+#[cfg(unix)]
+fn pty_command(script_body: &str) -> Result<TokioCommand, AgentError> {
+    #[cfg(target_os = "macos")]
+    {
+        let (cmd, _script_file) = shell_command(script_body)?;
+        Ok(cmd)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut cmd = TokioCommand::new("script");
+        cmd.arg("-q").arg("/dev/null");
+        let restore_shell = match std::env::var("SHELL") {
+            Ok(shell) => format!("SHELL={}; ", shell_single_quote(&shell)),
+            Err(_) => "unset SHELL; ".to_string(),
+        };
+        cmd.arg("-e")
+            .arg("-c")
+            .arg(format!("{restore_shell}{script_body}"))
+            .env("SHELL", "/bin/sh");
+        Ok(cmd)
+    }
+}
+
 #[async_trait]
 impl TerminalBackend for LocalBackend {
     async fn execute_command(
@@ -440,114 +783,44 @@ impl TerminalBackend for LocalBackend {
         pty: bool,
     ) -> Result<CommandOutput, AgentError> {
         let timeout_secs = timeout.unwrap_or(self.default_timeout);
-        let rewritten_command = rewrite_compound_background(command);
-        let workdir = guard_command(&rewritten_command, workdir).await?;
-        let subprocess_home = subprocess_home_for_mode(self.home_mode);
-        let command_with_profiles = with_login_profile_sources(
-            &rewritten_command,
-            &self.shell_init_files,
-            self.auto_source_bashrc,
-            &self.env_passthrough,
-            subprocess_home.as_deref(),
-        );
-
-        if pty && !background {
-            // PTY mode: allocate a pseudo-terminal for interactive commands.
-            // Uses `script` command (available on macOS/Linux) to wrap the
-            // command in a PTY, which makes programs behave as if connected
-            // to a real terminal (enables colors, line editing, etc.).
-            #[cfg(unix)]
-            {
-                let mut pty_cmd = TokioCommand::new("script");
-                pty_cmd
-                    .arg("-q") // quiet mode
-                    .arg("/dev/null") // discard typescript file
-                    .arg("-c") // command to execute
-                    .arg(&command_with_profiles)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .stdin(Stdio::null());
-                scrub_subprocess_env(&mut pty_cmd, &self.env_passthrough);
-                apply_subprocess_home_policy(&mut pty_cmd, subprocess_home.as_ref());
-
-                if let Some(dir) = &workdir {
-                    pty_cmd.current_dir(dir);
-                }
-                pty_cmd.suppress_windows_console();
-
-                return self
-                    .collect_foreground_child(
-                        pty_cmd,
-                        timeout_secs,
-                        None,
-                        "PTY command",
-                        "PTY command",
-                    )
-                    .await;
-            }
-
-            #[cfg(not(unix))]
-            {
-                tracing::warn!("PTY mode is not supported on this platform; falling back to standard execution");
-            }
-        }
-
-        let (mut cmd, script_file) = if pty {
-            #[cfg(unix)]
-            {
-                let mut pty_cmd = TokioCommand::new("script");
-                pty_cmd
-                    .arg("-q")
-                    .arg("/dev/null")
-                    .arg("-c")
-                    .arg(&command_with_profiles);
-                (pty_cmd, None)
-            }
-            #[cfg(not(unix))]
-            {
-                tracing::warn!(
-                    "PTY mode is not supported on this platform; using standard shell execution"
-                );
-                shell_command(&command_with_profiles)?
-            }
-        } else {
-            shell_command(&command_with_profiles)?
-        };
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        scrub_subprocess_env(&mut cmd, &self.env_passthrough);
-        apply_subprocess_home_policy(&mut cmd, subprocess_home.as_ref());
-        cmd.suppress_windows_console();
-
-        if let Some(dir) = &workdir {
-            cmd.current_dir(dir);
-        }
-
-        if background {
+        let (rewritten_command, mut cmd, script_file, effective_pty) =
+            self.prepare_command(command, pty, workdir).await?;
+        cmd.stdin(if background {
             // In background mode, keep stdin pipe open for process(write/submit).
-            cmd.stdin(Stdio::piped());
+            Stdio::piped()
         } else {
             // Never hand a foreground command the agent's own stdin: under ACP
             // or `mcp serve` that is the JSON-RPC stream.
-            cmd.stdin(Stdio::null());
-        }
+            Stdio::null()
+        });
 
         if !background {
+            let _script_file = script_file;
             return self
-                .collect_foreground_child(cmd, timeout_secs, None, "command", "Command")
+                .collect_foreground_child(cmd, timeout_secs, None, effective_pty)
                 .await;
         }
 
         let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
-            let (mut child, tree) = process_tree::spawn(&mut cmd)
-                .map_err(|e| AgentError::Io(format!("Failed to spawn command: {}", e)))?;
+            let output = Arc::new(Mutex::new(String::new()));
+            let max_output_chars = self.max_process_output_chars();
+
+            let SpawnedChild {
+                mut child,
+                tree,
+                stdout_task,
+                stderr_task,
+                stdin,
+            } = Self::spawn_background_child(&mut cmd, effective_pty, &output, max_output_chars)?;
 
             let session_id = Self::next_process_session_id();
             let pid = child.id();
-            let output = Arc::new(Mutex::new(String::new()));
             let status = Arc::new(Mutex::new(ProcessStatus::default()));
-            let stdin = Arc::new(AsyncMutex::new(child.stdin.take()));
+            let (exited_tx, exited_rx) = tokio::sync::watch::channel(false);
+            let (readers_done_tx, readers_done) = tokio::sync::watch::channel(false);
+            let stdin = Arc::new(AsyncMutex::new(stdin));
+            let stdin_ref = stdin.clone();
             let signal_lock = Arc::new(AsyncMutex::new(()));
-            let max_output_chars = self.max_process_output_chars();
             let session = ProcessSession {
                 id: session_id.clone(),
                 command: rewritten_command.clone(),
@@ -556,6 +829,9 @@ impl TerminalBackend for LocalBackend {
                 signal_lock: signal_lock.clone(),
                 started_at: Self::now_unix_ts(),
                 status: status.clone(),
+                exited_tx: exited_tx.clone(),
+                exited_rx,
+                readers_done,
                 output: output.clone(),
                 stdin,
             };
@@ -563,19 +839,6 @@ impl TerminalBackend for LocalBackend {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(session_id.clone(), session);
-
-            if let Some(stdout) = child.stdout.take() {
-                let output = output.clone();
-                tokio::spawn(async move {
-                    Self::read_stream_to_buffer(stdout, output, max_output_chars).await;
-                });
-            }
-            if let Some(stderr) = child.stderr.take() {
-                let output = output.clone();
-                tokio::spawn(async move {
-                    Self::read_stream_to_buffer(stderr, output, max_output_chars).await;
-                });
-            }
 
             tokio::spawn(async move {
                 let _script_file = script_file;
@@ -590,7 +853,10 @@ impl TerminalBackend for LocalBackend {
                 };
                 #[cfg(not(unix))]
                 drop(signal_lock);
-                match child.wait().await {
+                let waited = child.wait().await;
+                #[cfg(unix)]
+                drop(_signalling);
+                match waited {
                     Ok(exit) => {
                         let mut guard = status.lock().unwrap_or_else(|e| e.into_inner());
                         guard.exited = true;
@@ -604,6 +870,13 @@ impl TerminalBackend for LocalBackend {
                         Self::append_output(&output, &note, max_output_chars);
                     }
                 }
+                let _ = exited_tx.send(true);
+                tokio::join!(
+                    Self::await_reader(stdout_task),
+                    Self::await_reader(stderr_task),
+                );
+                let _ = stdin_ref.lock().await.take();
+                let _ = readers_done_tx.send(true);
             });
 
             let started = json!({
@@ -645,16 +918,6 @@ impl TerminalBackend for LocalBackend {
                 .execute_command(command, timeout, workdir, background, pty)
                 .await;
         };
-        let rewritten_command = rewrite_compound_background(command);
-        let subprocess_home = subprocess_home_for_mode(self.home_mode);
-        let command_with_profiles = with_login_profile_sources(
-            &rewritten_command,
-            &self.shell_init_files,
-            self.auto_source_bashrc,
-            &self.env_passthrough,
-            subprocess_home.as_deref(),
-        );
-
         if background {
             let started = self
                 .execute_command(command, timeout, workdir, true, pty)
@@ -673,65 +936,17 @@ impl TerminalBackend for LocalBackend {
             return Ok(started);
         }
 
-        let workdir = guard_command(&rewritten_command, workdir).await?;
         let timeout_secs = timeout.unwrap_or(self.default_timeout);
         let stdin_owned = stdin_data.to_string();
-        if pty {
-            #[cfg(unix)]
-            {
-                let mut pty_cmd = TokioCommand::new("script");
-                pty_cmd
-                    .arg("-q")
-                    .arg("/dev/null")
-                    .arg("-c")
-                    .arg(&command_with_profiles)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .stdin(Stdio::piped());
-                scrub_subprocess_env(&mut pty_cmd, &self.env_passthrough);
-                apply_subprocess_home_policy(&mut pty_cmd, subprocess_home.as_ref());
-
-                if let Some(dir) = &workdir {
-                    pty_cmd.current_dir(dir);
-                }
-                pty_cmd.suppress_windows_console();
-
-                return self
-                    .collect_foreground_child(
-                        pty_cmd,
-                        timeout_secs,
-                        Some(stdin_owned.as_bytes().to_vec()),
-                        "PTY command",
-                        "PTY command",
-                    )
-                    .await;
-            }
-
-            #[cfg(not(unix))]
-            {
-                tracing::warn!(
-                    "PTY mode is not supported on this platform; using standard shell execution"
-                );
-            }
-        }
-
-        let (mut cmd, _script_file) = shell_command(&command_with_profiles)?;
-        cmd.stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .stdin(Stdio::piped());
-        scrub_subprocess_env(&mut cmd, &self.env_passthrough);
-        apply_subprocess_home_policy(&mut cmd, subprocess_home.as_ref());
-        if let Some(dir) = &workdir {
-            cmd.current_dir(dir);
-        }
-        cmd.suppress_windows_console();
+        let (_rewritten_command, mut cmd, _script_file, effective_pty) =
+            self.prepare_command(command, pty, workdir).await?;
+        cmd.stdin(Stdio::piped());
 
         self.collect_foreground_child(
             cmd,
             timeout_secs,
             Some(stdin_owned.into_bytes()),
-            "command",
-            "Command",
+            effective_pty,
         )
         .await
     }
@@ -890,10 +1105,18 @@ impl TerminalBackend for LocalBackend {
         };
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(effective_timeout);
+        let mut exited_rx = session.exited_rx.clone();
+        let mut readers_done = session.readers_done.clone();
         loop {
             let status = Self::read_status_snapshot(&session);
-            let output = Self::read_output_snapshot(&session);
             if status.exited {
+                let drain_limit = std::time::Duration::from_millis(READER_DRAIN_TIMEOUT_MS)
+                    .min(deadline.saturating_duration_since(std::time::Instant::now()));
+                if !*readers_done.borrow() && !drain_limit.is_zero() {
+                    let _ = tokio::time::timeout(drain_limit, readers_done.wait_for(|done| *done))
+                        .await;
+                }
+                let output = Self::read_output_snapshot(&session);
                 let mut result = json!({
                     "status": "exited",
                     "exit_code": status.exit_code,
@@ -904,7 +1127,9 @@ impl TerminalBackend for LocalBackend {
                 }
                 return Ok(result);
             }
-            if std::time::Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                let output = Self::read_output_snapshot(&session);
                 let mut result = json!({
                     "status": "timeout",
                     "output": Self::slice_to_tail_chars(&output, PROCESS_PREVIEW_CHARS),
@@ -918,7 +1143,7 @@ impl TerminalBackend for LocalBackend {
                 }
                 return Ok(result);
             }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let _ = tokio::time::timeout(remaining, exited_rx.wait_for(|exited| *exited)).await;
         }
     }
 
@@ -981,6 +1206,7 @@ impl TerminalBackend for LocalBackend {
             guard.exited = true;
             guard.exit_code = Some(-15);
         }
+        let _ = session.exited_tx.send(true);
         let _ = session.stdin.lock().await.take();
         Ok(json!({
             "status": "killed",
@@ -1002,24 +1228,22 @@ impl TerminalBackend for LocalBackend {
                 "error": "Process has already finished"
             }));
         }
-        let mut stdin_guard = session.stdin.lock().await;
-        let Some(stdin) = stdin_guard.as_mut() else {
+        let stdin_guard = Arc::clone(&session.stdin).lock_owned().await;
+        let bytes = data.as_bytes().to_vec();
+        let bytes_len = bytes.len();
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+        let writing =
+            Self::spawn_stdin_write(stdin_guard, session_id.to_string(), bytes, cancel_rx);
+        let wrote = Self::await_stdin_write(session_id, writing, cancel_tx).await?;
+        if !wrote {
             return Ok(json!({
                 "status": "error",
                 "error": "Process stdin not available (stdin closed)"
             }));
-        };
-        stdin
-            .write_all(data.as_bytes())
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed writing stdin for {session_id}: {e}")))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed flushing stdin for {session_id}: {e}")))?;
+        }
         Ok(json!({
             "status": "ok",
-            "bytes_written": data.len()
+            "bytes_written": bytes_len
         }))
     }
 
@@ -1039,18 +1263,33 @@ impl TerminalBackend for LocalBackend {
                 "error": format!("No process with ID {session_id}")
             }));
         };
-        let mut stdin_guard = session.stdin.lock().await;
-        if stdin_guard.take().is_some() {
-            Ok(json!({
-                "status": "ok",
-                "closed": true
-            }))
-        } else {
-            Ok(json!({
-                "status": "ok",
-                "closed": false
-            }))
-        }
+        let mut stdin_guard = Arc::clone(&session.stdin).lock_owned().await;
+        let closed = match stdin_guard.as_ref() {
+            None => false,
+            Some(ProcessStdin::Pipe(_)) => {
+                *stdin_guard = None;
+                true
+            }
+            #[cfg(target_os = "macos")]
+            Some(ProcessStdin::Pty(_)) => {
+                let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+                // Run the close transaction in a task that owns `stdin_guard` so
+                // caller cancellation signals `cancel_rx` without releasing `session.stdin` mid-close.
+                let closing = tokio::spawn(async move {
+                    let Some(ProcessStdin::Pty(stdin)) = stdin_guard.as_ref() else {
+                        return Ok(false);
+                    };
+                    stdin.close_cancellable(Some(cancel_rx)).await?;
+                    let _ = stdin_guard.take();
+                    Ok(true)
+                });
+                Self::await_stdin_close(session_id, closing, cancel_tx).await?
+            }
+        };
+        Ok(json!({
+            "status": "ok",
+            "closed": closed
+        }))
     }
 }
 
