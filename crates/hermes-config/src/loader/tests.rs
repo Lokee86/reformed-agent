@@ -250,11 +250,13 @@ fn atomic_json_writes_roundtrip_and_clean_temporary_files() {
         serde_json::from_str::<serde_json::Value>(&contents).unwrap(),
         replacement
     );
-    assert!(!std::fs::read_dir(dir.path()).unwrap().any(|entry| entry
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .contains(".tmp.")));
+    assert!(!std::fs::read_dir(dir.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".tmp.")
+    }));
 }
 
 #[test]
@@ -1108,6 +1110,51 @@ fn write_no_follow_refuses_a_file_recreated_after_the_read() {
     let err = atomic_write_bytes_no_follow(&path, b"stale", Some(read)).unwrap_err();
     assert!(err.to_string().contains("changed concurrently"), "{err}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "swapped");
+}
+
+#[test]
+fn no_follow_read_and_write_refuse_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let Err(read_error) = read_regular_file_no_follow(path) else {
+        panic!("a directory must not be read as a config file");
+    };
+    let write_error = atomic_write_bytes_no_follow(path, b"replacement", None).unwrap_err();
+    for error in [read_error, write_error] {
+        assert!(
+            error.to_string().contains("refusing non-regular file"),
+            "{error}"
+        );
+    }
+    assert!(path.is_dir());
+    assert_eq!(std::fs::read_dir(path).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn final_config_open_checks_the_file_it_actually_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("settings.yaml");
+    let link = dir.path().join("settings-link.yaml");
+    std::fs::write(&target, "keep: true\n").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let error = open_regular_file_no_follow(&link, &link).unwrap_err();
+    assert!(
+        error.to_string().contains("refusing to follow symlink"),
+        "{error}"
+    );
+    let error = open_regular_file_no_follow(dir.path(), dir.path()).unwrap_err();
+    assert!(
+        error.to_string().contains("refusing non-regular file"),
+        "{error}"
+    );
+
+    let missing = dir.path().join("missing.yaml");
+    let expected = std::fs::File::open(&missing).unwrap_err().to_string();
+    let error = open_regular_file_no_follow(&missing, &missing).unwrap_err();
+    assert!(matches!(error, ConfigError::ParseError(message) if message == expected));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep: true\n");
 }
 
 #[cfg(unix)]
