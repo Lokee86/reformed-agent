@@ -327,6 +327,27 @@ fn resolve_cron_script_path_reports_missing_absolute_script() {
 }
 
 #[cfg(unix)]
+#[test]
+fn resolve_cron_script_path_requires_the_scripts_directory() {
+    if run_isolated("resolve_cron_script_path_requires_the_scripts_directory") {
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let _home = TempEnv::set("HERMES_HOME", home.path().to_str().unwrap());
+    let script = home.path().join("report.sh");
+    fs::write(&script, "echo status\n").unwrap();
+
+    let err =
+        resolve_cron_script_path(script.to_str().unwrap()).expect_err("missing scripts directory");
+    assert!(matches!(err, CronError::InvalidJob(_)));
+    assert!(
+        err.to_string().contains("Hermes scripts directory"),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn script_only_jobs_report_a_timeout_and_a_missing_shell() {
     if run_isolated("script_only_jobs_report_a_timeout_and_a_missing_shell") {

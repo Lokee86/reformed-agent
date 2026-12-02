@@ -93,6 +93,19 @@ fn find_skill_file_matches_frontmatter_name() {
 }
 
 #[test]
+fn find_skill_file_searches_below_invalid_utf8_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("category");
+    let target = parent.join("target");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(parent.join("SKILL.md"), [0xff]).unwrap();
+    let target = target.join("SKILL.md");
+    fs::write(&target, "Write a summary.\n").unwrap();
+
+    assert_eq!(find_skill_file(dir.path(), "target"), Some(target));
+}
+
+#[test]
 fn job_messages_expand_unique_skills_and_report_missing_or_unreadable_files() {
     if run_isolated("job_messages_expand_unique_skills_and_report_missing_or_unreadable_files") {
         return;
@@ -328,6 +341,28 @@ async fn run_job_with_model_and_local_delivery() {
         .find_map(|m| m.content.clone())
         .unwrap_or_default();
     assert!(reply.contains("done"), "{reply}");
+}
+
+#[tokio::test]
+async fn run_job_can_complete_with_invalid_runtime_configuration() {
+    if run_isolated("run_job_can_complete_with_invalid_runtime_configuration") {
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("config.yaml"), "max_turns: 0\n").unwrap();
+    let _home = TempEnv::set("HERMES_HOME", home.path().to_str().unwrap());
+    let _ignore = TempEnv::remove("HERMES_IGNORE_USER_CONFIG");
+    let _turns = TempEnv::remove("HERMES_MAX_TURNS");
+    let error = load_config(None).expect_err("invalid max_turns");
+    assert!(error.to_string().contains("max_turns"), "{error}");
+
+    let job = CronJob::new("* * * * *", "Report status.");
+    let result = runner().run_job(&job).await.expect("agent result");
+    assert!(result
+        .messages
+        .iter()
+        .any(|message| message.content.as_deref() == Some("done")));
 }
 
 #[tokio::test]

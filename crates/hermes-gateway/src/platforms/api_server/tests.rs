@@ -527,6 +527,60 @@ fn skill_discovery_skips_hidden_dirs() {
 }
 
 #[test]
+fn skills_response_prefers_project_entries_and_sorts_the_catalog() {
+    const CHILD: &str = "HERMES_API_SKILLS_RESPONSE_TEST_CHILD";
+    const VERIFIED: &str = "validated the skills response";
+    if std::env::var_os(CHILD).is_some() {
+        assert_eq!(
+            skills_response_body(),
+            serde_json::json!({
+                "object": "list",
+                "data": [
+                    {"name": "alpha", "description": "Home skill.", "category": "general"},
+                    {"name": "shared", "description": "Project skill.", "category": "writing"},
+                    {"name": "zulu", "description": "Optional skill.", "category": "general"}
+                ]
+            })
+        );
+        println!("{VERIFIED}");
+        return;
+    }
+
+    let sandbox = tempfile::tempdir().expect("skill discovery sandbox");
+    for (path, description) in [
+        ("project/skills/writing/shared", "Project skill."),
+        ("project/optional-skills/shared", "Optional duplicate."),
+        ("project/optional-skills/zulu", "Optional skill."),
+        ("home/skills/alpha", "Home skill."),
+        ("home/skills/shared", "Home duplicate."),
+    ] {
+        let path = sandbox.path().join(path);
+        std::fs::create_dir_all(&path).expect("create skill fixture");
+        std::fs::write(path.join("SKILL.md"), format!("# Skill\n\n{description}\n"))
+            .expect("write skill fixture");
+    }
+
+    let (_, module) = module_path!().split_once("::").expect("libtest module");
+    let executable = std::env::current_exe().expect("locate libtest executable"); // nosemgrep: rust.lang.security.current-exe.current-exe
+    let output = std::process::Command::new(executable)
+        .args(["--exact", "--nocapture"])
+        .arg(format!(
+            "{module}::skills_response_prefers_project_entries_and_sorts_the_catalog"
+        ))
+        .current_dir(sandbox.path().join("project"))
+        .env("HERMES_HOME", sandbox.path().join("home"))
+        .env(CHILD, "1")
+        .output()
+        .expect("run isolated skill discovery");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(VERIFIED),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn responses_body_shape_matches_openai_responses_contract() {
     let body = make_responses_api_body("resp_abc", "hermes-agent", "done", Some("resp_prev"));
     assert_eq!(body["id"], "resp_abc");
