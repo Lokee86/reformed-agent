@@ -1241,7 +1241,42 @@ mod tests {
             lexical_normalize(Path::new("../one/../two")),
             PathBuf::from("../two")
         );
+        assert_eq!(
+            lexical_normalize(Path::new("/../repo")),
+            PathBuf::from("/repo")
+        );
         assert_eq!(lexical_parent(Path::new("config")), PathBuf::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_git_link_does_not_hide_a_bare_repository() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("bare");
+        let nested = repo.join("nested");
+        std::fs::create_dir_all(repo.join("objects")).unwrap();
+        std::fs::create_dir(repo.join("refs")).unwrap();
+        std::fs::write(repo.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir(&nested).unwrap();
+        symlink("missing", repo.join(".git")).unwrap();
+        symlink("missing", nested.join(".git")).unwrap();
+
+        let dirs = find_git_dirs(&nested).unwrap().unwrap();
+        let repo = std::fs::canonicalize(repo).unwrap();
+        assert_eq!(dirs.git_dir, repo);
+        assert_eq!(dirs.common_dir, repo);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unresolvable_common_directory_is_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        symlink("commondir", root.path().join("commondir")).unwrap();
+        assert_eq!(resolve_commondir(root.path()), None);
     }
 
     /// A `git` that never answers `git version` must not hold up the caller.
