@@ -92,6 +92,64 @@ fn write_query_provider_config(sandbox: &std::path::Path, base_url: &str, tools:
 }
 
 #[tokio::test]
+async fn offline_subconscious_preview_limits_review_and_leaves_queue_unchanged() {
+    let sandbox = tempfile::tempdir().unwrap();
+    write_query_provider_config(sandbox.path(), "http://127.0.0.1:0", &[]);
+    let hermes_home = sandbox.path().join("hermes");
+    let queue_dir = hermes_home.join("subconscious");
+    std::fs::create_dir(&queue_dir).unwrap();
+    let tasks = [
+        ("rejected-note", "rejected", "low", false),
+        ("garden-notes", "pending", "low", false),
+        ("draft-review", "pending", "low", true),
+        ("later-note", "pending", "low", false),
+    ]
+    .map(|(id, status, risk, requires_approval)| {
+        serde_json::json!({
+            "id": id,
+            "source": "manual",
+            "prompt": "Summarise fixture notes.",
+            "score": 1.0,
+            "risk": risk,
+            "requires_approval": requires_approval,
+            "status": status,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z"
+        })
+    });
+    let queue_path = queue_dir.join("queue.json");
+    let saved_queue = serde_json::json!({"tasks": tasks}).to_string();
+    std::fs::write(&queue_path, &saved_queue).unwrap();
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        isolated_hermes(sandbox.path())
+            .args(["--oneshot", "/subconscious run 2 --dry-run profile=strict"])
+            .output(),
+    )
+    .await
+    .expect("subconscious preview timed out")
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for line in [
+        "Dry-run subconscious run profile=strict",
+        "reviewed=2 dispatched=0 blocked=1",
+        "garden-notes would dispatch (strict profile allows low-risk task)",
+        "draft-review blocked (strict profile allows only low-risk non-approval tasks)",
+    ] {
+        assert!(stdout.lines().any(|actual| actual == line), "{stdout}");
+    }
+    assert!(!stdout.contains("rejected-note"), "{stdout}");
+    assert!(!stdout.contains("later-note"), "{stdout}");
+    assert_eq!(std::fs::read_to_string(queue_path).unwrap(), saved_queue);
+    match std::fs::read_dir(hermes_home.join("background_jobs")) {
+        Ok(mut entries) => assert!(entries.next().is_none()),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+    }
+}
+
+#[tokio::test]
 async fn offline_chat_prints_tool_preview_and_completion() {
     use serde_json::json;
     use wiremock::matchers::{body_string_contains, method, path};
