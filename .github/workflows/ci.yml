@@ -222,7 +222,7 @@ jobs:
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
-          files: coverage-rust.lcov,coverage-rust-windows.lcov${{ needs.macos-test.result == 'success' && ',coverage-rust-macos.lcov' || '' }}
+          files: coverage-rust.lcov,coverage-rust-windows.lcov${{ needs.macos-test.result == 'success' && ',coverage-rust-macos.lcov,coverage-rust-macos-reply.lcov' || '' }}
           disable_search: true
           fail_ci_if_error: true
 
@@ -355,9 +355,11 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_upstream_webhook_launchd.py -v
       - name: Write guard tests
         run: cargo test --locked -p hermes-tools --lib credential_guard
-      - name: Reply recovery tests
+      - name: Reply recovery tests with line coverage
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p hermes-gateway --lib reply_recovery
+        run: >-
+          cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
+          -p hermes-gateway --lib -- reply_recovery
       - name: Native tests with line coverage
         id: macos_coverage
         if: ${{ !cancelled() }}
@@ -371,11 +373,13 @@ jobs:
         env:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: cargo test --locked --no-fail-fast --doc -p hermes-environments -p hermes-mcp
-      - name: Keep the macOS coverage report
+      - name: Keep the macOS coverage reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-rust-macos
-          path: coverage-rust-macos.lcov
+          path: |
+            coverage-rust-macos.lcov
+            coverage-rust-macos-reply.lcov
           if-no-files-found: error
           retention-days: 1
 
