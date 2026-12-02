@@ -299,6 +299,58 @@ async fn offline_model_completions_list_unique_providers_and_qualified_models() 
 }
 
 #[tokio::test]
+async fn offline_session_reports_handle_a_file_in_place_of_the_sessions_directory() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).unwrap();
+    let sessions = home.join("sessions");
+    std::fs::write(&sessions, b"restored file").unwrap();
+
+    let run = async |command: &mut tokio::process::Command| {
+        tokio::time::timeout(Duration::from_secs(15), command.output())
+            .await
+            .expect("session command timed out")
+            .unwrap()
+    };
+    let reports: &[(&[&str], &[&str])] = &[
+        (&["sessions", "list"], &["No saved sessions."]),
+        (&["sessions", "browse"], &["No sessions found."]),
+        (
+            &["sessions", "stats"],
+            &["Total sessions: 0", "Total size:     0 KB"],
+        ),
+        (
+            &["insights", "--days", "7"],
+            &["Sessions:       0", "Messages:       0"],
+        ),
+    ];
+    for &(args, expected) in reports {
+        let output = run(isolated_hermes(sandbox.path()).args(args)).await;
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        for line in expected {
+            assert!(stdout.lines().any(|row| row.trim() == *line), "{stdout}");
+        }
+    }
+
+    let export = sandbox.path().join("export.json");
+    let previous = br#"[{"id":"prior-session"}]"#;
+    std::fs::write(&export, previous).unwrap();
+    let output = run(isolated_hermes(sandbox.path())
+        .args(["sessions", "export", "--format", "json", "--output"])
+        .arg(&export))
+    .await;
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Failed to read sessions directory"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(export).unwrap(), previous);
+    assert_eq!(std::fs::read(sessions).unwrap(), b"restored file");
+}
+
+#[tokio::test]
 async fn offline_insights_counts_recent_sessions_for_the_selected_source() {
     use serde_json::json;
     use std::fs::{self, FileTimes, OpenOptions};
