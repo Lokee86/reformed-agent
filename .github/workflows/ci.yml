@@ -194,8 +194,10 @@ jobs:
   # whilst test code runs. A Codecov outage must not block merges.
   codecov:
     name: upload coverage to Codecov
-    needs: [coverage, windows-test]
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: [coverage, windows-test, macos-test]
+    if: >-
+      !cancelled() && needs.coverage.result == 'success' && needs.windows-test.result == 'success' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
@@ -213,10 +215,14 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-rust-windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.macos-test.result == 'success'
+        with:
+          name: coverage-rust-macos
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
-          files: coverage-rust.lcov,coverage-rust-windows.lcov
+          files: coverage-rust.lcov,coverage-rust-windows.lcov${{ needs.macos-test.result == 'success' && ',coverage-rust-macos.lcov' || '' }}
           disable_search: true
           fail_ci_if_error: true
 
@@ -332,7 +338,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
+        run: rustup toolchain install --component llvm-tools
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov@0.9.1
+          fallback: none
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -347,11 +358,26 @@ jobs:
       - name: Reply recovery tests
         if: ${{ !cancelled() }}
         run: cargo test --locked -p hermes-gateway --lib reply_recovery
-      - name: Native tests
+      - name: Native tests with line coverage
+        id: macos_coverage
         if: ${{ !cancelled() }}
         env:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
-        run: cargo test --locked --no-fail-fast -p hermes-environments -p hermes-mcp
+        run: >-
+          cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
+          -p hermes-environments -p hermes-mcp
+      - name: Native documentation tests
+        if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
+        env:
+          REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
+        run: cargo test --locked --no-fail-fast --doc -p hermes-environments -p hermes-mcp
+      - name: Keep the macOS coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rust-macos
+          path: coverage-rust-macos.lcov
+          if-no-files-found: error
+          retention-days: 1
 
   desktop-gateway:
     strategy:
