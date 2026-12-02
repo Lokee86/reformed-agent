@@ -1968,6 +1968,170 @@
         assert!(saved.waiting_reason.is_empty());
     }
 
+    #[tokio::test]
+    async fn objective_session_wait_reports_running_and_clears_finished_or_unreadable_sessions() {
+        use crate::alpha_runtime::{load_objective_contract, set_objective_contract_wait_session};
+        use hermes_core::ToolHandler;
+        use std::collections::VecDeque;
+
+        const TEST: &str = "app::tests::objective_session_wait_reports_running_and_clears_finished_or_unreadable_sessions";
+        if !crate::isolated_test_profile::enter(TEST) {
+            return;
+        }
+
+        struct PollReplies(StdMutex<VecDeque<&'static str>>);
+
+        #[async_trait::async_trait]
+        impl ToolHandler for PollReplies {
+            async fn execute(&self, params: Value) -> Result<String, hermes_core::ToolError> {
+                assert_eq!(
+                    params,
+                    json!({"action": "poll", "session_id": "fixture-session"})
+                );
+                Ok(self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("unexpected poll")
+                    .to_owned())
+            }
+
+            fn schema(&self) -> ToolSchema {
+                ToolSchema::new(
+                    "process",
+                    "Fixture session status",
+                    hermes_core::JsonSchema::new("object"),
+                )
+            }
+        }
+
+        let mut app = build_minimal_test_app_with_memory(hermes_home_dir(), false);
+        let replies = Arc::new(PollReplies(StdMutex::new(VecDeque::from([
+            r#"{"status":"RuNnInG"}"#,
+            r#"{"status":"exited"}"#,
+            "not JSON",
+        ]))));
+        app.tool_registry.register(
+            "process",
+            "fixture",
+            replies.schema(),
+            replies.clone(),
+            Arc::new(|| true),
+            Vec::new(),
+            true,
+            "Fixture session status",
+            "T",
+            None,
+        );
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(StreamHandle::from(tx)));
+        let mut assert_notice = |expected: &str| {
+            let crate::tui::Event::StreamChunk(chunk) = events.try_recv().expect("lifecycle event")
+            else {
+                panic!("expected a lifecycle event");
+            };
+            assert_eq!(
+                chunk.delta.unwrap().extra.unwrap(),
+                json!({"ui_event": "lifecycle", "message": expected})
+            );
+        };
+        upsert_objective_contract("Review the fixture notes", false).unwrap();
+        set_objective_contract_behavior_mode("mission").unwrap();
+        let wait = || {
+            set_objective_contract_wait_session("fixture-session", Some("fixture import")).unwrap()
+        };
+        let waiting = wait();
+        let result = hermes_core::AgentResult {
+            messages: vec![hermes_core::Message::assistant(
+                "I will review the fixture notes.",
+            )],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            app.should_force_objective_continuation(&result, 0).await,
+            None
+        );
+        assert_notice(
+            "objective wait barrier active: session_id=fixture-session reason=fixture import",
+        );
+        let saved = load_objective_contract().unwrap().unwrap();
+        assert_eq!(saved.id, waiting.id);
+        assert_eq!(saved.waiting_on_session.as_deref(), Some("fixture-session"));
+        assert_eq!(saved.waiting_reason, "fixture import");
+
+        let cleared = format!("objective wait barrier auto-cleared: process session fixture-session is not running (objective_id={})", waiting.id);
+        let mut assert_cleared = async || {
+            assert_eq!(
+                app.should_force_objective_continuation(&result, 0)
+                    .await
+                    .as_deref(),
+                Some("assistant output was status/plan-heavy without concrete executed action")
+            );
+            assert_notice(&cleared);
+            let saved = load_objective_contract().unwrap().unwrap();
+            assert_eq!(saved.id, waiting.id);
+            assert!(saved.waiting_on_session.is_none());
+            assert!(saved.waiting_reason.is_empty());
+        };
+        assert_cleared().await;
+        wait();
+        assert_cleared().await;
+        assert!(replies.0.lock().unwrap().is_empty());
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn objective_continuation_accounts_for_mode_and_the_completed_turn() {
+        use hermes_core::{AgentResult, Message};
+
+        const TEST: &str =
+            "app::tests::objective_continuation_accounts_for_mode_and_the_completed_turn";
+        if !crate::isolated_test_profile::enter(TEST) {
+            return;
+        }
+        let app = build_minimal_test_app_with_memory(hermes_home_dir(), false);
+        upsert_objective_contract("Review the fixture notes", false).unwrap();
+        for (mode, message, reason) in [
+            (
+                "balanced",
+                Message::assistant("I will review the notes."),
+                None,
+            ),
+            (
+                "mission",
+                Message::tool_result("fixture", "Two rows."),
+                None,
+            ),
+            (
+                "mission",
+                Message::assistant("Verified result: two rows."),
+                None,
+            ),
+            (
+                "mission",
+                Message::assistant("  "),
+                Some("assistant returned empty output while objective remained active"),
+            ),
+        ] {
+            set_objective_contract_behavior_mode(mode).unwrap();
+            let result = AgentResult {
+                messages: vec![
+                    Message::tool_result("previous", "Read the first note."),
+                    message,
+                ],
+                ..Default::default()
+            };
+            assert_eq!(
+                app.should_force_objective_continuation(&result, 1)
+                    .await
+                    .as_deref(),
+                reason
+            );
+        }
+    }
+
     #[test]
     fn test_pet_settings_normalization_clamps_and_rewrites_invalid_values() {
         let input = PetSettings {
