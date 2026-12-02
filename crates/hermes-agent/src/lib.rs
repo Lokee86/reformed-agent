@@ -18,7 +18,7 @@ pub mod context_references;
 pub mod credential_pool;
 pub mod embed;
 pub mod fallback;
-pub(crate) mod file_safety;
+pub(crate) use hermes_config::file_safety;
 pub mod gemini_schema;
 pub mod honcho_provider;
 pub mod interrupt;

@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use hermes_core::{tool_schema, JsonSchema, TerminalBackend, ToolError, ToolHandler, ToolSchema};
 
 use std::collections::BinaryHeap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::credential_guard::CredentialGuard;
@@ -138,34 +138,17 @@ impl RegexLikeProcFd {
 
 fn expand_user_path(path: &str) -> Option<PathBuf> {
     if path == "~" {
-        return std::env::var_os("HOME").map(PathBuf::from);
+        return Some(hermes_config::paths::user_home_dir());
     }
-    path.strip_prefix("~/").and_then(|rest| {
-        std::env::var_os("HOME").map(|home| {
-            let mut expanded = PathBuf::from(home);
-            expanded.push(rest);
-            expanded
-        })
-    })
-}
-
-fn clean_path(path: PathBuf) -> PathBuf {
-    let mut cleaned = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                cleaned.pop();
-            }
-            Component::Normal(part) => cleaned.push(part),
-            Component::RootDir | Component::Prefix(_) => cleaned.push(component.as_os_str()),
+    path.strip_prefix("~/").map(|rest| {
+        let rest = rest.trim_start_matches('/');
+        let home = hermes_config::paths::user_home_dir();
+        if rest.is_empty() {
+            home
+        } else {
+            home.join(rest)
         }
-    }
-    if cleaned.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        cleaned
-    }
+    })
 }
 
 /// Resolve file-tool paths the same way the Python tool facade did:
@@ -178,7 +161,7 @@ pub fn resolve_tool_path(
 ) -> PathBuf {
     let expanded = expand_user_path(input).unwrap_or_else(|| PathBuf::from(input));
     if expanded.is_absolute() {
-        return clean_path(expanded);
+        return hermes_config::file_safety::normalize_path_lexical(&expanded);
     }
 
     let base = live_cwd
@@ -186,7 +169,7 @@ pub fn resolve_tool_path(
         .map(Path::to_path_buf)
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
-    clean_path(base.join(expanded))
+    hermes_config::file_safety::normalize_path_lexical(&base.join(expanded))
 }
 
 pub fn content_looks_like_internal_read_status(content: &str) -> bool {
@@ -198,83 +181,241 @@ pub fn content_looks_like_internal_read_status(content: &str) -> bool {
 
 /// Past this many entries a listing points to a glob search instead.
 const DIR_LISTING_MAX_ENTRIES: usize = 500;
+/// Raw directory scan cap before aborting to prevent unbounded `read_dir` work.
+const DIR_LISTING_MAX_SCAN_ENTRIES: usize = 4_096;
+/// Aggregate symlink hop/probe budgets shared across every symlink in one listing.
+const DIR_LISTING_MAX_HOPS: usize = 256;
+const DIR_LISTING_MAX_PROBES: usize = 2_048;
 
-/// `ls -la` for `path` when it is a directory on a local terminal (upstream
-/// `directory_listing`): directories first, then by name, capped at
-/// [`DIR_LISTING_MAX_ENTRIES`] and at the read budget in whole rows.
-fn local_directory_listing(path: &str) -> Option<String> {
-    let dir = crate::credential_guard::local_write_path(Path::new(path))?;
-    let entries = std::fs::read_dir(&dir).ok()?;
-    // The caller's guard judged the path as written; `.` or a link can lead into
-    // a protected folder, which is then left to the backend's read to refuse.
-    if CredentialGuard::new().is_protected_file(&std::fs::canonicalize(&dir).ok()?) {
-        return None;
+fn escape_listing_text(text: &str) -> String {
+    if text.chars().any(char::is_control) {
+        // Control characters in a header or entry name must not split one row across lines.
+        format!("{text:?}")
+    } else {
+        text.to_owned()
     }
-    // Count the whole directory, keeping only the first page in display order.
-    let mut first = BinaryHeap::with_capacity(DIR_LISTING_MAX_ENTRIES);
+}
+
+fn listing_truncation_notice(shown: usize, total: usize) -> String {
+    format!(
+        "\nShowing {shown} of {total} entries. Use search_files with target='files' and a glob to narrow it."
+    )
+}
+
+fn is_listing_entry_protected(
+    entry: &std::fs::DirEntry,
+    canonical_dir: &Path,
+    file_type: std::fs::FileType,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+    budget: &mut hermes_config::file_safety::ReadChainBudget,
+) -> Result<bool, ToolError> {
+    let entry_path = entry.path();
+    if !file_type.is_symlink() {
+        let resolved_entry = canonical_dir.join(entry.file_name());
+        return Ok(guard.is_protected_file(&entry_path)
+            || guard.is_protected_file(&resolved_entry)
+            || safety.is_resolved_entry_blocked(&entry_path, file_type.is_dir())
+            || safety.is_resolved_entry_blocked(&resolved_entry, file_type.is_dir()));
+    }
+    let (block_error, chain, shared_exhausted) =
+        safety.check_read_chain_with_budget(&entry_path, budget);
+    if shared_exhausted {
+        return Err(ToolError::ExecutionFailed(
+            block_error.expect("limit exhaustion produces a block error"),
+        ));
+    }
+    Ok(block_error.is_some() || chain.iter().any(|hop| guard.is_protected_file(hop)))
+}
+
+fn format_listing_row(meta: &std::fs::Metadata, mut name: String, path: &Path) -> String {
+    if meta.is_dir() {
+        name.push('/');
+    } else if meta.is_symlink() {
+        let target = std::fs::read_link(path);
+        let target = target.map_or_else(|_| "?".into(), |t| t.display().to_string());
+        name = format!("{name} -> {target}");
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| jiff::Timestamp::try_from(t).ok())
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default();
+    format!(
+        "{:>10}  {mtime}  {}",
+        meta.len(),
+        escape_listing_text(&name)
+    )
+}
+
+type ListingRank = (bool, String, std::ffi::OsString);
+
+fn collect_listing_entries(
+    entries: std::fs::ReadDir,
+    canonical_dir: &Path,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+    max_scan: usize,
+    budget: &mut hermes_config::file_safety::ReadChainBudget,
+) -> Result<(BinaryHeap<ListingRank>, usize, usize), ToolError> {
+    let mut first: BinaryHeap<ListingRank> = BinaryHeap::with_capacity(DIR_LISTING_MAX_ENTRIES);
     let (mut total, mut dirs) = (0, 0);
-    let typed = entries
-        .flatten()
-        .filter_map(|e| Some((e.file_type().ok()?.is_dir(), e.file_name())));
-    for (is_dir, name) in typed {
-        let rank = (!is_dir, name.to_string_lossy().into_owned(), name);
-        total += 1;
-        dirs += usize::from(is_dir);
-        if first.len() < DIR_LISTING_MAX_ENTRIES {
-            first.push(rank);
-        } else if let Some(mut last) = first.peek_mut().filter(|last| rank < **last) {
-            *last = rank;
+    for (idx, entry_res) in entries.enumerate() {
+        if idx >= max_scan {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Directory listing aborted: exceeded scan limit of {max_scan} entries; \
+                 use search_files with target='files' and a glob to narrow it."
+            )));
+        }
+        if let Some((entry, file_type)) = entry_res
+            .ok()
+            .and_then(|e| e.file_type().ok().map(|ft| (e, ft)))
+        {
+            if is_listing_entry_protected(&entry, canonical_dir, file_type, guard, safety, budget)?
+            {
+                continue;
+            }
+            let is_dir = file_type.is_dir();
+            let file_name = entry.file_name();
+            let rank = (!is_dir, file_name.to_string_lossy().into_owned(), file_name);
+            total += 1;
+            dirs += usize::from(is_dir);
+            if first.len() < DIR_LISTING_MAX_ENTRIES {
+                first.push(rank);
+            } else if let Some(mut last) = first.peek_mut().filter(|last| rank < **last) {
+                *last = rank;
+            }
         }
     }
-    let mut listing = format!(
-        "{}: {total} entries ({dirs} dirs, {} other). size  mtime  name",
-        dir.display(),
-        total - dirs
-    );
+    Ok((first, total, dirs))
+}
+
+fn format_listing_body(
+    listing: &mut String,
+    stated: impl Iterator<Item = (std::fs::Metadata, String, PathBuf)>,
+    total: usize,
+) {
     let mut shown = 0;
-    let stated = first
-        .into_sorted_vec()
-        .into_iter()
-        .filter_map(|(_, name, file_name)| {
-            let path = dir.join(file_name);
-            Some((std::fs::symlink_metadata(&path).ok()?, name, path))
-        });
-    for (meta, mut name, path) in stated {
-        if meta.is_dir() {
-            name.push('/');
-        } else if meta.is_symlink() {
-            let target = std::fs::read_link(&path);
-            let target = target.map_or_else(|_| "?".into(), |t| t.display().to_string());
-            name = format!("{name} -> {target}");
-        }
-        if name.chars().any(char::is_control) {
-            // A newline in a name must not split one entry over two rows.
-            name = format!("{name:?}");
-        }
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| jiff::Timestamp::try_from(t).ok())
-            .map(|t| {
-                t.to_zoned(jiff::tz::TimeZone::system())
-                    .strftime("%Y-%m-%d %H:%M")
-                    .to_string()
-            })
-            .unwrap_or_default();
-        let row = format!("{:>10}  {mtime}  {name}", meta.len());
-        if listing.len() + 1 + row.len() > DEFAULT_MAX_READ_CHARS {
+    for (meta, name, path) in stated {
+        let row = format_listing_row(&meta, name, &path);
+        let next_shown = shown + 1;
+        let notice_len = if next_shown < total {
+            listing_truncation_notice(next_shown, total).len()
+        } else {
+            0
+        };
+        if listing.len() + 1 + row.len() + notice_len > DEFAULT_MAX_READ_CHARS {
             break;
         }
         listing.push('\n');
         listing.push_str(&row);
-        shown += 1;
+        shown = next_shown;
     }
     if shown < total {
-        listing.push_str(&format!(
-            "\nShowing {shown} of {total} entries. Use search_files with target='files' and a glob to narrow it."
-        ));
+        listing.push_str(&listing_truncation_notice(shown, total));
     }
-    Some(listing)
+}
+
+/// `ls -la` for `path` when it is a directory on a local terminal (upstream
+/// `directory_listing`): directories first, then by name, capped at
+/// [`DIR_LISTING_MAX_ENTRIES`] and at the read budget in whole rows.
+#[cfg(test)]
+fn local_directory_listing(path: &str) -> Result<Option<String>, ToolError> {
+    local_directory_listing_with(path, |p| std::fs::canonicalize(p))
+}
+
+fn local_directory_listing_for_guards(
+    path: &str,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+) -> Result<Option<String>, ToolError> {
+    local_directory_listing_with_guards(path, guard, safety, |p| std::fs::canonicalize(p))
+}
+
+#[cfg(test)]
+fn local_directory_listing_with(
+    path: &str,
+    canonicalize: impl FnOnce(&Path) -> std::io::Result<PathBuf>,
+) -> Result<Option<String>, ToolError> {
+    let guard = CredentialGuard::new();
+    let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+    local_directory_listing_with_guards(path, &guard, &safety, canonicalize)
+}
+
+fn format_collected_listing(
+    dir: &Path,
+    canonical_dir: &Path,
+    first: BinaryHeap<ListingRank>,
+    total: usize,
+    dirs: usize,
+) -> String {
+    let mut listing = format!(
+        "{}: {total} entries ({dirs} dirs, {} other). size  mtime  name",
+        escape_listing_text(&dir.display().to_string()),
+        total - dirs
+    );
+    let stated = first
+        .into_sorted_vec()
+        .into_iter()
+        .filter_map(|(_, name, file_name)| {
+            let path = canonical_dir.join(file_name);
+            Some((std::fs::symlink_metadata(&path).ok()?, name, path))
+        });
+    format_listing_body(&mut listing, stated, total);
+    listing
+}
+
+fn local_directory_listing_with_guards(
+    path: &str,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+    canonicalize: impl FnOnce(&Path) -> std::io::Result<PathBuf>,
+) -> Result<Option<String>, ToolError> {
+    let local = crate::credential_guard::local_write_path(Path::new(path)).ok_or_else(|| {
+        ToolError::ExecutionFailed(format!(
+            "Access denied: '{path}' cannot be verified across home directories"
+        ))
+    })?;
+    let dir = hermes_config::file_safety::canonical_local_io_path(&local);
+    check_read_target_chain(&dir, guard, safety, path)?;
+    let Ok(canonical_dir) = canonicalize(&dir) else {
+        return Ok(None);
+    };
+    if guard.is_protected_file(&canonical_dir)
+        || safety.is_resolved_entry_blocked(&canonical_dir, true)
+    {
+        return Err(ToolError::ExecutionFailed(format!(
+            "Access denied: '{}' resolves to a protected directory",
+            dir.display()
+        )));
+    }
+    let Ok(entries) = std::fs::read_dir(&canonical_dir) else {
+        return Ok(None);
+    };
+    let mut budget = hermes_config::file_safety::ReadChainBudget::new(
+        DIR_LISTING_MAX_HOPS,
+        DIR_LISTING_MAX_PROBES,
+    );
+    let (first, total, dirs) = collect_listing_entries(
+        entries,
+        &canonical_dir,
+        guard,
+        safety,
+        DIR_LISTING_MAX_SCAN_ENTRIES,
+        &mut budget,
+    )?;
+    Ok(Some(format_collected_listing(
+        &dir,
+        &canonical_dir,
+        first,
+        total,
+        dirs,
+    )))
 }
 
 /// The window of at most `page` lines starting `n` lines from the end.
@@ -316,9 +457,135 @@ fn tail_window<R: std::io::BufRead + std::io::Seek>(
     Ok(lines)
 }
 
+fn check_target_no_fs(
+    target: &Path,
+    guard: &CredentialGuard,
+    device_label: &str,
+) -> Result<(), ToolError> {
+    if is_blocked_device_path(target) {
+        return Err(ToolError::ExecutionFailed(format!(
+            "Refusing to read device file '{device_label}'"
+        )));
+    }
+    guard.check_read_access(target)
+}
+
+fn check_read_target_chain(
+    target: &Path,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+    device_label: &str,
+) -> Result<(), ToolError> {
+    check_target_no_fs(target, guard, device_label)?;
+    let (block_error, chain) = safety.check_read_chain(target);
+    if let Some(error) = block_error {
+        return Err(ToolError::ExecutionFailed(error));
+    }
+    for hop in &chain {
+        check_target_no_fs(hop, guard, device_label)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn check_read_path_access(path: &str, is_local: bool) -> Result<String, ToolError> {
+    check_read_path_access_for(path, is_local, cfg!(windows))
+}
+
+fn resolve_local_read_path(
+    raw: &Path,
+    path: &str,
+    windows: bool,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+) -> Result<String, ToolError> {
+    let mapped = hermes_config::file_safety::canonical_local_io_path_for(raw, windows);
+    if mapped != raw {
+        check_read_target_chain(&mapped, guard, safety, path)?;
+    }
+    let resolved = if windows
+        && matches!(
+            mapped.to_string_lossy().as_bytes(),
+            [l, b':', b'\\' | b'/', ..] if l.is_ascii_alphabetic()
+        ) {
+        mapped.clone()
+    } else {
+        crate::credential_guard::local_write_path(&mapped).ok_or_else(|| {
+            ToolError::ExecutionFailed(format!(
+                "Access denied: '{path}' cannot be verified across home directories"
+            ))
+        })?
+    };
+    let resolved_io = hermes_config::file_safety::canonical_local_io_path_for(&resolved, windows);
+    if resolved != mapped {
+        check_read_target_chain(&resolved, guard, safety, path)?;
+    }
+    if resolved_io != resolved && resolved_io != mapped {
+        check_read_target_chain(&resolved_io, guard, safety, path)?;
+    }
+    Ok(resolved_io.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+fn check_read_path_access_for(
+    path: &str,
+    is_local: bool,
+    windows: bool,
+) -> Result<String, ToolError> {
+    let guard = CredentialGuard::new();
+    let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+    check_read_path_access_with(path, is_local, windows, &guard, &safety)
+}
+
+fn check_read_path_access_with(
+    path: &str,
+    is_local: bool,
+    windows: bool,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+) -> Result<String, ToolError> {
+    let raw = Path::new(path);
+    check_read_target_chain(raw, guard, safety, path)?;
+    if is_local {
+        return resolve_local_read_path(raw, path, windows, guard, safety);
+    }
+    if let Some(expanded) = expand_user_path(path) {
+        check_read_target_chain(&expanded, guard, safety, path)?;
+    }
+    Ok(path.to_owned())
+}
+
+struct TailSpec {
+    n: u64,
+    page: u64,
+    max_chars: Option<usize>,
+}
+
 // ---------------------------------------------------------------------------
 // ReadFileHandler
 // ---------------------------------------------------------------------------
+
+trait LocalDirLister:
+    FnOnce(
+        &str,
+        &CredentialGuard,
+        &hermes_config::file_safety::ReadSafetyGuard,
+    ) -> Result<Option<String>, ToolError>
+    + Send
+    + 'static
+{
+}
+
+impl<F> LocalDirLister for F where
+    F: FnOnce(
+            &str,
+            &CredentialGuard,
+            &hermes_config::file_safety::ReadSafetyGuard,
+        ) -> Result<Option<String>, ToolError>
+        + Send
+        + 'static
+{
+}
 
 /// Tool for reading file contents via the terminal backend.
 pub struct ReadFileHandler {
@@ -329,89 +596,119 @@ impl ReadFileHandler {
     pub fn new(backend: Arc<dyn TerminalBackend>) -> Self {
         Self { backend }
     }
-}
 
-#[async_trait]
-impl ToolHandler for ReadFileHandler {
-    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+    async fn read_tail_content(
+        &self,
+        effective_path: &str,
+        raw_path: &str,
+        is_local: bool,
+        spec: TailSpec,
+    ) -> Result<String, ToolError> {
+        let local = is_local
+            .then(|| crate::credential_guard::local_write_path(Path::new(effective_path)))
+            .flatten();
+        let window = if let Some(file) = local {
+            // Read a local file from disk in blocks, off the async workers.
+            tokio::task::spawn_blocking(move || {
+                let reader = std::io::BufReader::new(std::fs::File::open(&file)?);
+                tail_window(reader, spec.n, spec.page, spec.max_chars)
+            })
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|window| window)
+        } else {
+            // Other backends can only return the whole file.
+            let whole = self
+                .backend
+                .read_file(effective_path, None, None)
+                .await
+                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+            tail_window(
+                std::io::Cursor::new(whole),
+                spec.n,
+                spec.page,
+                spec.max_chars,
+            )
+        };
+        let lines = window.map_err(|e| {
+            ToolError::ExecutionFailed(format!("Failed to read file '{raw_path}': {e}"))
+        })?;
+        Ok(lines.join("\n"))
+    }
+    async fn run_read_preflight(
+        path: &str,
+        is_local: bool,
+        lister: impl LocalDirLister,
+    ) -> Result<(String, Option<String>), ToolError> {
+        let raw_path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let guard = CredentialGuard::new();
+            let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+            let effective_path =
+                check_read_path_access_with(&raw_path, is_local, cfg!(windows), &guard, &safety)?;
+            let listing = if is_local {
+                lister(&effective_path, &guard, &safety)?
+            } else {
+                None
+            };
+            Ok((effective_path, listing))
+        })
+        .await
+        .unwrap_or_else(|e| Err(ToolError::ExecutionFailed(e.to_string())))
+    }
+
+    async fn execute_with(
+        &self,
+        params: Value,
+        lister: impl LocalDirLister,
+    ) -> Result<String, ToolError> {
         let path = params
             .get("path")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidParams("Missing 'path' parameter".into()))?;
-
-        if is_blocked_device_path(Path::new(path)) {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Refusing to read device file '{}'",
-                path
-            )));
+        let is_local = crate::terminal_requirements::non_local_terminal_backend().is_none();
+        let (effective_path, listing) = Self::run_read_preflight(path, is_local, lister).await?;
+        if let Some(listing) = listing {
+            return Ok(listing);
         }
-
-        CredentialGuard::new().check_read_access(Path::new(path))?;
-
-        if crate::terminal_requirements::non_local_terminal_backend().is_none() {
-            let local_path = path.to_owned();
-            let listing = tokio::task::spawn_blocking(move || local_directory_listing(&local_path));
-            // The listing is best effort: if it cannot finish, the backend read answers.
-            if let Ok(Some(listing)) = listing.await {
-                return Ok(listing);
-            }
-        }
-
         let unbounded = params.get("limit").is_none();
         let (offset, limit) = normalize_read_pagination(params.get("offset"), params.get("limit"));
         // A negative offset asks for the last N lines; limit still bounds the page.
         let tail = Some(parse_int_param(params.get("offset"), DEFAULT_READ_OFFSET))
             .filter(|n| *n < 0)
             .map(i64::unsigned_abs);
-
         let content = if let Some(n) = tail {
-            let page = n.min(limit.unwrap_or(u64::MAX));
-            let max_chars = unbounded.then_some(DEFAULT_MAX_READ_CHARS);
-            let local = crate::terminal_requirements::non_local_terminal_backend()
-                .is_none()
-                .then(|| crate::credential_guard::local_write_path(Path::new(path)))
-                .flatten();
-            let window = if let Some(file) = local {
-                // Read a local file from disk in blocks, off the async workers.
-                tokio::task::spawn_blocking(move || {
-                    let reader = std::io::BufReader::new(std::fs::File::open(&file)?);
-                    tail_window(reader, n, page, max_chars)
-                })
-                .await
-                .map_err(std::io::Error::other)
-                .and_then(|window| window)
-            } else {
-                // Other backends can only return the whole file.
-                let whole = self
-                    .backend
-                    .read_file(path, None, None)
-                    .await
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
-                tail_window(std::io::Cursor::new(whole), n, page, max_chars)
+            let spec = TailSpec {
+                n,
+                page: n.min(limit.unwrap_or(u64::MAX)),
+                max_chars: unbounded.then_some(DEFAULT_MAX_READ_CHARS),
             };
-            let lines = window.map_err(|e| {
-                ToolError::ExecutionFailed(format!("Failed to read file '{path}': {e}"))
-            })?;
-            lines.join("\n")
+            self.read_tail_content(&effective_path, path, is_local, spec)
+                .await?
         } else {
             self.backend
-                .read_file(path, offset, limit)
+                .read_file(&effective_path, offset, limit)
                 .await
                 .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
         };
-
         if unbounded && content.chars().count() > DEFAULT_MAX_READ_CHARS {
             return Err(ToolError::ExecutionFailed(format!(
-                "Read safety limit exceeded for '{}'; use offset and limit to read smaller chunks",
-                path
+                "Read safety limit exceeded for '{path}'; use offset and limit to read smaller chunks"
             )));
         }
-
         // A tail earns no read credit: checking its view would load the whole file.
-        if let (None, Some(file)) = (tail, crate::file_state::tracked_file(path).await) {
+        if let (None, Some(file)) = (tail, crate::file_state::tracked_file(&effective_path).await) {
             crate::file_state::note_read(&params, &file, offset, limit, &content).await;
         }
         Ok(content)
+    }
+}
+
+#[async_trait]
+impl ToolHandler for ReadFileHandler {
+    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        self.execute_with(params, local_directory_listing_for_guards)
+            .await
     }
 
     fn schema(&self) -> ToolSchema {
@@ -1565,87 +1862,116 @@ mod tests {
 
     /// A patch that read the file before a parallel write must not put the
     /// old content back over the write.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn write_file_racing_a_patch_is_not_lost() {
+    #[test]
+    fn write_file_racing_a_patch_is_not_lost() {
         const FILES: usize = 48;
         let tmp = tempfile::tempdir().unwrap();
         let write = Arc::new(WriteFileHandler::new(Arc::new(DiskBackend)));
         let patch = Arc::new(PatchHandler::new(Arc::new(
             crate::backends::file::LocalPatchBackend::new(),
         )));
-        let mut calls = tokio::task::JoinSet::new();
-        for i in 0..FILES {
-            let path = tmp.path().join(format!("{i}.txt"));
-            std::fs::write(&path, "old line;\nkeep A\n").unwrap();
-            let path = path.to_str().unwrap().to_owned();
-            read_whole(Arc::new(DiskBackend), &path).await;
-            let params = json!({"path": path, "old_string": "old line;", "new_string": "patched;"});
-            let patch = patch.clone();
-            calls.spawn(async move {
-                patch.execute(params).await.unwrap();
-                None
-            });
-            // The write keeps the patched line, so a write that lands first
-            // keeps its second line under the patch; one the patch beats is
-            // refused as stale, leaving the patched file.
-            let params = json!({"path": path, "content": "old line;\nkeep B\n"});
-            let write = write.clone();
-            calls.spawn(async move {
-                match write.execute(params).await {
-                    Ok(_) => Some((i, true)),
-                    Err(e) => {
-                        assert!(e.to_string().contains("Refusing to overwrite"), "{e}");
-                        Some((i, false))
-                    }
-                }
-            });
-        }
-        let mut landed = std::collections::HashMap::new();
-        while let Some(result) = calls.join_next().await {
-            if let Some((i, wrote)) = result.unwrap() {
-                landed.insert(i, wrote);
-            }
-        }
+        let lost: Vec<usize> = crate::test_env::with_env(
+            &[("TERMINAL_ENV", None), ("TERMINAL_BACKEND", None)],
+            || {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(4)
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let mut calls = tokio::task::JoinSet::new();
+                        for i in 0..FILES {
+                            let path = tmp.path().join(format!("{i}.txt"));
+                            std::fs::write(&path, "old line;\nkeep A\n").unwrap();
+                            let path = path.to_str().unwrap().to_owned();
+                            read_whole(Arc::new(DiskBackend), &path).await;
+                            let params = json!({"path": path, "old_string": "old line;", "new_string": "patched;"});
+                            let patch = patch.clone();
+                            calls.spawn(async move {
+                                patch.execute(params).await.unwrap();
+                                None
+                            });
+                            // The write keeps the patched line, so a write that lands first
+                            // keeps its second line under the patch; one the patch beats is
+                            // refused as stale, leaving the patched file.
+                            let params = json!({"path": path, "content": "old line;\nkeep B\n"});
+                            let write = write.clone();
+                            calls.spawn(async move {
+                                match write.execute(params).await {
+                                    Ok(_) => Some((i, true)),
+                                    Err(e) => {
+                                        assert!(
+                                            e.to_string().contains("Refusing to overwrite"),
+                                            "{e}"
+                                        );
+                                        Some((i, false))
+                                    }
+                                }
+                            });
+                        }
+                        let mut landed = std::collections::HashMap::new();
+                        while let Some(result) = calls.join_next().await {
+                            if let Some((i, wrote)) = result.unwrap() {
+                                landed.insert(i, wrote);
+                            }
+                        }
 
-        let lost: Vec<usize> = (0..FILES)
-            .filter(|i| {
-                let text = std::fs::read_to_string(tmp.path().join(format!("{i}.txt"))).unwrap();
-                let expected = if landed[i] {
-                    "patched;\nkeep B\n"
-                } else {
-                    "patched;\nkeep A\n"
-                };
-                text != expected
-            })
-            .collect();
+                        (0..FILES)
+                            .filter(|i| {
+                                let text = std::fs::read_to_string(
+                                    tmp.path().join(format!("{i}.txt")),
+                                )
+                                .unwrap();
+                                let expected = if landed[i] {
+                                    "patched;\nkeep B\n"
+                                } else {
+                                    "patched;\nkeep A\n"
+                                };
+                                text != expected
+                            })
+                            .collect()
+                    })
+            },
+        );
         assert!(lost.is_empty(), "writes lost to a parallel patch: {lost:?}");
     }
 
     /// write_file waits whilst another edit holds the file, so it cannot land
     /// between a patch's read and write.
-    #[tokio::test]
-    async fn write_file_waits_for_the_files_edit_lock() {
+    #[test]
+    fn write_file_waits_for_the_files_edit_lock() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("f.txt");
         std::fs::write(&path, "before\n").unwrap();
         let write = WriteFileHandler::new(Arc::new(DiskBackend));
-        read_whole(Arc::new(DiskBackend), path.to_str().unwrap()).await;
         let params = json!({"path": path.to_str().unwrap(), "content": "after\n"});
-        let edit_lock = file_edit_lock(&path).await;
-        let turn = edit_lock.lock().await;
-        let waited = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            write.execute(params.clone()),
-        )
-        .await;
-        assert!(
-            waited.is_err(),
-            "write_file ran whilst an edit held the file"
+        crate::test_env::with_env(
+            &[("TERMINAL_ENV", None), ("TERMINAL_BACKEND", None)],
+            || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        read_whole(Arc::new(DiskBackend), path.to_str().unwrap()).await;
+                        let edit_lock = file_edit_lock(&path).await;
+                        let turn = edit_lock.lock().await;
+                        let waited = tokio::time::timeout(
+                            std::time::Duration::from_millis(200),
+                            write.execute(params.clone()),
+                        )
+                        .await;
+                        assert!(
+                            waited.is_err(),
+                            "write_file ran whilst an edit held the file"
+                        );
+                        assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\n");
+                        drop(turn);
+                        write.execute(params).await.unwrap();
+                        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
+                    });
+            },
         );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\n");
-        drop(turn);
-        write.execute(params).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
     }
 
     #[test]
@@ -1751,3 +2077,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "file_read_guard_tests.rs"]
+mod read_guard_tests;

@@ -8,6 +8,7 @@
 
 pub mod config;
 pub mod file_identity;
+pub mod file_safety;
 pub mod loader;
 pub mod managed_config;
 pub mod managed_gateway;

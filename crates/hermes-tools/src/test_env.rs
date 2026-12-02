@@ -7,6 +7,9 @@ pub(crate) fn with_env<T>(
     check: impl FnOnce() -> T,
 ) -> T {
     let _lock = hermes_config::managed_gateway::test_lock::lock();
+    let _terminal = crate::approval::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let saved: Vec<_> = vars
         .iter()
         .map(|(key, _)| (*key, std::env::var_os(key)))
@@ -18,7 +21,7 @@ pub(crate) fn with_env<T>(
         }
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check));
-    for (key, value) in saved {
+    for (key, value) in saved.into_iter().rev() {
         match value {
             Some(value) => std::env::set_var(key, value),
             None => std::env::remove_var(key),

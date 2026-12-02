@@ -7,7 +7,7 @@
 //! - attached context is bounded by soft/hard token budgets
 
 use std::collections::VecDeque;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hermes_intelligence::estimate_tokens_rough;
@@ -648,25 +648,7 @@ fn canonicalize_or_normalize(path: &Path) -> PathBuf {
     }
 }
 
-pub(crate) fn normalize_path_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-            Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let _ = out.pop();
-            }
-            Component::Normal(seg) => out.push(seg),
-        }
-    }
-    if out.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        out
-    }
-}
+pub(crate) use hermes_config::file_safety::normalize_path_lexical;
 
 fn is_valid_reference_start(message: &str, start: usize) -> bool {
     if start == 0 {
