@@ -292,6 +292,29 @@ fn a_failing_adapter_import_fails_the_run_with_python_s_error() {
 }
 
 #[test]
+fn a_successful_exit_without_complete_results_fails_the_recording() {
+    let python = python();
+    for (name, adapter, diagnostic) in [
+        (
+            "missing-results",
+            "raise SystemExit(0)\n",
+            format!("unreadable output from {python}: no results\n"),
+        ),
+        (
+            "short-results",
+            "import sys\nsys.stdout.write('\\0hermes-record-results\\0[null]')\nraise SystemExit(0)\n",
+            format!("{python} returned 1 results, expected 9\n"),
+        ),
+    ] {
+        let dir = checkout(name, adapter);
+        let recorded = record(&dir.path().join("hermes-agent"), &python);
+        assert_eq!(recorded.code, 1, "{name}");
+        assert!(recorded.stdout.is_empty(), "{name}");
+        assert_eq!(recorded.stderr, native(&diagnostic), "{name}");
+    }
+}
+
+#[test]
 fn a_missing_interpreter_fails_the_run() {
     let dir = checkout("no-interpreter", FAKE_ADAPTER);
     let recorded = record(

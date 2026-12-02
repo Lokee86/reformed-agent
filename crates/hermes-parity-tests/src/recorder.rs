@@ -406,6 +406,15 @@ mod tests {
         assert_eq!(strip("/home/l/repo"), PathBuf::from("/home/l/repo"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn path_bytes_that_are_not_utf8_are_preserved() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let path = PathBuf::from(std::ffi::OsString::from_vec(b"/fixture-\xff".to_vec()));
+        assert_eq!(without_verbatim_prefix(path.clone()), path);
+    }
+
     #[test]
     fn python_json_escapes_non_ascii_like_json_dumps() {
         let recording = Recording {
