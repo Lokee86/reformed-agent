@@ -855,6 +855,23 @@ mod tests {
             assert_eq!(summary.registered, vec!["main:lmstudio"]);
         }
 
+        std::env::set_var("OPENROUTER_API_KEY", " \t ");
+        std::env::set_var("OPENAI_API_KEY", " \t ");
+        {
+            let (client, summary) = build_default_auxiliary_client(AuxiliaryConfig::default());
+            assert_eq!(client.chain_len(), 0);
+            assert!(summary
+                .skipped
+                .iter()
+                .any(|reason| reason == "openrouter (empty)"));
+            assert!(summary
+                .skipped
+                .iter()
+                .any(|reason| reason == "custom (empty key)"));
+        }
+        std::env::remove_var("OPENROUTER_API_KEY");
+        std::env::remove_var("OPENAI_API_KEY");
+
         // Scenario 2: only OpenRouter.
         std::env::set_var("OPENROUTER_API_KEY", "sk-test");
         {
@@ -864,6 +881,30 @@ mod tests {
             assert_eq!(summary.registered, vec!["openrouter"]);
         }
         std::env::remove_var("OPENROUTER_API_KEY");
+
+        std::env::set_var("OPENROUTER_API_KEY", " fixture-override ");
+        std::env::set_var("OPENAI_API_KEY", "fixture-fallback");
+        {
+            let main = AuxiliaryMainRuntime::new("custom", "fixture-model")
+                .with_base_url("http://127.0.0.1:9/v1")
+                .with_api_key(" ")
+                .with_api_key_env(" OPENROUTER_API_KEY ");
+            assert_eq!(
+                resolve_main_api_key(&main, "custom").as_deref(),
+                Some("fixture-override")
+            );
+
+            let (client, summary) =
+                build_auxiliary_client_with_main_runtime(AuxiliaryConfig::default(), Some(main));
+            assert_eq!(client.chain_labels(), vec!["custom", "openrouter"]);
+            assert_eq!(summary.registered, vec!["main:custom", "openrouter"]);
+            assert!(summary
+                .skipped
+                .iter()
+                .any(|reason| reason == "custom (covered by main runtime)"));
+        }
+        std::env::remove_var("OPENROUTER_API_KEY");
+        std::env::remove_var("OPENAI_API_KEY");
 
         // Scenario 3: main OpenRouter runtime wins over the cheap OpenRouter default.
         std::env::set_var("OPENROUTER_API_KEY", "sk-main-or");
