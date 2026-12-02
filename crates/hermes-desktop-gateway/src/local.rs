@@ -180,16 +180,26 @@ fn check_home(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Creates `path` with mode 0600 and `contents`; fails if it exists.
-fn create_private(path: &Path, contents: &[u8]) -> std::io::Result<(u64, u64)> {
+/// Publishes the complete running state and returns its identity for shutdown.
+fn publish_state(home: &Path) -> std::io::Result<(u64, u64)> {
+    let staged = home.join(format!(".{STATE}.{}", uuid::Uuid::new_v4().simple()));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    file.write_all(contents)?;
-    file.sync_all()?;
-    Ok((file.metadata()?.dev(), file.metadata()?.ino()))
+        .open(&staged)?;
+    let result = (|| {
+        let state = json!({"gateway_state": "running", "pid": std::process::id()});
+        serde_json::to_writer(&mut file, &state)?;
+        file.sync_all()?;
+        let metadata = file.metadata()?;
+        std::fs::rename(&staged, home.join(STATE))?;
+        Ok((metadata.dev(), metadata.ino()))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    result
 }
 
 /// A non-blocking `flock` of `operation` (`LOCK_EX` or `LOCK_SH`) on `file`: true when taken,
@@ -434,7 +444,7 @@ fn bind_control(home: &Path) -> Result<(tokio::net::UnixListener, (u64, u64)), S
     result
 }
 
-/// Starts the local runtime for `home`: lock, listener, control socket, then state file.
+/// Claims `home`, publishes the running state and starts serving requests.
 pub fn start(home: &Path, chat: Chat) -> Result<LocalRuntime, String> {
     let mut runtime = claim(home)?
         .ok_or_else(|| format!("{}/gateway.lock cannot be used safely", home.display()))?;
@@ -465,8 +475,8 @@ pub fn claim(home: &Path) -> Result<Option<LocalRuntime>, String> {
 }
 
 impl LocalRuntime {
-    /// Serves the claimed home: listener, control socket, then state file. Call it inside a Tokio
-    /// runtime, which runs the servers.
+    /// Serves the claimed home inside a Tokio runtime. The state file is complete
+    /// before the control socket can report that the gateway is ready.
     pub fn serve(&mut self, chat: Chat) -> Result<(), String> {
         let home = self.home.clone();
         // The Webapp's address when `webapp.enabled` asks for it, else a free 127.0.0.1 port.
@@ -482,6 +492,10 @@ impl LocalRuntime {
         self.api_origin = webapp.native_origin();
         let (control, identity) = bind_control(&home)?;
         self.files.push((home.join(SOCKET), identity));
+        let state_path = home.join(STATE);
+        let identity = publish_state(&home)
+            .map_err(|e| format!("cannot write {}: {e}", state_path.display()))?;
+        self.files.push((state_path, identity));
 
         let tickets = Arc::clone(&self.tickets);
         let extras = Extras {
@@ -504,13 +518,6 @@ impl LocalRuntime {
         });
         self.tasks
             .push(tokio::spawn(serve_control(control, control_state)));
-
-        let state_path = home.join(STATE);
-        let _ = std::fs::remove_file(&state_path);
-        let state = json!({"gateway_state": "running", "pid": std::process::id()}).to_string();
-        let identity = create_private(&state_path, state.as_bytes())
-            .map_err(|e| format!("cannot write {}: {e}", state_path.display()))?;
-        self.files.push((state_path, identity));
         Ok(())
     }
 }
@@ -1204,6 +1211,56 @@ fn loopback_origin(origin: &str) -> bool {
 mod tests {
     use super::{check_peer, claim, endpoint_verdict, lock_held, own_uid, Unreachable, CAPABILITY};
     use serde_json::json;
+
+    #[test]
+    fn publishing_state_replaces_stale_json_and_records_the_new_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(super::STATE);
+        std::fs::write(&path, b"{}").unwrap();
+        let previous = std::fs::File::open(&path).unwrap();
+
+        let identity = super::publish_state(home.path()).unwrap();
+        assert_eq!(super::file_identity(&path).unwrap(), identity);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            state,
+            json!({"gateway_state": "running", "pid": std::process::id()})
+        );
+        assert_eq!(std::io::read_to_string(previous).unwrap(), "{}");
+    }
+
+    #[tokio::test]
+    async fn a_state_publish_error_keeps_the_gateway_from_serving() {
+        // A short home leaves room for the Unix socket on macOS.
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let state = home.path().join(super::STATE);
+        std::fs::create_dir(&state).unwrap();
+        let mut runtime = claim(home.path()).unwrap().unwrap();
+        let chat = super::Chat::new(hermes_config::GatewayConfig::default());
+
+        let error = runtime.serve(chat).unwrap_err();
+        assert!(
+            error.contains("cannot write") && error.contains(super::STATE),
+            "{error}"
+        );
+        assert!(runtime.tasks.is_empty());
+        drop(runtime);
+        assert!(state.is_dir());
+        assert!(!home.path().join(super::SOCKET).exists());
+        let staged_prefix = format!(".{}.", super::STATE);
+        assert!(std::fs::read_dir(home.path()).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&staged_prefix)));
+    }
 
     #[test]
     fn identify_replies_distinguish_pending_and_invalid_endpoints() {
