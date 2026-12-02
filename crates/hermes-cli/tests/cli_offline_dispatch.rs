@@ -1,6 +1,7 @@
 #[path = "support/isolated_hermes.rs"]
 mod support;
 
+use std::path::Path;
 use std::time::Duration;
 
 use support::isolated_hermes;
@@ -703,6 +704,19 @@ async fn offline_pairing_approves_masks_and_revokes_a_disposable_device() {
     assert!(!stdout.contains("fixture-expired"));
 }
 
+async fn import_history(sandbox: &Path, source: &Path, profile: &Path) -> std::process::Output {
+    let mut command = isolated_hermes(sandbox);
+    command
+        .arg("import-hermes-sessions")
+        .arg(source)
+        .arg("--profile-dir")
+        .arg(profile);
+    tokio::time::timeout(Duration::from_secs(15), command.output())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn offline_hermes_export_import_publishes_only_valid_history() {
     const EXPORT: &str =
@@ -710,25 +724,16 @@ async fn offline_hermes_export_import_publishes_only_valid_history() {
     let sandbox = tempfile::tempdir().unwrap();
     let source = sandbox.path().join("export.jsonl");
     let profile = sandbox.path().join("imported");
-    let run_import = || {
-        let mut command = isolated_hermes(sandbox.path());
-        command
-            .arg("import-hermes-sessions")
-            .arg(&source)
-            .arg("--profile-dir")
-            .arg(&profile);
-        tokio::time::timeout(Duration::from_secs(15), command.output())
-    };
 
     std::fs::write(&source, format!("{}\n{{}}\n", EXPORT.trim_end())).unwrap();
-    let rejected = run_import().await.unwrap().unwrap();
+    let rejected = import_history(sandbox.path(), &source, &profile).await;
     assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
     assert!(String::from_utf8_lossy(&rejected.stderr)
         .contains("Hermes export line 3: invalid session record"));
     assert!(!profile.exists());
 
     std::fs::write(&source, EXPORT).unwrap();
-    let accepted = run_import().await.unwrap().unwrap();
+    let accepted = import_history(sandbox.path(), &source, &profile).await;
     assert!(accepted.status.success(), "{accepted:?}");
     let stdout = String::from_utf8_lossy(&accepted.stdout);
     assert!(stdout.contains("Imported 2 sessions with 5 active messages"));
@@ -740,6 +745,103 @@ async fn offline_hermes_export_import_publishes_only_valid_history() {
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].content.as_deref(), Some("Continue the notes."));
     assert!(!sandbox.path().join("hermes").exists());
+}
+
+#[tokio::test]
+async fn offline_hermes_import_validates_recorded_turns_before_publishing() {
+    use hermes_core::MessageRole::{Assistant, Tool, User};
+    use serde_json::json;
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let source = sandbox.path().join("recorded.jsonl");
+    let profile = sandbox.path().join("imported");
+    let directory = import_history(sandbox.path(), sandbox.path(), &profile).await;
+    assert_eq!(directory.status.code(), Some(1), "{directory:?}");
+    assert!(
+        String::from_utf8_lossy(&directory.stderr).contains("Hermes export must be a regular file")
+    );
+    assert!(!profile.exists());
+
+    let user = json!({"role": "user", "content": "Find my note."});
+    let call = json!({"id": "note_1", "name": "note_lookup", "arguments": "{}"});
+    let assistant = json!({"role": "assistant", "tool_calls": [call]});
+    let recorded = json!({"id": "recorded", "started_at": 1, "messages": [
+        user, assistant, {"role": "tool", "tool_call_id": "note_1", "content": "Blue notebook."},
+        {"role": "assistant", "content": "Discarded draft.", "active": false}
+    ]});
+    for (messages, reason) in [
+        (
+            json!([{"role": "user", "content": "Note", "active": "false"}]),
+            "invalid active flag",
+        ),
+        (
+            json!([{"role": "assistant", "tool_calls": [{"id": "", "name": "note_lookup", "arguments": "{}"}]}]),
+            "tool call missing ID or function name",
+        ),
+        (
+            json!([{"role": "tool", "content": "Note"}]),
+            "tool result missing call ID",
+        ),
+        (
+            json!([{"role": "tool", "tool_call_id": "note_1"}]),
+            "tool result missing text content",
+        ),
+        (
+            json!([{"role": "user", "content": ""}]),
+            "active message missing text or tool calls",
+        ),
+        (
+            json!([{"role": "user", "content": "Note", "tool_calls": [call]}]),
+            "tool calls must come from an assistant",
+        ),
+        (
+            json!([assistant, user]),
+            "tool call missing a result before the next turn",
+        ),
+        (
+            json!([{"role": "assistant", "tool_calls": [call, call]}]),
+            "duplicate tool call ID",
+        ),
+    ] {
+        let invalid = json!({"id": "invalid", "started_at": 2, "messages": messages});
+        std::fs::write(&source, format!("{recorded}\n{invalid}\n")).unwrap();
+        let output = import_history(sandbox.path(), &source, &profile).await;
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("Hermes export line 2: {reason}")),
+            "{output:?}"
+        );
+        assert!(
+            !profile.exists(),
+            "published the valid prefix before reporting {reason}"
+        );
+    }
+
+    std::fs::write(&source, recorded.to_string()).unwrap();
+    let output = import_history(sandbox.path(), &source, &profile).await;
+    assert!(output.status.success(), "{output:?}");
+    let summary = String::from_utf8_lossy(&output.stdout);
+    assert!(summary.contains("Imported 1 sessions with 3 active messages"));
+    assert!(summary.contains("Excluded 1 inactive or metadata rows"));
+    let history = hermes_agent::SessionPersistence::new(&profile)
+        .load_session("recorded")
+        .unwrap();
+    let [request, reply, result] = history.as_slice() else {
+        panic!("expected three active messages");
+    };
+    assert_eq!(
+        (request.role, reply.role, result.role),
+        (User, Assistant, Tool)
+    );
+    assert_eq!(request.content.as_deref(), Some("Find my note."));
+    let calls = reply.tool_calls.as_deref().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "note_1");
+    assert_eq!(calls[0].function.name, "note_lookup");
+    assert_eq!(calls[0].function.arguments, "{}");
+    assert_eq!(result.tool_call_id.as_deref(), Some(calls[0].id.as_str()));
+    assert_eq!(result.content.as_deref(), Some("Blue notebook."));
 }
 
 #[tokio::test]
