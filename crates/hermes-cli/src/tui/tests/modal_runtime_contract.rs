@@ -49,6 +49,13 @@ fn picker_confirmation_updates_personality_and_keeps_question_answers_as_drafts(
         let question =
             parse_interactive_question_request("/ask Pick a drink | Tea | Café :: warm").unwrap();
         open_interactive_question_modal(&mut state, question);
+        for code in [KeyCode::Char('9'), KeyCode::Char(' '), KeyCode::F(2)] {
+            assert!(matches!(state.handle_modal_key(key(code)), ModalAction::None));
+            let modal = state.modal.as_ref().unwrap();
+            assert_eq!(modal.selected_item().unwrap().value, "Tea");
+            assert!(modal.query.is_empty());
+            assert!(modal.selected_values.is_empty());
+        }
         assert!(matches!(
             state.handle_modal_key(key(KeyCode::Char('2'))),
             ModalAction::Confirm

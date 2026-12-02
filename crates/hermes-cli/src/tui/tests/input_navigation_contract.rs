@@ -41,11 +41,17 @@ fn keyboard_completions_wrap_and_accept_the_selected_command() {
     assert!(!state.handle_key(key(KeyCode::Char(':')), &mut app));
     assert_eq!(state.mode, InputMode::Command);
     assert!(state.input.is_empty());
-    state.completions = ["/help", "/model"].map(String::from).to_vec();
-    for expected in ["/help", "/model", "/help"] {
+    for ch in "/ski".chars() {
+        assert!(!state.handle_key(key(KeyCode::Char(ch)), &mut app));
+    }
+    let choices = state.completions.clone();
+    assert_eq!(choices[0], "/skin");
+    assert!(choices.len() > 1);
+    for expected in choices.iter().chain(choices.first()) {
         assert!(!state.handle_key(key(KeyCode::Tab), &mut app));
-        assert_eq!(state.input, expected);
+        assert_eq!(&state.input, expected);
         assert_eq!(state.cursor_position, expected.len());
+        assert_eq!(state.mode, InputMode::Command);
     }
     assert!(!state.handle_key(key(KeyCode::Enter), &mut app));
     assert_eq!(state.mode, InputMode::Insert);
@@ -85,19 +91,27 @@ fn keyboard_history_scroll_and_multiline_edits_keep_separate_state() {
         assert_eq!(state.input, expected);
         assert_eq!(state.cursor_position, expected.len());
     }
-    assert!(!state.handle_key(control(KeyCode::Char('r')), &mut app));
-    assert!(state.history_search_active);
-    for ch in ['c', 'o'] {
-        assert!(!state.handle_key(plain(KeyCode::Char(ch)), &mut app));
+    let search = control(KeyCode::Char('r'));
+    for close in [plain(KeyCode::Esc), search] {
+        assert!(!state.handle_key(search, &mut app));
+        assert!(state.history_search_active);
+        for ch in ['c', 'o'] {
+            assert!(!state.handle_key(plain(KeyCode::Char(ch)), &mut app));
+        }
+        assert_eq!(state.input, "collect final");
+        assert_eq!(state.history_search_query, "co");
+        assert!(!state.handle_key(plain(KeyCode::Backspace), &mut app));
+        assert_eq!(state.history_search_query, "c");
+        assert!(!state.handle_key(close, &mut app));
+        assert!(!state.history_search_active);
+        assert!(state.history_search_query.is_empty());
+        assert_eq!(state.input, "collect final");
     }
+    let lane_open = state.activity_lane_open;
+    assert!(!state.handle_key(control(KeyCode::Char('l')), &mut app));
+    assert_eq!(state.activity_lane_open, !lane_open);
     assert_eq!(state.input, "collect final");
-    assert_eq!(state.history_search_query, "co");
-    assert!(!state.handle_key(plain(KeyCode::Backspace), &mut app));
-    assert_eq!(state.history_search_query, "c");
-    assert!(!state.handle_key(plain(KeyCode::Esc), &mut app));
-    assert!(!state.history_search_active);
-    assert!(state.history_search_query.is_empty());
-    assert_eq!(state.input, "collect final");
+    assert_eq!(state.cursor_position, state.input.len());
 
     for (code, modifiers, offset) in [
         (KeyCode::Up, KeyModifiers::CONTROL, 1),
@@ -105,20 +119,25 @@ fn keyboard_history_scroll_and_multiline_edits_keep_separate_state() {
         (KeyCode::Down, KeyModifiers::SHIFT, 1),
         (KeyCode::PageUp, KeyModifiers::NONE, 9),
         (KeyCode::PageDown, KeyModifiers::NONE, 1),
-        (KeyCode::Home, KeyModifiers::NONE, usize::MAX),
     ] {
         assert!(!state.handle_key(KeyEvent::new(code, modifiers), &mut app));
         assert_eq!(state.scroll_offset, offset, "{code:?}");
         assert!(!state.auto_follow_transcript);
         assert_eq!(state.input, "collect final");
     }
-    state.refresh_sticky_prompt(&app);
-    assert_eq!(state.sticky_prompt, format!("{}…", "é".repeat(119)));
-    assert!(!state.handle_key(control(KeyCode::End), &mut app));
-    state.refresh_sticky_prompt(&app);
-    assert_eq!(state.scroll_offset, 0);
-    assert!(state.auto_follow_transcript);
-    assert!(state.sticky_prompt.is_empty());
+    for end in [plain(KeyCode::End), control(KeyCode::End)] {
+        assert!(!state.handle_key(plain(KeyCode::Home), &mut app));
+        assert_eq!(state.scroll_offset, usize::MAX);
+        assert!(!state.auto_follow_transcript);
+        assert_eq!(state.input, "collect final");
+        state.refresh_sticky_prompt(&app);
+        assert_eq!(state.sticky_prompt, format!("{}…", "é".repeat(119)));
+        assert!(!state.handle_key(end, &mut app));
+        state.refresh_sticky_prompt(&app);
+        assert_eq!(state.scroll_offset, 0);
+        assert!(state.auto_follow_transcript);
+        assert!(state.sticky_prompt.is_empty());
+    }
 
     state.input = "café".into();
     state.cursor_position = 2;
@@ -130,7 +149,11 @@ fn keyboard_history_scroll_and_multiline_edits_keep_separate_state() {
     assert!(!state.handle_key(control(KeyCode::Char('j')), &mut app));
     assert_eq!(state.input, "ca\n\nfé");
     assert_eq!(state.cursor_position, 4);
+    assert!(!state.handle_key(plain(KeyCode::PageUp), &mut app));
+    assert!(state.scroll_offset > 0);
     assert!(!state.handle_key(plain(KeyCode::Esc), &mut app));
+    assert_eq!(state.scroll_offset, 0);
+    assert!(state.auto_follow_transcript);
     assert!(state.input.is_empty());
     assert_eq!(state.cursor_position, 0);
     assert_eq!(state.mode, InputMode::Insert);
