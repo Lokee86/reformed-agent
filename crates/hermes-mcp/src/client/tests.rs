@@ -1097,6 +1097,38 @@ async fn finish_connects_keeps_a_server_another_caller_added_meanwhile() {
     assert!(registry.get_tool("mcp_srv_second").is_none());
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn finish_connects_keeps_a_cached_server_when_another_task_is_cancelled() {
+    let registry = Arc::new(hermes_tools::ToolRegistry::new());
+    let mut manager = McpManager::new(Arc::clone(&registry));
+    let ready = connected("ready", client_with_tool("status").await);
+    assert!(manager.finish_connects(ready).await[0].connected);
+
+    let mut pending = manager.start_connects(vec![
+        ("cancelled".into(), McpServerConfig::stdio("", Vec::new())),
+        ("ready".into(), McpServerConfig::stdio("", Vec::new())),
+    ]);
+    pending.tasks.abort_all();
+    pending.wait().await;
+
+    let reports = manager.finish_connects(pending).await;
+    let [ready, failed] = reports.as_slice() else {
+        panic!("expected a cached server and a cancelled discovery task");
+    };
+    assert_eq!(ready.name, "ready");
+    assert!(ready.connected);
+    assert_eq!(ready.tool_count, 1);
+    assert!(ready.error.is_none());
+    assert_eq!(failed.name, "mcp-discovery-task");
+    assert!(!failed.connected);
+    assert_eq!(failed.tool_count, 0);
+    assert!(failed.error.as_deref().is_some_and(|error| error
+        .starts_with("discovery task failed:")
+        && error.contains("cancelled")));
+    assert!(registry.get_tool("mcp_ready_status").is_some());
+    assert!(!manager.is_connected("cancelled"));
+}
+
 #[tokio::test]
 async fn manager_registers_discovered_mcp_tools_as_callable_registry_tools() {
     let registry = Arc::new(hermes_tools::ToolRegistry::new());
