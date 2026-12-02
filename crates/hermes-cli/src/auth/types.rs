@@ -91,6 +91,11 @@ pub struct NousAuthState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_token: Option<String>,
     pub obtained_at: String,
+    /// True only when `obtained_at` was recorded locally by this client at live
+    /// Portal token acquisition (device code or OAuth refresh), not imported or
+    /// deserialised from a legacy store without provenance.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub obtained_at_trusted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +115,12 @@ pub struct NousAuthState {
 }
 
 impl NousAuthState {
+    pub(crate) fn trusted_obtained_at(&self) -> Option<&str> {
+        self.obtained_at_trusted
+            .then_some(self.obtained_at.trim())
+            .filter(|v| !v.is_empty())
+    }
+
     pub fn runtime_api_key(&self) -> Option<String> {
         if let Some(agent_key) = self
             .agent_key

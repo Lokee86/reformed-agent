@@ -479,6 +479,7 @@ pub async fn login_nous_device_code(
         access_token,
         refresh_token: token_payload.refresh_token,
         obtained_at: format!("{now:.0}"),
+        obtained_at_trusted: true,
         expires_at: access_expires_at,
         expires_in: access_expires_in,
         agent_key: None,

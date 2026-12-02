@@ -107,6 +107,7 @@ fn nous_fixture(token: &str) -> NousAuthState {
         access_token: token.to_owned(), // nosemgrep: codacy.yaml.security.hard-coded-tokens
         refresh_token: None,            // nosemgrep: codacy.yaml.security.hard-coded-tokens
         obtained_at: "2020-01-01T00:00:00Z".to_owned(),
+        obtained_at_trusted: false,
         expires_at: None,
         expires_in: None,
         agent_key: Some(token.to_owned()),
@@ -130,22 +131,25 @@ fn nous_token_without_exp_claim_uses_stored_expiry() {
 
     for expiry in [None, Some("not a timestamp"), Some(past)] {
         assert_eq!(
-            nous_invoke_jwt_status(&token, None, expiry, 60),
+            nous_invoke_jwt_status(&token, None, expiry, None, 60),
             Some("invoke_jwt_expiry_unknown_or_expiring")
         );
     }
-    assert_eq!(nous_invoke_jwt_status(&token, None, Some(future), 60), None);
+    assert_eq!(
+        nous_invoke_jwt_status(&token, None, Some(future), None, 60),
+        None
+    );
 }
 
 #[test]
 fn nous_expiry_fallback_is_trimmed_and_blank_fallback_is_ignored() {
     let out_of_range = fixture_token(&json!({"exp": i64::MAX}));
     assert_eq!(
-        nous_jwt_expires_at(&out_of_range, Some(" 2099-01-01T00:00:00Z \t")).as_deref(),
+        nous_jwt_expires_at(&out_of_range, Some(" 2099-01-01T00:00:00Z \t"), None).as_deref(),
         Some("2099-01-01T00:00:00Z")
     );
-    assert_eq!(nous_jwt_expires_at(&out_of_range, Some(" \t ")), None);
-    assert_eq!(nous_jwt_expires_at(&out_of_range, None), None);
+    assert_eq!(nous_jwt_expires_at(&out_of_range, Some(" \t "), None), None);
+    assert_eq!(nous_jwt_expires_at(&out_of_range, None, None), None);
 }
 
 #[test]
@@ -156,6 +160,7 @@ fn blank_nous_access_token_is_rejected_without_overwriting_the_agent_key() {
         &state.access_token,
         Some(NOUS_INFERENCE_INVOKE_SCOPE),
         Some("2099-01-01T00:00:00Z"),
+        None,
         0
     ));
     assert!(matches!(

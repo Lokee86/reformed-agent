@@ -1290,6 +1290,7 @@ mod tests {
             access_token,
             refresh_token: Some("refresh".to_string()),
             obtained_at: "2026-06-25T00:00:00Z".to_string(),
+            obtained_at_trusted: false,
             expires_at: None,
             expires_in: Some(900),
             agent_key: None,
