@@ -753,6 +753,79 @@ mcp_servers:
 }
 
 #[tokio::test]
+async fn full_setup_keeps_disabled_tools_and_initialises_selected_backends() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let memories = home.join("memories");
+    std::fs::create_dir_all(&memories).unwrap();
+    std::fs::write(memories.join("MEMORY.md"), "Keep these notes.\n").unwrap();
+    std::fs::write(home.join(".memory_disabled"), "").unwrap();
+    let config_path = home.join("config.yaml");
+    std::fs::write(
+        &config_path,
+        "tools_config:\n  disabled: [fixture_custom_disabled, todo]\n",
+    )
+    .unwrap();
+
+    let output = run_setup(
+        sandbox.path(),
+        "fixture-invalid-url",
+        "Full setup",
+        "Custom model ID",
+        "ollama-local:fixture-model\n\nn\n\n3\n4\n\n\n",
+        None,
+    )
+    .await;
+    for message in [
+        "Updated tools setup:",
+        "Initialized file memory backend.",
+        "Configured MCP server 'sentrux'",
+    ] {
+        assert!(output.contains(message), "{output}");
+    }
+    let config = hermes_config::load_user_config_file(&config_path).unwrap();
+    assert!(config
+        .tools_config
+        .enabled
+        .iter()
+        .any(|name| name == "terminal"));
+    assert!(!config
+        .tools_config
+        .enabled
+        .iter()
+        .any(|name| name == "todo"));
+    for name in ["fixture_custom_disabled", "todo"] {
+        assert!(config
+            .tools_config
+            .disabled
+            .iter()
+            .any(|disabled| disabled == name));
+    }
+    assert_eq!(
+        std::fs::read_to_string(memories.join("MEMORY.md")).unwrap(),
+        "Keep these notes.\n"
+    );
+    assert!(std::fs::read_to_string(memories.join("USER.md"))
+        .unwrap()
+        .starts_with("# Hermes USER\n"));
+    assert!(!home.join(".memory_disabled").exists());
+
+    let sentrux = config
+        .mcp_servers
+        .iter()
+        .find(|entry| entry.name == "sentrux")
+        .unwrap();
+    assert_eq!(sentrux.command.as_deref(), Some("sentrux --mcp"));
+    assert!(sentrux.supports_parallel_tool_calls);
+    let servers: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join("mcp_servers.json")).unwrap()).unwrap();
+    assert_eq!(servers["sentrux"]["command"], "sentrux");
+    assert_eq!(servers["sentrux"]["args"], serde_json::json!(["--mcp"]));
+    assert_eq!(servers["sentrux"]["enabled"], true);
+    assert_eq!(servers["sentrux"]["supports_parallel_tool_calls"], true);
+}
+
+#[tokio::test]
 async fn full_setup_changes_known_tools_and_preserves_custom_keys() {
     let catalogue = MockServer::start().await;
     Mock::given(method("GET"))
