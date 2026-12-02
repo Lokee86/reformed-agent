@@ -801,6 +801,105 @@
     }
 
     #[tokio::test]
+    async fn compression_rules_status_and_recommend_report_the_current_transcript() {
+        use hermes_core::Message;
+
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::compression_rules_status_and_recommend_report_the_current_transcript",
+        ) {
+            return;
+        }
+        let home = hermes_config::hermes_home();
+        std::fs::create_dir(home.join(".git")).unwrap();
+        let mut app = build_test_app_with_stream(&home).await;
+        handle_slash_command(&mut app, "/compress", &["rules", "status"])
+            .await
+            .unwrap();
+        let status = latest_ui_assistant_text(&app);
+        assert!(status.contains("user: not configured"));
+        assert!(status.contains("project: not configured"));
+        assert!(status.contains("merged:\n  - max_assistant_render_lines=260"));
+
+        app.messages = vec![Message::assistant("Short response"); 6];
+        app.messages.extend([
+            Message::tool_result("first", "First result"),
+            Message::tool_result("second", "Second result"),
+        ]);
+        handle_slash_command(&mut app, "/compress", &["rules", "recommend"])
+            .await
+            .unwrap();
+        let recommendation = latest_ui_assistant_text(&app);
+        for line in [
+            "assistant_lines: 260 -> 220",
+            "tool_lines: 180 -> 160",
+            "tool_line_chars: 600 -> 600",
+            "tool_total_chars: 48000 -> 40000",
+        ] {
+            assert!(recommendation.lines().any(|row| row == line), "{recommendation}");
+        }
+        assert!(!home.join("compression/user-rules.json").exists());
+        assert!(!home.join(".hermes-ultra/compression-rules.json").exists());
+    }
+
+    #[tokio::test]
+    async fn compression_rules_reject_invalid_edits_without_changing_saved_limits() {
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::compression_rules_reject_invalid_edits_without_changing_saved_limits",
+        ) {
+            return;
+        }
+        let home = hermes_config::hermes_home();
+        let file = home.join("compression/user-rules.json");
+        let saved = br#"{"max_assistant_render_lines":310}"#;
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, saved).unwrap();
+        let mut app = build_test_app_with_stream(&home).await;
+        let usage = "Usage: /compress rules set <user|project> <key> <value>";
+        let plane = "Plane must be `user` or `project`.";
+        let cases: &[(&[&str], &str)] = &[
+            (&["rules", "set"], usage),
+            (&["rules", "set", "user"], usage),
+            (&["rules", "set", "user", "assistant_lines"], usage),
+            (&["rules", "set", "global", "assistant_lines", "200"], plane),
+            (&["rules", "clear"], "Usage: /compress rules clear <user|project>"),
+            (&["rules", "clear", "global"], plane),
+            (&["rules", "unknown"], "Usage: /compress rules [status|preview|recommend|"),
+        ];
+        for &(args, expected) in cases {
+            app.ui_messages.clear();
+            assert_eq!(
+                handle_slash_command(&mut app, "/compress", args).await.unwrap(),
+                CommandResult::Handled
+            );
+            let reply = latest_ui_assistant_text(&app);
+            assert!(reply.contains(expected), "{args:?}: {reply}");
+            assert_eq!(std::fs::read(&file).unwrap(), saved);
+        }
+        let invalid = handle_slash_command(
+            &mut app,
+            "/compress",
+            &["rules", "set", "user", "assistant_lines", "many"],
+        )
+        .await;
+        assert!(matches!(invalid, Err(AgentError::Config(message)) if message == "Invalid value 'many' (expected positive integer)."));
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+
+        std::fs::create_dir(home.join(".git")).unwrap();
+        let project_dir = home.join(".hermes-ultra");
+        std::fs::write(&project_dir, b"existing file").unwrap();
+        let result = handle_slash_command(
+            &mut app,
+            "/compress",
+            &["rules", "set", "project", "assistant_lines", "200"],
+        )
+        .await;
+        assert!(matches!(result, Err(AgentError::Io(message))
+            if message.starts_with("Failed to create ") && message.contains(".hermes-ultra")));
+        assert_eq!(std::fs::read(&project_dir).unwrap(), b"existing file");
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+    }
+
+    #[tokio::test]
     async fn compression_recommends_limits_for_compact_verbose_and_long_transcripts() {
         use hermes_core::Message;
 
