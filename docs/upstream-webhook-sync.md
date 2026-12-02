@@ -17,9 +17,9 @@ that needs manual coding.
 
 ## Components
 
-- `scripts/upstream_webhook_sync.py listen`
+- `hermes-upstream-sync listen`
   - Receives GitHub webhook `push` events
-  - Verifies `X-Hub-Signature-256` if `GITHUB_WEBHOOK_SECRET` is set
+  - Verifies `X-Hub-Signature-256` with `GITHUB_WEBHOOK_SECRET`. Unsigned requests are allowed only in loopback mode.
   - Filters by expected upstream repo/ref
   - Publishes to queue backend
 - `scripts/upstream_webhook_sync.py worker`
@@ -117,10 +117,10 @@ request, and must time out slow clients itself. One that streams bodies
 through lets a single client that sends its body slowly make deliveries
 fail.
 
-Start listener:
+Start the listener with `GITHUB_WEBHOOK_SECRET` set. The launchd wrapper uses the same native listener.
 
 ```bash
-python3 scripts/upstream_webhook_sync.py listen \
+cargo run --locked -q -p hermes-upstream-sync -- listen \
   --backend sqlite \
   --sqlite-path .sync-queue/upstream-events.db \
   --host 127.0.0.1 \
@@ -129,6 +129,10 @@ python3 scripts/upstream_webhook_sync.py listen \
   --expected-repo NousResearch/hermes-agent \
   --expected-ref refs/heads/main
 ```
+
+For unsigned local testing, add `--allow-unsigned` and keep a loopback host. The launchd
+wrapper and legacy Python `listen` command select that mode if the secret is unset.
+The listener writes to the SQLite queue used by the worker below.
 
 Start worker:
 
@@ -196,6 +200,8 @@ python3 scripts/upstream_webhook_sync.py worker \
 ```
 
 ## launchd Deployment (Recommended on macOS)
+
+Install the pinned Rust toolchain before setup. For an existing installation, rerun setup after pulling this change. Setup records Cargo's absolute path and its toolchain directories in the listener's plist, which launchd starts with a restricted environment.
 
 Single-command guided setup (recommended):
 

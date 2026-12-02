@@ -13,6 +13,7 @@ from scripts.upstream_webhook_sync import (
     SyncEvent,
     build_parser,
     main,
+    serve_webhook,
 )
 
 
@@ -31,6 +32,47 @@ def push_event(delivery_id):
 
 
 class WebhookQueueTests(unittest.TestCase):
+    def test_legacy_listener_dispatches_to_rust(self):
+        for inherited, supplied in (("", ""), ("fixture-inherited", ""), ("fixture-inherited", "fixture-override")):
+            with self.subTest(inherited=bool(inherited), supplied=bool(supplied)):
+                options = build_parser().parse_args(
+                    ["--log-level", "DEBUG", "listen", "--sqlite-path", "queue with spaces.sqlite", "--webhook-secret", supplied]
+                )
+                queue_path = Path("queue with spaces.sqlite").absolute()
+                with (
+                    patch.dict(os.environ, {"GITHUB_WEBHOOK_SECRET": inherited, "CARGO_HOME": "fixture home"}, clear=True),
+                    patch("scripts.upstream_webhook_sync.shutil.which", side_effect=[None, "/fixture/cargo"]) as find,
+                    patch("scripts.upstream_webhook_sync.os.chdir") as move,
+                    patch("scripts.upstream_webhook_sync.os.execve") as replace,
+                ):
+                    serve_webhook(options)
+                cargo, command, env = replace.call_args.args
+                self.assertEqual(cargo, Path("/fixture/cargo").absolute())
+                self.assertEqual(os.get_exec_path(env)[0], str(cargo.parent))
+                find.assert_called_with("cargo", path=str(Path("fixture home/bin").absolute()))
+                move.assert_called_once_with(Path(__file__).resolve().parents[1])
+                self.assertEqual(command[1:9], [
+                    "run", "--locked", "-q", "-p", "hermes-upstream-sync", "--", "--log-level=DEBUG", "listen",
+                ])
+                self.assertIn(f"--sqlite-path={queue_path}", command)
+                self.assertEqual("--allow-unsigned" in command, not (supplied or inherited))
+                self.assertFalse(any(argument.startswith("fixture-") for argument in command))
+                self.assertEqual(env["GITHUB_WEBHOOK_SECRET"], supplied or inherited)
+
+    def test_legacy_listener_prioritises_the_selected_cargo_directory(self):
+        cargo = Path("/fixture/cargo").absolute()
+        earlier_bin = str(cargo.parent.with_name("earlier toolchain"))
+        path = os.pathsep.join((earlier_bin, str(cargo.parent)))
+        with (
+            patch.dict(os.environ, {"PATH": path}, clear=True),
+            patch("scripts.upstream_webhook_sync.shutil.which", return_value=str(cargo)),
+            patch("scripts.upstream_webhook_sync.os.chdir"),
+            patch("scripts.upstream_webhook_sync.os.execve") as replace,
+        ):
+            serve_webhook(build_parser().parse_args(["listen"]))
+        _, _, env = replace.call_args.args
+        self.assertEqual(os.get_exec_path(env)[:2], [str(cargo.parent), earlier_bin])
+
     def test_sqlite_persists_delivery_and_stops_after_retry_limit(self):
         first = push_event("first")
         second = push_event("second")

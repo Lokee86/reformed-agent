@@ -3,7 +3,7 @@
 Webhook-driven upstream sync orchestration.
 
 Implements:
-1) GitHub webhook receiver for upstream push notifications
+1) CLI compatibility for the Rust listener
 2) Queue-backed worker that runs scripts/sync-upstream.sh
 3) Durable local SQLite queue
 
@@ -16,7 +16,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
-import hmac
 import json
 import logging
 import os
@@ -29,8 +28,6 @@ import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 try:
@@ -219,40 +216,6 @@ class SqliteQueue:
                 (target_status, error, utc_now_iso(), item_id),
             )
             conn.commit()
-
-
-def verify_github_signature(body: bytes, secret: str, signature_header: str | None) -> bool:
-    if not secret:
-        return True
-    if not signature_header:
-        return False
-    expected = "sha256=" + hmac.new(
-        secret.encode("utf-8"), body, hashlib.sha256
-    ).hexdigest()
-    return hmac.compare_digest(expected, signature_header)
-
-
-def make_event_from_payload(delivery_id: str, event_name: str, payload: dict[str, Any]) -> SyncEvent:
-    repo = (
-        payload.get("repository", {})
-        .get("full_name", "")
-        .strip()
-    )
-    ref = str(payload.get("ref", "")).strip()
-    before_sha = str(payload.get("before", "")).strip()
-    after_sha = str(payload.get("after", "")).strip()
-    compare_url = str(payload.get("compare", "")).strip()
-    return SyncEvent(
-        delivery_id=delivery_id,
-        event_name=event_name,
-        repository=repo,
-        ref=ref,
-        before_sha=before_sha,
-        after_sha=after_sha,
-        compare_url=compare_url,
-        pushed_at=utc_now_iso(),
-        payload=payload,
-    )
 
 
 def parse_report_status(report_path: str) -> str:
@@ -1252,95 +1215,42 @@ def maybe_publish_worker_summary(
 
 
 def serve_webhook(args: argparse.Namespace) -> int:
-    expected_repo = args.expected_repo
-    expected_ref = args.expected_ref
-    secret = args.webhook_secret or os.environ.get("GITHUB_WEBHOOK_SECRET", "")
-
-    queue = SqliteQueue(args.sqlite_path)
-    enqueue = queue.enqueue
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self) -> None:  # noqa: N802
-            if self.path != args.path:
-                self.send_error(HTTPStatus.NOT_FOUND)
-                return
-
-            content_len = int(self.headers.get("Content-Length", "0"))
-            body = self.rfile.read(content_len)
-            sig = self.headers.get("X-Hub-Signature-256")
-            delivery_id = self.headers.get("X-GitHub-Delivery", "")
-            event_name = self.headers.get("X-GitHub-Event", "")
-
-            if not verify_github_signature(body, secret, sig):
-                self.send_error(HTTPStatus.UNAUTHORIZED, "invalid signature")
-                return
-
-            if event_name != "push":
-                self._respond_json({"accepted": False, "reason": "ignored_event"})
-                return
-
-            if not delivery_id:
-                self.send_error(HTTPStatus.BAD_REQUEST, "missing delivery id")
-                return
-
-            try:
-                payload = json.loads(body.decode("utf-8"))
-            except Exception:
-                self.send_error(HTTPStatus.BAD_REQUEST, "invalid json")
-                return
-
-            event = make_event_from_payload(delivery_id, event_name, payload)
-            if event.repository != expected_repo or event.ref != expected_ref:
-                self._respond_json(
-                    {
-                        "accepted": False,
-                        "reason": "repo_or_ref_mismatch",
-                        "repository": event.repository,
-                        "ref": event.ref,
-                    }
-                )
-                return
-
-            inserted = enqueue(event)
-            self._respond_json(
-                {
-                    "accepted": True,
-                    "queued": inserted,
-                    "delivery_id": event.delivery_id,
-                    "after_sha": event.after_sha,
-                    "repository": event.repository,
-                    "ref": event.ref,
-                }
-            )
-
-        def log_message(self, format: str, *args: Any) -> None:  # noqa: A003
-            LOG.info("%s - %s", self.address_string(), format % args)
-
-        def _respond_json(self, payload: dict[str, Any]) -> None:
-            body = json.dumps(payload).encode("utf-8")
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
-    LOG.info(
-        "webhook server listening on http://%s:%s%s backend=%s expected=%s %s",
-        args.host,
-        args.port,
-        args.path,
-        args.backend,
-        expected_repo,
-        expected_ref,
-    )
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        LOG.info("webhook server interrupted; exiting")
-    finally:
-        server.server_close()
-    return 0
+    repo = pathlib.Path(__file__).resolve().parents[1]
+    env = dict(os.environ)
+    if args.webhook_secret:
+        env["GITHUB_WEBHOOK_SECRET"] = args.webhook_secret
+    cargo = shutil.which("cargo")
+    if cargo_home := env.get("CARGO_HOME"):
+        env["CARGO_HOME"] = str(pathlib.Path(cargo_home).absolute())
+    if cargo is None:
+        cargo_home = env.get("CARGO_HOME") or os.path.expanduser("~/.cargo")
+        if cargo_home != "~/.cargo":
+            cargo = shutil.which("cargo", path=str(pathlib.Path(cargo_home).absolute() / "bin"))
+    if cargo is None:
+        LOG.error("Cargo is required to start the upstream webhook listener")
+        return 127
+    cargo_path = pathlib.Path(cargo).absolute()
+    cargo_bin = str(cargo_path.parent)
+    search_path = os.get_exec_path(env)
+    if search_path[0] != cargo_bin:
+        env["PATH"] = os.pathsep.join([cargo_bin, *search_path])
+    sqlite_path = args.sqlite_path
+    if sqlite_path not in ("", ":memory:"):
+        sqlite_path = str(pathlib.Path(sqlite_path).absolute())
+    command = [
+        str(cargo_path), "run", "--locked", "-q", "-p", "hermes-upstream-sync", "--",
+        f"--log-level={args.log_level}", "listen",
+        f"--host={args.host}", f"--port={args.port}", f"--path={args.path}",
+        f"--expected-repo={args.expected_repo}", f"--expected-ref={args.expected_ref}",
+        f"--backend={args.backend}", f"--sqlite-path={sqlite_path}",
+    ]
+    if not env.get("GITHUB_WEBHOOK_SECRET"):
+        command.append("--allow-unsigned")
+    os.chdir(repo)
+    # Use the resolved Cargo executable and preserve the listener PID for signals.
+    # Listener options follow Cargo's "--" as separate arguments.
+    # nosemgrep: dangerous-os-exec-tainted-env-args, dangerous-os-exec-audit, python_exec_rule-start-process-with-no-shell
+    os.execve(cargo_path, command, env)  # nosec B606
 
 
 def worker_loop(args: argparse.Namespace) -> int:

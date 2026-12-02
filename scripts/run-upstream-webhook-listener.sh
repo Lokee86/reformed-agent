@@ -68,6 +68,25 @@ if [[ "${BACKEND}" != "sqlite" ]]; then
   exit 2
 fi
 ARGS+=(--sqlite-path "${SQLITE_PATH}")
+if [[ -z "${GITHUB_WEBHOOK_SECRET:-}" ]]; then
+  ARGS+=(--allow-unsigned)
+fi
 
 cd "${REPO_ROOT}"
-exec python3 "${REPO_ROOT}/scripts/upstream_webhook_sync.py" "${ARGS[@]}"
+CARGO_COMMAND="${UPSTREAM_SYNC_CARGO:-}"
+if [[ ! -x "${CARGO_COMMAND}" ]]; then
+  CARGO_COMMAND="$(type -P cargo || true)"
+fi
+if [[ -z "${CARGO_COMMAND}" ]]; then
+  DEFAULT_CARGO_HOME=~/.cargo
+  CARGO_COMMAND="${CARGO_HOME:-${DEFAULT_CARGO_HOME}}/bin/cargo"
+fi
+if [[ ! -x "${CARGO_COMMAND}" ]]; then
+  echo "Cargo is unavailable at '${CARGO_COMMAND}'. Install Rust and rerun the launchd setup." >&2
+  exit 127
+fi
+CARGO_BIN_DIR="$(dirname "${CARGO_COMMAND}")"
+if [[ "${CARGO_COMMAND}" == /* && "${PATH%%:*}" != "${CARGO_BIN_DIR}" ]]; then
+  export PATH="${CARGO_BIN_DIR}${PATH:+:${PATH}}"
+fi
+exec "${CARGO_COMMAND}" run --locked -q -p hermes-upstream-sync -- "${ARGS[@]}"

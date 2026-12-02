@@ -247,9 +247,20 @@ escape_plist_text() {
 
 write_service_plist() {
   local destination="$1" label="$2" wrapper="$3" service="$4"
-  local escaped_label escaped_wrapper
+  local escaped_label escaped_wrapper cargo_environment=''
   escaped_label="$(escape_plist_text "${label}")"
   escaped_wrapper="$(escape_plist_text "${wrapper}")"
+  if [[ "${service}" == listener && "${cargo_command}" == /* ]]; then
+    cargo_environment="$(cat <<CARGO_ENV
+    <key>UPSTREAM_SYNC_CARGO</key>
+    <string>$(escape_plist_text "${cargo_command}")</string>
+    <key>CARGO_HOME</key>
+    <string>$(escape_plist_text "${cargo_home}")</string>
+    <key>RUSTUP_HOME</key>
+    <string>$(escape_plist_text "${rustup_home}")</string>
+CARGO_ENV
+)"
+  fi
   cat > "${destination}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -273,6 +284,7 @@ write_service_plist() {
     <string>${escaped_env_file}</string>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+${cargo_environment}
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -290,6 +302,15 @@ EOF
 escaped_repo_root="$(escape_plist_text "${REPO_ROOT}")"
 escaped_env_file="$(escape_plist_text "${ENV_FILE}")"
 escaped_log_dir="$(escape_plist_text "${LOG_DIR}")"
+cargo_command="$(type -P cargo || true)"
+install_dir="$(pwd -P)"
+cargo_home="${CARGO_HOME:-${HOME}/.cargo}"
+rustup_home="${RUSTUP_HOME:-${HOME}/.rustup}"
+if [[ -n "${cargo_command}" && "${cargo_command}" != /* ]]; then
+  cargo_command="${install_dir}/${cargo_command}"
+fi
+[[ "${cargo_home}" == /* ]] || cargo_home="${install_dir}/${cargo_home}"
+[[ "${rustup_home}" == /* ]] || rustup_home="${install_dir}/${rustup_home}"
 write_service_plist "${LISTENER_PLIST}" "${LISTENER_LABEL}" "${LISTENER_WRAPPER}" listener
 write_service_plist "${WORKER_PLIST}" "${WORKER_LABEL}" "${WORKER_WRAPPER}" worker
 

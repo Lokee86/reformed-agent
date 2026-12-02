@@ -5,7 +5,9 @@ use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 const BIN: &str = env!("CARGO_BIN_EXE_hermes-upstream-sync");
 const SECRET: &str = "process-test-secret-4f1c";
