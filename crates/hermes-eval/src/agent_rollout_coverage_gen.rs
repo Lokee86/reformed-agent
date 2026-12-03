@@ -94,7 +94,9 @@ fn full_summary_preserves_the_serialized_agent_result() {
     assert_eq!(summary, expected);
 }
 
-struct FixtureReply;
+struct FixtureReply {
+    refuse: bool,
+}
 
 #[async_trait]
 impl LlmProvider for FixtureReply {
@@ -111,6 +113,11 @@ impl LlmProvider for FixtureReply {
         assert_eq!(user.role, MessageRole::User);
         assert_eq!(user.content.as_deref(), Some("Summarise the sample."));
         assert!(tools.is_empty());
+        if self.refuse {
+            return Err(AgentError::AuthFailed(
+                "HTTP 401 Unauthorized: fixture key refused".into(),
+            ));
+        }
         Ok(LlmResponse {
             message: Message::assistant("Sample summary."),
             usage: None,
@@ -140,12 +147,10 @@ impl LlmProvider for FixtureReply {
     }
 }
 
-#[tokio::test]
-async fn rollout_passes_the_task_instruction_and_summarizes_both_reply_modes() {
-    let home = tempfile::tempdir().expect("temporary agent home");
-    let agent = Arc::new(AgentLoop::new(
+fn fixture_agent(home: &std::path::Path, reply: FixtureReply) -> Arc<AgentLoop> {
+    Arc::new(AgentLoop::new(
         AgentConfig {
-            hermes_home: Some(home.path().to_string_lossy().into_owned()),
+            hermes_home: Some(home.to_string_lossy().into_owned()),
             isolated: true,
             skip_memory: true,
             skip_context_files: true,
@@ -154,15 +159,25 @@ async fn rollout_passes_the_task_instruction_and_summarizes_both_reply_modes() {
             ..AgentConfig::default()
         },
         Arc::new(ToolRegistry::new()),
-        Arc::new(FixtureReply),
-    ));
-    let task = TaskSpec {
+        Arc::new(reply),
+    ))
+}
+
+fn sample_task() -> TaskSpec {
+    TaskSpec {
         task_id: "sample-task".into(),
         category: None,
         instruction: "Summarise the sample.".into(),
         context: Value::Null,
         timeout: std::time::Duration::from_secs(5),
-    };
+    }
+}
+
+#[tokio::test]
+async fn rollout_passes_the_task_instruction_and_summarizes_both_reply_modes() {
+    let home = tempfile::tempdir().expect("temporary agent home");
+    let agent = fixture_agent(home.path(), FixtureReply { refuse: false });
+    let task = sample_task();
 
     let summary = tokio::time::timeout(
         task.timeout,
@@ -199,4 +214,20 @@ async fn rollout_passes_the_task_instruction_and_summarizes_both_reply_modes() {
         summary["finished_naturally"]
     );
     assert_eq!(streamed_summary["total_turns"], summary["total_turns"]);
+}
+
+#[tokio::test]
+async fn rollout_reports_a_provider_refusal_as_a_task_execution_error() {
+    let home = tempfile::tempdir().expect("temporary agent home");
+    let agent = fixture_agent(home.path(), FixtureReply { refuse: true });
+    let task = sample_task();
+
+    let error = tokio::time::timeout(task.timeout, AgentLoopRollout::new(agent).execute(&task))
+        .await
+        .expect("refusal within the task timeout")
+        .unwrap_err();
+    assert!(
+        matches!(&error, EvalError::TaskExecution(message) if message.contains("fixture key refused")),
+        "{error:?}",
+    );
 }
