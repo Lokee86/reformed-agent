@@ -169,22 +169,25 @@ async fn restart_discards_the_previous_turn_and_keeps_the_requested_model() {
 }
 
 #[tokio::test]
-async fn paste_show_uses_the_full_mock_clipboard_and_copy_skips_blank_answers() {
-    if run_isolated("paste_show_uses_the_full_mock_clipboard_and_copy_skips_blank_answers") {
+async fn copy_and_paste_report_clipboard_outcomes() {
+    if run_isolated("copy_and_paste_report_clipboard_outcomes") {
         return;
     }
 
     let text = format!("{} full-preview-tail", "λ".repeat(300));
     let mock = format!("  {text}\n");
     let Some(_home) = isolated_home(
-        "paste_show_uses_the_full_mock_clipboard_and_copy_skips_blank_answers",
+        "copy_and_paste_report_clipboard_outcomes",
         &[("HERMES_TEST_CLIPBOARD_TEXT", &mock)],
         |home, output| {
-            assert_eq!(output.len(), 2);
+            assert_eq!(output.len(), 4);
             assert_eq!(
                 output[0],
                 "Copy skipped: no assistant message content available yet."
             );
+            assert_eq!(output[1], "Copied latest assistant message (2 chars).");
+            assert!(output[2].starts_with("Clipboard unavailable ("));
+            assert!(output[2].ends_with("Copy directly from transcript as fallback."));
             let mut entries = fs::read_dir(home.join("pastes")).expect("read paste directory");
             let file = entries
                 .next()
@@ -193,9 +196,9 @@ async fn paste_show_uses_the_full_mock_clipboard_and_copy_skips_blank_answers() 
                 .path();
             assert!(entries.next().is_none());
             assert_eq!(fs::read_to_string(&file).expect("read paste file"), text);
-            assert!(output[1].contains(&format!("  - saved: {}\n", file.display())));
-            assert!(output[1].contains(&format!("  - chars: {}\n", text.chars().count())));
-            assert!(output[1].contains(&format!("  - preview: {text}\n")));
+            assert!(output[3].contains(&format!("  - saved: {}\n", file.display())));
+            assert!(output[3].contains(&format!("  - chars: {}\n", text.chars().count())));
+            assert!(output[3].contains(&format!("  - preview: {text}\n")));
         },
     ) else {
         return;
@@ -216,6 +219,18 @@ async fn paste_show_uses_the_full_mock_clipboard_and_copy_skips_blank_answers() 
                 .is_empty()
     }));
     handled(handle_copy_command(&mut app));
+    add_message(&mut app, hermes_core::MessageRole::Assistant, "older reply");
+    add_message(&mut app, hermes_core::MessageRole::Assistant, " λ🦀 ");
+    add_message(&mut app, hermes_core::MessageRole::Assistant, "\n");
+    add_message(&mut app, hermes_core::MessageRole::User, "follow-up");
+    handled(handle_copy_command_with(&mut app, |text| {
+        assert_eq!(text, "λ🦀");
+        Ok(())
+    }));
+    handled(handle_copy_command_with(&mut app, |text| {
+        assert_eq!(text, "λ🦀");
+        Err(arboard::Error::ClipboardNotSupported)
+    }));
     handled(handle_paste_command(&mut app, &["SHOW"]));
 }
 

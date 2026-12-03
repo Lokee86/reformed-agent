@@ -856,6 +856,13 @@ fn handle_deny_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Ag
 }
 
 fn handle_copy_command(app: &mut App) -> Result<CommandResult, AgentError> {
+    handle_copy_command_with(app, |text| arboard::Clipboard::new()?.set_text(text))
+}
+
+fn handle_copy_command_with(
+    app: &mut App,
+    copy: impl FnOnce(String) -> Result<(), arboard::Error>,
+) -> Result<CommandResult, AgentError> {
     let maybe_text = app.transcript_messages().into_iter().rev().find_map(|msg| {
         if msg.role != hermes_core::MessageRole::Assistant {
             return None;
@@ -876,13 +883,11 @@ fn handle_copy_command(app: &mut App) -> Result<CommandResult, AgentError> {
         return Ok(CommandResult::Handled);
     };
 
-    match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text.clone())) {
+    let char_count = text.chars().count();
+    match copy(text) {
         Ok(()) => emit_command_output(
             app,
-            format!(
-                "Copied latest assistant message ({} chars).",
-                text.chars().count()
-            ),
+            format!("Copied latest assistant message ({char_count} chars)."),
         ),
         Err(err) => emit_command_output(
             app,
