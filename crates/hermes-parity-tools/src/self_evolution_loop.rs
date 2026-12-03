@@ -13,9 +13,9 @@ use crate::script_helpers::{
     tail_chars, write_json_pretty,
 };
 
-const DEFAULT_GOLDEN_CMD: &str = "python3 scripts/run-golden-parity-harness.py --auto-issue";
-const DEFAULT_EVAL_CMD: &str =
-    "cargo run --locked -q -p hermes-parity-tools -- run-eval-trend-gate --allow-missing-baseline --json";
+const DEFAULT_GOLDEN_CMD: &str =
+    "cargo run --locked -q -p hermes-parity-tools -- run-golden-parity-harness --auto-issue";
+const DEFAULT_EVAL_CMD: &str = "cargo run --locked -q -p hermes-parity-tools -- run-eval-trend-gate --allow-missing-baseline --json";
 const DEFAULT_ELITE_CMD: &str =
     "cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate --json";
 

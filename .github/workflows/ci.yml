@@ -84,7 +84,6 @@ jobs:
         run: |
           python3 -m py_compile scripts/upstream_webhook_sync.py
           python3 -m py_compile scripts/publish_automation_summary.py
-          python3 -m py_compile scripts/run-golden-parity-harness.py
       - name: Python parity governance tests
         run: |
           python3 -m venv "${RUNNER_TEMP:?}/parity-governance"

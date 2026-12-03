@@ -110,8 +110,7 @@ run cargo test -p hermes-source-parity-tests --test global_parity_governance
 
 for script in \
   scripts/upstream_webhook_sync.py \
-  scripts/publish_automation_summary.py \
-  scripts/run-golden-parity-harness.py; do
+  scripts/publish_automation_summary.py; do
   run python3 -m py_compile "${script}"
 done
 

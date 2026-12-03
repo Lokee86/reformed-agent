@@ -1,5 +1,4 @@
 //! Golden parity harness for CLI command surface and key TUI flow contracts.
-//! Port of `scripts/run-golden-parity-harness.py`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -351,6 +350,15 @@ pub fn run(args: GoldenParityArgs) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn required_tui_tests_are_in_the_cli_source() {
+        let tui = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hermes-cli/src/tui.rs");
+        let found = parse_tui_tests(&tui).unwrap();
+        for name in REQUIRED_TUI_TESTS {
+            assert!(found.contains(*name), "TUI test is missing: {name}");
+        }
+    }
 
     #[test]
     fn golden_parity_reports_missing_roots_before_writing() {

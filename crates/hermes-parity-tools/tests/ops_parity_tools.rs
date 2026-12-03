@@ -1001,8 +1001,11 @@ fn self_evolution_loop_combines_gate_reports_and_honours_skip_flags() {
 }
 
 #[test]
-fn self_evolution_loop_default_elite_cmd_runs_parity_tools() {
-    let tmp = tempfile::tempdir().unwrap();
+fn self_evolution_loop_default_gates_run_parity_tools() {
+    let tmp = tempfile::Builder::new()
+        .prefix("croft-manor-")
+        .tempdir()
+        .unwrap();
     let root = tmp.path();
     let home = root.join("home");
     let mock_bin = root.join("bin");
@@ -1012,6 +1015,7 @@ fn self_evolution_loop_default_elite_cmd_runs_parity_tools() {
     let profile = format!("export PATH='{}':\"$PATH\"\n", mock_bin.display());
     fs::write(home.join(".bash_profile"), &profile).unwrap();
     fs::write(home.join(".profile"), &profile).unwrap();
+    fs::write(root.join("golden.json"), r#"{"ok":true}"#).unwrap();
     fs::write(
         root.join("elite.json"),
         r#"{"ok":true,"summary":{"passed_sections":8,"total_sections":8}}"#,
@@ -1020,7 +1024,12 @@ fn self_evolution_loop_default_elite_cmd_runs_parity_tools() {
     write_executable(
         &mock_bin.join("cargo"),
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\nprintf '[elite-sync-gate] Report: elite.json\\n'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n\
+            case \"$7\" in\n\
+                run-golden-parity-harness) printf '[golden-parity] Report: golden.json\\n' ;;\n\
+                run-elite-sync-gate) printf '[elite-sync-gate] Report: elite.json\\n' ;;\n\
+                *) exit 2 ;;\n\
+            esac\n",
             args_log.display()
         ),
     );
@@ -1028,7 +1037,6 @@ fn self_evolution_loop_default_elite_cmd_runs_parity_tools() {
     let out = Command::new(bin())
         .args([
             "run-self-evolution-loop",
-            "--skip-golden",
             "--skip-eval",
             "--report-path",
             "loop.json",
@@ -1041,11 +1049,22 @@ fn self_evolution_loop_default_elite_cmd_runs_parity_tools() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(
-        fs::read_to_string(&args_log).unwrap().trim(),
-        "run --locked -q -p hermes-parity-tools -- run-elite-sync-gate --json"
+        fs::read_to_string(&args_log)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "run --locked -q -p hermes-parity-tools -- run-golden-parity-harness --auto-issue",
+            "run --locked -q -p hermes-parity-tools -- run-elite-sync-gate --json"
+        ]
     );
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["ok"], true);
+    assert_eq!(report["sections"]["golden_parity"]["report_ok"], true);
+    assert_eq!(
+        report["sections"]["golden_parity"]["command"],
+        "cargo run --locked -q -p hermes-parity-tools -- run-golden-parity-harness --auto-issue"
+    );
     assert_eq!(
         report["sections"]["elite_sync"]["command"],
         "cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate --json"
