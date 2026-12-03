@@ -57,6 +57,13 @@ archive's own `<archive>.sigstore.json` bundle with `cosign verify-blob --bundle
 Both installers install `hermes-agent-ultra` and `hermes-ultra`, leaving any existing
 `hermes` command untouched.
 
+Each release archive also carries a build provenance attestation. To confirm that this
+repository's release workflow built a downloaded archive, run:
+
+```bash
+gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
+```
+
 ### From source
 
 ```bash
