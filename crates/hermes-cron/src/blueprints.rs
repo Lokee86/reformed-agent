@@ -574,8 +574,9 @@ fn weekday_name_to_cron(raw: &str) -> Result<&'static str, String> {
 }
 
 fn quote_value(raw: &str) -> String {
-    if raw.chars().any(char::is_whitespace) {
-        format!("\"{}\"", raw.replace('"', "\\\""))
+    if raw.contains(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '\'' | '\\')) {
+        let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
     } else {
         raw.to_string()
     }
@@ -678,6 +679,28 @@ mod tests {
         assert_eq!(spec.schedule, "15 10 * * 1-5");
         assert_eq!(spec.prompt, "Remind the user: drink water");
         assert_eq!(spec.deliver, "local");
+    }
+
+    #[test]
+    fn rendered_reminders_roundtrip_literal_quotes_and_backslashes() {
+        let blueprint = get_blueprint("custom-reminder").unwrap();
+        for what in [
+            r#"read "Planning""#,
+            "today's",
+            r"notes\week",
+            r"notes\",
+            r#"read\"Planning\""#,
+        ] {
+            let slots = BTreeMap::from([("what".to_string(), what.to_string())]);
+            let command = blueprint_slash_command(&blueprint, Some(&slots));
+            let args = command.strip_prefix("/blueprint ").unwrap();
+
+            assert_eq!(
+                resolve_blueprint_command(args).unwrap(),
+                BlueprintCommandAction::Filled(fill_blueprint(&blueprint, &slots).unwrap()),
+                "{what}"
+            );
+        }
     }
 
     #[test]
