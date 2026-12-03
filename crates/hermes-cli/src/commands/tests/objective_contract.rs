@@ -40,7 +40,8 @@ async fn objective_lifecycle_persists_state_and_controls_prompt_injection() {
     let mut app = build_test_app_with_stream(home.path()).await;
     let objective = "Document the public CLI";
 
-    assert_objective_output(&mut app, &[], "No objective set.").await;
+    let empty = command_output(&mut app, "/objective", &[]).await;
+    assert!(empty.starts_with("No objective set.\nUsage: `/objective <text>`"));
     assert_objective_output(
         &mut app,
         &["status"],
@@ -49,6 +50,22 @@ async fn objective_lifecycle_persists_state_and_controls_prompt_injection() {
     .await;
     assert_objective_output(&mut app, &["lifecycle"], "No objective contract.").await;
     assert_objective_output(&mut app, &["behavior"], "No objective contract.").await;
+    for (args, expected) in [
+        (
+            &["constraints"][..],
+            "No objective contract. Set one with `/objective <text>`.",
+        ),
+        (
+            &["counterfactual", "|", "fewer repeats"],
+            "Counterfactual scenario cannot be empty. Use: /objective counterfactual <scenario> | <expected_delta>",
+        ),
+        (&["ledger", "bogus"], "Usage: /objective ledger [status|tail [n]|clear]"),
+        (&["context", "bogus"], "Usage: /objective context [status|list|max|balanced|fast]"),
+    ] {
+        assert_eq!(command_output(&mut app, "/objective", args).await, expected);
+    }
+    assert!(app.session_objective.is_none());
+    assert!(load_objective_contract().unwrap().is_none());
     assert_objective_output(&mut app, &[objective], "Session objective set:").await;
     let created = load_objective_contract().unwrap().unwrap();
     assert_eq!(created.objective_text, objective);
@@ -133,6 +150,13 @@ async fn objective_profile_changes_persist_and_reset_to_general_defaults() {
         "contextlattice-primary"
     );
     assert_objective_output(&mut app, &["profile", "show"], "preferred_languages:\n- rust").await;
+    let mut profile = load_objective_profile().unwrap();
+    profile.preferred_repos = vec!["docs-fixture".into()];
+    profile.preferred_languages.clear();
+    crate::alpha_runtime::set_objective_profile(profile).unwrap();
+    let output = command_output(&mut app, "/objective", &["profile", "show"]).await;
+    assert!(output.contains("\npreferred_repos:\n- docs-fixture"));
+    assert!(!output.contains("preferred_languages:"));
     assert_objective_output(&mut app, &["profile", "reset"], "profile_id=repo-general").await;
     assert_eq!(load_objective_profile().unwrap().profile_id, "repo-general");
 }
@@ -279,6 +303,44 @@ async fn objective_commands_persist_policy_and_workspace_records() {
 }
 
 #[tokio::test]
+async fn objective_reports_render_a_saved_contract_with_empty_optional_fields() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::objective_contract::objective_reports_render_a_saved_contract_with_empty_optional_fields",
+    ) {
+        return;
+    }
+    let _guard = test_env_lock::lock_async().await;
+    let home = tempdir().expect("create temporary home");
+    let _home = TempHomeGuard::new(home.path());
+    let mut app = build_test_app_with_stream(home.path()).await;
+    assert_objective_output(&mut app, &["Write a short guide"], "Session objective set:").await;
+    let mut contract = load_objective_contract().unwrap().unwrap();
+    contract.status_reason = "  ".into();
+    contract.behavior_directives.clear();
+    contract.success_criteria.clear();
+    contract.utility.terms.clear();
+    contract.horizons = vec![crate::alpha_runtime::HorizonPlan {
+        horizon: "near".into(),
+        goals: vec!["Add the index".into()],
+    }];
+    std::fs::write(
+        crate::alpha_runtime::alpha_state_dir().join("objective_contract.json"),
+        serde_json::to_vec(&contract).unwrap(),
+    )
+    .unwrap();
+
+    let status = command_output(&mut app, "/objective", &["status"]).await;
+    assert!(status.lines().any(|line| line == "status_reason: (none)"));
+    let behavior = command_output(&mut app, "/objective", &["behavior"]).await;
+    assert!(behavior.contains(&format!("objective_id={}\nmode=balanced", contract.id)));
+    assert!(!behavior.contains("directives:"));
+    assert!(!behavior.contains("success_criteria:"));
+    let plan = command_output(&mut app, "/objective", &["plan"]).await;
+    assert!(plan.contains("\n- near:\n  - Add the index"));
+    assert!(!plan.contains("Utility weights:"));
+}
+
+#[tokio::test]
 async fn objective_verifier_checks_trend_and_deduplicates_evidence_paths() {
     if !crate::isolated_test_profile::enter(
         "commands::tests::objective_contract::objective_verifier_checks_trend_and_deduplicates_evidence_paths",
@@ -297,6 +359,12 @@ async fn objective_verifier_checks_trend_and_deduplicates_evidence_paths() {
     assert_objective_output(&mut app, &["plan"], "Utility weights:").await;
     assert_objective_output(&mut app, &["constraints"], "Objective hard constraints").await;
     assert_objective_output(&mut app, &["eval", "tail"], "(empty)").await;
+    assert_objective_output(
+        &mut app,
+        &["eval", "status"],
+        "samples=0\nlatest_score=0.000\navg_score=0.000\n",
+    )
+    .await;
     assert_objective_output(&mut app, &["verify"], "verified_files_total=0").await;
 
     std::fs::write("verified-evidence.txt", "fixture evidence\n").unwrap();
