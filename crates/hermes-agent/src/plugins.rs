@@ -716,6 +716,33 @@ mod tests {
         async fn shutdown(&self) -> Result<(), AgentError> {
             Ok(())
         }
+
+        fn register(&self, ctx: &mut PluginContext) {
+            let contribution = Arc::new(TestPlugin);
+            ctx.register_tool(contribution.schema(), contribution.clone());
+            ctx.set_context_engine(contribution);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ToolHandler for TestPlugin {
+        async fn execute(&self, _params: Value) -> Result<String, hermes_core::ToolError> {
+            Ok("fixture result".into())
+        }
+
+        fn schema(&self) -> ToolSchema {
+            ToolSchema::new(
+                "fixture_tool",
+                "Return a fixed fixture result",
+                hermes_core::JsonSchema::new("object"),
+            )
+        }
+    }
+
+    impl ContextEngine for TestPlugin {
+        fn inject(&self, query: &str) -> Option<String> {
+            Some(format!("fixture context: {query}"))
+        }
     }
 
     struct HookPlugin;
@@ -770,12 +797,31 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_plugin_register() {
+    #[tokio::test]
+    async fn test_plugin_register() {
         let mut mgr = PluginManager::new();
         mgr.register(Arc::new(TestPlugin));
         assert_eq!(mgr.list_plugins().len(), 1);
         assert_eq!(mgr.list_plugins()[0].name, "test");
+
+        let tools = mgr.get_plugin_tools();
+        assert_eq!(tools.len(), 1);
+        let (schema, tool) = &tools[0];
+        assert_eq!(schema.name, "fixture_tool");
+        assert_eq!(mgr.all_tools()[0].0, *schema);
+        assert_eq!(
+            tool.execute(serde_json::json!({})).await.unwrap(),
+            "fixture result"
+        );
+        assert_eq!(
+            mgr.context
+                .context_engine
+                .as_ref()
+                .unwrap()
+                .inject("hello")
+                .as_deref(),
+            Some("fixture context: hello")
+        );
     }
 
     #[tokio::test]
@@ -1024,11 +1070,10 @@ mod tests {
 
     #[test]
     fn test_plugin_context_inject_message() {
-        let mut ctx = PluginContext::new();
+        let mut ctx = PluginContext::default();
         ctx.inject_message("hello".to_string());
         ctx.inject_message("world".to_string());
-        let msgs = ctx.drain_injected_messages();
-        assert_eq!(msgs.len(), 2);
+        assert_eq!(ctx.drain_injected_messages(), ["hello", "world"]);
         assert!(ctx.drain_injected_messages().is_empty());
     }
 
