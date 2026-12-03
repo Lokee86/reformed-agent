@@ -158,46 +158,41 @@ impl SuggestionStore {
         reference: &str,
     ) -> Result<Option<SuggestionRecord>, SuggestionError> {
         let records = self.load_suggestions()?;
-        Ok(resolve_suggestion(&records, reference)
+        Ok(suggestion_index(&records, reference)
+            .and_then(|index| records.get(index))
             .filter(|record| record.status == SuggestionStatus::Pending)
             .cloned())
     }
 
     pub fn dismiss_suggestion(&self, reference: &str) -> Result<bool, SuggestionError> {
-        with_suggestion_lock(|| {
-            let mut records = self.load_suggestions_unlocked()?;
-            let Some(record) = resolve_suggestion(&records, reference) else {
-                return Ok(false);
-            };
-            if record.status != SuggestionStatus::Pending {
-                return Ok(false);
-            }
-            let id = record.id.clone();
-            let changed = set_status(&mut records, &id, SuggestionStatus::Dismissed);
-            if changed {
-                self.save_suggestions_unlocked(&records)?;
-            }
-            Ok(changed)
+        self.resolve_pending(SuggestionStatus::Dismissed, |records| {
+            suggestion_index(records, reference)
         })
     }
 
     pub fn mark_accepted(&self, suggestion_id: &str) -> Result<bool, SuggestionError> {
+        self.resolve_pending(SuggestionStatus::Accepted, |records| {
+            records.iter().position(|record| record.id == suggestion_id)
+        })
+    }
+
+    fn resolve_pending(
+        &self,
+        status: SuggestionStatus,
+        find: impl FnOnce(&[SuggestionRecord]) -> Option<usize>,
+    ) -> Result<bool, SuggestionError> {
         with_suggestion_lock(|| {
             let mut records = self.load_suggestions_unlocked()?;
-            let Some(record) = records
-                .iter()
-                .find(|record| record.id.as_str() == suggestion_id)
-            else {
+            let Some(record) = find(&records).and_then(|index| records.get_mut(index)) else {
                 return Ok(false);
             };
             if record.status != SuggestionStatus::Pending {
                 return Ok(false);
             }
-            let changed = set_status(&mut records, suggestion_id, SuggestionStatus::Accepted);
-            if changed {
-                self.save_suggestions_unlocked(&records)?;
-            }
-            Ok(changed)
+            record.status = status;
+            record.resolved_at = Some(Timestamp::now());
+            self.save_suggestions_unlocked(&records)?;
+            Ok(true)
         })
     }
 
@@ -335,47 +330,27 @@ fn add_suggestion_to_records(
     Ok(Some(record))
 }
 
-fn resolve_suggestion<'a>(
-    records: &'a [SuggestionRecord],
-    reference: &str,
-) -> Option<&'a SuggestionRecord> {
+fn suggestion_index(records: &[SuggestionRecord], reference: &str) -> Option<usize> {
     let reference = reference.trim();
     if reference.is_empty() {
         return None;
     }
-    if let Some(record) = records.iter().find(|record| record.id == reference) {
-        return Some(record);
+    if let Some(index) = records.iter().position(|record| record.id == reference) {
+        return Some(index);
     }
     if let Ok(index) = reference.parse::<usize>() {
         if index > 0 {
             return records
                 .iter()
-                .filter(|record| record.status == SuggestionStatus::Pending)
-                .nth(index - 1);
+                .enumerate()
+                .filter(|(_, record)| record.status == SuggestionStatus::Pending)
+                .nth(index - 1)
+                .map(|(index, _)| index);
         }
     }
     records
         .iter()
-        .find(|record| record.title.eq_ignore_ascii_case(reference))
-}
-
-fn set_status(
-    records: &mut [SuggestionRecord],
-    suggestion_id: &str,
-    status: SuggestionStatus,
-) -> bool {
-    let Some(record) = records
-        .iter_mut()
-        .find(|record| record.id.as_str() == suggestion_id)
-    else {
-        return false;
-    };
-    if record.status == status {
-        return false;
-    }
-    record.status = status;
-    record.resolved_at = Some(Timestamp::now());
-    true
+        .position(|record| record.title.eq_ignore_ascii_case(reference))
 }
 
 fn suggestion_lock() -> &'static Mutex<()> {
@@ -563,6 +538,52 @@ mod tests {
             .seed_catalog_suggestions()
             .expect("seed catalog suggestions again");
         assert!(created_again.is_empty());
+    }
+
+    #[test]
+    fn dismissing_by_position_updates_the_selected_record_even_with_repeated_ids() {
+        let (store, _dir) = temp_store();
+        let mut records = store.seed_catalog_suggestions().unwrap();
+        records[1].id = records[0].id.clone();
+        // The legacy array format can contain more than one record with the same id.
+        std::fs::write(store.path(), serde_json::to_vec(&records).unwrap()).unwrap();
+        assert!(!store.mark_accepted("1").unwrap());
+        assert!(store.mark_accepted(&records[0].id).unwrap());
+        let before = store.load_suggestions().unwrap();
+        assert_eq!(store.get_pending("1").unwrap().as_ref(), Some(&before[1]));
+
+        assert!(store.dismiss_suggestion("1").unwrap());
+        let after = store.load_suggestions().unwrap();
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1].status, SuggestionStatus::Dismissed);
+        assert!(after[1].resolved_at.is_some());
+        assert_eq!(after[2..], before[2..]);
+    }
+
+    #[test]
+    fn invalid_suggestion_metadata_leaves_the_list_unchanged() {
+        let (store, _dir) = temp_store();
+        let mut records = store.seed_catalog_suggestions().unwrap();
+        records.truncate(1);
+        let before = records.clone();
+        for (title, source, key) in [
+            ("  ", "catalog", "new"),
+            ("New", "catalog", "  "),
+            ("New", "unknown", "new"),
+        ] {
+            let input = AddSuggestionInput {
+                title: title.into(),
+                description: String::new(),
+                source: source.into(),
+                job_spec: records[0].job_spec.clone(),
+                dedup_key: key.into(),
+            };
+            assert!(matches!(
+                add_suggestion_to_records(&mut records, input),
+                Err(SuggestionError::Invalid(_))
+            ));
+            assert_eq!(records, before);
+        }
     }
 
     #[test]
