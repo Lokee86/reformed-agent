@@ -371,6 +371,27 @@ mod tests {
     }
 
     #[test]
+    fn split_preserves_formatting_across_a_multibyte_character_boundary() {
+        for (text, limit, expected) in [
+            ("*ab🙂*", 6, ["*ab*", "*🙂*"]),
+            ("**abc🙂**", 8, ["**abc**", "**🙂**"]),
+            ("~~abc🙂~~", 8, ["~~abc~~", "~~🙂~~"]),
+            ("`ab🙂`", 6, ["`ab`", "`🙂`"]),
+        ] {
+            assert_eq!(split_markdown(text, limit), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn split_keeps_leading_whitespace_when_a_word_needs_a_hard_split() {
+        for text in ["\n\nabcdef", "\nabcdef", " abcdef"] {
+            let chunks = split_markdown(text, 4);
+            assert_eq!(chunks.concat(), text);
+            assert!(chunks.iter().all(|chunk| (1..=4).contains(&chunk.len())));
+        }
+    }
+
+    #[test]
     fn test_split_short_text() {
         let chunks = split_markdown("hello world", 100);
         assert_eq!(chunks, vec!["hello world"]);
@@ -431,10 +452,10 @@ mod tests {
 
     #[test]
     fn test_discord_markdown_headers() {
-        let result = to_discord_markdown("# Title\n## Subtitle\nNormal text");
-        assert!(result.contains("**Title**"));
-        assert!(result.contains("**Subtitle**"));
-        assert!(result.contains("Normal text"));
+        assert_eq!(
+            to_discord_markdown("# Title\n## Subtitle\n  ### Detail\nNormal text"),
+            "**Title**\n**Subtitle**\n**Detail**\nNormal text"
+        );
     }
 
     #[test]
