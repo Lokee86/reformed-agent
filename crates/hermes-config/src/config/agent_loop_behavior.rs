@@ -236,32 +236,12 @@ fn deserialize_option_boolish<'de, D>(deserializer: D) -> Result<Option<bool>, D
 where
     D: Deserializer<'de>,
 {
-    struct OptionBoolishVisitor;
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Boolish(#[serde(deserialize_with = "deserialize_boolish")] bool);
 
-    impl<'de> Visitor<'de> for OptionBoolishVisitor {
-        type Value = Option<bool>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a bool, bool-like string, or null")
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E> {
-            Ok(None)
-        }
-
-        fn visit_some<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-        where
-            D2: Deserializer<'de>,
-        {
-            deserialize_boolish(deserializer).map(Some)
-        }
-    }
-
-    deserializer.deserialize_option(OptionBoolishVisitor)
+    let value = Option::<Boolish>::deserialize(deserializer)?;
+    Ok(value.map(|flag| flag.0))
 }
 
 fn deserialize_string_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
