@@ -80,6 +80,7 @@ paths = [
 description = "generic-api-key in the files it was triaged in"
 targetRules = ["generic-api-key"]
 paths = [
+  '''^crates/hermes-desktop-gateway/src/chat/host/unix/tests/redact_spans\.rs$''',
   '''^crates/hermes-intelligence/src/redact\.rs$''',
   '''^crates/hermes-tools/src/credential_guard\.rs$''',
   '''^crates/hermes-tools/src/tools/browser\.rs$''',
@@ -103,6 +104,7 @@ paths = [
 description = "generic-credential-uri in the files it was triaged in"
 targetRules = ["generic-credential-uri"]
 paths = [
+  '''^crates/hermes-desktop-gateway/src/chat/host/unix/tests/redact_spans\.rs$''',
   '''^crates/hermes-intelligence/src/redact\.rs$''',
   '''^crates/hermes-tools/src/tools/url_safety\.rs$''',
   '''^optional-skills/devops/docker-management/SKILL\.md$''',
@@ -118,6 +120,7 @@ paths = [
 description = "generic-password in the files it was triaged in"
 targetRules = ["generic-password"]
 paths = [
+  '''^crates/hermes-desktop-gateway/src/chat/host/unix/tests/redact_spans\.rs$''',
   '''^crates/hermes-gateway/src/platforms/email\.rs$''',
   '''^optional-skills/migration/openclaw-migration/scripts/openclaw_to_hermes\.py$''',
   '''^optional-skills/security/1password/SKILL\.md$''',
@@ -143,6 +146,7 @@ paths = [
 description = "jwt in the files it was triaged in"
 targetRules = ["jwt"]
 paths = [
+  '''^crates/hermes-desktop-gateway/src/chat/host/unix/tests/redact_spans\.rs$''',
   '''^crates/hermes-intelligence/src/redact\.rs$''',
 ]
 
