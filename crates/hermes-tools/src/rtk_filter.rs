@@ -161,7 +161,7 @@ impl RtkFilterEngine {
 
         let out = lines.join("\n").trim().to_string();
         if out.is_empty() {
-            raw_output.trim().to_string()
+            text.trim().to_string()
         } else {
             out
         }
@@ -580,6 +580,14 @@ mod tests {
             engine.filter_output("terminal", &Value::Null, "\x1b[0m"),
             ""
         );
+
+        // Noise-only output falls back to the cleaned text, never the raw bytes.
+        let secret = format!("ghp_{}", "A".repeat(40));
+        let raw = format!("\x1b[32mFinished checks for {secret}\x1b[0m\r\n");
+        let shown = engine.filter_output("terminal", &json!({ "command": "cargo test" }), &raw);
+        assert!(shown.starts_with("Finished checks for "));
+        assert!(!shown.contains(&secret));
+        assert!(!shown.contains('\x1b'));
     }
 
     #[test]
