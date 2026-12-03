@@ -828,10 +828,35 @@ fn create_adds_a_task_to_the_workers_board() {
     let triage = as_worker(
         &fx,
         Tool::Create,
-        json!({"title": "idea", "lane": "triage"}),
+        json!({"title": "idea", "lane": "triage", "goal_mode": " No "}),
     )
     .unwrap();
     assert_eq!(triage["lane"], "triage");
+    assert!(!task(&fx, "main", triage["task_id"].as_str().unwrap()).goal_mode);
+}
+
+#[tokio::test]
+async fn create_tool_saves_a_single_parent_and_the_goal_turn_limit() {
+    let fx = fixture();
+    let tool = KanbanTool {
+        tool: Tool::Create,
+        ctx: Arc::new(fx.ctx(None)),
+    };
+    assert_eq!(tool.schema().name, "kanban_create");
+    let reply = tool
+        .execute(json!({
+            "title": "review",
+            "depends_on": " k-0002 ",
+            "goal_mode": true,
+            "goal_max_turns": 10000
+        }))
+        .await
+        .unwrap();
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    let saved = task(&fx, "main", reply["task_id"].as_str().unwrap());
+    assert_eq!(saved.depends_on, ["K-0002"]);
+    assert!(saved.goal_mode);
+    assert_eq!(saved.goal_max_turns, Some(10000));
 }
 
 #[test]
@@ -839,6 +864,8 @@ fn create_refuses_bad_input_without_a_trace() {
     let fx = fixture();
     let before = std::fs::read(&fx.path).unwrap();
     for (args, needle) in [
+        (json!(["title", "x"]), "arguments must be a JSON object"),
+        (json!({"title": false}), "title must be a string"),
         (json!({"title": " "}), "title is required"),
         (json!({"title": "x", "lane": "doing"}), "triage or todo"),
         (
@@ -850,11 +877,56 @@ fn create_refuses_bad_input_without_a_trace() {
             "task K-0099 not found",
         ),
         (json!({"title": "x", "depends_on": 3}), "list of strings"),
+        (
+            json!({"title": "x", "goal_mode": "sometimes"}),
+            "goal_mode must be true or false",
+        ),
+        (
+            json!({"title": "x", "goal_mode": 1}),
+            "goal_mode must be true or false",
+        ),
         (json!({"title": "x", "goal_max_turns": 0}), "goal_max_turns"),
+        (
+            json!({"title": "x", "goal_max_turns": 10001}),
+            "goal_max_turns must be 1 to 10000",
+        ),
     ] {
         assert_refused(as_worker(&fx, Tool::Create, args), needle);
     }
     assert_eq!(std::fs::read(&fx.path).unwrap(), before);
+}
+
+#[test]
+fn a_shared_ancestor_is_allowed_but_a_link_back_to_it_is_a_cycle() {
+    let fx = fixture();
+    let create = |title: &str, parents: &[&str]| {
+        let reply = as_orchestrator(
+            &fx,
+            Tool::Create,
+            json!({"title": title, "depends_on": parents}),
+        )
+        .unwrap();
+        reply["task_id"].as_str().unwrap().to_owned()
+    };
+    let left = create("left", &["K-0002"]);
+    let right = create("right", &["K-0002"]);
+    let join = create("join", &[&left, &right]);
+    for branch in [&left, &right] {
+        assert_eq!(task(&fx, "main", branch).depends_on, ["K-0002"]);
+    }
+    assert_eq!(task(&fx, "main", &join).depends_on, [left, right]);
+    let last = create("last", &[]);
+    let link = |parent: &str, child: &str| {
+        as_orchestrator(
+            &fx,
+            Tool::Link,
+            json!({"parent_id": parent, "child_id": child}),
+        )
+    };
+    link(&join, &last).unwrap();
+    assert_eq!(task(&fx, "main", &last).depends_on, [join]);
+    assert_refused(link(&last, "K-0002"), "would form a cycle");
+    assert!(task(&fx, "main", "K-0002").depends_on.is_empty());
 }
 
 #[test]
@@ -1239,6 +1311,11 @@ fn oversized_input_is_refused_without_a_trace() {
             Tool::Create,
             json!({"title": "x", "depends_on": many}),
             "depends_on has 51 items",
+        ),
+        (
+            Tool::Create,
+            json!({"title": "x", "depends_on": ["é".repeat(4097)]}),
+            "an item of depends_on is 8194 bytes",
         ),
         (
             Tool::Block,
