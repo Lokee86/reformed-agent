@@ -6,16 +6,14 @@ use hermes_core::{AgentError, LlmResponse, StreamChunk};
 /// Answers every request with fixed cache usage and records the requests.
 struct CacheProvider {
     calls: Mutex<Vec<(Vec<Message>, Option<u32>)>>,
-    read: u64,
-    write: u64,
+    usage: Option<UsageStats>,
 }
 
 impl CacheProvider {
     fn new(read: u64, write: u64) -> Arc<Self> {
         Arc::new(Self {
             calls: Mutex::new(Vec::new()),
-            read,
-            write,
+            usage: Some(usage(read, write)),
         })
     }
 
@@ -41,7 +39,7 @@ impl LlmProvider for CacheProvider {
             .push((messages.to_vec(), max_tokens));
         Ok(LlmResponse {
             message: Message::assistant("."),
-            usage: Some(usage(self.read, self.write)),
+            usage: self.usage.clone(),
             model: "claude-test".to_string(),
             finish_reason: Some("max_tokens".to_string()),
         })
@@ -162,6 +160,22 @@ async fn a_full_map_evicts_the_session_sent_first() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_reply_without_usage_stops_after_one_ping() {
+    let provider = Arc::new(CacheProvider {
+        calls: Mutex::new(Vec::new()),
+        usage: None,
+    });
+    let stop = warm(
+        "ka-no-usage",
+        request(provider.clone(), "claude-test", None),
+        &plan(3, 60, None),
+    )
+    .await;
+    assert_eq!(stop, KeepAliveStop::RequestFailed);
+    assert_eq!(provider.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_ping_that_misses_ends_warming() {
     let provider = CacheProvider::new(0, 50_000);
     let stop = warm(
@@ -226,6 +240,42 @@ async fn no_ping_is_sent_whose_worst_case_would_pass_the_cost_cap() {
     .await;
     assert_eq!(stop, KeepAliveStop::CostCap);
     assert_eq!(hour.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn rearming_replaces_the_pending_ping_and_forgetting_prevents_another() {
+    let session = "ka-replace";
+    let first = CacheProvider::new(50_000, 0);
+    remember(session, request(first.clone(), "claude-test", None));
+    arm(session, plan(3, 60, None));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let second = CacheProvider::new(50_000, 0);
+    remember(session, request(second.clone(), "claude-test", None));
+    arm(session, plan(1, 60, None));
+    tokio::time::sleep(Duration::from_secs(260)).await;
+    assert!(first.calls().is_empty());
+    assert_eq!(second.calls().len(), 1);
+    assert!(!ARMED.lock().unwrap().contains_key(session));
+
+    forget(session);
+    arm(session, plan(1, 60, None));
+    tokio::time::sleep(Duration::from_secs(260)).await;
+    assert_eq!(second.calls().len(), 1);
+}
+
+#[test]
+fn an_empty_session_or_missing_runtime_never_arms_a_ping() {
+    let provider = CacheProvider::new(50_000, 0);
+    remember("", request(provider.clone(), "claude-test", None));
+    assert!(!LAST_REQUEST.lock().unwrap().contains_key(""));
+
+    let session = "ka-no-runtime";
+    remember(session, request(provider.clone(), "claude-test", None));
+    arm(session, plan(1, 60, None));
+    assert!(!ARMED.lock().unwrap().contains_key(session));
+    assert!(provider.calls().is_empty());
+    forget(session);
 }
 
 #[tokio::test(start_paused = true)]

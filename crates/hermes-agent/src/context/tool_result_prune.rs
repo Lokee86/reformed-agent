@@ -376,6 +376,10 @@ pub(crate) fn record_cache_touch_at(session_id: &str, at: Instant) {
     let Ok(mut clock) = LAST_REQUEST.lock() else {
         return;
     };
+    touch_clock(&mut clock, session_id, at);
+}
+
+fn touch_clock(clock: &mut HashMap<String, Instant>, session_id: &str, at: Instant) {
     clock.insert(session_id.to_string(), at);
     if clock.len() > CLOCK_SESSIONS_MAX {
         if let Some(oldest) = clock

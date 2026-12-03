@@ -56,6 +56,44 @@ fn archives_old_results_and_names_the_file() {
 }
 
 #[test]
+fn archived_previews_bound_unicode_arguments_and_keep_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut msgs = history(&[("c1", 70_000)], 12);
+    let label = "é".repeat(45);
+    let args = serde_json::json!({"a": 42, "b": label, "c": label, "d": label});
+    msgs[2] = call("c1", "read notes", &args.to_string());
+    let turn_start = msgs.len() - 2;
+    let out = prune_tool_results(&mut msgs, turn_start, &arch(&dir), "", 0);
+    assert_eq!(out.pruned, 1);
+    let stub = msgs[3].content.as_deref().unwrap();
+    let preview = format!(
+        " a=42 b={} c={} d={}",
+        "é".repeat(40),
+        "é".repeat(40),
+        "é".repeat(26)
+    );
+    assert!(stub.starts_with(&format!("[read notes]{preview} (70000 chars result)")));
+    let path = archive_pointer(stub).unwrap();
+    assert!(Path::new(path)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .contains("_read_notes_"));
+    assert_eq!(fs::read_to_string(path).unwrap(), "x".repeat(70_000));
+}
+
+#[test]
+fn a_failed_archive_returns_no_pointer_and_leaves_no_partial_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = arch(&dir);
+    assert!(write_archive(&missing, "s", "read", "c", "notes").is_none());
+    let other = dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    assert!(write_archive(&other, "s", "read", "c", "notes").is_none());
+    assert_eq!(fs::read_dir(other).unwrap().count(), 0);
+}
+
+#[test]
 fn leaves_the_newest_messages_and_the_running_turn_whole() {
     let dir = tempfile::tempdir().unwrap();
     // The result sits inside the newest 20 messages.
@@ -346,6 +384,28 @@ fn a_cache_use_guard_touches_the_clock_however_it_ends() {
     assert!(cache_expired("guarded", ttl));
     drop(CacheUse::new(Some("guarded")));
     assert!(!cache_expired("guarded", ttl));
+}
+
+#[test]
+fn clock_eviction_uses_the_last_touch_and_keeps_a_refreshed_session() {
+    let mut clock = HashMap::new();
+    let start = Instant::now();
+    for i in 0..CLOCK_SESSIONS_MAX {
+        touch_clock(
+            &mut clock,
+            &i.to_string(),
+            start + Duration::from_secs(i as u64),
+        );
+    }
+    let latest = start + Duration::from_secs(CLOCK_SESSIONS_MAX as u64);
+    touch_clock(&mut clock, "0", latest);
+    assert_eq!(clock.len(), CLOCK_SESSIONS_MAX);
+    assert!(clock.contains_key("1"));
+    touch_clock(&mut clock, "new", latest);
+    assert_eq!(clock.len(), CLOCK_SESSIONS_MAX);
+    assert_eq!(clock["0"], latest);
+    assert_eq!(clock["new"], latest);
+    assert!(!clock.contains_key("1"));
 }
 
 #[test]
