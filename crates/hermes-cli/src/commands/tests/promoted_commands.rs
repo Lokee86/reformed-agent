@@ -732,6 +732,67 @@
         let output = latest_ui_assistant_text(&app);
         assert!(output.contains("Planner queue status"));
         assert!(output.contains("queued="));
+        assert!(output.contains("steering=(none)"));
+        assert!(output.contains("objective=(none)"));
+
+        let steer = "界".repeat(161);
+        let objective = "é".repeat(160);
+        set_session_steer(&mut app, Some(steer.clone()));
+        app.set_session_objective(Some(objective.clone()));
+        handle_slash_command(&mut app, "/plan", &["list"])
+            .await
+            .expect("plan list");
+        let output = latest_ui_assistant_text(&app);
+        assert!(output.contains(&format!("steering={}…", "界".repeat(159))));
+        assert!(output.contains(&format!("objective={objective}")));
+        assert_eq!(current_session_steer(&app), Some(steer));
+        assert_eq!(app.session_objective.as_ref(), Some(&objective));
+    }
+
+    #[tokio::test]
+    async fn promoted_planner_and_graph_commands_explain_unknown_options() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+
+        for (cmd, args, usage) in [
+            ("/plan", &["caps", "unknown"][..], "Usage: /plan caps ["),
+            ("/graph", &["help"], "Usage: /graph ["),
+            ("/plan", &["depth", "unknown"], "Usage: /plan depth ["),
+            ("/graph", &["unknown"], "Usage: /graph ["),
+        ] {
+            let before = app.ui_messages.len();
+            let result = handle_slash_command(&mut app, cmd, args)
+                .await
+                .expect("command guidance");
+            assert_eq!(result, CommandResult::Handled);
+            assert!(app.ui_messages.len() > before, "{cmd} {args:?}");
+            assert!(
+                latest_ui_assistant_text(&app).contains(usage),
+                "{cmd} {args:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn promoted_kanban_routes_board_status_and_specification_usage() {
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::promoted_kanban_routes_board_status_and_specification_usage",
+        ) {
+            return;
+        }
+        let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+        for (action, expected) in [
+            ("status", "Kanban board:"),
+            ("SpEcIfY", "Usage: kanban specify <task-id>"),
+        ] {
+            let result = handle_slash_command(&mut app, "/kanban", &[action])
+                .await
+                .expect("kanban command");
+            assert_eq!(result, CommandResult::Handled);
+            assert!(latest_ui_assistant_text(&app).contains(expected), "{action}");
+        }
     }
 
     #[tokio::test]
