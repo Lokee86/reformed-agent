@@ -1,0 +1,36 @@
+# Reformed Agent
+
+> A Rust port of Hermes Agent and a Rust-first autonomous agent runtime that you run from the command line or through
+> chat platforms, which installs as Rust binaries and needs no Python or Node.js runtime.
+> It is a fork of Hermes Agent Ultra and aims at functional parity with NousResearch's
+> Hermes Agent.
+
+Version 0.22.0, based on Hermes Agent Ultra v0.22.0. Releases carry checksummed, cosign-signed
+prebuilt archives (Linux x86_64, aarch64 and musl, macOS x86_64 and aarch64, Windows x86_64),
+with `install.sh` for Linux and macOS and `scripts/install.ps1` for Windows. The binaries keep
+Ultra's names, `hermes-agent-ultra` and `hermes-ultra`. Tools that call another program, such
+as FFmpeg or `npx`, still need it.
+
+## Start
+
+- [README](https://github.com/yungSNAT/reformed-agent#readme): install, use, the comparisons, status and what Reformed changes.
+- [Install](https://github.com/yungSNAT/reformed-agent#install): prebuilt binaries, Homebrew and building from source.
+- [Quickstart](https://github.com/yungSNAT/reformed-agent/blob/main/README_QUICKSTART.md): install, setup and a first session.
+- [Status](https://github.com/yungSNAT/reformed-agent#status): base revision, releases, parity and known gaps.
+
+## Docs
+
+- [Installer troubleshooting](https://github.com/yungSNAT/reformed-agent/blob/main/docs/installer-troubleshooting.md): `command not found` and other install problems.
+- [MCP](https://github.com/yungSNAT/reformed-agent/blob/main/docs/mcp.md): connecting MCP servers and serving Reformed's tools over MCP.
+- [Local backends](https://github.com/yungSNAT/reformed-agent/blob/main/docs/local-backends.md): local and self-hosted model endpoints.
+- [Session lifecycle](https://github.com/yungSNAT/reformed-agent/blob/main/docs/session-lifecycle.md): where sessions live and who owns them.
+- [Parity reports](https://github.com/yungSNAT/reformed-agent/blob/main/docs/parity/README.md): how parity with upstream is measured.
+- [AGENTS.md](https://github.com/yungSNAT/reformed-agent/blob/main/AGENTS.md): repository map and checks for agents.
+- [CONTRIBUTING.md](https://github.com/yungSNAT/reformed-agent/blob/main/CONTRIBUTING.md): development setup and pull request rules.
+- [SECURITY.md](https://github.com/yungSNAT/reformed-agent/blob/main/SECURITY.md): how to report a vulnerability.
+- [UPSTREAM_ATTRIBUTION.md](https://github.com/yungSNAT/reformed-agent/blob/main/UPSTREAM_ATTRIBUTION.md): upstream credits and licences.
+
+## Related
+
+- [yungSNAT](https://github.com/yungSNAT): other yungSNAT tools.
+- [Hermes Agent Ultra](https://github.com/sheawinkler/hermes-agent-ultra): the fork's base.
