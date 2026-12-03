@@ -764,7 +764,7 @@ fn save_profile_aliases(
     }
     let raw =
         serde_json::to_string_pretty(aliases).map_err(|e| AgentError::Config(e.to_string()))?;
-    std::fs::write(path, raw)
+    hermes_config::atomic_write_bytes(path, raw.as_bytes())
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
 }
 
@@ -811,6 +811,578 @@ fn profile_alias_label(
     }
 }
 
+/// One plain filename: a path of exactly that one normal component, and no `\`, `:` or NUL, so a
+/// Windows drive-relative name such as `C:x` is refused on every OS.
+fn validate_delete_profile_component(resolved: &str) -> Result<(), AgentError> {
+    let mut parts = Path::new(resolved).components();
+    let single = matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(name)), None) if name == resolved
+    );
+    if !single || resolved.contains(['\\', ':', '\0']) {
+        return Err(AgentError::Config(format!(
+            "Invalid profile name '{}': must be a single filename without separators",
+            resolved
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn stat_dev_ino(stat: &rustix::fs::Stat) -> (u64, u64) {
+    #[allow(clippy::unnecessary_cast, reason = "st_dev width differs on Unix")]
+    let dev = stat.st_dev as u64;
+    #[allow(clippy::unnecessary_cast, reason = "st_ino width differs on Unix")]
+    let ino = stat.st_ino as u64;
+    (dev, ino)
+}
+
+#[cfg(unix)]
+fn ensure_regular_stat(
+    stat: &rustix::fs::Stat,
+    display_path: &Path,
+    action: &str,
+) -> Result<(u64, u64), AgentError> {
+    #[allow(clippy::unnecessary_cast, reason = "st_mode is u16 on macOS")]
+    let ft = rustix::fs::FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode);
+    if ft != rustix::fs::FileType::RegularFile {
+        return Err(AgentError::Config(format!(
+            "Refusing to {action} '{}'",
+            display_path.display()
+        )));
+    }
+    Ok(stat_dev_ino(stat))
+}
+
+#[cfg(unix)]
+fn open_and_fstat_regular(
+    dir: &std::os::fd::OwnedFd,
+    filename: &str,
+) -> Result<(rustix::fs::Stat, std::os::fd::OwnedFd), rustix::io::Errno> {
+    use rustix::fs::{fstat, openat, Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let pin = openat(dir, filename, flags, Mode::empty())?;
+    let stat = fstat(&pin)?;
+    Ok((stat, pin))
+}
+
+#[cfg(unix)]
+fn check_same_identity(same: bool, resolved: &str) -> Result<(), AgentError> {
+    if !same {
+        return Err(AgentError::Config(format!(
+            "Profile '{}' changed before deletion; aborting",
+            resolved
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn load_profile_aliases_in_dir(
+    dir: &std::os::fd::OwnedFd,
+    profiles_dir: &Path,
+) -> Result<std::collections::BTreeMap<String, String>, AgentError> {
+    use rustix::io::Errno;
+    use std::io::Read;
+    let path = profile_aliases_path(profiles_dir);
+    let (stat, fd) = match open_and_fstat_regular(dir, "aliases.json") {
+        Ok(ok) => ok,
+        Err(Errno::NOENT) => return Ok(std::collections::BTreeMap::new()),
+        Err(Errno::LOOP | Errno::MLINK) => {
+            return Err(AgentError::Config(format!(
+                "Refusing to use symlinked aliases file '{}'",
+                path.display()
+            )));
+        }
+        Err(e) => return Err(AgentError::Io(format!("read {}: {}", path.display(), e))),
+    };
+    let _ = ensure_regular_stat(&stat, &path, "use non-regular aliases file")?;
+    let mut raw = String::new();
+    std::fs::File::from(fd)
+        .read_to_string(&mut raw)
+        .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?;
+    serde_json::from_str(&raw)
+        .map_err(|e| AgentError::Config(format!("parse {}: {}", path.display(), e)))
+}
+
+#[cfg(unix)]
+static ALIASES_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(unix)]
+fn ensure_aliases_target_writable(
+    dir: &std::os::fd::OwnedFd,
+    path: &Path,
+) -> Result<(), AgentError> {
+    use rustix::fs::{statat, AtFlags};
+    use rustix::io::Errno;
+    match statat(dir, "aliases.json", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => {
+            let _ = ensure_regular_stat(&stat, path, "overwrite non-regular aliases file")?;
+            Ok(())
+        }
+        Err(Errno::NOENT) => Ok(()),
+        Err(e) => Err(AgentError::Io(format!("stat {}: {}", path.display(), e))),
+    }
+}
+
+#[cfg(unix)]
+fn save_profile_aliases_in_dir(
+    dir: &std::os::fd::OwnedFd,
+    profiles_dir: &Path,
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> Result<(), AgentError> {
+    use rustix::fs::{openat, renameat, unlinkat, AtFlags, Mode, OFlags};
+    use std::io::Write;
+    let path = profile_aliases_path(profiles_dir);
+    let raw =
+        serde_json::to_string_pretty(aliases).map_err(|e| AgentError::Config(e.to_string()))?;
+    let seq = ALIASES_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = format!(".aliases.json.tmp.{}.{}", std::process::id(), seq);
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let fd = openat(dir, &tmp, flags, Mode::from_raw_mode(0o600))
+        .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))?;
+    let res = (|| -> Result<(), AgentError> {
+        let mut file = std::fs::File::from(fd);
+        file.write_all(raw.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))?;
+        ensure_aliases_target_writable(dir, &path)?;
+        renameat(dir, &tmp, dir, "aliases.json")
+            .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
+    })();
+    if res.is_err() {
+        let _ = unlinkat(dir, &tmp, AtFlags::empty());
+    }
+    res
+}
+
+#[cfg(unix)]
+#[derive(Debug)]
+struct ProfileTarget {
+    filename: String,
+    dev: u64,
+    ino: u64,
+    _pin: std::os::fd::OwnedFd,
+}
+
+#[cfg(unix)]
+impl ProfileTarget {
+    fn same_identity(&self, other: &Self) -> bool {
+        self.filename == other.filename && self.dev == other.dev && self.ino == other.ino
+    }
+}
+
+#[cfg(unix)]
+struct ProfileDirLock(std::os::fd::OwnedFd);
+
+#[cfg(unix)]
+impl Drop for ProfileDirLock {
+    fn drop(&mut self) {
+        let _ = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock);
+    }
+}
+
+#[cfg(unix)]
+fn classify_flock_result(res: Result<(), rustix::io::Errno>) -> Result<bool, rustix::io::Errno> {
+    match res {
+        Ok(()) => Ok(true),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(unix)]
+async fn acquire_dir_lock_with(
+    dir: std::os::fd::OwnedFd,
+    mut try_lock: impl FnMut(&std::os::fd::OwnedFd) -> Result<bool, rustix::io::Errno>,
+) -> Result<ProfileDirLock, AgentError> {
+    while !try_lock(&dir).map_err(|e| AgentError::Io(format!("lock profiles dir: {e}")))? {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    Ok(ProfileDirLock(dir))
+}
+
+#[cfg(unix)]
+async fn acquire_dir_lock(dir: std::os::fd::OwnedFd) -> Result<ProfileDirLock, AgentError> {
+    acquire_dir_lock_with(dir, |fd| {
+        classify_flock_result(rustix::fs::flock(
+            fd,
+            rustix::fs::FlockOperation::NonBlockingLockExclusive,
+        ))
+    })
+    .await
+}
+
+#[cfg(unix)]
+fn open_profiles_dir_fd(profiles_dir: &Path) -> Result<std::os::fd::OwnedFd, rustix::io::Errno> {
+    use rustix::fs::{openat, Mode, OFlags, CWD};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    openat(CWD, profiles_dir, flags, Mode::empty())
+}
+
+#[cfg(unix)]
+async fn lock_profiles_dir_if_exists(
+    profiles_dir: &Path,
+) -> Result<Option<ProfileDirLock>, AgentError> {
+    use rustix::io::Errno;
+    match open_profiles_dir_fd(profiles_dir) {
+        Ok(fd) => Ok(Some(acquire_dir_lock(fd).await?)),
+        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::MLINK) => Ok(None),
+        Err(e) => Err(AgentError::Io(format!(
+            "open {}: {}",
+            profiles_dir.display(),
+            e
+        ))),
+    }
+}
+
+#[cfg(not(unix))]
+struct ProfileDirLock;
+
+#[cfg(not(unix))]
+async fn lock_profiles_dir_if_exists(
+    _profiles_dir: &Path,
+) -> Result<Option<ProfileDirLock>, AgentError> {
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn profiles_dir_open_error(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+    err: rustix::io::Errno,
+) -> AgentError {
+    use rustix::io::Errno;
+    match err {
+        Errno::NOENT => AgentError::Config(format!(
+            "Profile '{}' not found (resolved to '{}')",
+            requested, resolved
+        )),
+        Errno::LOOP | Errno::MLINK | Errno::NOTDIR => AgentError::Config(format!(
+            "Refusing to delete profile: '{}' is not a real directory",
+            profiles_dir.display()
+        )),
+        e => AgentError::Io(format!("open {}: {}", profiles_dir.display(), e)),
+    }
+}
+
+#[cfg(unix)]
+fn open_profiles_dir_nofollow(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+) -> Result<std::os::fd::OwnedFd, AgentError> {
+    open_profiles_dir_fd(profiles_dir)
+        .map_err(|e| profiles_dir_open_error(profiles_dir, requested, resolved, e))
+}
+
+#[cfg(unix)]
+fn resolve_regular_profile_target(
+    dir: &std::os::fd::OwnedFd,
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+) -> Result<ProfileTarget, AgentError> {
+    use rustix::fs::{statat, AtFlags};
+    use rustix::io::Errno;
+    for ext in ["yaml", "yml"] {
+        let filename = format!("{resolved}.{ext}");
+        let path = profiles_dir.join(&filename);
+        match statat(dir, &filename, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => {
+                let (dev, ino) =
+                    ensure_regular_stat(&stat, &path, "delete non-regular profile entry")?;
+                let (fstat, pin) = open_and_fstat_regular(dir, &filename)
+                    .map_err(|e| AgentError::Io(format!("open {}: {}", path.display(), e)))?;
+                let (fdev, fino) =
+                    ensure_regular_stat(&fstat, &path, "delete non-regular profile entry")?;
+                check_same_identity((fdev, fino) == (dev, ino), resolved)?;
+                return Ok(ProfileTarget {
+                    filename,
+                    dev,
+                    ino,
+                    _pin: pin,
+                });
+            }
+            Err(Errno::NOENT) => continue,
+            Err(e) => {
+                return Err(AgentError::Io(format!("stat {}: {}", path.display(), e)));
+            }
+        }
+    }
+    Err(AgentError::Config(format!(
+        "Profile '{}' not found (resolved to '{}')",
+        requested, resolved
+    )))
+}
+
+/// Locks, confirms, and unlinks a pinned profile target. Advisory `flock` serializes
+/// cooperating CLI processes and does not isolate non-cooperating external writers.
+#[cfg(unix)]
+async fn confirm_and_delete_target_locked_with<F, Fut, G>(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+    target: ProfileTarget,
+    confirm: F,
+    after_unlink: G,
+) -> Result<Option<PathBuf>, AgentError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<bool, AgentError>>,
+    G: FnOnce(&std::os::fd::OwnedFd) -> Result<(), AgentError>,
+{
+    let display_path = profiles_dir.join(&target.filename);
+    if !confirm(format!(
+        "Delete profile '{}' ({})?",
+        resolved,
+        display_path.display()
+    ))
+    .await?
+    {
+        println!("Aborted.");
+        return Ok(None);
+    }
+    let dir = open_profiles_dir_nofollow(profiles_dir, requested, resolved)?;
+    let lock = acquire_dir_lock(dir).await?;
+    let verified = resolve_regular_profile_target(&lock.0, profiles_dir, requested, resolved)?;
+    check_same_identity(verified.same_identity(&target), resolved)?;
+    rustix::fs::unlinkat(&lock.0, &verified.filename, rustix::fs::AtFlags::empty())
+        .map_err(|e| AgentError::Io(format!("remove {}: {}", display_path.display(), e)))?;
+    after_unlink(&lock.0)?;
+    Ok(Some(display_path))
+}
+
+#[cfg(all(unix, test))]
+async fn delete_profile_locked_with<F, Fut, G>(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+    confirm: F,
+    after_unlink: G,
+) -> Result<Option<PathBuf>, AgentError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<bool, AgentError>>,
+    G: FnOnce(&std::os::fd::OwnedFd) -> Result<(), AgentError>,
+{
+    let target = {
+        let dir = open_profiles_dir_nofollow(profiles_dir, requested, resolved)?;
+        let lock = acquire_dir_lock(dir).await?;
+        resolve_regular_profile_target(&lock.0, profiles_dir, requested, resolved)?
+    };
+    confirm_and_delete_target_locked_with(
+        profiles_dir,
+        requested,
+        resolved,
+        target,
+        confirm,
+        after_unlink,
+    )
+    .await
+}
+
+async fn confirm_profile_delete(prompt: String, yes: bool) -> Result<bool, AgentError> {
+    if yes {
+        Ok(true)
+    } else {
+        prompt_yes_no(&prompt, false).await
+    }
+}
+
+#[cfg(all(unix, test))]
+async fn delete_profile_file_with<F, Fut>(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+    confirm: F,
+) -> Result<Option<PathBuf>, AgentError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<bool, AgentError>>,
+{
+    delete_profile_locked_with(profiles_dir, requested, resolved, confirm, |_| Ok(())).await
+}
+
+#[cfg(all(unix, test))]
+async fn delete_profile_file(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+    yes: bool,
+) -> Result<Option<PathBuf>, AgentError> {
+    delete_profile_file_with(profiles_dir, requested, resolved, |prompt| {
+        confirm_profile_delete(prompt, yes)
+    })
+    .await
+}
+
+/// Deletes a profile on non-Unix platforms by pathname.
+///
+/// Non-Unix platforms lack descriptor-relative `openat`/`statat`/`unlinkat` and advisory
+/// directory-fd locking, so symlink checks, `(st_dev, st_ino)` confirmation identity pinning
+/// and serialized marker cleanup are only enforced on Unix.
+#[cfg(not(unix))]
+async fn delete_profile_file(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+    yes: bool,
+) -> Result<Option<PathBuf>, AgentError> {
+    let path = resolve_profile_yaml_path(profiles_dir, resolved).ok_or_else(|| {
+        AgentError::Config(format!(
+            "Profile '{}' not found (resolved to '{}')",
+            requested, resolved
+        ))
+    })?;
+    let prompt = format!("Delete profile '{}' ({})?", resolved, path.display());
+    if !confirm_profile_delete(prompt, yes).await? {
+        println!("Aborted.");
+        return Ok(None);
+    }
+    tokio::fs::remove_file(&path)
+        .await
+        .map_err(|e| AgentError::Io(format!("remove {}: {}", path.display(), e)))?;
+    Ok(Some(path))
+}
+
+#[cfg(unix)]
+fn read_active_profile_in_dir(dir: &std::os::fd::OwnedFd) -> Option<String> {
+    use rustix::fs::{openat, Mode, OFlags};
+    use std::io::Read;
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let fd = openat(dir, ".active_profile", flags, Mode::empty()).ok()?;
+    let mut raw = String::new();
+    std::fs::File::from(fd).take(4096).read_to_string(&mut raw).ok()?;
+    Some(raw.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+#[cfg(unix)]
+fn clear_active_profile_on_delete_in_dir(dir: &std::os::fd::OwnedFd, resolved: &str) {
+    if read_active_profile_in_dir(dir).as_deref() == Some(resolved) {
+        let _ = rustix::fs::unlinkat(dir, ".active_profile", rustix::fs::AtFlags::empty());
+    }
+}
+
+#[cfg(unix)]
+fn retain_aliases_on_delete_in_dir(
+    dir: &std::os::fd::OwnedFd,
+    profiles_dir: &Path,
+    aliases: &mut std::collections::BTreeMap<String, String>,
+    resolved: &str,
+) -> Result<(), AgentError> {
+    let mut current = load_profile_aliases_in_dir(dir, profiles_dir)?;
+    current.retain(|_, target| target != resolved);
+    save_profile_aliases_in_dir(dir, profiles_dir, &current)?;
+    *aliases = current;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn retain_aliases_on_delete(
+    aliases_path: &Path,
+    aliases: &mut std::collections::BTreeMap<String, String>,
+    resolved: &str,
+) -> Result<(), AgentError> {
+    let mut current = load_profile_aliases(aliases_path)?;
+    current.retain(|_, target| target != resolved);
+    save_profile_aliases(aliases_path, &current)?;
+    *aliases = current;
+    Ok(())
+}
+
+#[cfg(unix)]
+async fn resolve_delete_profile_under_lock(
+    profiles_dir: &Path,
+    aliases: &mut std::collections::BTreeMap<String, String>,
+    requested: &str,
+) -> Result<(String, ProfileTarget), AgentError> {
+    let dir = match open_profiles_dir_fd(profiles_dir) {
+        Ok(fd) => fd,
+        Err(err) => {
+            validate_delete_profile_component(requested)?;
+            return Err(profiles_dir_open_error(profiles_dir, requested, requested, err));
+        }
+    };
+    let lock = acquire_dir_lock(dir).await?;
+    *aliases = load_profile_aliases_in_dir(&lock.0, profiles_dir)?;
+    let resolved = resolve_profile_name(requested, aliases);
+    validate_delete_profile_component(&resolved)?;
+    let target = resolve_regular_profile_target(&lock.0, profiles_dir, requested, &resolved)?;
+    Ok((resolved, target))
+}
+
+#[cfg(unix)]
+async fn delete_profile_action(
+    profiles_dir: &Path,
+    _aliases_path: &Path,
+    aliases: &mut std::collections::BTreeMap<String, String>,
+    name: Option<&str>,
+    yes: bool,
+) -> Result<(), AgentError> {
+    let requested = name.ok_or_else(|| {
+        AgentError::Config("Missing profile name. Usage: hermes profile delete <name>".into())
+    })?;
+    let (resolved, target) =
+        resolve_delete_profile_under_lock(profiles_dir, aliases, requested).await?;
+    let Some(display_path) = confirm_and_delete_target_locked_with(
+        profiles_dir,
+        requested,
+        &resolved,
+        target,
+        |prompt| confirm_profile_delete(prompt, yes),
+        |dir| {
+            retain_aliases_on_delete_in_dir(dir, profiles_dir, aliases, &resolved)?;
+            clear_active_profile_on_delete_in_dir(dir, &resolved);
+            Ok(())
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    println!(
+        "Deleted profile '{}' ({})",
+        resolved,
+        display_path.display()
+    );
+    Ok(())
+}
+
+/// Non-Unix profile delete action; inherits pathname-based deletion limitations noted on
+/// [`delete_profile_file`].
+#[cfg(not(unix))]
+async fn delete_profile_action(
+    profiles_dir: &Path,
+    aliases_path: &Path,
+    aliases: &mut std::collections::BTreeMap<String, String>,
+    name: Option<&str>,
+    yes: bool,
+) -> Result<(), AgentError> {
+    let requested = name.ok_or_else(|| {
+        AgentError::Config("Missing profile name. Usage: hermes profile delete <name>".into())
+    })?;
+    let _lock = lock_profiles_dir_if_exists(profiles_dir).await?;
+    *aliases = load_profile_aliases(aliases_path)?;
+    let resolved = resolve_profile_name(requested, aliases);
+    validate_delete_profile_component(&resolved)?;
+    let Some(display_path) = delete_profile_file(profiles_dir, requested, &resolved, yes).await?
+    else {
+        return Ok(());
+    };
+    retain_aliases_on_delete(aliases_path, aliases, &resolved)?;
+    if read_active_profile_name(profiles_dir).as_deref() == Some(resolved.as_str()) {
+        let _ = tokio::fs::remove_file(active_profile_marker_path(profiles_dir)).await;
+    }
+    println!(
+        "Deleted profile '{}' ({})",
+        resolved,
+        display_path.display()
+    );
+    Ok(())
+}
+
 fn resolve_profile_yaml_path(profiles_dir: &Path, name: &str) -> Option<PathBuf> {
     let yaml = profiles_dir.join(format!("{}.yaml", name));
     if yaml.exists() {
@@ -834,7 +1406,7 @@ fn write_active_profile_name(profiles_dir: &Path, name: &str) -> Result<(), Agen
     let path = active_profile_marker_path(profiles_dir);
     std::fs::create_dir_all(profiles_dir)
         .map_err(|e| AgentError::Io(format!("mkdir {}: {}", profiles_dir.display(), e)))?;
-    std::fs::write(&path, format!("{}\n", name.trim()))
+    hermes_config::atomic_write_bytes(&path, format!("{}\n", name.trim()).as_bytes())
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
 }
 
@@ -1004,6 +1576,8 @@ async fn run_profile(
             tokio::fs::create_dir_all(&profiles_dir)
                 .await
                 .map_err(|e| AgentError::Io(format!("Failed to create profiles dir: {}", e)))?;
+            let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
+            aliases = load_profile_aliases(&aliases_path)?;
 
             let profile_path = profiles_dir.join(format!("{}.yaml", profile_name));
             if profile_path.exists() {
@@ -1105,6 +1679,8 @@ async fn run_profile(
             let requested = name.ok_or_else(|| {
                 AgentError::Config("Missing profile name. Usage: hermes profile use <name>".into())
             })?;
+            let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
+            aliases = load_profile_aliases(&aliases_path)?;
             let resolved = resolve_profile_name(&requested, &aliases);
             let path = resolve_profile_yaml_path(&profiles_dir, &resolved).ok_or_else(|| {
                 AgentError::Config(format!(
@@ -1144,37 +1720,8 @@ async fn run_profile(
             );
         }
         "delete" => {
-            let requested = name.ok_or_else(|| {
-                AgentError::Config(
-                    "Missing profile name. Usage: hermes profile delete <name>".into(),
-                )
-            })?;
-            let resolved = resolve_profile_name(&requested, &aliases);
-            let path = resolve_profile_yaml_path(&profiles_dir, &resolved).ok_or_else(|| {
-                AgentError::Config(format!(
-                    "Profile '{}' not found (resolved to '{}')",
-                    requested, resolved
-                ))
-            })?;
-            if !yes
-                && !prompt_yes_no(
-                    &format!("Delete profile '{}' ({})?", resolved, path.display()),
-                    false,
-                )
-                .await?
-            {
-                println!("Aborted.");
-                return Ok(());
-            }
-            tokio::fs::remove_file(&path)
-                .await
-                .map_err(|e| AgentError::Io(format!("remove {}: {}", path.display(), e)))?;
-            aliases.retain(|alias, target| alias != &requested && target != &resolved);
-            save_profile_aliases(&aliases_path, &aliases)?;
-            if read_active_profile_name(&profiles_dir).as_deref() == Some(resolved.as_str()) {
-                let _ = tokio::fs::remove_file(active_profile_marker_path(&profiles_dir)).await;
-            }
-            println!("Deleted profile '{}' ({})", resolved, path.display());
+            let target = name.as_deref();
+            delete_profile_action(&profiles_dir, &aliases_path, &mut aliases, target, yes).await?;
         }
         "alias" => {
             if remove {
@@ -1182,6 +1729,8 @@ async fn run_profile(
                     .or(name)
                     .or(secondary)
                     .ok_or_else(|| AgentError::Config("profile alias --remove <alias>".into()))?;
+                let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
+                aliases = load_profile_aliases(&aliases_path)?;
                 if aliases.remove(alias.trim()).is_some() {
                     save_profile_aliases(&aliases_path, &aliases)?;
                     println!("Removed alias '{}'.", alias.trim());
@@ -1200,6 +1749,8 @@ async fn run_profile(
                     "profile alias usage: hermes profile alias <target> --name <alias>".into(),
                 )
             })?;
+            let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
+            aliases = load_profile_aliases(&aliases_path)?;
             let resolved_target = resolve_profile_name(&target, &aliases);
             if resolve_profile_yaml_path(&profiles_dir, &resolved_target).is_none() {
                 return Err(AgentError::Config(format!(
@@ -1219,6 +1770,8 @@ async fn run_profile(
                 AgentError::Config("profile rename usage: hermes profile rename <old> <new>".into())
             })?;
             let new_name = validate_profile_name(&new_name)?;
+            let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
+            aliases = load_profile_aliases(&aliases_path)?;
             let old_resolved = resolve_profile_name(&old_requested, &aliases);
             let old_path =
                 resolve_profile_yaml_path(&profiles_dir, &old_resolved).ok_or_else(|| {
@@ -1303,6 +1856,8 @@ async fn run_profile(
             tokio::fs::create_dir_all(&profiles_dir)
                 .await
                 .map_err(|e| AgentError::Io(format!("mkdir {}: {}", profiles_dir.display(), e)))?;
+            let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
+            aliases = load_profile_aliases(&aliases_path)?;
             let target_path = profiles_dir.join(format!("{}.yaml", target_name));
             if target_path.exists() {
                 let metadata = tokio::fs::metadata(&target_path).await.map_err(|e| {
@@ -1329,9 +1884,8 @@ async fn run_profile(
             }
             let raw =
                 serde_yaml::to_string(&value).map_err(|e| AgentError::Config(e.to_string()))?;
-            hermes_config::atomic_write_bytes(&target_path, raw.as_bytes()).map_err(|e| {
-                AgentError::Io(format!("write {}: {}", target_path.display(), e))
-            })?;
+            hermes_config::atomic_write_bytes(&target_path, raw.as_bytes())
+                .map_err(|e| AgentError::Io(format!("write {}: {}", target_path.display(), e)))?;
             if !no_alias {
                 if let Some(alias) = alias_name
                     .or(secondary)

@@ -20,6 +20,18 @@ fn s(v: &str) -> Option<String> {
     Some(v.to_string())
 }
 
+#[test]
+fn a_deleted_profile_name_is_one_plain_component_on_every_os() {
+    // Drive-relative and separator-bearing names are refused on Unix too.
+    let bad = ["", ".", "..", "a/b", "a/", "/a"];
+    for name in bad.into_iter().chain([r"a\b", "C:outside", "c:", "a\0b"]) {
+        assert!(validate_delete_profile_component(name).is_err(), "{name:?}");
+    }
+    for name in ["work", "my-profile_2", "a.b"] {
+        assert!(validate_delete_profile_component(name).is_ok(), "{name}");
+    }
+}
+
 fn pdir(dir: &Path) -> PathBuf {
     dir.join("profiles")
 }
