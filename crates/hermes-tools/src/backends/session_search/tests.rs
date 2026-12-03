@@ -203,6 +203,24 @@ mod tests {
     }
 
     #[test]
+    fn legacy_epoch_timestamps_preserve_sign_and_reject_non_finite_values() {
+        let before_epoch = "1969-12-31T23:59:59.75Z";
+        let expected = hermes_core::time::parse_rfc3339(before_epoch).unwrap();
+        assert_eq!(
+            SqliteSessionSearchBackend::parse_timestamp_utc(Some(" -0.25 ")),
+            Some(expected),
+        );
+        assert_eq!(
+            SqliteSessionSearchBackend::format_timestamp(Some(" -0.25 ")),
+            SqliteSessionSearchBackend::format_timestamp(Some(before_epoch)),
+        );
+        for raw in ["NaN", "inf", "-inf"] {
+            assert!(SqliteSessionSearchBackend::parse_timestamp_utc(Some(raw)).is_none());
+            assert_eq!(SqliteSessionSearchBackend::format_timestamp(Some(raw)), raw);
+        }
+    }
+
+    #[test]
     fn out_of_range_epoch_stays_visible_without_becoming_a_session_timestamp() {
         let raw = " 1700000000000 ";
         assert!(SqliteSessionSearchBackend::parse_timestamp_utc(Some(raw)).is_none());
