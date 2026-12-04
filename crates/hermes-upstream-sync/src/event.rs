@@ -3,6 +3,8 @@
 
 use hermes_py::Py;
 
+use crate::drift::{artifact_name, SEEN_FILE};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyncEvent {
     pub delivery_id: String,
@@ -56,10 +58,12 @@ impl SyncEvent {
 
 /// A delivery id safe to put in a file name: GitHub sends a GUID. The script
 /// used the header as given, so a signed delivery with `../` in its id wrote
-/// report files outside the report folder.
+/// report files outside the report folder, and one named `seen` wrote its
+/// artefact over the drift ledger.
 pub fn valid_delivery_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && !id.starts_with('.')
+        && !artifact_name(id).eq_ignore_ascii_case(SEEN_FILE)
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -127,5 +131,14 @@ mod tests {
         ] {
             assert!(!valid_delivery_id(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_delivery_id_cannot_name_the_drift_ledger() {
+        for bad in ["seen", "SEEN", "Seen"] {
+            assert!(!valid_delivery_id(bad), "{bad}");
+        }
+        assert!(valid_delivery_id("seen2"));
+        assert!(valid_delivery_id("unseen"));
     }
 }

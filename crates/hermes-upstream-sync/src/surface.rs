@@ -44,9 +44,22 @@ static VARIANT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// What `collect_cli_surface` gathers from one Git ref.
+#[derive(Debug)]
 pub struct CliSurface {
     pub top_level: Vec<String>,
     pub actions: BTreeMap<String, Vec<String>>,
+}
+
+impl CliSurface {
+    /// The dict `collect_cli_surface` returns for `git_ref`.
+    pub fn to_py(&self, git_ref: &str) -> Py {
+        let actions = self.actions.iter().map(|(k, v)| (k.as_str(), Py::strs(v)));
+        Py::dict([
+            ("ref", Py::from(git_ref)),
+            ("top_level", Py::strs(&self.top_level)),
+            ("actions", Py::dict(actions)),
+        ])
+    }
 }
 
 /// The source from the line declaring `fn <fn_name>` (optionally `pub`
@@ -88,12 +101,7 @@ pub fn extract_actions_from_rust_fn(source: &str, fn_name: &str) -> Vec<String> 
         .captures_iter(block)
         .map(|c| c.get(1).unwrap().as_str())
         .collect();
-    // Python's `splitlines()` boundaries; the empty piece `split` leaves
-    // inside `\r\n` has no arm to find.
-    let lines = block.split([
-        '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
-    ]);
-    for line in lines.map(hermes_py::strip) {
+    for line in splitlines(block).map(hermes_py::strip) {
         if line.contains("=>")
             && (line.starts_with("Some(") || line.starts_with("None") || line.starts_with('"'))
         {
@@ -105,6 +113,15 @@ pub fn extract_actions_from_rust_fn(source: &str, fn_name: &str) -> Vec<String> 
         }
     }
     actions.into_iter().map(str::to_string).collect()
+}
+
+/// The pieces of `text` between Python's `splitlines()` boundaries, plus
+/// an empty piece inside each `\r\n` and after a final boundary, which no
+/// caller keeps.
+pub fn splitlines(text: &str) -> std::str::Split<'_, [char; 10]> {
+    text.split([
+        '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+    ])
 }
 
 /// The kebab-case names of the variants of the `Commands` enum in
@@ -132,7 +149,7 @@ fn camel_to_kebab(name: &str) -> String {
 }
 
 /// What upstream has that `local` lacks (and the reverse, for the record),
-/// as the dict the script writes into its artifact. Drift is a missing
+/// as the dict the script writes into its artefact. Drift is a missing
 /// top-level command or a missing action; extra local ones are not.
 pub fn compute_cli_surface_drift(local: &CliSurface, upstream: &CliSurface) -> Py {
     fn diff<'a>(a: &BTreeSet<&'a str>, b: &BTreeSet<&'a str>) -> Vec<&'a str> {

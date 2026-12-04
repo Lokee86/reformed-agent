@@ -3141,6 +3141,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "which",
 ]
 
 [[package]]

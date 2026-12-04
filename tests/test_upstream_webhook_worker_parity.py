@@ -1,21 +1,25 @@
-"""The worker's golden fixture still matches the script.
+"""The worker's golden fixtures still match the script.
 
-Each case's expected value is what scripts/upstream_webhook_sync.py returns;
-a case without one is a call the script raises on. The Rust port in
-crates/hermes-upstream-sync checks the same file.
+worker-pure.json: each case's expected value is what
+scripts/upstream_webhook_sync.py returns; a case without one is a call the
+script raises on. worker-git.json: what the script returns, runs and writes
+for each Git, `gh` and drift case, as its generator records it. The Rust
+port in crates/hermes-upstream-sync checks the same files.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-FIXTURE = REPO_ROOT / "crates" / "hermes-upstream-sync" / "tests" / "fixtures" / "worker-pure.json"
+FIXTURES = REPO_ROOT / "crates" / "hermes-upstream-sync" / "tests" / "fixtures"
+FIXTURE = FIXTURES / "worker-pure.json"
 
 
 def _load_module():
@@ -58,6 +62,22 @@ class WorkerParityTests(unittest.TestCase):
                 else:
                     with self.assertRaises((OSError, UnicodeDecodeError)):
                         call(*args)
+
+    @unittest.skipUnless(os.name == "posix", "the fake gh is a POSIX shell script")
+    def test_the_script_still_runs_and_writes_what_the_git_fixture_records(self):
+        spec = importlib.util.spec_from_file_location("gen_worker_git", FIXTURES / "gen_worker_git.py")
+        assert spec and spec.loader
+        generator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(generator)  # type: ignore[assignment]
+        inputs = json.loads((FIXTURES / "worker-git.inputs.json").read_text(encoding="utf-8"))
+        fixture = json.loads((FIXTURES / "worker-git.json").read_text(encoding="utf-8"))
+        rebuilt = generator.build(inputs)
+        for key in ("scripts", "setup", "stream"):
+            self.assertEqual(rebuilt[key], fixture[key], key)
+        self.assertEqual(len(rebuilt["cases"]), len(fixture["cases"]))
+        for got, want in zip(rebuilt["cases"], fixture["cases"]):
+            with self.subTest(fn=want["fn"], args=want["args"]):
+                self.assertEqual(got, want)
 
 
 if __name__ == "__main__":

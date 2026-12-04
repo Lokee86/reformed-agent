@@ -388,7 +388,7 @@ jobs:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: >-
           cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
-          -p hermes-environments -p hermes-mcp -p reformed-desktop
+          -p hermes-environments -p hermes-mcp -p reformed-desktop -p hermes-upstream-sync
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
         env:

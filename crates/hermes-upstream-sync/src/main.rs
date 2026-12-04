@@ -2,15 +2,27 @@
 //! upstream push events. Port of `scripts/upstream_webhook_sync.py`; the
 //! worker follows in a later change.
 
+#[allow(dead_code)] // the worker, which calls these, lands next
+mod command;
+#[allow(dead_code)] // the worker, which calls these, lands next
+mod drift;
 mod event;
+#[allow(dead_code)] // the worker, which calls these, lands next
+mod git;
+#[allow(dead_code)] // the worker, which calls these, lands next
+mod github;
 mod listen;
 mod queue;
 #[allow(dead_code)] // the worker, which calls these, lands next
 mod report;
 #[allow(dead_code)] // the worker, which calls these, lands next
 mod surface;
+#[cfg(all(test, unix))]
+mod worker_git_tests;
 #[cfg(test)]
 mod worker_parity_tests;
+#[cfg(all(test, unix))]
+mod worker_process_tests;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

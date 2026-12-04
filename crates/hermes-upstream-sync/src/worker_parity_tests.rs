@@ -81,7 +81,7 @@ fn report_path(dir: &Path, spec: &Py) -> String {
     path.display().to_string()
 }
 
-fn hex(text: &str) -> Vec<u8> {
+pub(crate) fn hex(text: &str) -> Vec<u8> {
     let digit = |i: usize| u8::from_str_radix(&text[i..i + 2], 16).unwrap();
     (0..text.len()).step_by(2).map(digit).collect()
 }
