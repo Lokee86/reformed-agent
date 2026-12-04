@@ -932,6 +932,67 @@ async fn native_tui_plan_controls_set_depth_and_block_an_unsupported_task() {
 }
 
 #[tokio::test]
+async fn acp_setup_checks_browser_dependencies_after_consent() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).unwrap();
+    let providers: serde_json::Map<_, _> = hermes_cli::model_switch::curated_provider_slugs()
+        .into_iter()
+        .map(|provider| {
+            (
+                provider.to_string(),
+                json!({"discover_models": false, "models": ["fixture-model"]}),
+            )
+        })
+        .collect();
+    std::fs::write(
+        home.join("config.yaml"),
+        json!({"model": "openai:fixture-model", "llm_providers": providers}).to_string(),
+    )
+    .unwrap();
+
+    let setup = ["acp", "--setup"];
+    let confirmed = ["acp", "--setup", "--yes"];
+    let missing_node = "ACP browser setup requires node dependency command";
+    for (reply, success) in [(&b"\r"[..], true), (&b"YES\r"[..], false)] {
+        let mut command = isolated_pty_command(sandbox.path(), &setup, false);
+        command.env("PATH", sandbox.path());
+        let (mut child, mut terminal, _) = start_command_in_pty(command);
+        let output = read_until(&mut terminal, b"Set up ACP browser tools now? [y/N]").await;
+        assert!(String::from_utf8_lossy(&output).contains("Current model: openai:fixture-model"));
+        terminal.write_all(reply).unwrap();
+        if !success {
+            read_until(&mut terminal, missing_node.as_bytes()).await;
+        }
+        let status = timeout(Duration::from_secs(10), child.wait())
+            .await
+            .expect("ACP setup exit timed out")
+            .unwrap();
+        assert_eq!(status.success(), success);
+    }
+
+    for (args, success) in [(setup.as_slice(), true), (confirmed.as_slice(), false)] {
+        let mut command = isolated_pty_command(sandbox.path(), args, false);
+        command.env("PATH", sandbox.path());
+        let output = timeout(Duration::from_secs(10), command.output())
+            .await
+            .expect("non-interactive ACP setup timed out")
+            .unwrap();
+        assert_eq!(output.status.success(), success, "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("Current model: openai:fixture-model"),
+            "{output:?}"
+        );
+        if !success {
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(missing_node),
+                "{output:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn gateway_setup_leaves_the_existing_config_unchanged_when_cancelled() {
     let sandbox = tempfile::tempdir().unwrap();
     let config = sandbox.path().join("hermes/config.yaml");

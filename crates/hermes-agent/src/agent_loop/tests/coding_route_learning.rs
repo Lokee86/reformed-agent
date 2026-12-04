@@ -1007,6 +1007,42 @@ fn test_route_learning_updates_after_outcomes() {
 }
 
 #[test]
+fn route_learning_distinguishes_requested_and_reported_models() {
+    let _lock = env_test_lock();
+    let _learning = EnvVarGuard::set("HERMES_SMART_ROUTING_LEARNING_ENABLED", "1");
+    let mut config = AgentConfig {
+        model: "openai:gpt-4o".into(),
+        provider: Some("openai".into()),
+        ..AgentConfig::default()
+    };
+    let _home = isolate_route_learning_home(&mut config);
+    let agent = AgentLoop::new(
+        config,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(DummyProvider),
+    );
+    let mut route = agent.turn_route_reliability_guard("deepseek:deepseek-reasoner".into());
+    route.provider = Some("deepseek".into());
+
+    agent.update_route_learning(Some(&route), Some(" deepseek-chat "), 800, true);
+    agent.update_route_learning(Some(&route), Some(" "), 1500, false);
+
+    let reported = agent.route_learning_snapshot(Some(&route), Some("deepseek-chat"));
+    assert_eq!(reported["key"], "deepseek:deepseek-chat");
+    assert_eq!(reported["stats"]["samples"], 1);
+    assert_eq!(reported["stats"]["consecutive_failures"], 0);
+
+    let requested = agent.route_learning_snapshot(Some(&route), None);
+    assert_eq!(requested["key"], "deepseek:deepseek-reasoner");
+    assert_eq!(requested["stats"]["samples"], 1);
+    assert_eq!(requested["stats"]["consecutive_failures"], 1);
+
+    let primary = agent.route_learning_snapshot(None, None);
+    assert_eq!(primary["key"], "openai:gpt-4o");
+    assert!(primary["stats"].is_null());
+}
+
+#[test]
 fn test_route_learning_persists_across_agent_restarts() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cfg = AgentConfig {

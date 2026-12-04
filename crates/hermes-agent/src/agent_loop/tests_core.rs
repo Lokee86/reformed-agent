@@ -489,15 +489,50 @@
     }
 
     #[test]
-    fn delegation_spawning_paused_honors_env_toggle() {
-        std::env::remove_var("HERMES_DELEGATION_PAUSED");
+    fn delegation_limits_keep_non_delegation_calls_in_order() {
+        const PAUSED: &str = "HERMES_DELEGATION_PAUSED";
+        let _lock = env_test_lock();
+        let _unset = EnvVarGuard::remove(PAUSED);
         assert!(!delegation_spawning_paused());
-        std::env::set_var("HERMES_DELEGATION_PAUSED", "1");
-        assert!(delegation_spawning_paused());
-        std::env::set_var("HERMES_DELEGATION_PAUSED", "true");
-        assert!(delegation_spawning_paused());
-        std::env::set_var("HERMES_DELEGATION_PAUSED", "0");
-        assert!(!delegation_spawning_paused());
+
+        let mut config = AgentConfig {
+            max_concurrent_delegates: 1,
+            ..AgentConfig::default()
+        };
+        let _home = isolate_route_learning_home(&mut config);
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        );
+        let requested = [
+            ("first-delegate", "delegate_task"),
+            ("summary", "summarize"),
+            ("second-delegate", "delegate_task"),
+            ("status", "check_status"),
+        ]
+        .map(|(id, name)| ToolCall {
+            id: id.into(),
+            function: hermes_core::FunctionCall {
+                name: name.into(),
+                arguments: "{}".into(),
+            },
+            extra_content: None,
+        });
+
+        for (value, paused) in [("1", true), ("true", true), ("0", false)] {
+            let _toggle = EnvVarGuard::set(PAUSED, value);
+            assert_eq!(delegation_spawning_paused(), paused);
+            let mut calls = requested.to_vec();
+            agent.cap_delegates(&mut calls);
+            let ids: Vec<_> = calls.iter().map(|call| call.id.as_str()).collect();
+            let expected: &[&str] = if paused {
+                &["summary", "status"]
+            } else {
+                &["first-delegate", "summary", "status"]
+            };
+            assert_eq!(ids, expected);
+        }
     }
 
     #[test]

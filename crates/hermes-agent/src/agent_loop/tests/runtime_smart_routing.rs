@@ -757,6 +757,49 @@
     }
 
     #[test]
+    fn reliability_degrade_respects_the_routed_provider_and_model() {
+        const OVERRIDE: &str = "HERMES_TOOL_PAYLOAD_FALLBACK_MODEL";
+        const ACTIVE_MODEL: &str = "nous:openai/gpt-5.5";
+        let _lock = env_test_lock();
+        let _default = EnvVarGuard::remove(OVERRIDE);
+        let mut config = AgentConfig {
+            model: ACTIVE_MODEL.into(),
+            provider: Some("nous".into()),
+            ..AgentConfig::default()
+        };
+        let _home = isolate_route_learning_home(&mut config);
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        );
+        let mut route = agent.turn_route_reliability_guard(ACTIVE_MODEL.into());
+        route.provider = Some(" nous-api ".into());
+        assert_eq!(
+            agent
+                .resolve_reliability_degrade_model(ACTIVE_MODEL, Some(&route))
+                .as_deref(),
+            Some("nous-api:nousresearch/hermes-4-70b")
+        );
+
+        for (override_model, expected) in [
+            (
+                "nous-api:nousresearch/hermes-4-32b",
+                Some("nous-api:nousresearch/hermes-4-32b"),
+            ),
+            (ACTIVE_MODEL, None),
+        ] {
+            let _fallback = EnvVarGuard::set(OVERRIDE, override_model);
+            assert_eq!(
+                agent
+                    .resolve_reliability_degrade_model(ACTIVE_MODEL, Some(&route))
+                    .as_deref(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn fallback_order_preserves_first_spelling_and_skips_active_model() {
         let mut config = AgentConfig {
             model: "fixture:primary".into(),
