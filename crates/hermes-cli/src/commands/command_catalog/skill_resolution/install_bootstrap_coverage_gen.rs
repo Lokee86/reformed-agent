@@ -212,7 +212,14 @@ fn swap_skill_dir_preserves_both_copies_when_the_installed_skill_cannot_move() {
 }
 
 #[tokio::test]
-async fn invalid_locked_skill_sources_report_their_own_diagnostics() {
+async fn locked_skill_sources_keep_source_specific_diagnostics() {
+    if !crate::isolated_test_profile::enter(concat!(
+        "commands::coverage_gen_commands_command_catalog_skill_resolution_install_bootstrap::",
+        "locked_skill_sources_keep_source_specific_diagnostics",
+    )) {
+        return;
+    }
+
     let proxy = reqwest::Proxy::all("http://127.0.0.1:0").expect("loopback proxy");
     let client = reqwest::Client::builder()
         .proxy(proxy)
@@ -234,6 +241,38 @@ async fn invalid_locked_skill_sources_report_their_own_diagnostics() {
             "tap",
             "calendar",
             "Skill 'calendar' not found in configured taps.",
+        ),
+        ("lobehub", "calendar", "LobeHub request failed:"),
+        ("clawhub", "calendar", "ClawHub detail request failed:"),
+        (
+            "claude-marketplace",
+            "calendar",
+            "Claude marketplace request failed:",
+        ),
+        (
+            "tap",
+            "croft-manor/cabinet/skills/calendar",
+            "GitHub request failed for croft-manor/cabinet:",
+        ),
+        (
+            "github",
+            "https://github.com/croft-manor/cabinet/tree/fixture/skills/calendar",
+            "GitHub tree request failed:",
+        ),
+        (
+            "github",
+            "croft-manor/cabinet/skills/calendar",
+            "GitHub request failed for croft-manor/cabinet:",
+        ),
+        (
+            "github",
+            "croft-manor/cabinet",
+            "GitHub request failed for croft-manor/cabinet:",
+        ),
+        (
+            "fixture-registry",
+            "calendar",
+            "Unknown hub source 'fixture-registry' for installed skill 'calendar'",
         ),
     ] {
         let entry: SkillHubInstalledEntry = serde_json::from_value(serde_json::json!({
