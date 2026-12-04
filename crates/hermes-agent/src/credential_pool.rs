@@ -403,6 +403,53 @@ mod tests {
     }
 
     #[test]
+    fn failed_keys_cool_down_without_skipping_the_next_key() {
+        let pool = CredentialPool::new(vec![
+            "first-fixture".into(),
+            "second-fixture".into(),
+            "third-fixture".into(),
+        ]);
+        assert_eq!(pool.get_key(), "first-fixture");
+        pool.mark_failed("first-fixture", Duration::from_secs(3600));
+        pool.mark_failed("first-fixture", Duration::ZERO);
+        assert_eq!(pool.failed_count(), 1);
+        assert_eq!(pool.recover_failed(), 0);
+        assert_eq!(pool.get_key(), "second-fixture");
+
+        pool.mark_failed("second-fixture", Duration::ZERO);
+        assert_eq!(pool.failed_count(), 2);
+        assert_eq!(pool.recover_failed(), 1);
+        assert_eq!(pool.failed_count(), 1);
+        assert_eq!(pool.get_key(), "third-fixture");
+        assert_eq!(pool.get_key(), "second-fixture");
+    }
+
+    #[test]
+    fn acquiring_a_key_recovers_an_empty_pool_after_cooldown() {
+        let pool = CredentialPool::single("retry-fixture");
+        pool.mark_failed("retry-fixture", Duration::ZERO);
+        assert!(pool.is_empty());
+        assert_eq!(pool.failed_count(), 1);
+
+        assert_eq!(pool.get_key(), "retry-fixture");
+        assert_eq!(pool.failed_count(), 0);
+        assert_eq!(pool.len(), 1);
+    }
+
+    #[test]
+    fn poisoned_pool_uses_its_first_key_and_skips_recovery() {
+        let pool = CredentialPool::single("fallback-fixture");
+        let result = std::panic::catch_unwind(|| {
+            let _guard = pool.inner.lock().expect("pool lock");
+            panic!("poison the fixture pool lock");
+        });
+        assert!(result.is_err());
+
+        assert_eq!(pool.get_key(), "fallback-fixture");
+        assert_eq!(pool.recover_failed(), 0);
+    }
+
+    #[test]
     fn test_empty_pool() {
         let pool = CredentialPool::new(vec![]);
         assert!(pool.is_empty());

@@ -344,6 +344,33 @@ async fn adc_authorized_user_mints_token_with_default_region() {
 }
 
 #[tokio::test]
+async fn adc_discovers_the_platform_default_cloud_sdk_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = MockServer::start().await;
+    mount_token(&server, "ya29.sdk-fixture", 3600).await;
+    let (env_key, config_dir) = if cfg!(windows) {
+        ("APPDATA", dir.path().join("gcloud"))
+    } else {
+        ("HOME", dir.path().join(".config").join("gcloud"))
+    };
+    let token_uri = format!("{}/token", server.uri());
+    write_json(
+        &config_dir.join("application_default_credentials.json"),
+        &service_account_json(Some("wattle-sdk-project"), &token_uri),
+    );
+    let mut vars = isolated_env(dir.path());
+    vars.remove("CLOUDSDK_CONFIG");
+    vars.insert(env_key.into(), dir.path().to_string_lossy().into_owned());
+    let auth = auth_for(vars, &server);
+
+    assert!(auth.has_credentials());
+    let access = auth.access().await.expect("Cloud SDK access");
+    assert_eq!(access.token, "ya29.sdk-fixture");
+    assert!(access.base_url.contains("/projects/wattle-sdk-project/"));
+    assert_eq!(token_requests(&server).await.len(), 1);
+}
+
+#[tokio::test]
 async fn project_and_region_settings_route_the_base_url() {
     // config.yaml `vertex.project_id`/`vertex.region` reach the adapter as
     // VERTEX_PROJECT_ID/VERTEX_REGION (hermes-config bridges them; its tests
@@ -627,6 +654,15 @@ async fn metadata_access_rejects_unverified_or_invalid_token_responses() {
                 })),
             "the token response has an invalid expires_in",
         ),
+        (
+            ResponseTemplate::new(200)
+                .insert_header("metadata-flavor", "Google")
+                .set_body_json(json!({
+                    "access_token": "fixture-response-body",
+                    "expires_in": false,
+                })),
+            "the token response has an invalid expires_in",
+        ),
     ] {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -664,6 +700,61 @@ async fn metadata_access_rejects_unverified_or_invalid_token_responses() {
         assert!(!text.contains("fixture-response-body"), "{text}");
         assert!(!text.contains("not-a-duration"), "{text}");
     }
+}
+
+#[tokio::test]
+async fn metadata_discovery_requires_success_and_google_flavor() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for response in [
+        ResponseTemplate::new(200),
+        ResponseTemplate::new(403).insert_header("metadata-flavor", "Google"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/"))
+            .and(header("metadata-flavor", "Google"))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut vars = isolated_env(dir.path());
+        vars.remove("NO_GCE_CHECK");
+        vars.insert("GCE_METADATA_IP".into(), server.address().to_string());
+        vars.insert("GCE_METADATA_HOST".into(), server.address().to_string());
+        vars.insert("GCE_METADATA_MTLS_MODE".into(), "NoNe".into());
+        let auth = auth_for(vars, &server);
+
+        assert!(auth.has_credentials());
+        let text = auth_error_text(auth.access().await);
+        assert!(
+            text.contains("Your default credentials were not found"),
+            "{text}"
+        );
+        assert_eq!(server.received_requests().await.expect("requests").len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn metadata_discovery_refuses_to_downgrade_mutual_tls() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = MockServer::start().await;
+    let mut vars = isolated_env(dir.path());
+    vars.remove("NO_GCE_CHECK");
+    vars.insert("GCE_METADATA_IP".into(), server.address().to_string());
+    vars.insert("GCE_METADATA_HOST".into(), server.address().to_string());
+    vars.insert("GCE_METADATA_MTLS_MODE".into(), "strict".into());
+    let auth = auth_for(vars, &server);
+
+    let text = auth_error_text(auth.access().await);
+    assert!(
+        text.contains("GCE_METADATA_MTLS_MODE=strict requires mutual TLS"),
+        "{text}"
+    );
+    assert!(server
+        .received_requests()
+        .await
+        .expect("requests")
+        .is_empty());
 }
 
 #[tokio::test]
@@ -867,6 +958,39 @@ async fn unsupported_adc_credential_type_is_refused_by_name() {
     let text = auth_error_text(auth.access().await);
     assert!(text.contains("'external_account'"), "{text}");
     assert!(text.contains("does not support"), "{text}");
+}
+
+#[tokio::test]
+async fn invalid_adc_type_is_rejected_without_echoing_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = MockServer::start().await;
+    for value in [
+        json!({"type": "fixture-record", "note": "specimen-value"}),
+        json!({"note": "specimen-value"}),
+    ] {
+        let file = write_json(&dir.path().join("adc.json"), &value);
+        let mut vars = isolated_env(dir.path());
+        vars.insert(
+            "GOOGLE_APPLICATION_CREDENTIALS".into(),
+            file.to_string_lossy().into_owned(),
+        );
+        let auth = auth_for(vars, &server);
+
+        let text = auth_error_text(auth.access().await);
+        assert!(
+            text.contains(
+                "GOOGLE_APPLICATION_CREDENTIALS credentials file does not have a valid type"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("fixture-record"), "{text}");
+        assert!(!text.contains("specimen-value"), "{text}");
+    }
+    assert!(server
+        .received_requests()
+        .await
+        .expect("requests")
+        .is_empty());
 }
 
 #[tokio::test]
