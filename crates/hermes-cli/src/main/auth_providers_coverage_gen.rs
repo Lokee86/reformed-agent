@@ -277,22 +277,25 @@ fn qqbot_decrypt_error_paths() {
     assert!(msg.contains("decrypt failed"));
 }
 
-#[test]
-fn qqbot_decrypt_roundtrip_with_generated_key() {
-    let key_b64 = qqbot_generate_bind_key_base64();
+fn qqbot_seal_fixture(key_b64: &str, plaintext: &[u8]) -> String {
     let key_bytes =
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &key_b64).unwrap();
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, key_b64).unwrap();
     assert_eq!(key_bytes.len(), 32);
-
     let cipher =
         <aes_gcm::Aes256Gcm as aes_gcm::aead::KeyInit>::new_from_slice(&key_bytes).unwrap();
     let nonce_bytes = [3u8; 12];
     let nonce = aes_gcm::Nonce::from_slice(&nonce_bytes);
-    let ct = aes_gcm::aead::Aead::encrypt(&cipher, nonce, &b"qq-client-secret"[..]).unwrap();
+    let ciphertext = aes_gcm::aead::Aead::encrypt(&cipher, nonce, plaintext).unwrap();
     let mut payload = nonce_bytes.to_vec();
-    payload.extend_from_slice(&ct);
+    payload.extend_from_slice(&ciphertext);
+    b64(&payload)
+}
 
-    let plain = qqbot_decrypt_secret(&format!(" {} ", b64(&payload)), &key_b64).unwrap();
+#[test]
+fn qqbot_decrypt_roundtrip_with_generated_key() {
+    let key_b64 = qqbot_generate_bind_key_base64();
+    let sealed = qqbot_seal_fixture(&key_b64, b"qq-client-secret");
+    let plain = qqbot_decrypt_secret(&format!(" {sealed} "), &key_b64).unwrap();
     assert_eq!(plain, "qq-client-secret");
 }
 
@@ -376,6 +379,150 @@ async fn qqbot_binding_requests_parse_created_and_confirmed_tasks() {
     assert_eq!(sealed_value, "opaque-fixture-value");
     assert_eq!(user, "fixture-user");
     server.verify().await;
+}
+
+#[tokio::test]
+async fn qqbot_onboarding_rejects_a_malformed_portal_address() {
+    let result = qqbot_qr_login_flow("[invalid-portal", "/create", "/poll", 0).await;
+    assert!(matches!(
+        result,
+        Err(AgentError::Io(message)) if message.contains("qqbot create_bind_task request failed")
+    ));
+}
+
+#[tokio::test]
+async fn qqbot_onboarding_decrypts_the_confirmed_fixture_after_one_pending_poll() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use wiremock::matchers::{body_json, method, path};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let origin = server.uri();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+
+    let sealed = Arc::new(Mutex::new(None));
+    let create_value = Arc::clone(&sealed);
+    Mock::given(method("POST"))
+        .and(path("/create"))
+        .respond_with(move |request: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let bind_key = body["key"].as_str().unwrap();
+            *create_value.lock().unwrap() =
+                Some(qqbot_seal_fixture(bind_key, b"fixture binding value"));
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "retcode": 0, "data": {"task_id": "wattle-task"}
+            }))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let polls = AtomicUsize::new(0);
+    Mock::given(method("POST"))
+        .and(path("/poll"))
+        .and(body_json(serde_json::json!({"task_id": "wattle-task"})))
+        .respond_with(move |_: &Request| {
+            let data = if polls.fetch_add(1, Ordering::Relaxed) == 0 {
+                serde_json::json!({"status": 0})
+            } else {
+                serde_json::json!({
+                    "status": 2,
+                    "app_id": "wattle-app",
+                    "encrypt_secret": sealed.lock().unwrap().as_deref().unwrap(),
+                    "user_openid": "wattle-user"
+                })
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"retcode": 0, "data": data}))
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let identity = qqbot_qr_login_with_client(
+        &client,
+        &format!("{origin}/create"),
+        &format!("{origin}/poll"),
+        30,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        identity,
+        (
+            "wattle-app".to_owned(),
+            "fixture binding value".to_owned(),
+            "wattle-user".to_owned()
+        )
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn qqbot_onboarding_reports_expiry_incomplete_confirmation_and_deadline() {
+    use wiremock::matchers::{body_json, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let cases = [
+        (3, 30, 4, 4, "qqbot qr expired too many times (max 3)"),
+        (
+            2,
+            30,
+            1,
+            1,
+            "qqbot qr confirmed but payload missing app_id/encrypted_secret",
+        ),
+        (0, 0, 1, 0, "qqbot qr login timed out after 0s"),
+    ];
+    for (status, timeout, create_count, poll_count, expected) in cases {
+        let server = MockServer::start().await;
+        let origin = server.uri();
+        Mock::given(method("POST"))
+            .and(path("/create"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "retcode": 0, "data": {"task_id": "wattle-task"}
+            })))
+            .expect(create_count)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/poll"))
+            .and(body_json(serde_json::json!({"task_id": "wattle-task"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "retcode": 0, "data": {"status": status}
+            })))
+            .expect(poll_count)
+            .mount(&server)
+            .await;
+
+        let error = qqbot_qr_login_with_client(
+            &client,
+            &format!("{origin}/create"),
+            &format!("{origin}/poll"),
+            timeout,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                (status, &error),
+                (2, AgentError::Config(message)) | (0 | 3, AgentError::Timeout(message))
+                    if message == expected
+            ),
+            "expected {expected}, got {error}"
+        );
+        server.verify().await;
+    }
 }
 
 #[tokio::test]

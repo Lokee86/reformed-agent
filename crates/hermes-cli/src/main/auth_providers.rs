@@ -1086,20 +1086,28 @@ async fn qqbot_qr_login_flow(
     poll_path: &str,
     timeout_seconds: u64,
 ) -> Result<(String, String, String), AgentError> {
-    const ONBOARD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
-    const MAX_REFRESHES: usize = 3;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| AgentError::Io(format!("qqbot onboard client init failed: {e}")))?;
     let create_url = qqbot_join_https_url(portal_host, create_path);
     let poll_url = qqbot_join_https_url(portal_host, poll_path);
+    qqbot_qr_login_with_client(&client, &create_url, &poll_url, timeout_seconds).await
+}
 
+async fn qqbot_qr_login_with_client(
+    client: &reqwest::Client,
+    create_url: &str,
+    poll_url: &str,
+    timeout_seconds: u64,
+) -> Result<(String, String, String), AgentError> {
+    const ONBOARD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+    const MAX_REFRESHES: usize = 3;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_seconds);
 
     for refresh_idx in 0..=MAX_REFRESHES {
         let bind_key = qqbot_generate_bind_key_base64();
-        let task_id = qqbot_create_bind_task(&client, &create_url, &bind_key).await?;
+        let task_id = qqbot_create_bind_task(client, create_url, &bind_key).await?;
         let connect_url = qqbot_connect_url(&task_id);
 
         println!();
@@ -1116,7 +1124,7 @@ async fn qqbot_qr_login_flow(
                 )));
             }
             if let Ok((status, app_id, encrypted_secret, user_openid)) =
-                qqbot_poll_bind_result(&client, &poll_url, &task_id).await
+                qqbot_poll_bind_result(client, poll_url, &task_id).await
             {
                 match status {
                     2 => {
