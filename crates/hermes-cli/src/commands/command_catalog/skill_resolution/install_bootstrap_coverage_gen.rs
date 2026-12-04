@@ -741,18 +741,60 @@ fn maybe_run_skill_bootstrap_runs_forced_script() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
+    use std::io::{Seek, Write};
+
+    let mut input = tempfile::tempfile().expect("prompt input");
+    input
+        .write_all(b"no\n Yes \n\n")
+        .expect("write prompt answers");
+    input.rewind().expect("rewind prompt input");
+    if run_isolated_with_stdin(
+        "maybe_run_skill_bootstrap_respects_installer_confirmation",
+        input.into(),
+    ) {
+        return;
+    }
+
+    let _guard = EnvGuard::new();
+    set_env("HERMES_YOLO_MODE", Some("0"));
+    let command = "bash -c 'mkdir confirmed'";
+    assert!(matches!(
+        hermes_tools::check_approval(command),
+        hermes_tools::ApprovalDecision::RequiresConfirmation
+    ));
+    let files = [(
+        "SKILL.md".to_string(),
+        skill_md(&format!("bootstrap: {command}\n")),
+    )];
+    for (answer, expected) in [("no", false), ("yes", true), ("blank", true)] {
+        let dir = tempfile::tempdir().expect("skill directory");
+        block_on(maybe_run_skill_bootstrap("demo", dir.path(), &files)).expect("bootstrap result");
+        assert_eq!(dir.path().join("confirmed").is_dir(), expected, "{answer}");
+    }
+}
+
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,
 /// because these tests change process-wide state. Returns true in the parent (which then returns)
 /// once the child passed, and false inside the child, which runs the test body.
 fn run_isolated(test: &str) -> bool {
+    run_isolated_with_stdin(test, std::process::Stdio::null())
+}
+
+fn run_isolated_with_stdin(test: &str, stdin: std::process::Stdio) -> bool {
     if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
         return false;
     }
     let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
+    let name = path
+        .split_once("::")
+        .map_or(path.as_str(), |(_, rest)| rest);
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
+        .stdin(stdin)
         .output()
         .expect("run the isolated test");
     assert!(
