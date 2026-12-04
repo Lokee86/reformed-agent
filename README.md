@@ -56,8 +56,8 @@ v0.22.0, each release also carries a `.deb` and an `.rpm` per architecture, such
 files in `/usr/share/doc/hermes-agent-ultra`:
 
 ```bash
-sudo dpkg -i hermes-linux-x86_64.deb     # Debian, Ubuntu
-sudo rpm -i hermes-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
+sudo dpkg -i hermes-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
+sudo rpm -U hermes-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
 ```
 
 The `x86_64` packages hold the static musl build, so they install on any glibc (tested on Debian 12 and 13,

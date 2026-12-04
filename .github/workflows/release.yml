@@ -36,6 +36,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Self-test the package version mapping
+        run: bash scripts/smoke-linux-package.sh --self-test
       - name: Read the workspace version
         id: version
         run: |
@@ -198,11 +200,15 @@ jobs:
       - name: Package the .deb and .rpm
         if: matrix.packages
         run: |
+          # One version for both formats: a prerelease '-' becomes '~' so it sorts before the release.
+          version="$(bash scripts/smoke-linux-package.sh --print-version \
+            "$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)")"
           mkdir -p dist-packages
           cargo deb --locked --no-build --no-strip -p hermes-cli --target ${{ matrix.target }} \
-            ${VARIANT:+--variant "${VARIANT}"} --output "dist-packages/${BASE}.deb"
+            ${VARIANT:+--variant "${VARIANT}"} --deb-version "${version}-1" --output "dist-packages/${BASE}.deb"
           cargo generate-rpm -p crates/hermes-cli --target ${{ matrix.target }} \
-            ${VARIANT:+--variant "${VARIANT}"} --output "dist-packages/${BASE}.rpm"
+            ${VARIANT:+--variant "${VARIANT}"} --set-metadata "version = \"${version}\"" \
+            --output "dist-packages/${BASE}.rpm"
           ls -l dist-packages
         env:
           BASE: ${{ matrix.package-base }}
