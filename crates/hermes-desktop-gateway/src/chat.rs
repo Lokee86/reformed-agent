@@ -35,6 +35,7 @@ use crate::attach::{ImageError, StagedImage, MAX_IMAGE_BYTES};
 mod canonical;
 mod history;
 mod host;
+mod images;
 mod model;
 mod oneshot;
 pub(crate) mod profiles;
@@ -113,6 +114,10 @@ pub(crate) struct Conn {
     /// May act on the host (`chat/host.rs`): set only in `upgrade` (lib.rs), for a local-mode
     /// ticket connection, which a native channel issues. Off by default.
     pub(crate) host_input: bool,
+    /// May name a host path for the gateway to read (`image.attach`): set only in `upgrade`
+    /// (lib.rs), for a connection with `host_input`, or a local token connection to a gateway
+    /// its client launched privately ([`Chat::with_private_launch`]). Off by default.
+    pub(crate) host_read: bool,
 }
 
 impl Conn {
@@ -124,6 +129,7 @@ impl Conn {
             canonical,
             origin: Origin::default(),
             host_input: false,
+            host_read: false,
         }
     }
 }
@@ -163,6 +169,7 @@ pub(crate) fn ready(result: Result<Value, RpcError>) -> Reply {
 const AREAS: &[&[(&str, Handler)]] = &[
     METHODS,
     history::METHODS,
+    images::METHODS,
     model::METHODS,
     oneshot::METHODS,
     profiles::METHODS,
@@ -281,6 +288,8 @@ pub struct Chat {
     writes: Arc<Mutex<()>>,
     turns: Arc<Semaphore>,
     write_timeout: Duration,
+    /// Started as the private child of its local client ([`Chat::with_private_launch`]).
+    private_launch: bool,
     replay_epoch: Arc<str>,
     /// Key variables changed since start-up (`model.save_key`, `model.disconnect`,
     /// `reload.env`).
@@ -358,6 +367,7 @@ impl Chat {
             writes: Arc::default(),
             turns: Arc::new(Semaphore::new(MAX_TURNS)),
             write_timeout: WRITE_TIMEOUT,
+            private_launch: false,
             replay_epoch: uuid::Uuid::new_v4().simple().to_string().into(),
             keys: model::Keys::at_start_up(&home),
             home,
@@ -390,6 +400,20 @@ impl Chat {
     pub fn with_write_timeout(mut self, timeout: Duration) -> Self {
         self.write_timeout = timeout;
         self
+    }
+
+    /// Marks this gateway as the private child of its local client: that client launched it
+    /// with a token it alone holds, which the gateway never printed, on a loopback listener,
+    /// and it stops when the client does. Only then may a token connection name host paths for
+    /// the gateway to read (`Conn::host_read`). The caller decides from its own start-up facts,
+    /// never from anything a client sends.
+    pub fn with_private_launch(mut self) -> Self {
+        self.private_launch = true;
+        self
+    }
+
+    pub(crate) fn private_launch(&self) -> bool {
+        self.private_launch
     }
 
     fn model(&self) -> Option<&str> {

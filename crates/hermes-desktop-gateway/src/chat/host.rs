@@ -24,8 +24,8 @@ pub(super) const METHODS: &[(&str, Handler)] = &[
 ];
 
 /// A connection without the host-input capability, or a host that cannot serve the method.
-const NOT_AVAILABLE: i64 = 4030;
-const NOT_AVAILABLE_TEXT: &str = "not available to this client";
+pub(super) const NOT_AVAILABLE: i64 = 4030;
+pub(super) const NOT_AVAILABLE_TEXT: &str = "not available to this client";
 const NOT_ON_THIS_HOST: &str = "not available on this host yet";
 /// Whether this host serves the host methods: every handler passes it to [`admit`].
 const HOST_SERVES: bool = cfg!(unix);

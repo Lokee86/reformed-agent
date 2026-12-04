@@ -564,6 +564,15 @@ async fn upgrade(
     // child gateway's parent dials it with a token, so neither gets it; nor does the Webapp's
     // browser socket, which local mode also admits.
     let host_input = revoke.is_none() && matches!(gw.auth, Auth::Native(_));
+    // The host-read capability (`Conn::host_read`, `image.attach`): a connection with host
+    // input, or a local token connection when this gateway is its client's private child, whose
+    // token only that client holds. A child gateway admits one only when its parent says its
+    // client holds the capability there.
+    let host_read = host_input
+        || (origin == Origin::Local
+            && matches!(gw.auth, Auth::Token(_))
+            && gw.chat.private_launch()
+            && (!gw.child || children::child_host_read(&headers)));
     // The ticket-bearing protocol is a credential: only the public one is ever selected.
     let ws = if canonical {
         ws.protocols([CANONICAL_PROTOCOL])
@@ -574,7 +583,7 @@ async fn upgrade(
         .max_frame_size(ATTACH_MAX_MESSAGE_BYTES)
         .on_upgrade(move |socket| {
             session(
-                socket, chat, canonical, origin, revoke, scope, children, host_input,
+                socket, chat, canonical, origin, revoke, scope, children, host_input, host_read,
             )
         })
 }
@@ -692,6 +701,7 @@ async fn session(
     scope: Option<Lease>,
     children: Option<Arc<Children>>,
     host_input: bool,
+    host_read: bool,
 ) {
     let mut ready = json!({
         "jsonrpc": "2.0",
@@ -719,6 +729,7 @@ async fn session(
     );
     conn.origin = origin;
     conn.host_input = host_input;
+    conn.host_read = host_read;
     let forwards = Forwards::new(Arc::clone(&chat), conn.clone(), scope, children);
     let call = |method: &str, params: Value| forwards.call(method, params);
     serve_socket(

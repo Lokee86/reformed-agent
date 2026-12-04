@@ -78,6 +78,9 @@ const ALLOWED_ENV_PREFIXES: [&str; 2] = ["LC_", "XDG_"];
 /// The header a parent's dial names its client's [`Origin`] in; a child (`--child`) trusts it
 /// on a dial with its private token, so a forwarded request keeps the client's restrictions.
 pub(crate) const CHILD_ORIGIN_HEADER: &str = "x-hermes-child-origin";
+/// The header a parent's dial says in (`1` or `0`) whether its client holds the host-read
+/// capability (`Conn::host_read`), trusted as [`CHILD_ORIGIN_HEADER`] is.
+pub(crate) const CHILD_HOST_READ_HEADER: &str = "x-hermes-child-host-read";
 
 /// Most children alive at once.
 pub const MAX_CHILDREN: usize = 4;
@@ -501,6 +504,14 @@ pub(crate) fn child_origin(headers: &axum::http::HeaderMap) -> Origin {
     }
 }
 
+/// Whether a parent said in [`CHILD_HOST_READ_HEADER`] that its client holds the host-read
+/// capability; anything but exactly `1` is no.
+pub(crate) fn child_host_read(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(CHILD_HOST_READ_HEADER)
+        .is_some_and(|v| v.as_bytes() == b"1")
+}
+
 impl Link {
     /// Dials the leased child on the client's wire, as the client's origin, and starts copying
     /// its events to `conn`. A child whose port refuses the connection is replaced once.
@@ -528,6 +539,10 @@ impl Link {
         headers.insert(
             CHILD_ORIGIN_HEADER,
             tungstenite::http::HeaderValue::from_static(origin_name(conn.origin)),
+        );
+        headers.insert(
+            CHILD_HOST_READ_HEADER,
+            tungstenite::http::HeaderValue::from_static(if conn.host_read { "1" } else { "0" }),
         );
         let config = WebSocketConfig::default()
             .max_message_size(Some(ATTACH_MAX_MESSAGE_BYTES))
@@ -759,6 +774,20 @@ mod tests {
             axum::http::HeaderValue::from_static("Local"),
         );
         assert_eq!(child_origin(&headers), Origin::Remote);
+    }
+
+    /// A child admits host reads only when its parent's dial says exactly `1`.
+    #[test]
+    fn a_child_takes_host_read_only_when_its_parent_says_1() {
+        assert!(!child_host_read(&axum::http::HeaderMap::new()));
+        for (value, expected) in [("1", true), ("0", false), ("true", false), (" 1", false)] {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                CHILD_HOST_READ_HEADER,
+                axum::http::HeaderValue::from_static(value),
+            );
+            assert_eq!(child_host_read(&headers), expected, "{value:?}");
+        }
     }
 
     /// A link to a scripted child that answers the first 2 requests in reverse order, then
