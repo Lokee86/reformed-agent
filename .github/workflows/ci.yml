@@ -54,6 +54,19 @@ jobs:
           cargo run --locked -q -p hermes-parity-tools -- generate-shared-diff-backlog --local-ref HEAD --no-fetch --upstream-branch parity-reference
           cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch
           cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof
+      # Scans the tracked tree. Every run except one on the default branch reads the allow list
+      # from the default branch, so an entry and the file it allows cannot land together and
+      # a pull request cannot choose its own list by choosing its base.
+      - name: Rust-only gate
+        env:
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/$DEFAULT" ]; then
+            cargo run --locked -q -p hermes-parity-tools -- check-rust-only
+          else
+            git fetch --no-tags --depth=1 origin "+refs/heads/$DEFAULT:refs/remotes/origin/$DEFAULT"
+            cargo run --locked -q -p hermes-parity-tools -- check-rust-only --allow-from "origin/$DEFAULT"
+          fi
       - name: Format check
         run: cargo fmt --all --check
       - name: Clippy Warning Gate

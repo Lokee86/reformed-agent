@@ -1,0 +1,31 @@
+# Paths where non-Rust source and other ecosystems' manifests may be tracked.
+# One entry per line: an exact repository path, or a directory prefix ending in '/'.
+# No wildcards. A '#' starts a comment only at the start of a line, so give the reason
+# on the line above the entry.
+# Pull requests are checked against the copy of this file on the default branch. To allow a
+# new file, add its entry in one pull request and land it, then add the file in the next. An
+# entry that covers no file yet is only a note. Delete an entry in the pull request that
+# removes the last file it covers: keeping it then fails the check.
+
+# Ink terminal UI in TypeScript; awaiting a keep-or-port decision.
+ui-tui/
+# Docusaurus documentation site; awaiting a keep-or-port decision.
+website/
+# Bundled skills carried from upstream; awaiting a keep-or-port decision.
+skills/
+# Optional skills carried from upstream; awaiting a keep-or-port decision.
+optional-skills/
+# Plugins carried from upstream; awaiting a keep-or-port decision.
+plugins/
+# Legacy upstream tests used as parity references; awaiting a port decision.
+tests/
+# Install, packaging and sync scripts; awaiting a port decision.
+scripts/
+# Container entrypoint; awaiting a port decision.
+docker/entrypoint.sh
+# The Homebrew formula must be Ruby.
+packaging/homebrew/hermes-agent.rb
+# Fixture trees that mimic upstream layouts.
+crates/hermes-parity-tools/tests/fixtures/
+# Fixture input for the sync worker tests.
+crates/hermes-upstream-sync/tests/fixtures/
