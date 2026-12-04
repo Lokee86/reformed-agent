@@ -25,10 +25,11 @@ fn test_checklist_result_default() {
 }
 
 #[test]
-fn test_numbered_fallback_empty_items() {
-    // With empty items, curses_checklist returns immediately
-    let result = curses_checklist("Test", &[], &HashSet::new(), None);
+fn empty_checklist_confirms_without_requesting_status() {
+    let status = |_: &HashSet<usize>| -> String { panic!("empty checklist requested status") };
+    let result = curses_checklist("Test", &[], &HashSet::new(), Some(&status));
     assert!(result.confirmed);
+    assert!(result.selected.is_empty());
 }
 
 #[test]

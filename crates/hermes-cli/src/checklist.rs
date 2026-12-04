@@ -101,6 +101,13 @@ pub fn curses_checklist(
     selected: &HashSet<usize>,
     status_fn: StatusFn<'_>,
 ) -> ChecklistResult {
+    if items.is_empty() {
+        return ChecklistResult {
+            selected: selected.clone(),
+            confirmed: true,
+        };
+    }
+
     // If not a TTY, fall back to numbered text input
     if !atty_is_tty() {
         return numbered_fallback(title, items, selected, status_fn);
@@ -206,13 +213,6 @@ fn curses_checklist_inner(
     initial_selected: &HashSet<usize>,
     status_fn: StatusFn<'_>,
 ) -> Result<ChecklistResult, io::Error> {
-    if items.is_empty() {
-        return Ok(ChecklistResult {
-            selected: initial_selected.clone(),
-            confirmed: true,
-        });
-    }
-
     let mut chosen = initial_selected.clone();
     let mut cursor_pos: usize = 0;
     let mut scroll_offset: usize = 0;
