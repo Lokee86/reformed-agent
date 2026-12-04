@@ -166,10 +166,10 @@ async fn run(
     let mut output = Vec::new();
     let finished = tokio::time::timeout_at(deadline, async {
         if let Some(mut stdout) = stdout {
-            // Only the first 64 KiB are kept. The rest is read and dropped, so a long output
-            // cannot fill the pipe and block the command; one without end meets the timeout.
+            // Only the first 64 KiB are kept. The pipe is then dropped, so the command's next
+            // write ends it with SIGPIPE: a long output cannot block it, and one without end
+            // does not hold this read until the timeout.
             (&mut stdout).take(65536).read_to_end(&mut output).await?;
-            tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await?;
         }
         version.wait().await
     })
@@ -280,7 +280,7 @@ async fn run(
     let cleanup = clean_up(proc_root, &leaders, carried)?;
     if let Some(error) = cleanup.error {
         notes.push(format!(
-            "could not read {} at cleanup: {error}; only the sessions not yet reaped were killed",
+            "could not read {} at cleanup: {error}; killed only the sessions not yet reaped and what earlier reads had stopped",
             proc_root.display()
         ));
     }

@@ -200,6 +200,8 @@ fn python_str(value: Option<&Value>) -> String {
 
 /// `_clamp_score`: Python's `float()` of a number, bool or numeric string, held to
 /// 0..=1 (NaN gives 1, as `max(0.0, min(1.0, nan))` does); anything else counts as 0.
+/// A numeric string is read as Rust's `f64` parser reads it, which is narrower than Python's
+/// `float()`: a string with digit-group underscores (`"0_5"`) or non-ASCII digits counts as 0.
 fn clamp_score(value: Option<&Value>) -> f64 {
     let score = match value {
         Some(Value::Number(number)) => number.as_f64(),

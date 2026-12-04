@@ -308,6 +308,12 @@ async fn a_browser_saves_uses_and_removes_a_gateway() {
         body["registry"]["connections"].as_array().map(Vec::len),
         Some(1)
     );
+    // The reply falls back to local for an id that is gone, so only the store shows that
+    // removing the gateway reset the names that pointed at it.
+    let stored: Value =
+        serde_json::from_str(&std::fs::read_to_string(home.join(STORE)).unwrap()).unwrap();
+    assert_eq!(stored["primary"], "local", "{stored}");
+    assert_eq!(stored["lastUsed"], "local", "{stored}");
 }
 
 /// A gateway labelled 'Launch mode' or 'Last used' gets the id of a static route's path, and
@@ -334,6 +340,18 @@ async fn a_browser_removes_a_gateway_whose_id_is_a_static_route_name() {
         let body: Value = saved.json().await.unwrap();
         assert_eq!(body["connection"]["id"], id, "{body}");
 
+        // `{id}/primary` is not a static route, so a gateway named like one is still made primary.
+        let primary = send(
+            "POST",
+            &format!("/api/gateway-connections/{id}/primary"),
+            json!({}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(primary.status(), 200, "POST {id}/primary");
+        let body: Value = primary.json().await.unwrap();
+        assert_eq!(body["registry"]["primary"], id, "{body}");
+
         let removed = send(
             "DELETE",
             &format!("/api/gateway-connections/{id}"),
@@ -349,5 +367,8 @@ async fn a_browser_removes_a_gateway_whose_id_is_a_static_route_name() {
             Some(1),
             "{body}"
         );
+        let stored: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join(STORE)).unwrap()).unwrap();
+        assert_eq!(stored["primary"], "local", "{stored}");
     }
 }

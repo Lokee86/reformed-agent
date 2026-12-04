@@ -115,11 +115,21 @@ fn active_plugin(config: SupermemoryConfig) -> SupermemoryMemoryPlugin {
     p
 }
 
+/// The address of a server that closes each connection unanswered, so a call to it always
+/// fails. The listener stays bound: a port freed at once could be taken by another test's
+/// `MockServer`, which would answer.
 fn dead_url() -> String {
     let l = TcpListener::bind("127.0.0.1:0").expect("bind");
     let a = l.local_addr().expect("addr");
-    drop(l);
+    std::thread::spawn(move || for _ in l.incoming() {});
     format!("http://{a}")
+}
+
+#[test]
+fn dead_url_keeps_its_port_taken() {
+    let url = dead_url();
+    let addr = url.trim_start_matches("http://");
+    assert!(TcpListener::bind(addr).is_err(), "{addr} was free");
 }
 
 fn parse(s: &str) -> Value {

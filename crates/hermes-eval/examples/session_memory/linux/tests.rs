@@ -346,7 +346,9 @@ fn marks_a_run_invalid_when_proc_cannot_be_read() {
         invalid.contains("no sample was taken")
             && invalid.contains(&format!("could not read {}", absent.display()))
             && invalid.contains("at cleanup")
-            && invalid.contains("only the sessions not yet reaped were killed"),
+            && invalid.contains(
+                "killed only the sessions not yet reaped and what earlier reads had stopped"
+            ),
         "{report}"
     );
     // Sampling stopped at its first read, whilst both sessions ran, so both were killed.
