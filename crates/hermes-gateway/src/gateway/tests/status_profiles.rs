@@ -162,6 +162,7 @@ async fn gateway_route_dm_denied() {
         is_dm: true,
     };
 
+    assert!(!gw.is_user_authorized(&incoming.user_id, &incoming.platform).await);
     // Should succeed (deny silently)
     let result = gw.route_message(&incoming).await;
     assert!(result.is_ok());
@@ -184,6 +185,7 @@ async fn gateway_route_no_handler() {
         is_dm: true,
     };
 
+    assert!(gw.is_user_authorized(&incoming.user_id, &incoming.platform).await);
     // Should fail because no message handler is set
     let result = gw.route_message(&incoming).await;
     assert!(result.is_err());
@@ -249,6 +251,8 @@ async fn gateway_discord_group_allowlist_honors_authorized_source_pairing() {
     let mut dm_manager = DmManager::with_ignore_behavior();
     dm_manager.authorize_user_for_platform("discord", "paired_user");
     let gw = Gateway::new(session_mgr, dm_manager, GatewayConfig::default());
+    assert!(gw.is_user_authorized("paired_user", "discord").await);
+    assert!(!gw.is_user_authorized("paired_user", "telegram").await);
     let mut policies = HashMap::new();
     let mut policy = PlatformAccessPolicy {
         group_mode: GroupAccessMode::Allowlist,
