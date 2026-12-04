@@ -410,7 +410,22 @@ mod tests {
             "third-fixture".into(),
         ]);
         assert_eq!(pool.get_key(), "first-fixture");
-        pool.mark_failed("first-fixture", Duration::from_secs(3600));
+        let log_dir = tempfile::tempdir().expect("temporary log directory");
+        let log_path = log_dir.path().join("warnings.log");
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_target(false)
+            .with_writer(Mutex::new(
+                std::fs::File::create(&log_path).expect("create log"),
+            ))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            pool.mark_failed("first-fixture", Duration::from_secs(3600));
+        });
+        let warnings = std::fs::read_to_string(log_path).expect("read log");
+        assert!(warnings.contains("will recover after 3600s (2 active keys remaining)"));
+        assert!(!warnings.contains("first-fixture"));
         pool.mark_failed("first-fixture", Duration::ZERO);
         assert_eq!(pool.failed_count(), 1);
         assert_eq!(pool.recover_failed(), 0);
@@ -439,14 +454,36 @@ mod tests {
     #[test]
     fn poisoned_pool_uses_its_first_key_and_skips_recovery() {
         let pool = CredentialPool::single("fallback-fixture");
+        pool.mark_rate_limited("fallback-fixture", Duration::from_secs(3600));
+        pool.clear_rate_limit("absent-fixture");
         let result = std::panic::catch_unwind(|| {
             let _guard = pool.inner.lock().expect("pool lock");
             panic!("poison the fixture pool lock");
         });
         assert!(result.is_err());
 
+        pool.mark_rate_limited("fallback-fixture", Duration::ZERO);
+        pool.clear_rate_limit("fallback-fixture");
+        pool.mark_failed("fallback-fixture", Duration::from_secs(3600));
+        assert!(!pool.has_available());
         assert_eq!(pool.get_key(), "fallback-fixture");
         assert_eq!(pool.recover_failed(), 0);
+    }
+
+    #[test]
+    fn poisoned_replacement_keeps_the_configured_key() {
+        let replacement = ReplacedKey::default();
+        let result = std::panic::catch_unwind(|| {
+            let _guard = replacement.0.lock().expect("replacement lock");
+            panic!("poison the fixture replacement lock");
+        });
+        assert!(result.is_err());
+
+        assert!(!replacement.replace(None, "updated-fixture"));
+        assert_eq!(
+            replacement.effective(None, "configured-fixture"),
+            "configured-fixture"
+        );
     }
 
     #[test]

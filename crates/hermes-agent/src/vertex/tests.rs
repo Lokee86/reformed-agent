@@ -1,7 +1,8 @@
 //! Ports of upstream `tests/agent/test_vertex_adapter.py` and the runtime
 //! cases of `tests/hermes_cli/test_vertex_provider.py`, plus the token
 //! protocol cases the Rust implementation needs. Every token endpoint and the
-//! Vertex API are loopback mocks; no test reads the process environment.
+//! Vertex API are loopback mocks. The Cloud SDK process fixture runs with
+//! a disposable PATH.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -368,6 +369,89 @@ async fn adc_discovers_the_platform_default_cloud_sdk_file() {
     assert_eq!(access.token, "ya29.sdk-fixture");
     assert!(access.base_url.contains("/projects/wattle-sdk-project/"));
     assert_eq!(token_requests(&server).await.len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cloud_sdk_project_discovery_handles_command_results() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const CHILD_BIN: &str = "HERMES_VERTEX_TEST_GCLOUD_BIN";
+    const COMPLETED: &str = "Cloud SDK project checks completed";
+    let Some(bin) = std::env::var_os(CHILD_BIN) else {
+        let dir = tempfile::tempdir().expect("isolated SDK executable directory");
+        let mut command =
+            tokio::process::Command::new(std::env::current_exe().expect("test executable"));
+        command
+            .env_clear()
+            .env("PATH", dir.path())
+            .env(CHILD_BIN, dir.path())
+            .args([
+                "--exact",
+                "vertex::tests::cloud_sdk_project_discovery_handles_command_results",
+                "--nocapture",
+            ])
+            .kill_on_drop(true);
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .expect("SDK fixture child timed out")
+            .expect("launch SDK fixture child");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains(COMPLETED),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+
+    let dir = tempfile::tempdir().expect("temporary SDK credentials");
+    let server = MockServer::start().await;
+    mount_token(&server, "ya29.gcloud-fixture", 3600).await;
+    write_json(
+        &dir.path()
+            .join("gcloud")
+            .join("application_default_credentials.json"),
+        &service_account_json(None, &format!("{}/token", server.uri())),
+    );
+    let program = PathBuf::from(bin).join("gcloud");
+    for (body, expected_project) in [
+        (
+            Some("printf '  wattle-sdk-project\n'"),
+            Some("wattle-sdk-project"),
+        ),
+        (Some("printf '   \n'"), None),
+        (Some("printf 'ignored-project\n'; exit 1"), None),
+        (None, None),
+    ] {
+        if let Some(body) = body {
+            std::fs::write(
+                &program,
+                format!("#!/bin/sh\n[ \"$*\" = 'config get project' ] || exit 2\n{body}\n"),
+            )
+            .expect("write fixture SDK executable");
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))
+                .expect("make fixture executable");
+        } else {
+            std::fs::remove_file(&program).expect("remove fixture executable");
+        }
+        let auth = auth_for(isolated_env(dir.path()), &server);
+        match expected_project {
+            Some(project) => {
+                let access = auth.access().await.expect("SDK project resolved");
+                assert!(access.base_url.contains(&format!("/projects/{project}/")));
+            }
+            None => {
+                let error = auth_error_text(auth.access().await);
+                assert!(error.contains("no GCP project ID was found"), "{error}");
+            }
+        }
+    }
+    assert_eq!(token_requests(&server).await.len(), 1);
+    println!("{COMPLETED}");
 }
 
 #[tokio::test]
