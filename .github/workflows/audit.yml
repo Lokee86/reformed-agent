@@ -45,6 +45,57 @@ jobs:
         if: github.event_name == 'schedule'
         run: cargo-audit audit --deny warnings
 
+  # Licence, source and yanked-crate policy from deny.toml. The runner's stable
+  # cargo reads the tree, so rust-toolchain.toml installs nothing here.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-deny@0.22.3
+      - name: cargo deny check
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: cargo-deny --locked check
+
+  # Fails a pull request that adds a dependency with a moderate or worse
+  # advisory, using GitHub's dependency graph for all ecosystems in the repository.
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dependency review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+
+  # Static checks on the workflow files themselves. Installed with cargo so the
+  # job adds no Python; RUSTUP_TOOLCHAIN keeps rust-toolchain.toml out of it.
+  workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install zizmor
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: cargo install zizmor --locked --version 1.33.1
+      - name: zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: zizmor --no-progress --min-severity low .github/workflows
+
   npm:
     runs-on: ubuntu-latest
     strategy:

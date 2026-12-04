@@ -1,0 +1,61 @@
+# Policy for `cargo deny check` (.github/workflows/audit.yml, job `deny`).
+# Scope: the Rust workspace in Cargo.lock. The ui-tui and website npm trees are
+# audited separately by the `npm` job. Advisories are checked by `cargo audit`
+# (.cargo/audit.toml, which has no exceptions), so this file does not repeat
+# them; the `advisories` section below only keeps the two tools in agreement.
+
+[graph]
+all-features = true
+
+[advisories]
+# No exceptions today, matching .cargo/audit.toml. A new ignore goes in both
+# files with its reason and what removes it.
+ignore = []
+unmaintained = "workspace"
+yanked = "deny"
+
+[licenses]
+confidence-threshold = 0.9
+# Each licence is used by the crates named; an `OR` expression needs only one
+# of its terms to be listed.
+allow = [
+    "MIT",                       # most of the tree
+    "Apache-2.0",                # most of the tree
+    "Apache-2.0 WITH LLVM-exception", # rustix, linux-raw-sys, wasi
+    "BSD-2-Clause",              # zerocopy (alternative)
+    "BSD-3-Clause",              # curve25519-dalek, subtle, matchit
+    "ISC",                       # rustls-webpki, ring, untrusted, aws-lc-rs
+    "Unicode-3.0",               # ICU and unicode-ident data
+    "Unicode-DFS-2016",          # finl_unicode, wezterm-bidi
+    "Zlib",                      # foldhash, const_panic, miniz_oxide
+    "Unlicense",                 # alternative on memchr, walkdir and similar
+    "BSL-1.0",                   # clipboard-win, error-code
+    "CC0-1.0",                   # constant_time_eq, fast-srgb8 (alternative)
+    "MIT-0",                     # constant_time_eq, dunce (alternative)
+    "0BSD",                      # adler2 (alternative)
+    "CDLA-Permissive-2.0",       # webpki-roots (Mozilla root certificate data)
+]
+# Weak copyleft: file-level only, and these crates are linked unmodified.
+exceptions = [
+    { crate = "as_variant", allow = ["MPL-2.0"] },
+    { crate = "eyeball", allow = ["MPL-2.0"] },
+    { crate = "eyeball-im", allow = ["MPL-2.0"] },
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+    { crate = "readlock", allow = ["MPL-2.0"] },
+    { crate = "imbl", allow = ["MPL-2.0"] },
+    { crate = "imbl-sized-chunks", allow = ["MPL-2.0"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# The workspace has no git dependencies. Its one non-registry source is the
+# patched tungstenite under third_party/rustsec-patches (a path dependency,
+# which cargo-deny does not treat as an external source).
+allow-git = []

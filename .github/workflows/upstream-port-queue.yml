@@ -1,6 +1,7 @@
 name: Upstream Port Queue
 
 on:
+  # zizmor: ignore[dangerous-triggers] the job below runs only for this repository's own scheduled or manual audit runs (see its `if`), checks out nothing and reads artifacts as data.
   workflow_run:
     workflows: [Parity Audit]
     types: [completed]
