@@ -114,17 +114,22 @@ pub async fn connect(addr: SocketAddr) -> Client {
         .await
         .unwrap();
     let mut client = Client { socket };
-    assert_eq!(client.next_json().await["params"]["type"], "gateway.ready");
+    assert_eq!(
+        client.next_json("gateway.ready").await["params"]["type"],
+        "gateway.ready"
+    );
     client
 }
 
 impl Client {
-    pub async fn next_json(&mut self) -> Value {
+    async fn next_json(&mut self, waiting_for: &str) -> Value {
         loop {
             let frame = tokio::time::timeout(Duration::from_secs(20), self.socket.next())
                 .await
-                .expect("no frame within 20 seconds")
-                .expect("socket closed");
+                .unwrap_or_else(|_| {
+                    panic!("no frame within 20 seconds while waiting for {waiting_for}")
+                })
+                .unwrap_or_else(|| panic!("socket closed while waiting for {waiting_for}"));
             match frame.unwrap() {
                 Message::Text(text) => return serde_json::from_str(&text).unwrap(),
                 Message::Ping(_) | Message::Pong(_) => continue,
@@ -141,7 +146,7 @@ impl Client {
             .await
             .unwrap();
         loop {
-            let frame = self.next_json().await;
+            let frame = self.next_json(method).await;
             if frame["method"] != "event" {
                 assert_eq!(frame["id"], id, "{frame}");
                 return frame;
@@ -168,10 +173,12 @@ impl Client {
             .send(Message::text(request.to_string()))
             .await
             .unwrap();
+        let mut waiting_for = "prompt.submit reply";
         loop {
-            let frame = self.next_json().await;
+            let frame = self.next_json(waiting_for).await;
             if frame["id"] == 2 {
                 assert!(frame.get("error").is_none(), "{frame}");
+                waiting_for = "message.complete";
             }
             if frame["params"]["type"] == "message.complete" {
                 assert_eq!(frame["params"]["session_id"], session);
