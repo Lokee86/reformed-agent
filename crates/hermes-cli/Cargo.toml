@@ -31,6 +31,43 @@ pkg-url = "{ repo }/releases/download/v{ version }/hermes-macos-x86_64.tar.gz"
 pkg-url = "{ repo }/releases/download/v{ version }/hermes-windows-x86_64.zip"
 pkg-fmt = "zip"
 
+# Linux packages for the release workflow: `cargo deb --no-build` and
+# `cargo generate-rpm` wrap the release binary already built for the target.
+# Build-time tools only; nothing here reaches the binary or Cargo.lock.
+[package.metadata.deb]
+name = "hermes-agent-ultra"
+maintainer = "Reformed Agent maintainers <333319867+yungSNAT@users.noreply.github.com>"
+copyright = "2026 Shea Winkler"
+license-file = ["../../LICENSE", "0"]
+extended-description = "A Rust implementation of the Hermes agent: command line, terminal UI and chat gateways in one binary with no Python or Node.js runtime."
+# The x86_64 package wraps the static musl binary, which needs no libc package.
+# The aarch64 package wraps the gnu binary: variant `gnu` adds its glibc 2.39 floor.
+depends = ""
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/hermes-agent-ultra", "usr/bin/", "755"],
+    { dest = "usr/bin/hermes-ultra", link_name = "hermes-agent-ultra" },
+    ["../../NOTICE", "usr/share/doc/hermes-agent-ultra/NOTICE", "644"],
+    ["../../UPSTREAM_ATTRIBUTION.md", "usr/share/doc/hermes-agent-ultra/UPSTREAM_ATTRIBUTION.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "hermes-agent-ultra"
+auto-req = "no"
+assets = [
+    { source = "target/release/hermes-agent-ultra", dest = "/usr/bin/hermes-agent-ultra", mode = "755" },
+    { source = "../../LICENSE", dest = "/usr/share/doc/hermes-agent-ultra/LICENSE", mode = "644", doc = true },
+    { source = "../../NOTICE", dest = "/usr/share/doc/hermes-agent-ultra/NOTICE", mode = "644", doc = true },
+    { source = "../../UPSTREAM_ATTRIBUTION.md", dest = "/usr/share/doc/hermes-agent-ultra/UPSTREAM_ATTRIBUTION.md", mode = "644", doc = true },
+]
+
+[package.metadata.deb.variants.gnu]
+depends = "libc6 (>= 2.39)"
+
+[package.metadata.generate-rpm.variants.gnu.requires]
+glibc = ">= 2.39"
+
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-url = "{ repo }/releases/download/v{ version }/hermes-windows-x86_64.zip"
 pkg-fmt = "zip"
