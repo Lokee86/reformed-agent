@@ -836,6 +836,74 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn qwen_auth_refresh_updates_the_runtime_and_reuses_the_saved_credential() {
+        use wiremock::matchers::body_string_contains;
+
+        const TEST: &str =
+            "app::tests::qwen_auth_refresh_updates_the_runtime_and_reuses_the_saved_credential";
+        const REFRESHED: &str = "fixture-after-refresh";
+        if !crate::isolated_test_profile::enter(TEST) {
+            return;
+        }
+
+        let home = hermes_home_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        let auth_file = home.join("qwen-fixture.json");
+        std::fs::write(
+            &auth_file,
+            json!({
+                "access_token": "fixture-before-refresh",
+                "refresh_token": "fixture-renewal",
+                "resource_url": "example.test",
+                "expiry_date": 0,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .and(body_string_contains("refresh_token=fixture-renewal"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": REFRESHED,
+                "refresh_token": "fixture-next-renewal",
+                "expires_in": 3600,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        std::env::set_var("HERMES_QWEN_CLI_AUTH_FILE", &auth_file);
+        std::env::set_var(
+            "HERMES_QWEN_OAUTH_TOKEN_URL",
+            format!("{}/token", server.uri()),
+        );
+        std::env::set_var("HERMES_QWEN_BASE_URL", server.uri());
+
+        let mut app = build_minimal_test_app_with_memory(home, false);
+        app.current_model = "qwen-cli:fixture".to_string();
+        let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(StreamHandle::from(tx)));
+        assert!(app.force_auth_refresh_after_error().await);
+        assert!(app.ui_messages.iter().any(|entry| {
+            entry
+                .message
+                .content
+                .as_deref()
+                .is_some_and(|notice| notice.contains("Qwen OAuth auto-refresh succeeded"))
+        }));
+        assert_eq!(std::env::var("HERMES_QWEN_OAUTH_API_KEY").unwrap(), REFRESHED);
+        assert_eq!(std::env::var("DASHSCOPE_API_KEY").unwrap(), REFRESHED);
+
+        std::env::remove_var("DASHSCOPE_API_KEY");
+        app.refresh_runtime_provider_credentials_if_needed(false).await;
+
+        assert_eq!(std::env::var("DASHSCOPE_API_KEY").unwrap(), REFRESHED);
+        server.verify().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn contextlattice_preflight_reports_the_loopback_service_state() {
         const TEST: &str =
             "app::tests::contextlattice_preflight_reports_the_loopback_service_state";
