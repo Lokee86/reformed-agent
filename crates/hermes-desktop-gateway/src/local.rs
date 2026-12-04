@@ -452,12 +452,19 @@ pub fn start(home: &Path, chat: Chat) -> Result<LocalRuntime, String> {
     Ok(runtime)
 }
 
-/// Claims `home` for one runtime without serving it yet. While claimed and unserved, ensure
+/// Claims `home` for one runtime without serving it yet, creating it owner-only when it does not
+/// exist. While claimed and unserved, ensure
 /// waits, so a host can finish starting (say, write the pid file `gateway stop` reads) before
 /// [`LocalRuntime::serve`] makes it ready.
 /// None when `gateway.lock` cannot be used safely (see the warning logged): the host then runs
 /// without local mode.
 pub fn claim(home: &Path) -> Result<Option<LocalRuntime>, String> {
+    // A machine with no profile yet has no home: create it owner-only. An existing home is
+    // left as it is (`check_home` and `claim_lock` judge it).
+    if !home.exists() {
+        hermes_config::create_dir_owner_only(home)
+            .map_err(|e| format!("cannot create the Hermes home {}: {e}", home.display()))?;
+    }
     let home = std::fs::canonicalize(home)
         .map_err(|e| format!("cannot resolve the Hermes home {}: {e}", home.display()))?;
     let Some(lock) = claim_lock(&home)? else {

@@ -790,3 +790,43 @@ fn ensure_starts_the_runtime_without_the_callers_session_and_policy() {
     }
     assert!(env.lines().any(|line| line == "HERMES_KEEP_ME=1"), "{env}");
 }
+
+/// A machine with no profile yet: the run creates the home, owner-only, and claims it.
+#[test]
+fn claiming_a_missing_home_creates_it_owner_only() {
+    let (dir, _home) = private_home();
+    let home = dir.path().join("fresh-home");
+    let claimed = local::claim(&home).unwrap().expect("the lock");
+    assert!(home.join("gateway.lock").exists());
+    assert_eq!(
+        std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    drop(claimed);
+}
+
+/// An existing home is claimed as it is: its mode is not tightened behind the owner's back.
+#[test]
+fn claiming_an_existing_home_leaves_its_mode_alone() {
+    let (_dir, home) = private_home();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let _claimed = local::claim(&home).unwrap().expect("the lock");
+    assert_eq!(
+        std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+}
+
+/// A home that cannot be created fails with a message that names its path.
+#[test]
+fn claiming_a_home_that_cannot_be_created_names_the_path() {
+    let (dir, _home) = private_home();
+    let blocker = dir.path().join("a-file");
+    std::fs::write(&blocker, "x").unwrap();
+    let home = blocker.join("home");
+    let err = local::claim(&home).err().expect("refused");
+    assert!(
+        err.starts_with(&format!("cannot create the Hermes home {}", home.display())),
+        "{err}"
+    );
+}
