@@ -52,6 +52,7 @@ pub mod approval;
 mod attach;
 pub mod chat;
 mod children;
+mod config_get;
 #[cfg(unix)]
 pub mod local;
 mod private;

@@ -430,7 +430,7 @@ pub(crate) fn default_cwd_for(home: &Path) -> PathBuf {
     dirs_home()
 }
 
-fn expand_home(raw: &str) -> PathBuf {
+pub(crate) fn expand_home(raw: &str) -> PathBuf {
     match raw.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
             dirs_home().join(rest.trim_start_matches(['/', '\\']))

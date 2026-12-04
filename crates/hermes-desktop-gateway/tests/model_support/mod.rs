@@ -225,6 +225,16 @@ pub async fn start_providers(
 /// `config_yaml` (each `BASE_URL` in it the scripted model's) and whose `.env` is `env` (each
 /// `MODEL_URL` in it the same): `load_config` sets the process environment.
 pub async fn start_home(config_yaml: &str, env: &str) -> (tempfile::TempDir, Client, Seen) {
+    start_home_as(config_yaml, env, false).await
+}
+
+/// [`start_home`], for a gateway that is its client's private child when `private_launch`:
+/// its loopback token connection then holds the host-read capability.
+pub async fn start_home_as(
+    config_yaml: &str,
+    env: &str,
+    private_launch: bool,
+) -> (tempfile::TempDir, Client, Seen) {
     let (model_addr, seen) = model_server().await;
     let home = tempfile::tempdir().unwrap();
     let url = format!("http://{model_addr}/v1");
@@ -234,10 +244,14 @@ pub async fn start_home(config_yaml: &str, env: &str) -> (tempfile::TempDir, Cli
     let config = hermes_config::load_config(home.path().to_str()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let mut chat = hermes_desktop_gateway::Chat::new(config);
+    if private_launch {
+        chat = chat.with_private_launch();
+    }
     tokio::spawn(hermes_desktop_gateway::serve(
         listener,
         TOKEN.to_string(),
-        hermes_desktop_gateway::Chat::new(config),
+        chat,
     ));
     (home, connect(addr).await, seen)
 }

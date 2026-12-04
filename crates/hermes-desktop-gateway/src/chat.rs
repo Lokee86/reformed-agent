@@ -176,6 +176,7 @@ const AREAS: &[&[(&str, Handler)]] = &[
     relay::METHODS,
     slash::METHODS,
     host::METHODS,
+    crate::config_get::METHODS,
 ];
 
 /// The methods served on both wires.
