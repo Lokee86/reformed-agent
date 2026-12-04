@@ -166,14 +166,16 @@ fn gateway_turn_tool_overrides(
             }
         }
     });
-    let terminal = hermes_tools::tools::terminal::TerminalHandler::new(terminal_backend.clone())
-        .with_gateway_approval(hermes_tools::gateway_approval::GatewayApprovalBinding {
+    hermes_app_runtime::bind_terminal_approval(
+        &mut overrides,
+        terminal_backend.clone(),
+        hermes_tools::gateway_approval::GatewayApprovalBinding {
             session_key: ctx.session_key.clone(),
             user_id: ctx.user_id.clone(),
             generation,
             notify,
-        });
-    overrides.insert("terminal".to_string(), Arc::new(terminal));
+        },
+    );
     overrides
 }
 

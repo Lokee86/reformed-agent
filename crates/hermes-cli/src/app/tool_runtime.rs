@@ -15,35 +15,11 @@ pub fn bridge_tool_registry(tools: &ToolRegistry) -> AgentToolRegistry {
     bridge_tool_registry_with(tools, hermes_tools::ToolOverrides::new())
 }
 
-/// [`bridge_tool_registry`], dispatching each tool named in `overrides` to
-/// that handler; see [`ToolRegistry::dispatch_with`].
-pub fn bridge_tool_registry_with(
-    tools: &ToolRegistry,
-    overrides: hermes_tools::ToolOverrides,
-) -> AgentToolRegistry {
-    let tools_clone = tools.clone();
-    let overrides = Arc::new(overrides);
-    bridge_tool_schemas(tools, &[], move |name, params| {
-        Ok(tools_clone.dispatch_with(name, params, &overrides))
-    })
-}
-
 /// The agent's tools for a session: those in `offered`, the list planned for
 /// the model. A run given no list of its own (a sub-agent with its own
 /// toolset, the background review) then reaches no tool the session hides.
 pub fn bridge_offered_tools(tools: &ToolRegistry, offered: &[ToolSchema]) -> AgentToolRegistry {
     bridge_offered_tools_with(tools, offered, hermes_tools::ToolOverrides::new())
-}
-
-/// [`bridge_offered_tools`] with `overrides`; see [`bridge_tool_registry_with`].
-pub fn bridge_offered_tools_with(
-    tools: &ToolRegistry,
-    offered: &[ToolSchema],
-    overrides: hermes_tools::ToolOverrides,
-) -> AgentToolRegistry {
-    let mut bridged = bridge_tool_registry_with(tools, overrides);
-    bridged.retain_offered(offered);
-    bridged
 }
 
 /// The MCP tools a cron run's gateway may reach under `config`.
@@ -149,36 +125,6 @@ fn build_cron_runner_with_optional_owner(
         offered.sort_by(|a, b| a.name.cmp(&b.name));
         (run_tools, offered, browser)
     })
-}
-
-fn bridge_tool_schemas(
-    tools: &ToolRegistry,
-    excluded: &[&str],
-    dispatch: impl Fn(&str, Value) -> Result<String, hermes_core::ToolError>
-        + Clone
-        + Send
-        + Sync
-        + 'static,
-) -> AgentToolRegistry {
-    let mut agent_registry = AgentToolRegistry::new();
-    // In gateway mode MCP server tools are reached only through the gateway,
-    // which holds each call to the session's MCP scope.
-    let gateway = hermes_tools::mcp_gateway::is_mcp_gateway_registered(tools);
-    for schema in tools.get_definitions() {
-        if excluded.iter().any(|name| schema.name == *name)
-            || (gateway && hermes_tools::mcp_gateway::is_mcp_server_tool(tools, &schema.name))
-        {
-            continue;
-        }
-        let name = schema.name.clone();
-        let dispatch = dispatch.clone();
-        agent_registry.register(
-            name.clone(),
-            schema,
-            Arc::new(move |params: Value| dispatch(&name, params)),
-        );
-    }
-    agent_registry
 }
 
 /// Build a scheduler for long-running CLI runtimes from the active provider and

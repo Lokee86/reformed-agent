@@ -1591,6 +1591,7 @@ dependencies = [
  "hermes-core",
  "hermes-intelligence",
  "hermes-provider-runtime",
+ "hermes-tools",
  "serde_json",
  "tempfile",
  "tokio",
