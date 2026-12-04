@@ -29,6 +29,7 @@ members = [
     "crates/hermes-parity-tools",
     "crates/hermes-entrypoint",
     "crates/hermes-py",
+    "crates/reformed-desktop",
 ]
 
 [workspace.package]
