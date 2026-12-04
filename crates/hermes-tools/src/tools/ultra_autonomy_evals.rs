@@ -545,4 +545,112 @@ mod tests {
         assert!(report.pass);
         assert_eq!(report.score, 100);
     }
+
+    #[test]
+    fn outcome_loop_rehearsal_reports_missing_evidence() {
+        let report = evaluate_outcome_loop_rehearsal(OutcomeLoopRehearsalInput::default());
+
+        assert!(!report.pass);
+        assert_eq!(report.score, 20);
+        assert_eq!(
+            report.failed_gates,
+            ["plan", "tool_use", "verification", "checkpoint"]
+        );
+    }
+
+    #[test]
+    fn outcome_loop_rehearsal_gives_partial_credit_and_requires_recovery_after_failure() {
+        let report = evaluate_outcome_loop_rehearsal(OutcomeLoopRehearsalInput {
+            objective: "Summarise the bird survey".into(),
+            plan_steps: vec!["Read the survey".into(), " ".into()],
+            tool_calls: vec![RehearsalToolUse {
+                tool: "read_file".into(),
+                outcome: "survey read timed out".into(),
+                ..Default::default()
+            }],
+            verification: vec!["Reviewed notes".into()],
+            checkpoints: vec!["Diary entry".into()],
+            recovery_events: vec![" ".into()],
+        });
+
+        assert!(!report.pass);
+        assert_eq!(report.score, 48);
+        assert_eq!(
+            report
+                .gates
+                .iter()
+                .map(|gate| gate.score)
+                .collect::<Vec<_>>(),
+            [12, 12, 12, 12, 0]
+        );
+        assert_eq!(
+            report.failed_gates,
+            ["plan", "tool_use", "verification", "checkpoint", "recovery"]
+        );
+    }
+
+    #[test]
+    fn recall_quality_ignores_blank_recall_items() {
+        let report = evaluate_recall_quality(RecallQualityInput {
+            recall_items: vec![RecallQualityItem {
+                source: " \t".into(),
+                summary: "\n".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+
+        assert!(!report.pass);
+        assert_eq!(report.score, 0);
+        assert_eq!(
+            report.failed_gates,
+            [
+                "recall_available",
+                "provenance",
+                "objective_alignment",
+                "implementation_impact",
+                "verification_impact"
+            ]
+        );
+    }
+
+    #[test]
+    fn recall_quality_uses_term_overlap_and_requires_provenance_for_every_item() {
+        let mut input = RecallQualityInput {
+            query: "HERON".into(),
+            recall_items: vec![
+                RecallQualityItem {
+                    source: "survey-notes".into(),
+                    summary: "Heron sightings at dawn".into(),
+                    relevance: 0.2,
+                    provenance: "Field notebook page 3".into(),
+                    used_for: vec!["implementation".into()],
+                    outcome_links: vec!["Checked sighting count".into()],
+                },
+                RecallQualityItem {
+                    summary: "Rainfall figures".into(),
+                    ..Default::default()
+                },
+            ],
+            outcome: TaskOutcomeEvidence {
+                objective: "Summarise observed birds".into(),
+                implemented_items: vec!["Bird survey index".into()],
+                checks: vec!["Verified sighting count".into()],
+                ..Default::default()
+            },
+        };
+        let matched = evaluate_recall_quality(input.clone());
+        assert_eq!(matched.score, 92);
+        assert!(!matched.pass);
+        assert_eq!(matched.failed_gates, ["provenance"]);
+
+        input.query = "Thistle".into();
+        input.outcome.objective = "Rank alpine violets".into();
+        let unrelated = evaluate_recall_quality(input);
+        assert_eq!(unrelated.score, 72);
+        assert_eq!(
+            unrelated.failed_gates,
+            ["provenance", "objective_alignment"]
+        );
+    }
 }
