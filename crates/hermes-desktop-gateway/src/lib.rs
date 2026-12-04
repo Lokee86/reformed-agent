@@ -243,6 +243,7 @@ fn router_with(
     child: bool,
 ) -> Router {
     let chat = Arc::new(chat);
+    chat.claim_admissions();
     #[cfg(unix)]
     let profile = extras
         .webapp

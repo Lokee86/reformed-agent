@@ -723,10 +723,15 @@ fn restore_archive_entry_target(
     if rel.as_os_str().is_empty() {
         return None;
     }
+    // The desktop gateway's waiting prompts are not restored: they would run again.
+    let store = |path: &Path| {
+        path.to_str()
+            .is_some_and(hermes_desktop_gateway::chat::is_admissions_file)
+    };
     match first.as_str() {
         CLI_BACKUP_EXTERNAL_PREFIX => Some(home_dir.join(rel)),
-        CLI_BACKUP_HERMES_PREFIX => Some(hermes_dir.join(rel)),
-        _ => Some(hermes_dir.join(safe)),
+        CLI_BACKUP_HERMES_PREFIX => (!store(&rel)).then(|| hermes_dir.join(rel)),
+        _ => (!store(&safe)).then(|| hermes_dir.join(safe)),
     }
 }
 

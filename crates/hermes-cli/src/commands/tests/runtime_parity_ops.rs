@@ -1467,6 +1467,58 @@ async fn cli_sessions_delete_removes_the_conversation_from_the_store() {
     assert!(store.load_session(id).expect("load").is_empty());
 }
 
+#[tokio::test]
+async fn cli_sessions_delete_removes_the_sessions_desktop_prompts() {
+    let _guard = test_env_lock::lock_async().await;
+    let tmp = tempdir().expect("tempdir");
+    let _home_guard = TempHomeGuard::new(tmp.path());
+    let home = hermes_config::hermes_home();
+    let id = "20260315_092437_d0d0d0";
+    let sessions_dir = home.join("sessions");
+    std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+    std::fs::write(
+        sessions_dir.join(format!("{id}.json")),
+        r#"{"messages":[]}"#,
+    )
+    .expect("session snapshot");
+    let admissions = home.join("desktop_admissions.db");
+    rusqlite::Connection::open(&admissions)
+        .expect("admissions")
+        .execute_batch(&format!(
+            "CREATE TABLE desktop_admissions (session_id TEXT, text TEXT);
+             INSERT INTO desktop_admissions VALUES ('{id}', 'remember the falcon');
+             INSERT INTO desktop_admissions VALUES ('other', 'keep me');"
+        ))
+        .expect("seed");
+
+    handle_cli_sessions(CliSessionsOptions {
+        action: Some("delete".to_string()),
+        session: None,
+        id: Some(id.to_string()),
+        session_id: None,
+        name: None,
+        format: None,
+        only: None,
+        output: None,
+        redact: false,
+        yes: true,
+        source: None,
+        older_than: None,
+    })
+    .await
+    .expect("delete");
+
+    let left: Vec<String> = rusqlite::Connection::open(&admissions)
+        .expect("admissions")
+        .prepare("SELECT text FROM desktop_admissions")
+        .expect("select")
+        .query_map([], |row| row.get(0))
+        .expect("rows")
+        .collect::<Result<_, _>>()
+        .expect("texts");
+    assert_eq!(left, ["keep me"]);
+}
+
 #[test]
 fn cli_sessions_prune_uses_90_day_default_and_source_all_ages() {
     assert_eq!(prune_cutoff_for_sessions(None, None, None), Some(90));

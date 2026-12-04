@@ -108,12 +108,19 @@ pub(super) struct Queued {
     pub(super) text: String,
     pub(super) images: Vec<StagedImage>,
     pub(super) admission: Option<Box<Admission>>,
+    /// Its admission's row in the store (the canonical admission's id, else its own).
+    pub(super) receipt: String,
 }
 
 impl Queued {
     /// Bytes it holds that the queue limits count: its text, and its admission's copy.
     fn size(&self) -> usize {
         self.text.len() + self.admission.as_ref().map_or(0, |a| a.held_bytes())
+    }
+
+    /// Its turn's generation, on the canonical wire.
+    pub(super) fn generation(&self) -> Option<u64> {
+        self.admission.as_ref().map(|a| a.generation)
     }
 }
 
@@ -146,6 +153,8 @@ pub(super) enum Refused {
     NoSlot,
     /// The session's queue, or the gateway's, is full.
     QueueFull,
+    /// Its admission could not be recorded.
+    Store(String),
 }
 
 /// What `session.events.since` answers from the log.
@@ -182,6 +191,8 @@ struct Hub {
     generation: u64,
     /// The running turn's admission, on the canonical wire.
     current: Option<Box<Admission>>,
+    /// Turns a gateway before this one started and left with no recorded outcome.
+    unknown: Vec<Admission>,
 }
 
 pub(crate) struct LiveSession {
@@ -225,6 +236,20 @@ impl LiveSession {
     /// Chooses the model for this session's next turns.
     pub(super) fn set_model(&self, model: Option<String>) {
         *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model;
+    }
+
+    /// Chooses `model` once `record` has stored it for the prompts waiting, under the lock
+    /// [`Self::admit`] records a prompt under, so a prompt is recorded on the model its
+    /// session has then. Lock order: the hub, then the model. A choice `record` refuses is not made.
+    pub(super) fn choose_model(
+        &self,
+        model: String,
+        record: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _hub = self.hub();
+        record(&model)?;
+        self.set_model(Some(model));
+        Ok(())
     }
 
     pub(super) fn images(&self) -> MutexGuard<'_, Vec<StagedImage>> {
@@ -366,11 +391,14 @@ impl LiveSession {
 
     /// Takes `prompt`: it starts now when the session is idle and `slot` gives a turn slot,
     /// or waits behind the running turn. Its admission, if any, gets its sequence here and
-    /// its generation when it starts.
+    /// its generation when it starts. `record` writes the prompt, its sequence and, when it
+    /// starts now, its generation, before the session changes: a prompt it cannot record is
+    /// refused.
     pub(super) fn admit(
         &self,
         slot: impl FnOnce() -> Option<OwnedSemaphorePermit>,
         mut prompt: Queued,
+        record: impl FnOnce(&Queued, u64, Option<u64>) -> Result<(), String>,
     ) -> Result<Admitted, (Refused, Queued)> {
         let mut hub = self.hub();
         let sequence = hub.admitted + 1;
@@ -381,12 +409,16 @@ impl LiveSession {
             let Some(slot) = slot() else {
                 return Err((Refused::NoSlot, prompt));
             };
+            let generation = hub.generation + 1;
+            if let Some(admission) = prompt.admission.as_mut() {
+                admission.generation = generation;
+            }
+            if let Err(error) = record(&prompt, sequence, Some(generation)) {
+                return Err((Refused::Store(error), prompt));
+            }
             hub.busy = true;
             hub.admitted = sequence;
-            hub.generation += 1;
-            if let Some(admission) = prompt.admission.as_mut() {
-                admission.generation = hub.generation;
-            }
+            hub.generation = generation;
             hub.current = prompt.admission.clone();
             return Ok(Admitted::Start {
                 generation: hub.generation,
@@ -401,6 +433,10 @@ impl LiveSession {
             || !reserve(&self.budget.queue, bytes, PROCESS_QUEUE_BYTES)
         {
             return Err((Refused::QueueFull, prompt));
+        }
+        if let Err(error) = record(&prompt, sequence, None) {
+            release(&self.budget.queue, bytes);
+            return Err((Refused::Store(error), prompt));
         }
         hub.queue_bytes += bytes;
         hub.queue.push_back(prompt);
@@ -434,6 +470,29 @@ impl LiveSession {
         }
         hub.current = prompt.admission.clone();
         Next::Run(prompt, permit)
+    }
+
+    /// Gives a session made at start-up what a gateway before this one left: its last
+    /// sequence and generation, the turns it left `unknown` and the prompts it left waiting, in
+    /// order. True when prompts wait, for a runner to take (the session is busy for it).
+    pub(super) fn recover(
+        &self,
+        admitted: u64,
+        generation: u64,
+        unknown: Vec<Admission>,
+        queue: VecDeque<Queued>,
+    ) -> bool {
+        let mut hub = self.hub();
+        let bytes = queue.iter().map(Queued::size).sum();
+        self.budget.queue.fetch_add(bytes, Ordering::AcqRel);
+        hub.queue_bytes = bytes;
+        hub.admitted = admitted;
+        hub.generation = generation;
+        hub.unknown = unknown;
+        hub.busy = !queue.is_empty();
+        hub.between_turns = hub.busy;
+        hub.queue = queue;
+        hub.busy
     }
 
     /// Marks the idle session busy with nothing queued, so a change to its saved rows can run
@@ -501,14 +560,15 @@ impl Hub {
 
     /// See [`LiveSession::pending`].
     fn pending(&self, session_id: &str, running: bool) -> Vec<Value> {
+        let unknown = self.unknown.iter().map(|a| a.row(session_id, "unknown"));
         let current = self.current.iter().filter(|_| running && self.busy);
-        let started = current.map(|admission| admission.row(session_id, true));
+        let started = current.map(|admission| admission.row(session_id, "started"));
         let queued = self
             .queue
             .iter()
             .filter_map(|prompt| prompt.admission.as_ref())
-            .map(|admission| admission.row(session_id, false));
-        started.chain(queued).collect()
+            .map(|admission| admission.row(session_id, "queued"));
+        unknown.chain(started).chain(queued).collect()
     }
 }
 
@@ -528,6 +588,11 @@ mod tests {
 
     fn session() -> Arc<LiveSession> {
         LiveSession::new(Arc::default())
+    }
+
+    /// Records nothing.
+    fn ok(_: &Queued, _: u64, _: Option<u64>) -> Result<(), String> {
+        Ok(())
     }
 
     #[test]
@@ -597,7 +662,11 @@ mod tests {
         old.publish(json!({"n": 2}), None);
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         assert!(matches!(
-            running.admit(|| Arc::clone(&slots).try_acquire_owned().ok(), prompt("a")),
+            running.admit(
+                || Arc::clone(&slots).try_acquire_owned().ok(),
+                prompt("a"),
+                ok
+            ),
             Ok(Admitted::Start { .. })
         ));
         let held = budget.log.load(Ordering::Acquire);
@@ -679,6 +748,7 @@ mod tests {
             text: text.into(),
             images: Vec::new(),
             admission: None,
+            receipt: String::new(),
         }
     }
 
@@ -688,7 +758,7 @@ mod tests {
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let slot = || Arc::clone(&slots).try_acquire_owned().ok();
         assert!(matches!(
-            live.admit(slot, prompt("a")),
+            live.admit(slot, prompt("a"), ok),
             Ok(Admitted::Start {
                 generation: 1,
                 sequence: 1,
@@ -698,12 +768,12 @@ mod tests {
         for n in 0..QUEUE_PROMPTS {
             let text = format!("q{n}");
             assert!(matches!(
-                live.admit(|| None, prompt(&text)),
+                live.admit(|| None, prompt(&text), ok),
                 Ok(Admitted::Queued { sequence }) if sequence == n as u64 + 2
             ));
         }
         assert!(matches!(
-            live.admit(|| None, prompt("over")),
+            live.admit(|| None, prompt("over"), ok),
             Err((Refused::QueueFull, _))
         ));
         assert!(matches!(live.next(&mut None), Next::Wait));
@@ -733,7 +803,7 @@ mod tests {
     fn an_idle_session_without_a_free_slot_refuses_and_stays_idle() {
         let live = session();
         assert!(matches!(
-            live.admit(|| None, prompt("a")),
+            live.admit(|| None, prompt("a"), ok),
             Err((Refused::NoSlot, _))
         ));
         assert_eq!(live.state(), (false, 0, 0));
@@ -745,7 +815,7 @@ mod tests {
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let slot = || Arc::clone(&slots).try_acquire_owned().ok();
         assert!(matches!(
-            live.admit(slot, prompt("a")),
+            live.admit(slot, prompt("a"), ok),
             Ok(Admitted::Start { .. })
         ));
         assert!(!live.try_hold(), "a turn runs");
@@ -754,7 +824,7 @@ mod tests {
         assert!(!live.state().0, "no turn runs during a hold");
         assert!(!live.try_hold(), "already held");
         assert!(matches!(
-            live.admit(slot, prompt("b")),
+            live.admit(slot, prompt("b"), ok),
             Ok(Admitted::Queued { .. })
         ));
         assert!(live.release_hold(), "a prompt waits for a runner");
@@ -771,8 +841,12 @@ mod tests {
     fn abandoning_drops_the_queue_and_its_bytes() {
         let live = session();
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
-        let _ = live.admit(|| Arc::clone(&slots).try_acquire_owned().ok(), prompt("a"));
-        let _ = live.admit(|| None, prompt("waiting"));
+        let _ = live.admit(
+            || Arc::clone(&slots).try_acquire_owned().ok(),
+            prompt("a"),
+            ok,
+        );
+        let _ = live.admit(|| None, prompt("waiting"), ok);
         live.abandon();
         assert!(!live.state().0);
         assert!(matches!(live.next(&mut None), Next::Idle));
@@ -783,13 +857,21 @@ mod tests {
     fn a_runner_abandoned_whilst_its_next_prompt_waits_for_a_slot_leaves_the_session_idle() {
         let live = session();
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
-        let _ = live.admit(|| Arc::clone(&slots).try_acquire_owned().ok(), prompt("a"));
-        let _ = live.admit(|| None, prompt("waiting"));
+        let _ = live.admit(
+            || Arc::clone(&slots).try_acquire_owned().ok(),
+            prompt("a"),
+            ok,
+        );
+        let _ = live.admit(|| None, prompt("waiting"), ok);
         assert!(matches!(live.next(&mut None), Next::Wait));
         live.abandon();
         assert_eq!(live.status("s"), ((false, 0, 1), Vec::new()));
         assert!(matches!(
-            live.admit(|| Arc::clone(&slots).try_acquire_owned().ok(), prompt("b")),
+            live.admit(
+                || Arc::clone(&slots).try_acquire_owned().ok(),
+                prompt("b"),
+                ok
+            ),
             Ok(Admitted::Start { .. })
         ));
     }
@@ -798,8 +880,12 @@ mod tests {
     fn a_finished_turn_is_not_running_before_its_runner_takes_the_next_prompt() {
         let live = session();
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
-        let _ = live.admit(|| Arc::clone(&slots).try_acquire_owned().ok(), prompt("a"));
-        let _ = live.admit(|| None, prompt("b"));
+        let _ = live.admit(
+            || Arc::clone(&slots).try_acquire_owned().ok(),
+            prompt("a"),
+            ok,
+        );
+        let _ = live.admit(|| None, prompt("b"), ok);
         assert!(live.state().0);
         live.end_turn();
         assert!(!live.state().0, "the turn has ended");

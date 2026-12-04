@@ -208,6 +208,43 @@ fn archive_paths_are_normalized_and_routed_to_the_correct_root() {
     }
 }
 
+/// A backup holds the desktop gateway's waiting prompts as the gateway left them; an import
+/// does not put them back, or a restore would run them again.
+#[test]
+fn an_import_leaves_the_desktop_prompt_store_out() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("home");
+    let hermes = home.join(".hermes");
+
+    for member in [
+        "hermes/desktop_admissions.db",
+        "./hermes/desktop_admissions.db-journal",
+        "hermes/desktop_admissions.lock",
+        "desktop_admissions.db",
+    ] {
+        assert_eq!(
+            restore_archive_entry_target(Path::new(member), &hermes, &home),
+            None,
+            "{member}"
+        );
+    }
+    for (member, target) in [
+        (
+            "hermes/notes/desktop_admissions.db",
+            hermes.join("notes/desktop_admissions.db"),
+        ),
+        (
+            "hermes/desktop_admissions.db.bak",
+            hermes.join("desktop_admissions.db.bak"),
+        ),
+    ] {
+        assert_eq!(
+            restore_archive_entry_target(Path::new(member), &hermes, &home),
+            Some(target)
+        );
+    }
+}
+
 #[test]
 fn regular_file_collection_handles_missing_files_and_nested_directories() {
     let sandbox = tempfile::tempdir().unwrap();

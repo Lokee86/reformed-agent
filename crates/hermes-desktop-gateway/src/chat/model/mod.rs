@@ -657,10 +657,27 @@ impl Chat {
         }
         let (model, provider) =
             parse_switch(&value).ok_or((UNKNOWN, format!("unsupported model switch: {value}")))?;
-        session.set_model(Some(match &provider {
+        let chosen = match &provider {
             Some(provider) => format!("{provider}:{model}"),
             None => model.clone(),
-        }));
+        };
+        // The session's waiting prompts are recorded to run on it too, so they do after a
+        // restart; a choice they cannot record is not made.
+        let chosen_for = chosen.clone();
+        let recorded = super::blocking(|| {
+            session.choose_model(chosen_for, |model| {
+                self.admissions
+                    .get()
+                    .map_or(Ok(()), |store| store.choose(&session_id, Some(model)))
+            })
+        });
+        if let Err(error) = recorded {
+            tracing::warn!("a desktop session's model was not recorded: {error}");
+            return Err((
+                super::STORAGE_UNAVAILABLE,
+                "storage_unavailable: the model was not recorded for the waiting prompts".into(),
+            ));
+        }
         Ok(
             json!({"key": "model", "value": model, "warning": "", "confirm_required": false,
                   "confirm_message": "", "scope": "session"}),
