@@ -592,6 +592,7 @@ async fn run_main() {
             no_open,
             insecure,
         }) => run_dashboard(cli, host, port, no_open, insecure).await,
+        CliCommand::DesktopGateway(_) => run_desktop_gateway(&cli).await,
         CliCommand::Debug(DebugArgs {
             action,
             url,

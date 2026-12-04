@@ -508,6 +508,7 @@ impl LocalRuntime {
         let extras = Extras {
             home: Some(home.clone()),
             webapp: Some(Arc::clone(&webapp)),
+            private: None,
         };
         let app = router(Auth::Native(Arc::clone(&tickets)), port, chat, extras)
             .into_make_service_with_connect_info::<std::net::SocketAddr>();

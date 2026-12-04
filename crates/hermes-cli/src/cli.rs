@@ -119,6 +119,14 @@ pub enum CliCommand {
     /// Start the headless dashboard-compatible HTTP API helper.
     Serve(DashboardArgs),
 
+    /// Serve the desktop gateway as the private child of a desktop app.
+    ///
+    /// The app starts this with a pipe as standard input and writes the session token, at
+    /// least 32 characters, as its first line. The gateway listens on 127.0.0.1 on a free
+    /// port, prints the port on standard output, serves one connection, and stops when that
+    /// connection ends or the pipe closes.
+    DesktopGateway(DesktopGatewayArgs),
+
     /// Debug diagnostics and support report helpers.
     Debug(DebugArgs),
 
@@ -549,6 +557,13 @@ pub struct KanbanArgs {
         allow_hyphen_values = true
     )]
     pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DesktopGatewayArgs {
+    /// Required: the token comes from standard input and the gateway serves its launcher alone.
+    #[arg(long, required = true)]
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, Args)]

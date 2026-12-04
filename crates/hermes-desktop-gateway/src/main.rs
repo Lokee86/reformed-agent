@@ -6,8 +6,8 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use hermes_desktop_gateway::{
-    new_token, serve, serve_child, serve_with_profiles, Chat, ChildGateways, MIN_TOKEN_LEN,
-    TOKEN_ENV,
+    announce_ready, new_token, serve, serve_child, serve_with_profiles, Chat, ChildGateways,
+    MIN_TOKEN_LEN, TOKEN_ENV,
 };
 
 /// Preview: a backend Hermes Desktop can attach to with 'Connect to existing Hermes' and chat
@@ -103,11 +103,7 @@ async fn main() -> ExitCode {
         eprintln!("  token: {token}");
     }
     // Hermes Desktop's launcher reads the port from these lines.
-    let mut stdout = std::io::stdout().lock();
-    let announced = writeln!(stdout, "HERMES_BACKEND_READY port={}", addr.port())
-        .and_then(|()| writeln!(stdout, "HERMES_DASHBOARD_READY port={}", addr.port()))
-        .and_then(|()| stdout.flush());
-    drop(stdout);
+    let announced = announce_ready(&mut std::io::stdout().lock(), addr.port());
     if let Err(err) = announced {
         if args.exit_when_stdin_closes && err.kind() == std::io::ErrorKind::BrokenPipe {
             return ExitCode::SUCCESS;
