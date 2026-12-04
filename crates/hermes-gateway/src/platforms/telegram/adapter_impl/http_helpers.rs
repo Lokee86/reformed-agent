@@ -51,7 +51,15 @@ impl TelegramAdapter {
                 request = request.timeout(timeout);
             }
             let resp = request.send().await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Telegram API request failed: {}", e.without_url()))
+                // Only a connect-phase failure is safe to retry; after that
+                // Telegram may have acted on the request.
+                let connect = e.is_connect();
+                let text = format!("Telegram API request failed: {}", e.without_url());
+                if connect {
+                    GatewayError::ConnectionFailed(text)
+                } else {
+                    GatewayError::SendFailed(text)
+                }
             })?;
 
             let status = resp.status();

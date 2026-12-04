@@ -183,3 +183,7 @@ impl TelegramAdapter {
 #[cfg(test)]
 #[path = "gateway_polling_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "conformance_tests.rs"]
+mod conformance_tests;

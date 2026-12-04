@@ -70,17 +70,40 @@ impl SmsAdapter {
             .form(&params)
             .send()
             .await
-            .map_err(|e| GatewayError::SendFailed(format!("Twilio send failed: {}", e)))?;
+            .map_err(|e| request_error("Twilio send failed", e))?;
 
         if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "Twilio API error: {}",
-                text
-            )));
+            return Err(twilio_rejection(resp, "Twilio API error").await);
         }
         Ok(())
     }
+}
+
+/// Map a request that produced no reply. Only a connect-phase failure is
+/// `ConnectionFailed`, because then nothing reached Twilio. After the request
+/// may have been read the message may be sent already, and an SMS is paid and
+/// cannot be recalled, so it is `SendFailed`. The URL carries the account SID
+/// and is left out of the text, which the gateway sends to the chat.
+fn request_error(label: &str, e: reqwest::Error) -> GatewayError {
+    let connect = e.is_connect();
+    let text = format!("{label}: {}", e.without_url());
+    if connect {
+        GatewayError::ConnectionFailed(text)
+    } else {
+        GatewayError::SendFailed(text)
+    }
+}
+
+/// Map a Twilio rejection so `send_error_kind` sees rate limits and the status.
+async fn twilio_rejection(resp: reqwest::Response, label: &str) -> GatewayError {
+    let status = resp.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let retry_after = resp.headers().get(reqwest::header::RETRY_AFTER);
+        let retry_after_secs = retry_after.and_then(|v| v.to_str().ok()?.parse().ok());
+        return GatewayError::RateLimited { retry_after_secs };
+    }
+    let text = resp.text().await.unwrap_or_default();
+    GatewayError::SendFailed(format!("{label}: HTTP {status}: {text}"))
 }
 
 #[async_trait]
@@ -147,13 +170,10 @@ impl PlatformAdapter for SmsAdapter {
                 .form(&params)
                 .send()
                 .await
-                .map_err(|e| GatewayError::SendFailed(format!("Twilio MMS send failed: {e}")))?;
+                .map_err(|e| request_error("Twilio MMS send failed", e))?;
 
             if !resp.status().is_success() {
-                let text = resp.text().await.unwrap_or_default();
-                return Err(GatewayError::SendFailed(format!(
-                    "Twilio MMS error: {text}"
-                )));
+                return Err(twilio_rejection(resp, "Twilio MMS error").await);
             }
         } else {
             // Local file: send as text with file info since Twilio requires a public URL
