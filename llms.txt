@@ -25,6 +25,8 @@ as FFmpeg or `npx`, still need it.
 - [Local backends](https://github.com/yungSNAT/reformed-agent/blob/main/docs/local-backends.md): local and self-hosted model endpoints.
 - [Session lifecycle](https://github.com/yungSNAT/reformed-agent/blob/main/docs/session-lifecycle.md): where sessions live and who owns them.
 - [Parity reports](https://github.com/yungSNAT/reformed-agent/blob/main/docs/parity/README.md): how parity with upstream is measured.
+- [How a turn runs](https://github.com/yungSNAT/reformed-agent/blob/main/docs/architecture/how-a-turn-runs.md): from a prompt to the answer, with the file that owns each step.
+- [Decision records](https://github.com/yungSNAT/reformed-agent/blob/main/docs/decisions/README.md): the pinned upstream parity reference and the Rust runtime without Python.
 - [AGENTS.md](https://github.com/yungSNAT/reformed-agent/blob/main/AGENTS.md): repository map and checks for agents.
 - [CONTRIBUTING.md](https://github.com/yungSNAT/reformed-agent/blob/main/CONTRIBUTING.md): development setup and pull request rules.
 - [SECURITY.md](https://github.com/yungSNAT/reformed-agent/blob/main/SECURITY.md): how to report a vulnerability.

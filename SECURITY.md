@@ -14,4 +14,4 @@ Out of scope:
 
 ## Supported versions
 
-There are no releases yet. Fixes land on `main`.
+Security fixes go to the latest release and to `main`. Earlier releases are not patched: upgrade to the latest release.
