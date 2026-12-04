@@ -115,6 +115,141 @@ async fn dashboard_refuses_non_local_without_insecure() {
     assert!(!tmp.path().join("config.yaml").exists());
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod local_operator_commands {
+    use super::*;
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        process::{Command, Stdio},
+    };
+
+    fn isolated(test: &str, run: impl FnOnce(&Path)) {
+        const ROOT: &str = "HERMES_STATUS_FIXTURE_ROOT";
+
+        if let Some(path) = std::env::var_os(ROOT) {
+            let root = Path::new(&path);
+            assert_eq!(root, std::env::current_dir().unwrap().as_path());
+            run(root);
+            return;
+        }
+
+        let sandbox = tempfile::tempdir().unwrap();
+        let root = sandbox.path().canonicalize().unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+        child
+            .args(["--exact", &format!("{module}::{test}"), "--nocapture"])
+            .current_dir(&root)
+            .stdin(Stdio::null())
+            .env_clear()
+            .env(ROOT, &root)
+            .env("HOME", &root)
+            .env("HERMES_HOME", &root)
+            .env("PATH", &root)
+            .env("TMPDIR", &root);
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            child.env(
+                "LLVM_PROFILE_FILE",
+                std::env::current_dir().unwrap().join(profile),
+            );
+        }
+
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("running 1 test"),
+            "{test}: {}\n{stdout}\n{stderr}",
+            output.status
+        );
+    }
+
+    fn write_executable(path: &Path, script: &str) {
+        fs::write(path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn dashboard_opener_passes_one_url_argument_and_reports_errors() {
+        isolated(
+            "dashboard_opener_passes_one_url_argument_and_reports_errors",
+            |root| {
+                #[cfg(target_os = "macos")]
+                let opener = root.join("open");
+                #[cfg(target_os = "linux")]
+                let opener = root.join("xdg-open");
+                let url = "http://127.0.0.1:24680/?case=wattle&theme=dark";
+                assert!(matches!(
+                    try_open_url(url),
+                    Err(AgentError::Io(message)) if message.contains("open browser command failed")
+                ));
+
+                write_executable(
+                    &opener,
+                    "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/browser-url\"\n",
+                );
+                try_open_url(url).unwrap();
+                assert_eq!(
+                    fs::read_to_string(root.join("browser-url")).unwrap(),
+                    format!("{url}\n")
+                );
+
+                write_executable(&opener, "#!/bin/sh\nexit 37\n");
+                assert!(matches!(
+                    try_open_url(url),
+                    Err(AgentError::Io(message)) if message.contains("open browser command exited") && message.contains("37")
+                ));
+            },
+        );
+    }
+
+    #[test]
+    fn debug_report_lists_enabled_platforms_and_preserves_the_tail_with_invalid_config() {
+        isolated(
+            "debug_report_lists_enabled_platforms_and_preserves_the_tail_with_invalid_config",
+            |root| {
+                let cli = cli_for(root);
+                assert_eq!(hermes_state_root(&cli), root);
+                let config = root.join("config.yaml");
+                fs::write(
+                    &config,
+                    "platforms:\n  telegram:\n    enabled: true\n  discord:\n    enabled: false\n  slack:\n    enabled: true\n",
+                )
+                .unwrap();
+                let logs = root.join("logs");
+                fs::create_dir(&logs).unwrap();
+                fs::write(
+                    logs.join("hermes.log"),
+                    "older fixture line\nnewest fixture line\n",
+                )
+                .unwrap();
+
+                #[cfg(target_os = "macos")]
+                {
+                    let plist = gateway_launchd_plist_path().unwrap();
+                    assert!(plist.starts_with(root));
+                    fs::create_dir_all(plist.parent().unwrap()).unwrap();
+                    fs::write(plist, "fixture\n").unwrap();
+                    write_executable(&root.join("launchctl"), "#!/bin/sh\n[ \"$1\" = print ]\n");
+                }
+
+                let report = collect_debug_report(&cli, 1).unwrap();
+                assert!(report.contains("- enabled_platforms: slack, telegram\n"));
+                assert!(report.contains("newest fixture line"));
+                assert!(!report.contains("older fixture line"));
+                #[cfg(target_os = "macos")]
+                assert!(report.contains("- gateway_service: Gateway service: installed"));
+
+                fs::write(config, "[invalid YAML").unwrap();
+                let report = collect_debug_report(&cli, 1).unwrap();
+                assert!(report.contains("- enabled_platforms: (none)\n"));
+                assert!(report.contains("newest fixture line"));
+            },
+        );
+    }
+}
+
 #[tokio::test]
 async fn debug_actions() {
     let tmp = tempfile::tempdir().unwrap();
