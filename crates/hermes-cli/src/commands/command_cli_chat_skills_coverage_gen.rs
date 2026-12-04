@@ -153,6 +153,59 @@ async fn handle_cli_skills_subscribe_without_source_errors() {
     }
 }
 
+#[tokio::test]
+async fn cli_skill_config_persists_values_and_reports_write_errors() {
+    if !crate::isolated_test_profile::enter(
+        "commands::coverage_gen_commands_command_cli_chat_skills::cli_skill_config_persists_values_and_reports_write_errors",
+    ) {
+        return;
+    }
+    std::env::set_var("HERMES_SKILLS_EXECUTION_TIER", "open");
+    let config = |name: Option<&str>, key: Option<&str>| {
+        handle_cli_skills(
+            Some("config".into()),
+            name.map(str::to_owned),
+            key.map(str::to_owned),
+            false,
+            false,
+            false,
+        )
+    };
+    let missing_name = config(None, None).await.unwrap_err();
+    assert!(matches!(
+        missing_name,
+        hermes_core::AgentError::Config(message) if message.contains("Missing skill name")
+    ));
+
+    let skills = hermes_config::hermes_home().join("skills");
+    let dir = skills.join("fixture");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    config(Some("fixture"), None).await.unwrap();
+    config(Some("fixture"), Some("query")).await.unwrap();
+    assert!(!path.exists());
+
+    config(Some("fixture"), Some("source=field-notes")).await.unwrap();
+    config(Some("fixture"), Some("query=bird=heron")).await.unwrap();
+    let original = std::fs::read(&path).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&original).unwrap(),
+        serde_json::json!({"source": "field-notes", "query": "bird=heron"})
+    );
+    config(Some("fixture"), Some("query")).await.unwrap();
+    config(Some("fixture"), Some("unknown")).await.unwrap();
+    config(Some("fixture"), None).await.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    let blocked = skills.join("blocked").join("config.json");
+    std::fs::create_dir_all(&blocked).unwrap();
+    let error = config(Some("blocked"), None).await.unwrap_err();
+    assert!(matches!(error, hermes_core::AgentError::Io(_)));
+    let error = config(Some("blocked"), Some("query=bird")).await.unwrap_err();
+    assert!(matches!(error, hermes_core::AgentError::Io(_)));
+    assert!(blocked.is_dir());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn skills_snapshot_round_trips_a_local_tree_and_reports_archive_errors() {
