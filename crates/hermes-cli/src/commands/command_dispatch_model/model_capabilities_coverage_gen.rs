@@ -1,5 +1,113 @@
 use super::*;
 
+#[tokio::test]
+async fn model_commands_select_persist_and_explain_models_offline() {
+    if !crate::isolated_test_profile::enter(
+        "commands::coverage_gen_commands_command_dispatch_model_model_capabilities::model_commands_select_persist_and_explain_models_offline",
+    ) {
+        return;
+    }
+
+    let home = hermes_config::hermes_home();
+    let config_path = home.join("config.yaml");
+    std::fs::write(
+        &config_path,
+        "model:
+  default: studio-text
+  provider: coverage-local
+llm_providers:
+  coverage-local:
+    base_url: http://127.0.0.1:1/v1
+    discover_models: false
+    models: [studio-text, wattle-long]
+    model_context_windows: {studio-text: 4096, wattle-long: 262144}
+",
+    )
+    .expect("write isolated model catalogue");
+    default_client().seed_cache(serde_json::json!({}));
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).expect("CLI arguments");
+    let mut app = App::new(cli).await.expect("isolated model app");
+    let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(crate::tui::StreamHandle::from(events)));
+
+    assert_eq!(app.current_model, "coverage-local:studio-text");
+    let before = std::fs::read(&config_path).expect("initial config");
+    let rejected = handle_slash_command(
+        &mut app,
+        "/model",
+        &["studio-text", "--min-context", "200000"],
+    )
+    .await;
+    assert!(matches!(
+        rejected,
+        Err(AgentError::Config(message)) if message.contains("does not satisfy required capabilities")
+    ));
+    let why_not = handle_slash_command(
+        &mut app,
+        "/model",
+        &["why-not", "studio-text", "--min-context", "200000"],
+    )
+    .await;
+    assert!(matches!(why_not, Err(AgentError::Config(message))
+        if message.contains("requirements: FAILED")
+            && message.contains("alternatives: coverage-local:wattle-long")));
+    assert_eq!(app.current_model, "coverage-local:studio-text");
+    assert_eq!(
+        std::fs::read(&config_path).expect("unchanged config"),
+        before
+    );
+
+    let cases: &[(&[&str], &str)] = &[
+        (&["backend", "show"], "Usage: /model backend show"),
+        (&["harness", "coverage-local"], "Model/provider harness"),
+        (&["refresh", "coverage-local"], "Model catalog refreshed"),
+        (
+            &["--provider", "coverage-local", "--min-context", "900000"],
+            "No models for provider 'coverage-local' satisfy required capabilities",
+        ),
+        (
+            &[
+                "--provider",
+                "coverage-local",
+                "unused:wattle-long",
+                "--min-context",
+                "200000",
+            ],
+            "Capability constraints satisfied: context>=200000.",
+        ),
+        (
+            &["explain", "--min-context", "200000"],
+            "requirements: satisfied",
+        ),
+        (
+            &["failover", "set", "coverage-local:studio-text"],
+            "Failover chain set: coverage-local:studio-text",
+        ),
+        (&["failover", "clear"], "Cleared retry failover chain."),
+    ];
+    for (args, expected) in cases {
+        let result = handle_slash_command(&mut app, "/model", args)
+            .await
+            .expect("model command");
+        assert!(matches!(result, CommandResult::Handled));
+        let output = app
+            .ui_messages
+            .last()
+            .and_then(|row| row.message.content.as_deref())
+            .expect("model command output");
+        assert!(output.contains(expected), "{args:?}: {output}");
+    }
+
+    assert_eq!(app.current_model, "coverage-local:wattle-long");
+    assert_eq!(std::env::var_os("HERMES_FALLBACK_MODEL"), None);
+    assert_eq!(std::env::var_os("HERMES_FALLBACK_MODELS"), None);
+    let saved: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(config_path).expect("saved config"))
+            .expect("parse saved config");
+    assert_eq!(saved["model"]["provider"].as_str(), Some("coverage-local"));
+    assert_eq!(saved["model"]["default"].as_str(), Some("wattle-long"));
+}
+
 fn caps(tools: bool, vision: bool, reasoning: bool, ctx: u64) -> ResolvedModelCapabilities {
     ResolvedModelCapabilities {
         supports_tools: tools,
