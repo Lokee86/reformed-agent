@@ -1795,6 +1795,29 @@ async fn cdp_screenshot_saves_png_under_hermes_cache() {
 }
 
 #[tokio::test]
+async fn cdp_screenshot_rejects_missing_or_invalid_data() {
+    for (reply, reason) in [
+        (json!({}), "returned no data"),
+        (json!({"data": "not base64!"}), "returned invalid base64"),
+    ] {
+        let (http, mut commands) = spawn_local_cdp(answer_all(reply)).await;
+        let backend = CdpBrowserBackend::new(http.uri());
+
+        let error = backend
+            .screenshot()
+            .await
+            .expect_err("invalid screenshot reply");
+
+        assert!(
+            matches!(&error, ToolError::ExecutionFailed(message) if message.contains(reason)),
+            "{error}"
+        );
+        let (_, command) = commands.recv().await.expect("screenshot command");
+        assert_eq!(command["method"], "Page.captureScreenshot");
+    }
+}
+
+#[tokio::test]
 async fn cdp_screenshot_accepts_a_reply_larger_than_16_mib() {
     let _scope = EnvScope::new();
     let home = tempfile::tempdir().expect("temp hermes home");
@@ -2480,6 +2503,35 @@ async fn cdp_discovery(status: u16, body: Value) -> wiremock::MockServer {
         .mount(&discovery)
         .await;
     discovery
+}
+
+#[tokio::test]
+async fn cdp_discovery_resolves_a_bare_websocket_endpoint_over_http() {
+    let expected = "ws://127.0.0.1:9222/devtools/browser/PUBLIC-example";
+    let discovery = cdp_discovery(200, json!({"webSocketDebuggerUrl": expected})).await;
+    let endpoint = discovery.uri().replacen("http://", "ws://", 1);
+    let client = reqwest::Client::new();
+
+    let resolved = resolve_cdp_ws_url(&client, &endpoint)
+        .await
+        .map_err(CdpFailure::message)
+        .expect("browser WebSocket from discovery");
+
+    assert_eq!(resolved, expected);
+    discovery.verify().await;
+}
+
+#[tokio::test]
+async fn cdp_discovery_rejects_a_blank_websocket_url() {
+    let discovery = cdp_discovery(200, json!({"webSocketDebuggerUrl": " \t "})).await;
+    let client = reqwest::Client::new();
+
+    let error = resolve_cdp_ws_url(&client, &discovery.uri())
+        .await
+        .expect_err("blank WebSocket discovery result");
+
+    assert!(error.message().contains("no webSocketDebuggerUrl"));
+    discovery.verify().await;
 }
 
 #[tokio::test]
