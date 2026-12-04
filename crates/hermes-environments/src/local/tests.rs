@@ -290,6 +290,38 @@ fn test_profile_home_mode_sets_home_and_real_home() {
 }
 
 #[test]
+fn profile_home_falls_back_when_the_profile_home_is_a_file() {
+    let _lock = lock_env();
+    let real = tempdir().unwrap();
+    let hermes = tempdir().unwrap();
+    let blocked_home = hermes.path().join("home");
+    std::fs::write(&blocked_home, b"reserved").unwrap();
+    let _real_home = EnvGuard::set("HERMES_REAL_HOME", real.path().to_str().unwrap());
+    let _hermes_home = EnvGuard::set("HERMES_HOME", hermes.path().to_str().unwrap());
+
+    assert_eq!(
+        subprocess_home_for_mode(TerminalHomeMode::Profile).as_deref(),
+        Some(real.path())
+    );
+    assert_eq!(std::fs::read(blocked_home).unwrap(), b"reserved");
+}
+
+#[test]
+fn terminal_boolean_options_accept_case_and_whitespace_and_use_the_default() {
+    const FLAG: &str = "HERMES_TERMINAL_BOOLEAN_TEST";
+    let _lock = lock_env();
+    for (setting, default, expected) in [
+        (" YES ", false, true),
+        (" OFF ", true, false),
+        ("unknown", true, true),
+        ("unknown", false, false),
+    ] {
+        let _setting = EnvGuard::set(FLAG, setting);
+        assert_eq!(bool_env_or_default(FLAG, default), expected);
+    }
+}
+
+#[test]
 fn test_terminal_sanitizer_blocks_provider_env_by_default() {
     let _lock = lock_env();
     let _api = EnvGuard::set("OPENAI_API_KEY", "secret-value");
@@ -563,6 +595,32 @@ async fn test_execute_command_with_workdir() {
     assert!(output.stdout.trim().ends_with(&name), "{}", output.stdout);
 }
 
+#[tokio::test]
+async fn missing_workdir_reports_the_nearest_existing_directory() {
+    let dir = tempdir().unwrap();
+    let missing = dir.path().join("notes").join("heron");
+    let error = LocalBackend::default()
+        .execute_command("exit 0", None, missing.to_str(), false, false)
+        .await
+        .unwrap_err();
+    let AgentError::ToolExecution(message) = error else {
+        panic!("expected the missing workdir error, got {error}");
+    };
+    assert!(message.contains("Command did not run."), "{message}");
+    let retry = format!("Retry with an explicit workdir of {:?}.", dir.path());
+    assert!(message.contains(&retry), "{message}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workdir_below_a_file_has_no_missing_directory_hint() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("notes");
+    std::fs::write(&file, b"fixture").unwrap();
+
+    assert!(missing_workdir_error(&file.join("heron")).await.is_none());
+}
+
 // Shell init files are sourced only on Unix; see `with_login_profile_sources`.
 #[cfg(unix)]
 #[tokio::test]
@@ -819,6 +877,14 @@ async fn test_file_exists() {
         .file_exists(missing.to_str().unwrap())
         .await
         .unwrap());
+}
+
+#[test]
+fn relative_path_uses_the_process_directory_when_terminal_cwd_is_empty() {
+    let _lock = lock_env();
+    let _cwd = EnvGuard::set("TERMINAL_CWD", "");
+    let path = Path::new("notes/heron.md");
+    assert_eq!(resolve_path(path.to_str().unwrap()).unwrap(), path);
 }
 
 #[test]
