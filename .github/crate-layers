@@ -1,0 +1,69 @@
+# Crate layers: which workspace crate may depend on which.
+#
+# Layers run from the foundation up to the programs. A crate may depend only on crates in a
+# LOWER layer (build dependencies count; dev-dependencies are reported but never fail). A peer
+# in the same layer is not allowed either. Each workspace crate sits in exactly one layer.
+# `hermes-parity-tools check-crate-layers` (CI, job `test`) fails on a dependency that points
+# up or sideways, on a workspace crate missing here and on a listed crate that no longer exists.
+#
+# Format, one item per line:
+#   layer <name>                 starts the next layer, higher than the one before it
+#   <crate>                      a workspace crate in the current layer
+#   allow <crate> -> <dep> # why the one allowed upward or sideways dependency (the reason
+#                                is required; an exception that matches no dependency fails)
+# To add a crate, list it in the lowest layer above everything it depends on. An exception
+# needs the owner's review: prefer moving a crate.
+#
+# Derived from the dependency graph on `main`, which has no upward edge today: the layers are
+# its topological levels, grouped by role. Build and test tooling sits above the programs.
+
+layer foundation
+hermes-core
+hermes-py
+hermes-telemetry
+hermes-cli-ui
+hermes-entrypoint
+
+layer configuration
+hermes-config
+
+layer services
+hermes-auth
+hermes-environments
+hermes-intelligence
+hermes-skills
+
+layer tools
+hermes-tools
+
+layer agent
+hermes-agent
+hermes-mcp
+
+layer runtime
+hermes-cron
+hermes-provider-runtime
+hermes-tool-planning
+
+layer applications
+hermes-app-runtime
+hermes-gateway
+
+layer front-ends
+hermes-acp
+hermes-desktop-gateway
+hermes-http
+reformed-desktop
+
+layer cli
+hermes-cli
+
+layer evaluation
+hermes-eval
+
+layer tooling
+hermes-parity-tools
+hermes-parity-tests
+hermes-protocol-parity-tests
+hermes-source-parity-tests
+hermes-upstream-sync

@@ -74,3 +74,9 @@ The gate does not look inside files for other languages, and it does not treat H
 ## Release Contributions
 
 Release PRs should update release notes under `docs/releases/`, keep `Cargo.toml` workspace version accurate, pass the checks above, and tag only from a clean `main` after CI passes.
+
+## Crate layers
+
+`.github/crate-layers` lists the workspace crates in layers, from the foundation (`hermes-core`) up to the programs, and the `Crate layers` step of the `test` job fails when a crate depends on one in the same or a higher layer (normal and build dependencies; dev-dependencies are only noted). The layers keep low-level crates free of the agent, gateway and CLI code, and keep the dependency graph acyclic by design rather than by luck.
+
+To add a crate, list it in the lowest layer above all its dependencies; the step also fails on a workspace crate the file does not list and on a listed crate that no longer exists. If a dependency really must point up or sideways, prefer moving a crate. Otherwise add `allow <crate> -> <dependency> # reason` to the file, which needs the owner's review; an exception that matches no dependency fails, so remove it when the dependency goes. Run it locally with `cargo run -q -p hermes-parity-tools -- check-crate-layers`.

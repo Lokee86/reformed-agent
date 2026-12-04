@@ -67,6 +67,8 @@ jobs:
             git fetch --no-tags --depth=1 origin "+refs/heads/$DEFAULT:refs/remotes/origin/$DEFAULT"
             cargo run --locked -q -p hermes-parity-tools -- check-rust-only --allow-from "origin/$DEFAULT"
           fi
+      - name: Crate layers
+        run: cargo run --locked -q -p hermes-parity-tools -- check-crate-layers
       - name: Format check
         run: cargo fmt --all --check
       - name: Clippy Warning Gate

@@ -12,6 +12,7 @@ mod cargo_surface_gates;
 mod chaos_harness;
 mod coverage_audit;
 mod coverage_tests;
+mod crate_layers;
 mod dashboard;
 mod decimal_limit;
 mod deep_problem_solving;
@@ -110,6 +111,9 @@ enum Command {
     /// Fail when the tree tracks non-Rust source or another ecosystem's manifest.
     #[command(name = "check-rust-only")]
     RustOnly(rust_only_gate::RustOnlyArgs),
+    /// Fail when a workspace crate depends on one in the same or a higher layer.
+    #[command(name = "check-crate-layers")]
+    CrateLayers(crate_layers::CrateLayersArgs),
     /// Generate the upstream missing patch queue.
     #[command(
         name = "generate-upstream-patch-queue",
@@ -258,6 +262,7 @@ fn main() {
         Command::WorkstreamStatus(args) => workstream_status::run(args),
         Command::CheckForkCarry(args) => fork_carry::run(args),
         Command::RustOnly(args) => rust_only_gate::run(args),
+        Command::CrateLayers(args) => crate_layers::run(args),
         Command::UpstreamQueue(args) => upstream_queue::run(args),
         Command::GlobalProof(args) => global_proof::run(args),
         Command::ReleaseReadiness(args) => release_readiness::run(args),
