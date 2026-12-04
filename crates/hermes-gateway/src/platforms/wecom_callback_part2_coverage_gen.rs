@@ -216,6 +216,67 @@ async fn send_file_and_image_url_fail_on_missing_file() {
 }
 
 #[tokio::test]
+async fn callback_media_failures_report_the_failing_stage() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("wattle.pdf");
+    std::fs::write(&file, b"media fixture").expect("write fixture");
+
+    for (upload, send_attempts, expected) in [
+        (
+            ResponseTemplate::new(503).set_body_string("upload unavailable"),
+            0,
+            "WeCom callback upload error: upload unavailable",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_string("invalid JSON"),
+            0,
+            "WeCom callback upload parse failed",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({})),
+            0,
+            "No media_id in WeCom callback response",
+        ),
+        (
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"media_id": "fixture-media"})),
+            1,
+            "WeCom callback media send error: delivery unavailable",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/media/upload"))
+            .and(query_param("access_token", "cached-token"))
+            .respond_with(upload)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/message/send"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("delivery unavailable"))
+            .expect(send_attempts)
+            .mount(&server)
+            .await;
+        let mut adapter = adapter_with_cached_token().await;
+        adapter.api_base = server.uri();
+        adapter.client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("loopback client");
+
+        let error = err_text(
+            adapter
+                .send_file("ww_test:alice", file.to_str().expect("path"), None)
+                .await,
+        );
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains("cached-token"), "{error}");
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
 async fn edit_message_is_noop() {
     let adapter = adapter_with_cached_token().await;
     assert!(adapter.edit_message("c", "m", "t").await.is_ok());
