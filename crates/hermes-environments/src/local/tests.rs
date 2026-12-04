@@ -2277,19 +2277,28 @@ async fn non_pty_background_descendant_keeps_output_after_parent_exits() {
 #[cfg(unix)]
 #[tokio::test]
 async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
-    let backend = Arc::new(clean_test_backend());
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+    use std::time::{Duration, Instant};
+
+    let backend = clean_test_backend();
+    let dir = tempfile::tempdir().unwrap();
     let started = backend
         .execute_command(
-            "({ sleep 2.2; echo drain-tail; } </dev/null &); echo STARTED; read -r _",
+            concat!(
+                r#"({ attempts=0; while [ ! -f release-readers ] && [ "$attempts" -lt 160 ]; do "#,
+                r#"sleep 0.05; attempts=$((attempts + 1)); done; "#,
+                "if [ -f release-readers ]; then echo drain-tail; fi; } </dev/null &); ",
+                "echo STARTED; read -r _",
+            ),
             Some(10),
-            None,
+            Some(dir.path().to_str().unwrap()),
             true,
             false,
         )
         .await
         .unwrap();
     let session_id = started_session_id(&started);
-
     wait_for_process_log(
         &backend,
         &session_id,
@@ -2298,27 +2307,37 @@ async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
     )
     .await;
 
-    let wait_start = std::time::Instant::now();
-    let trigger_backend = Arc::clone(&backend);
-    let trigger_id = session_id.clone();
-    let trigger = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(850)).await;
-        let wrote = trigger_backend
-            .write_process_stdin(&trigger_id, "go\n")
-            .await
-            .unwrap();
-        assert_eq!(wrote["status"], "ok", "{wrote}");
-    });
+    let wait_start = Instant::now();
+    let waiting = assert_wait_exited(&backend, &session_id, 1);
+    tokio::pin!(waiting);
+    // Arm the deadline before releasing the shell, then observe its exit before polling again.
+    poll_fn(|context| {
+        assert!(waiting.as_mut().poll(context).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(850)).await;
+    let wrote = backend
+        .write_process_stdin(&session_id, "go\n")
+        .await
+        .unwrap();
+    assert_eq!(wrote["status"], "ok", "{wrote}");
+    let mut exited = backend.get_session(&session_id).unwrap().exited_rx.clone();
+    let _ = tokio::time::timeout(Duration::from_secs(5), exited.wait_for(|seen| *seen))
+        .await
+        .expect("parent shell did not exit")
+        .expect("exit watcher closed");
 
-    assert_wait_exited(&backend, &session_id, 1).await;
+    tokio::time::timeout(Duration::from_secs(2), waiting)
+        .await
+        .expect("wait_process blocked on the descendant reader");
     let elapsed = wait_start.elapsed();
-    trigger.await.unwrap();
     assert!(
-        elapsed >= std::time::Duration::from_millis(950)
-            && elapsed < std::time::Duration::from_millis(1800),
-        "wait_process did not overlap deadline with drain window: {elapsed:?}"
+        elapsed >= Duration::from_millis(950),
+        "wait_process skipped the drain window: {elapsed:?}"
     );
 
+    std::fs::write(dir.path().join("release-readers"), b"").unwrap();
     let drained = wait_for_process_log(
         &backend,
         &session_id,
