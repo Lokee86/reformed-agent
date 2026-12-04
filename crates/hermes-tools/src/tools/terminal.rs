@@ -1219,6 +1219,7 @@ mod tests {
     #[test]
     fn terminal_handler_task_cwds_are_isolated_by_task_id() {
         let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _terminal_env = EnvGuard::set("TERMINAL_ENV", "local");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1232,13 +1233,21 @@ mod tests {
         block_on(handler.execute(json!({"command": "pwd", "task_id": "task-b"}))).unwrap();
         block_on(handler.execute(json!({"command": "pwd"}))).unwrap();
 
+        handler.clear_task_cwd("task-a");
+        handler.clear_task_cwd("task-a");
+
+        block_on(handler.execute(json!({"command": "pwd", "task_id": "task-a"}))).unwrap();
+        block_on(handler.execute(json!({"command": "pwd", "task_id": "task-b"}))).unwrap();
+
         let calls = calls.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
             calls.as_slice(),
             [
                 Some("/workspace/task-a".to_string()),
                 Some("/workspace/task-b".to_string()),
-                None
+                None,
+                None,
+                Some("/workspace/task-b".to_string()),
             ]
         );
     }
@@ -1310,13 +1319,23 @@ mod tests {
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         let handler = TerminalHandler::new(std::sync::Arc::new(MockBackend));
 
-        let err = block_on(handler.execute(json!({
-            "command": "nohup pnpm dev > /tmp/hermes-server.log 2>&1 &"
-        })))
-        .unwrap_err();
-        let msg = err.to_string();
-        assert!(msg.contains("background=true"));
-        assert!(msg.to_ascii_lowercase().contains("background"));
+        for (command, reason) in [
+            ("nohup printf public &", "'&' shell backgrounding"),
+            ("printf public & \t", "'&' shell backgrounding"),
+            ("nohup printf public", "uses nohup"),
+            ("setsid printf public", "uses setsid/disown"),
+            ("disown", "uses setsid/disown"),
+        ] {
+            let err = block_on(handler.execute(json!({"command": command}))).unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    ToolError::ExecutionFailed(message)
+                        if message.contains(reason) && message.contains("background=true")
+                ),
+                "{command:?}: {err}"
+            );
+        }
     }
 
     #[test]
