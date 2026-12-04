@@ -2148,6 +2148,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "regex",
  "rusqlite",
  "sha2 0.10.9",
  "tempfile",

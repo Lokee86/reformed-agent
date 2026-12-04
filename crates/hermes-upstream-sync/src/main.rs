@@ -5,6 +5,12 @@
 mod event;
 mod listen;
 mod queue;
+#[allow(dead_code)] // the worker, which calls these, lands next
+mod report;
+#[allow(dead_code)] // the worker, which calls these, lands next
+mod surface;
+#[cfg(test)]
+mod worker_parity_tests;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
