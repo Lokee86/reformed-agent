@@ -18,6 +18,7 @@
 use async_trait::async_trait;
 use reqwest::Client;
 
+use crate::shell::quote_path;
 use hermes_config::managed_gateway::{
     resolve_managed_tool_gateway, ManagedToolGatewayConfig, ResolveOptions,
 };
@@ -326,7 +327,7 @@ impl TerminalBackend for ManagedModalBackend {
         }
         let output = self
             .execute_command(
-                &format!("cat {}", shell_escape(path)),
+                &format!("cat {}", quote_path(path)),
                 None,
                 None,
                 false,
@@ -347,7 +348,7 @@ impl TerminalBackend for ManagedModalBackend {
             return Err(AgentError::Io("No workspace active".into()));
         }
         let escaped = content.replace('\'', "'\\''");
-        let cmd = format!("printf '%s' '{}' > {}", escaped, shell_escape(path));
+        let cmd = format!("printf '%s' '{}' > {}", escaped, quote_path(path));
         let output = self.execute_command(&cmd, None, None, false, false).await?;
         if output.exit_code != 0 {
             return Err(AgentError::Io(format!(
@@ -361,7 +362,7 @@ impl TerminalBackend for ManagedModalBackend {
     async fn file_exists(&self, path: &str) -> Result<bool, AgentError> {
         let output = self
             .execute_command(
-                &format!("test -e {} && echo yes || echo no", shell_escape(path)),
+                &format!("test -e {} && echo yes || echo no", quote_path(path)),
                 None,
                 None,
                 false,
@@ -370,10 +371,6 @@ impl TerminalBackend for ManagedModalBackend {
             .await?;
         Ok(output.stdout.trim() == "yes")
     }
-}
-
-fn shell_escape(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 fn timestamp_id() -> String {
@@ -526,5 +523,107 @@ mod managed_modal_tests {
             .with_timeout(123);
         assert_eq!(b.gpu_type.as_deref(), Some("A100"));
         assert_eq!(b.default_timeout, 123);
+    }
+
+    /// File paths reach a real `sh` through a local stand-in for the gateway.
+    #[cfg(unix)]
+    mod shell_quoting {
+        use super::*;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn handle(mut sock: tokio::net::TcpStream, dir: std::path::PathBuf) {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let body = loop {
+                let n = sock.read(&mut chunk).await.unwrap();
+                buf.extend_from_slice(&chunk[..n]);
+                let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                    continue;
+                };
+                let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                if buf.len() >= end + 4 + len {
+                    break buf[end + 4..end + 4 + len].to_vec();
+                }
+            };
+            let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            let out = tokio::process::Command::new("sh")
+                .arg("-c")
+                .arg(req["command"].as_str().unwrap())
+                .current_dir(&dir)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .await
+                .unwrap();
+            let json = serde_json::json!({
+                "exit_code": out.status.code().unwrap_or(-1),
+                "stdout": String::from_utf8_lossy(&out.stdout),
+                "stderr": String::from_utf8_lossy(&out.stderr),
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{json}",
+                json.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        }
+
+        async fn backend(dir: &std::path::Path) -> ManagedModalBackend {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let dir = dir.to_path_buf();
+            tokio::spawn(async move {
+                loop {
+                    let (sock, _) = listener.accept().await.unwrap();
+                    tokio::spawn(handle(sock, dir.clone()));
+                }
+            });
+            let mut b = ManagedModalBackend::from_managed(&ManagedToolGatewayConfig {
+                vendor: "modal".into(),
+                gateway_origin: origin,
+                nous_user_token: "t".into(),
+                managed_mode: true,
+            });
+            b.workspace_id = Some("w".into());
+            b
+        }
+
+        async fn round_trip(name: &str) {
+            let dir = tempfile::tempdir().unwrap();
+            let b = backend(dir.path()).await;
+            let content = format!("content of {name}");
+            b.write_file(name, &content).await.unwrap();
+            assert!(b.file_exists(name).await.unwrap());
+            assert_eq!(b.read_file(name, None, None).await.unwrap(), content);
+            let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+            assert_eq!(entries.len(), 1, "exactly one file, named {name:?}");
+            assert_eq!(entries[0].as_ref().unwrap().file_name(), name);
+        }
+
+        #[tokio::test]
+        async fn lone_dash_is_a_file_not_stdin() {
+            round_trip("-").await;
+        }
+
+        #[tokio::test]
+        async fn leading_dash_is_not_an_option() {
+            round_trip("-n").await;
+        }
+
+        #[tokio::test]
+        async fn single_quote_in_path() {
+            round_trip("it's").await;
+        }
+
+        #[tokio::test]
+        async fn newline_in_path() {
+            round_trip("a\nb").await;
+        }
     }
 }

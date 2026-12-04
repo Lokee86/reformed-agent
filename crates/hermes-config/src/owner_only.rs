@@ -358,7 +358,7 @@ mod windows {
     }
 
     /// A volume without ACLs accepts a descriptor and ignores it.
-    fn require_acls(file: &File) -> io::Result<()> {
+    fn require_acls(file: &File, path: &Path) -> io::Result<()> {
         let mut flags = 0;
         // SAFETY: the handle and the flags buffer remain valid for the call.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -374,10 +374,20 @@ mod windows {
                 0,
             )
         };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        keeps_acls(flags)
+        acls_kept(
+            path,
+            (ok != 0)
+                .then_some(flags)
+                .ok_or_else(io::Error::last_os_error),
+        )
+    }
+
+    /// `volume_flags`, or the error that stopped them being read, as an error
+    /// naming `path` when the volume keeps no ACLs.
+    pub(super) fn acls_kept(path: &Path, volume_flags: io::Result<u32>) -> io::Result<()> {
+        volume_flags
+            .and_then(keeps_acls)
+            .map_err(|err| at(path, err))
     }
 
     /// A new owner-only file open for writing, as
@@ -412,7 +422,7 @@ mod windows {
         // SAFETY: the handle is new, valid and owned by nothing else.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let file = unsafe { File::from_raw_handle(handle) };
-        if let Err(err) = require_acls(&file) {
+        if let Err(err) = require_acls(&file, path) {
             drop(file);
             let _ = std::fs::remove_file(path);
             return Err(err);
@@ -452,7 +462,7 @@ mod windows {
         if !created {
             let err = io::Error::last_os_error();
             if err.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
-                return Err(err);
+                return Err(at(dir, err));
             }
         }
         // The folder itself: a link or junction swapped in is opened, not followed.
@@ -467,7 +477,7 @@ mod windows {
                 ),
             ));
         }
-        if let Err(err) = require_acls(&opened) {
+        if let Err(err) = require_acls(&opened, dir) {
             drop(opened);
             if created {
                 let _ = std::fs::remove_dir(dir);

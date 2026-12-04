@@ -7,6 +7,14 @@ use tokio::process::Command as TokioCommand;
 use crate::shell::{bounded, output_with_stdin, quote, quote_path, read_command, write_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
+/// Exit status of a background launch whose `$SHELL` cannot run `-c`.
+const BACKGROUND_SHELL_MISSING: i32 = 127;
+
+/// Runs before a background launch. The job is not waited for, so a `$SHELL`
+/// that is unset, missing or not a shell would otherwise leave nothing running
+/// and the call would still exit 0.
+const BACKGROUND_SHELL_CHECK: &str = "\"$SHELL\" -c : >/dev/null 2>&1 || { echo \"remote \\$SHELL is unset or cannot run commands with -c\" >&2; exit 127; }; ";
+
 /// A [`TerminalBackend`] that runs commands on a remote machine via SSH.
 pub struct SshBackend {
     /// Remote hostname or IP address.
@@ -117,6 +125,7 @@ impl TerminalBackend for SshBackend {
         if background {
             // `-c` makes the whole command, not only its last part, the background
             // job; `$SHELL`, which sshd sets, keeps the login shell's syntax.
+            remote_command.insert_str(0, BACKGROUND_SHELL_CHECK);
             remote_command.push_str(&format!(
                 "nohup \"$SHELL\" -c {} >/dev/null 2>&1 &",
                 quote(command)
@@ -141,6 +150,13 @@ impl TerminalBackend for SshBackend {
 
             let stdout = self.truncate_output(String::from_utf8_lossy(&output.stdout).to_string());
             let stderr = self.truncate_output(String::from_utf8_lossy(&output.stderr).to_string());
+
+            if background && output.status.code() == Some(BACKGROUND_SHELL_MISSING) {
+                return Err(AgentError::Io(format!(
+                    "SSH background launch failed: {}",
+                    stderr.trim()
+                )));
+            }
 
             Ok(CommandOutput {
                 exit_code: output.status.code().unwrap_or(-1),
@@ -666,13 +682,13 @@ SHELL=/bin/sh PATH=/usr/bin:/bin exec /bin/sh -c "$command"
 pty=$1
 for argument do command=$argument; done
 case "$command" in
-    "cd '/fixture work' && nohup \"\$SHELL\" -c fixture-command >/dev/null 2>&1 &")
+    *"cd '/fixture work' && nohup \"\$SHELL\" -c fixture-command >/dev/null 2>&1 &")
         [ "$pty" = '-t' ] || exit 80
         printf 'café and more'
         printf 'warning' >&2
         exit 3
         ;;
-    "nohup \"\$SHELL\" -c 'echo \"it'\\''s\"; echo done' >/dev/null 2>&1 &") ;;
+    *"nohup \"\$SHELL\" -c 'echo \"it'\\''s\"; echo done' >/dev/null 2>&1 &") ;;
     "sed -n '2,3p' docs/notes.txt") printf 'second\nthird\n' ;;
     "cat missing.txt") printf 'fixture path missing' >&2; exit 1 ;;
     "mkdir -p docs") : > "$HOME/fixture-directory" ;;
@@ -736,5 +752,53 @@ esac
         assert!(backend.file_exists("docs/notes.txt").await.unwrap());
         assert!(!backend.file_exists("missing.txt").await.unwrap());
         assert!(directory.join("fixture-missing-check").is_file());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_launch_fails_when_the_remote_shell_cannot_run_it() {
+        let Some(directory) = isolated_ssh_fixture(
+            "ssh::tests::background_launch_fails_when_the_remote_shell_cannot_run_it",
+            r#"#!/bin/sh
+for argument do command=$argument; done
+case $command in
+    # An empty `SHELL` stands for an unset one: bash, as `/bin/sh`, sets that.
+    *empty-shell*) SHELL= PATH=/usr/bin:/bin exec /bin/sh -c "$command" ;;
+    *bad-shell*) SHELL=/nonexistent PATH=/usr/bin:/bin exec /bin/sh -c "$command" ;;
+    *) SHELL=/bin/sh PATH=/usr/bin:/bin exec /bin/sh -c "$command" ;;
+esac
+"#,
+        )
+        .await
+        else {
+            return;
+        };
+        let backend = SshBackend::new("fixture.invalid".to_owned(), 22, None, None, 5, 1 << 20);
+        for marker in ["empty-shell", "bad-shell"] {
+            let failure = backend
+                .execute_command(&format!("touch {marker}"), None, None, true, false)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&failure, AgentError::Io(message) if message.starts_with("SSH background launch failed: ") && message.contains("$SHELL")),
+                "{marker}: {failure}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            assert!(!directory.join(marker).exists(), "{marker} ran");
+        }
+
+        // A working remote shell still starts the job and reports success.
+        let output = backend
+            .execute_command("touch started", None, None, true, false)
+            .await
+            .unwrap();
+        assert_eq!(output.exit_code, 0, "{}", output.stderr);
+        for _ in 0..50 {
+            if directory.join("started").exists() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        panic!("the background job never ran");
     }
 }
