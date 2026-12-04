@@ -9,6 +9,12 @@ fn sanitize_env_lines_splits_concatenated_assignments() {
 }
 
 #[test]
+fn sanitize_env_lines_preserves_unrecognised_lines() {
+    let raw = "# Fixture environment\ninvalid assignment\n=empty-key\nEXAMPLE_URL=https://fixture.invalid/?X=1\n";
+    assert_eq!(sanitize_env_lines(raw), raw);
+}
+
+#[test]
 fn load_dotenv_file_sanitizes_project_env_before_loading() {
     use tempfile::tempdir;
 

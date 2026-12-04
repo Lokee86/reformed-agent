@@ -101,15 +101,35 @@ fn terminal_and_display_settings_round_trip() {
     assert_eq!(config.terminal, terminal);
     assert_eq!(config.display, display);
 
-    remove_test_env("TERMINAL_ENV");
-    terminal.backend = TerminalBackendType::Singularity;
-    bridge_terminal_config_to_env(&terminal);
-    assert_eq!(
-        env_var_nonempty("TERMINAL_ENV").as_deref(),
-        Some("singularity")
-    );
+    for (backend, name) in [
+        (TerminalBackendType::Singularity, "singularity"),
+        (TerminalBackendType::Daytona, "daytona"),
+    ] {
+        remove_test_env("TERMINAL_ENV");
+        terminal.backend = backend;
+        bridge_terminal_config_to_env(&terminal);
+        assert_eq!(env_var_nonempty("TERMINAL_ENV").as_deref(), Some(name));
+        assert!(check_terminal_backend_env().is_ok());
+        apply_env_overrides(&mut config);
+        assert_eq!(config.terminal, terminal);
+    }
+
+    set_test_env("TERMINAL_ENV", "invalid-backend");
+    assert!(matches!(
+        check_terminal_backend_env(),
+        Err(ConfigError::ValidationError(detail)) if detail.contains("invalid-backend")
+    ));
     apply_env_overrides(&mut config);
     assert_eq!(config.terminal, terminal);
+}
+
+#[test]
+fn terminal_list_parser_accepts_blank_and_legacy_bracketed_values() {
+    assert!(parse_list_env("  ", true).is_empty());
+    assert_eq!(
+        parse_list_env(" [fixture] : other ", true),
+        ["[fixture]", "other"]
+    );
 }
 
 #[test]
@@ -203,16 +223,19 @@ fn runtime_env_applies_limits_and_base_url_precedence() {
         ("VLLM_BASE_URL", "https://vllm.invalid/v1"),
         ("TGI_BASE_URL", " "),
         ("HERMES_BASE_URL", " "),
+        ("HERMES_ALLOW_PRIVATE_URLS", "invalid"),
     ] {
         set_test_env(key, value);
     }
     let mut config = GatewayConfig::default();
     config.agent.api_max_retries = Some(2);
+    config.security.allow_private_urls = false;
     apply_env_overrides(&mut config);
     assert_eq!(config.max_turns, 24);
     assert_eq!(config.budget.max_result_size_chars, 3072);
     assert_eq!(config.budget.max_aggregate_chars, 12288);
     assert_eq!(config.agent.api_max_retries, Some(2));
+    assert!(!config.security.allow_private_urls);
     assert_eq!(
         config.llm_providers["vllm"].base_url.as_deref(),
         Some("https://vllm.invalid/v1")
@@ -229,6 +252,8 @@ fn runtime_env_applies_limits_and_base_url_precedence() {
     let global_url = "https://common.invalid/v1";
     set_test_env("HERMES_BASE_URL", global_url);
     set_test_env("HERMES_MAX_TURNS", "invalid");
+    set_test_env("HERMES_LLM_API_KEY", "fixture-shared");
+    set_test_env("HERMES_OPENAI_API_KEY", "fixture-openai");
     remove_test_env("HERMES_PROXY_SOCKS");
     set_test_env("HERMES_PROXY_HTTP", http_proxy);
     apply_env_overrides(&mut config);
@@ -241,6 +266,22 @@ fn runtime_env_applies_limits_and_base_url_precedence() {
         .llm_providers
         .values()
         .all(|provider| provider.base_url.as_deref() == Some(global_url)));
+    assert_eq!(
+        config.llm_providers["vllm"].api_key.as_deref(),
+        Some("fixture-shared")
+    );
+    assert_eq!(
+        config.llm_providers["openai"].api_key.as_deref(),
+        Some("fixture-openai")
+    );
+
+    set_test_env("HERMES_LLM_API_KEY", " ");
+    remove_test_env("HERMES_OPENAI_API_KEY");
+    apply_env_overrides(&mut config);
+    assert_eq!(
+        config.llm_providers["openai"].api_key.as_deref(),
+        Some("fixture-openai")
+    );
 }
 
 #[test]
@@ -286,6 +327,7 @@ fn prefill_paths_expand_home_and_fall_back_to_the_profile() {
     );
 
     remove_test_env("HOME");
+    assert_eq!(expand_home_path("~"), PathBuf::from("~"));
     assert_eq!(
         resolve_prefill_messages_path(&config),
         Some(profile.join("~/croft-library.json"))
