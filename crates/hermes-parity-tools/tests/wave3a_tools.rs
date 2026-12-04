@@ -333,6 +333,10 @@ fn publish_automation_summary_handles_stdout_json_hyphen_flags_and_py_metadata()
     let root = tmp.path();
 
     let stdout_json = Command::new(bin())
+        .env_remove("AUTOMATION_SUMMARY_CONTEXT_API_KEY")
+        .env_remove("CONTEXTLATTICE_API_KEY")
+        .env("CONTEXTLATTICE_ORCHESTRATOR_URL", "")
+        .env("MEMMCP_ORCHESTRATOR_URL", "http://127.0.0.1:9")
         .args([
             "publish-automation-summary",
             "--repo-root",
@@ -361,6 +365,7 @@ fn publish_automation_summary_handles_stdout_json_hyphen_flags_and_py_metadata()
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["primary_sink"], "stdout");
     assert_eq!(parsed["metadata"]["status"], true);
+    assert_eq!(parsed["context"]["orchestrator_url"], "http://127.0.0.1:9");
     assert!(String::from_utf8_lossy(&stdout_json.stderr).contains("## - Hyphen Heading"));
 
     let log_file = root.join("rel-meta.log");
@@ -404,6 +409,49 @@ fn publish_automation_summary_handles_stdout_json_hyphen_flags_and_py_metadata()
         .expect("help");
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(!help_text.contains("super-secret-env-token-12345"));
+}
+
+#[test]
+fn publish_automation_summary_reports_local_sink_success_and_failure_in_text() {
+    let fixture = tempfile::tempdir().expect("tempdir");
+    let root = fixture.path();
+    let run = |path: &Path| {
+        Command::new(bin())
+            .current_dir(root)
+            .env_remove("AUTOMATION_SUMMARY_CONTEXT_API_KEY")
+            .env_remove("CONTEXTLATTICE_API_KEY")
+            .args([
+                "publish-automation-summary",
+                "--repo-root",
+                ".",
+                "--sink-order",
+                "local",
+                "--summary-body",
+                "Fixture report.",
+                "--local-path",
+            ])
+            .arg(path)
+            .output()
+            .expect("publish fixture")
+    };
+
+    let log = root.join("croft-manor.log");
+    let written = run(&log);
+    assert_eq!(written.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&written.stdout).trim(),
+        "[publish-automation-summary] ok sink=local attempts=1"
+    );
+    assert!(fs::read_to_string(&log)
+        .unwrap()
+        .contains("Fixture report."));
+
+    let blocked = run(&log.join("nested.log"));
+    assert_eq!(blocked.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&blocked.stdout).trim(),
+        "[publish-automation-summary] failed sink=<none> attempts=1"
+    );
 }
 
 fn elite_sync_gate(root: &Path, report: &Path, redteam: &str, chaos: &str) -> Command {

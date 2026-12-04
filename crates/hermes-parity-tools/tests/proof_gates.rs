@@ -819,6 +819,18 @@ fn behavioral_proof_distinguishes_invalid_and_empty_manifests() {
     assert_exit(invalid, 1, "reject a manifest with the wrong shape");
     assert!(!report.exists() && !markdown.exists());
 
+    fs::write(
+        &manifest,
+        r#"{"cases":[{"id":"fixture-case","classification":[]}]}"#,
+    )
+    .unwrap();
+    let invalid = invocation().output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("case classification must be hashable")
+    );
+    assert_exit(invalid, 1, "reject a case with a non-scalar classification");
+    assert!(!report.exists() && !markdown.exists());
+
     fs::write(manifest, r#"{"cases":[]}"#).unwrap();
     assert_exit(
         invocation().arg("--check").output().unwrap(),

@@ -547,6 +547,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn proof_reports_when_a_source_directory_is_a_file() {
+        let fixture = tempfile::tempdir().expect("fixture directory");
+        let root = fixture.path();
+        let crates = root.join("crates");
+        fs::write(&crates, "not a directory").expect("source fixture");
+        let error = scan_tests(root, &crates, &mut TestsByFile::new())
+            .expect_err("a source directory must be readable");
+        assert!(
+            error.starts_with(&format!("{}: ", crates.display())),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn proof_labels_a_case_with_a_blank_identifier() {
+        let fixture = tempfile::tempdir().expect("fixture directory");
+        let case = py::loads(r#"{"id":" ","classification":"unverified"}"#).expect("case");
+        let case = validate_case(fixture.path(), &TestsByFile::new(), case);
+        let diagnostics = as_list(case.get("issues"));
+        assert_eq!(
+            diagnostics.first(),
+            Some(&issue("<missing-id>", "schema", "case id is required"))
+        );
+        assert_eq!(case.get("verified"), Some(&Py::Bool(false)));
+    }
+
+    #[test]
     fn legacy_glob_treats_uppercase_extensions_as_platform_specific() {
         let fixture = tempfile::tempdir().expect("create scan directory");
         let root = fixture.path();
