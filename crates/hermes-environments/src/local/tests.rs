@@ -468,6 +468,10 @@ fn compound_background_rewrite_only_wraps_top_level_chain_tails() {
             "printf '%s' $(printf a && printf b) && printf done &",
             "printf '%s' $(printf a && printf b) && { printf done & }",
         ),
+        (
+            "printf '%s' a\\\" && \tprintf 'wattle' &  ",
+            "printf '%s' a\\\" && \t{ printf 'wattle' & }  ",
+        ),
     ] {
         assert_eq!(rewrite_compound_background(input), expected, "{input}");
     }
@@ -726,14 +730,28 @@ async fn test_plain_shell_background_child_does_not_hang_foreground_collection()
 #[tokio::test]
 async fn test_foreground_collection_preserves_multibyte_utf8_boundaries() {
     let backend = LocalBackend::new(10, 100_000);
-    let command = "python3 -c 'import sys; sys.stdout.buffer.write(chr(0x65e5).encode(\"utf-8\") * 10000); sys.stdout.buffer.write(b\"\\n\")'";
+    let dir = tempfile::tempdir().unwrap();
+    let mut contents = "\u{65e5}".repeat(10_000);
+    contents.push('\n');
+    std::fs::write(dir.path().join("utf8.txt"), &contents).unwrap();
+
     let output = backend
-        .execute_command(command, Some(10), None, false, false)
+        .execute_command(
+            "cat utf8.txt",
+            Some(10),
+            Some(dir.path().to_str().unwrap()),
+            false,
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(output.exit_code, 0);
-    assert_eq!(output.stdout.matches('\u{65e5}').count(), 10_000);
-    assert!(!output.stdout.contains("binary output detected"));
+    assert!(
+        output.stdout == contents,
+        "UTF-8 stdout differed from the fixture ({} captured bytes, {} expected)",
+        output.stdout.len(),
+        contents.len()
+    );
 }
 
 #[tokio::test]
@@ -805,6 +823,32 @@ async fn test_write_and_read_file() {
     // Cleanup
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir(&dir);
+}
+
+#[tokio::test]
+async fn test_write_file_reports_a_conflicting_parent() {
+    let directory = tempdir().unwrap();
+    let parent = directory.path().join("occupied");
+    tokio::fs::write(&parent, "original").await.unwrap();
+    let target = parent.join("child.txt");
+    let backend = clean_test_backend();
+    let error = backend
+        .write_file(target.to_str().unwrap(), "replacement")
+        .await
+        .unwrap_err();
+
+    let AgentError::Io(message) = error else {
+        panic!("expected a parent directory error, got {error}");
+    };
+    assert!(
+        message.contains("Failed to create parent directory"),
+        "{message}"
+    );
+    assert!(message.contains(target.to_str().unwrap()), "{message}");
+    assert_eq!(
+        tokio::fs::read_to_string(&parent).await.unwrap(),
+        "original"
+    );
 }
 
 #[tokio::test]
@@ -1540,6 +1584,50 @@ async fn test_an_unseen_exit_is_reaped_only_outside_a_held_signal_lock() {
     );
     assert!(guarded, "the reap returned without the lock");
     assert!(child.try_wait().unwrap().is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_reaping_a_running_shell_releases_the_signal_lock() {
+    use std::future::{poll_fn, Future};
+    use std::process::Stdio;
+    use std::task::Poll;
+    use std::time::Duration;
+
+    let mut child = TokioCommand::new("sh")
+        .arg("-c")
+        .arg("read -r _ || exit 0")
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().expect("child pid");
+    let stdin = child.stdin.take().expect("child stdin");
+    let lock = Arc::new(AsyncMutex::new(()));
+    let reaping = reap_under_lock(&lock, || child.try_wait());
+    tokio::pin!(reaping);
+    poll_fn(|context| {
+        assert!(reaping.as_mut().poll(context).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    assert!(
+        lock.try_lock().is_ok(),
+        "a running shell kept the signal lock"
+    );
+
+    drop(stdin);
+    let guard = tokio::time::timeout(Duration::from_secs(5), reaping)
+        .await
+        .expect("shell should exit after EOF")
+        .expect("reaping should return the signal lock");
+    assert!(lock.try_lock().is_err(), "reaping did not hold the lock");
+    drop(guard);
+
+    let unreaped = tokio::time::timeout(Duration::from_secs(2), process_tree::wait_unreaped(pid))
+        .await
+        .expect("an already reaped child should report immediately");
+    assert!(!unreaped);
 }
 
 /// A failed check gives the lock back: the child's state is unknown, and the
