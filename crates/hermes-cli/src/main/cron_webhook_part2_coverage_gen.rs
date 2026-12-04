@@ -214,6 +214,87 @@
             );
         }
 
+        #[cfg(unix)]
+        #[tokio::test]
+        async fn cron_run_and_tick_execute_only_due_local_scripts() {
+            let Some(state) = isolated_state(&[], |stdout| {
+                for expected in [
+                    "wattle cron ran",
+                    "tick: ran ",
+                    "script exited non-zero (code=7)",
+                    "Tick complete: 2 job(s) processed.",
+                ] {
+                    assert!(
+                        stdout.contains(expected),
+                        "missing {expected:?} in {stdout}"
+                    );
+                }
+            }) else {
+                return;
+            };
+
+            for (name, script) in [
+                ("success", "printf 'wattle cron ran\\n'"),
+                ("failure", "exit 7"),
+                ("paused", "printf 'paused script ran\\n'"),
+            ] {
+                CronArgs {
+                    action: Some("create"),
+                    name: Some(name),
+                    no_agent: true,
+                    script: Some(script),
+                    shell: Some("/bin/sh"),
+                    timeout: Some(5),
+                    ..CronArgs::default()
+                }
+                .run(&state)
+                .await
+                .expect("create script fixture");
+            }
+
+            let scheduler = cron_scheduler_for_data_dir(cron_data_dir(&state));
+            scheduler.load_persisted_jobs().await.expect("load jobs");
+            let mut success_id = None;
+            for mut job in scheduler.list_jobs().await {
+                let id = job.id.clone();
+                job.next_run = Some(jiff::Timestamp::from_second(1).expect("past timestamp"));
+                match job.name.as_deref() {
+                    Some("success") => success_id = Some(id.clone()),
+                    Some("paused") => job.status = hermes_cron::JobStatus::Paused,
+                    _ => {}
+                }
+                scheduler.update_job(&id, job).await.expect("save due time");
+            }
+            let success_id = success_id.expect("successful script fixture exists");
+            CronArgs {
+                action: Some("run"),
+                id: Some(&success_id),
+                ..CronArgs::default()
+            }
+            .run(&state)
+            .await
+            .expect("manual script run");
+            CronArgs {
+                action: Some("tick"),
+                ..CronArgs::default()
+            }
+            .run(&state)
+            .await
+            .expect("tick continues past failed scripts");
+
+            let persisted = persisted_jobs(&state).await;
+            assert_eq!(persisted.len(), 3);
+            for job in persisted {
+                if job.name.as_deref() == Some("success") {
+                    assert!(job.last_run.is_some());
+                    assert_eq!(job.last_output.as_deref(), Some("wattle cron ran"));
+                } else {
+                    assert!(job.last_run.is_none(), "{:?}", job.name);
+                    assert!(job.last_output.is_none(), "{:?}", job.name);
+                }
+            }
+        }
+
         #[tokio::test]
         async fn cron_create_agent_flag_overrides_script_only_mode() {
             let Some(state) = isolated_state(&[], |_| {}) else {
