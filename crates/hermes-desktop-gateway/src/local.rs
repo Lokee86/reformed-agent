@@ -1221,6 +1221,61 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn discovery_reports_an_unusable_home() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        std::fs::write(&file, "fixture").unwrap();
+
+        for (home, message) in [
+            (root.path().join("missing"), "cannot read the Hermes home"),
+            (file, "is not a directory"),
+        ] {
+            assert!(
+                matches!(
+                    super::discover(&home),
+                    super::Discovery::Found(verdict)
+                        if verdict.state == "inaccessible"
+                            && verdict.reason_code == Some("unsafe_control_permissions")
+                            && verdict.detail.as_deref().is_some_and(|detail| detail.contains(message))
+                            && verdict.endpoint.is_none()
+                ),
+                "expected an inaccessible verdict for {home:?} with detail {message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ensure_reports_a_missing_home() {
+        let root = tempfile::tempdir().unwrap();
+        let verdict = super::ensure(
+            &root.path().join("missing"),
+            std::time::Duration::ZERO,
+            std::process::Command::new(root.path().join("gateway")),
+        );
+
+        assert_eq!(verdict.state, "inaccessible");
+        assert_eq!(verdict.reason_code, Some("invalid_home"));
+        assert!(verdict.detail.is_some_and(|detail| !detail.is_empty()));
+        assert!(verdict.endpoint.is_none());
+    }
+
+    #[test]
+    fn discovery_keeps_waiting_for_a_silent_listener() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let path = home.path().join(super::SOCKET);
+        let _listener = UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        assert!(matches!(
+            super::discover(home.path()),
+            super::Discovery::Starting
+        ));
+    }
+
+    #[test]
     fn publishing_state_replaces_stale_json_and_records_the_new_file() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1345,6 +1400,12 @@ mod tests {
             (
                 "api_origin",
                 json!("http://127.0.0.1"),
+                "inaccessible",
+                Some("invalid_api_origin"),
+            ),
+            (
+                "api_origin",
+                json!("127.0.0.1:9000"),
                 "inaccessible",
                 Some("invalid_api_origin"),
             ),
