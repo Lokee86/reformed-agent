@@ -219,3 +219,32 @@ async fn a_listener_that_is_not_loopback_is_refused() {
         .expect_err("a non-loopback listener is refused");
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
 }
+
+/// A direct caller that skips the standard input reader cannot start a gateway whose token is
+/// empty, short or not visible ASCII, and the refusal does not repeat the token.
+#[tokio::test]
+async fn a_token_that_is_empty_short_or_not_visible_ascii_is_refused() {
+    let refused = [
+        String::new(),
+        TOKEN[..31].to_string(),
+        "\u{e9}".repeat(32),
+        format!("{} {}", &TOKEN[..16], &TOKEN[16..]),
+        format!("{}\n{}", &TOKEN[..16], &TOKEN[16..]),
+    ];
+    for token in refused {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let chat = hermes_desktop_gateway::Chat::new(hermes_config::GatewayConfig::default());
+        let served = hermes_desktop_gateway::serve_private(listener, token.clone(), chat);
+        let error = tokio::time::timeout(Duration::from_secs(2), served)
+            .await
+            .unwrap_or_else(|_| {
+                panic!("{token:?}: a refusal within 2 s, not a gateway that serves")
+            })
+            .expect_err("an unusable token is refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+        assert!(
+            token.is_empty() || !error.to_string().contains(&token),
+            "{error}"
+        );
+    }
+}

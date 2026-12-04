@@ -60,17 +60,23 @@ async fn finished(
     within: Duration,
 ) -> (Option<i32>, String, String) {
     assert!(child.stdin.is_none(), "take standard input before waiting");
-    if let Some(stdout) = stdout {
-        child.stdout = Some(stdout.into_inner());
-    }
-    let output = tokio::time::timeout(within, child.wait_with_output())
-        .await
-        .unwrap_or_else(|_| panic!("hermes still running after {within:?}"))
-        .unwrap();
+    let mut stdout = stdout.unwrap_or_else(|| BufReader::new(child.stdout.take().unwrap()));
+    let mut stderr = child.stderr.take();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let (status, ..) = tokio::time::timeout(within, async {
+        tokio::join!(child.wait(), stdout.read_to_end(&mut out), async {
+            match stderr.as_mut() {
+                Some(stderr) => stderr.read_to_end(&mut err).await,
+                None => Ok(0),
+            }
+        })
+    })
+    .await
+    .unwrap_or_else(|_| panic!("hermes still running after {within:?}"));
     (
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
+        status.unwrap().code(),
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
     )
 }
 
@@ -158,6 +164,10 @@ async fn the_token_on_stdin_opens_one_socket_whose_end_stops_the_gateway() {
     drop(stdin);
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stderr.contains("the desktop connection ended"), "{stderr}");
+    assert!(
+        stdout.contains("HERMES_DASHBOARD_READY port="),
+        "{stdout:?}"
+    );
     for text in [&stdout, &stderr] {
         assert!(!text.contains(TOKEN), "the token was printed: {text}");
     }
@@ -174,13 +184,27 @@ async fn closing_stdin_stops_the_gateway_within_2_seconds() {
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stderr.contains("standard input closed"), "{stderr}");
+    assert!(
+        stdout.contains("HERMES_DASHBOARD_READY port="),
+        "{stdout:?}"
+    );
     assert!(!stdout.contains(TOKEN) && !stderr.contains(TOKEN));
 }
 
 #[tokio::test]
 async fn a_short_or_missing_token_exits_2_without_a_listener() {
     let short = &TOKEN[..31];
-    for input in [format!("{short}\n"), String::new(), TOKEN.to_string()] {
+    let accented = "\u{e9}".repeat(32);
+    let spaced = format!("{} {}", &TOKEN[..16], &TOKEN[16..]);
+    let controlled = format!("{}\t{}", &TOKEN[..16], &TOKEN[16..]);
+    for input in [
+        format!("{short}\n"),
+        String::new(),
+        TOKEN.to_string(),
+        format!("{accented}\n"),
+        format!("{spaced}\n"),
+        format!("{controlled}\n"),
+    ] {
         let sandbox = tempfile::tempdir().unwrap();
         let mut child = launch(sandbox.path(), &[]);
         let mut stdin = child.stdin.take().unwrap();
@@ -193,7 +217,14 @@ async fn a_short_or_missing_token_exits_2_without_a_listener() {
             stderr.contains("needs its session token, at least 32 characters"),
             "{input:?}: {stderr}"
         );
-        assert!(!stderr.contains(short), "{input:?}: the token was printed");
+        for echoed in [
+            short,
+            accented.as_str(),
+            spaced.as_str(),
+            controlled.as_str(),
+        ] {
+            assert!(!stderr.contains(echoed), "{input:?}: the token was printed");
+        }
     }
 }
 

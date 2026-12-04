@@ -122,7 +122,7 @@ pub enum CliCommand {
     /// Serve the desktop gateway as the private child of a desktop app.
     ///
     /// The app starts this with a pipe as standard input and writes the session token, at
-    /// least 32 characters, as its first line. The gateway listens on 127.0.0.1 on a free
+    /// least 32 characters of visible ASCII (no space or control character), as its first line. The gateway listens on 127.0.0.1 on a free
     /// port, prints the port on standard output, serves one connection, and stops when that
     /// connection ends or the pipe closes.
     DesktopGateway(DesktopGatewayArgs),

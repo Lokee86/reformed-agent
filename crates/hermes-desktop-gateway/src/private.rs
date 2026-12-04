@@ -14,20 +14,20 @@ use std::sync::Arc;
 
 use tokio::sync::{oneshot, Notify};
 
-use crate::{router_with, Auth, Chat, Extras, MIN_TOKEN_LEN};
+use crate::{is_usable_token, router_with, Auth, Chat, Extras, MIN_TOKEN_LEN};
 
 /// Longest token line read, line ending included.
 const MAX_TOKEN_LINE: u64 = 4096;
 
 /// The session token in the first line of `input`, without its line ending (`\n` or `\r\n`).
 /// None when the input ends before a line ending, or the line is not UTF-8, is longer than
-/// [`MAX_TOKEN_LINE`] bytes, or holds fewer than [`MIN_TOKEN_LEN`] characters.
+/// [`MAX_TOKEN_LINE`] bytes, or is not at least [`MIN_TOKEN_LEN`] characters of visible ASCII.
 pub fn read_token(input: &mut impl BufRead) -> Option<String> {
     let mut line = String::new();
     input.take(MAX_TOKEN_LINE).read_line(&mut line).ok()?;
     let token = line.strip_suffix('\n')?;
     let token = token.strip_suffix('\r').unwrap_or(token);
-    (token.chars().count() >= MIN_TOKEN_LEN).then(|| token.to_owned())
+    is_usable_token(token).then(|| token.to_owned())
 }
 
 /// Reads the token from standard input with [`read_token`], then watches the pipe: the first
@@ -53,8 +53,9 @@ pub fn announce_ready(out: &mut impl Write, port: u16) -> std::io::Result<()> {
 }
 
 /// Serves the private child of the client that chose `token` and holds it alone, on `listener`,
-/// which must be bound to a loopback address (anything else is refused with
-/// `InvalidInput`, as this grants host file reads). As [`crate::serve`], except that a dial with
+/// which must be bound to a loopback address (this grants host file reads), and `token`, which
+/// must be at least [`MIN_TOKEN_LEN`] characters of visible ASCII. Anything else is refused with
+/// `InvalidInput`, without repeating the token. As [`crate::serve`], except that a dial with
 /// the token may select the canonical wire (`hermes-gateway-v1`), the chat is a private launch
 /// ([`Chat::with_private_launch`]), and only one socket is served: the first upgrade the token
 /// and `Origin` checks admit takes it, later ones get 409 Conflict, and this returns once that
@@ -64,6 +65,12 @@ pub async fn serve_private(
     token: String,
     chat: Chat,
 ) -> std::io::Result<()> {
+    if !is_usable_token(&token) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("a private launch needs a token of at least {MIN_TOKEN_LEN} visible ASCII characters"),
+        ));
+    }
     let local = listener.local_addr()?;
     if !local.ip().is_loopback() {
         return Err(std::io::Error::new(
@@ -118,7 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_token_is_a_whole_first_line_of_at_least_32_characters() {
+    fn a_token_is_a_whole_first_line_of_at_least_32_visible_ascii_characters() {
         let token = "t".repeat(MIN_TOKEN_LEN);
         let read = |input: &[u8]| read_token(&mut std::io::BufReader::new(input));
         assert_eq!(read(format!("{token}\n").as_bytes()), Some(token.clone()));
@@ -126,8 +133,14 @@ mod tests {
             read(format!("{token}\r\nmore\n").as_bytes()),
             Some(token.clone())
         );
-        let accented = "é".repeat(MIN_TOKEN_LEN);
-        assert_eq!(read(format!("{accented}\n").as_bytes()), Some(accented));
+        for refused in [
+            "é".repeat(MIN_TOKEN_LEN),
+            format!("{} {}", "t".repeat(16), "t".repeat(16)),
+            format!("{}\t{}", "t".repeat(16), "t".repeat(16)),
+            format!("{}\u{7f}", "t".repeat(MIN_TOKEN_LEN)),
+        ] {
+            assert_eq!(read(format!("{refused}\n").as_bytes()), None, "{refused:?}");
+        }
         assert_eq!(read(format!("{}\n", &token[1..]).as_bytes()), None);
         assert_eq!(
             read(token.as_bytes()),

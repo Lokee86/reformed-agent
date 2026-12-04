@@ -74,6 +74,12 @@ pub const TOKEN_ENV: &str = "HERMES_DASHBOARD_SESSION_TOKEN";
 /// Shortest token accepted from the environment.
 pub const MIN_TOKEN_LEN: usize = 32;
 
+/// Whether a private launch's token is usable: at least [`MIN_TOKEN_LEN`] characters, all visible
+/// ASCII (no space, control or non-ASCII character), as an HTTP header or URL must carry it.
+pub(crate) fn is_usable_token(token: &str) -> bool {
+    token.len() >= MIN_TOKEN_LEN && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
 /// Largest inbound WebSocket message other than an attach request; a larger one closes
 /// the connection. This is the only memory bound on such a message: it is parsed whole before
 /// anything else is checked.
