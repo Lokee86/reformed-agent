@@ -458,6 +458,46 @@ Paths are relative to `~/.hermes/`. Files are mounted to `/root/.hermes/` inside
 - Missing/unset vars are never registered (you can't leak what doesn't exist)
 - Hermes infrastructure secrets (provider API keys, gateway tokens) should never be added to `env_passthrough` — they have dedicated mechanisms
 
+## OAuth Token Store at Rest {#token-store-key}
+
+OAuth tokens saved when you sign in to a provider, and API keys saved in the same store, are kept in `~/.hermes/auth/tokens.json`, sealed with AES-256-GCM. Where the sealing key lives depends on the platform:
+
+| Platform | Sealing key |
+|----------|-------------|
+| Windows | Credential Manager, kept on this computer: it does not roam with a domain profile |
+| macOS | The owner-only key file `tokens.key` beside the store, unless you turn Keychain on (below) |
+| Linux and the BSDs | The owner-only key file `tokens.key` beside the store |
+
+`HERMES_TOKEN_STORE_CREDENTIAL_STORE` chooses: `on` (or `1`, `true`, `yes`) keeps the key in the credential store, `off` (or `0`, `false`, `no`) keeps it in `tokens.key`, and unset means the platform's default above. Any other value is an error, so a typing slip never picks a place silently. Linux and the BSDs have no credential store support, so the setting changes nothing there. A debug build (`cargo build`, `cargo run` or `cargo test` without `--release`) treats the setting as `off` when it is unset, on every platform, so test runs never write to your credential store; set it to `on` to use the credential store from a debug build. A release build follows the platform default above, including one you run with `cargo test --release`. `HERMES_TOKEN_STORE_KEY_B64` still takes precedence over all of these.
+
+Each store has its own entry, under the service name `reformed-agent token store`, with an account name derived from the store's full path, so 2 profiles or 2 installations never share a key.
+
+**One key, in one place.** The setting decides where the key lives, and a key found in the other place moves there: the copy is written and read back first, and the old one is removed only then. Switching the setting between `on` and `off` therefore moves the key and never makes a second one. Hermes makes a new key only when neither place holds one. With the setting `off`, the credential store is still read (never written to, except to remove a key that has moved out), so a key left there is found. Each process reads the setting for itself, so a start without it (cron, a service, a debug build) moves the key back into `tokens.key`; on macOS that undoes a Keychain opt-in until the next start that has the setting.
+
+**Moving an existing key.** A store sealed under an older release opens as before. Where the credential store is in use, the first start copies `tokens.key` into it, reads it back, and removes the file only once the read-back matches. If anything stops part-way, the next start finds the key in one place or both and carries on. The move does not change the key: a backup or synced copy made before the move still holds a `tokens.key` that opens the current store, and removing the file does not overwrite it on disk.
+
+**Falling back.** When the credential store is missing, locked, denies access or fails, the key file is used instead and one warning gives the reason; the key itself is never logged. Hermes never makes a new key for a store that is already sealed: if no place it may read holds the key, opening the store fails with an error that says why.
+
+**Both places hold a key.** If the credential store and `tokens.key` hold different keys (an older release or a hand edit can leave this), Hermes tries each on the sealed store, keeps the one that opens it in the place the setting uses, removes the other and logs one warning. If no sealed store shows which key opens it (it is absent, empty or damaged), both keys stay, the one in the place the setting uses is used, and one warning is logged; another process may seal with either, and the extra key goes only after a key has opened a sealed store. If neither key opens the sealed store, nothing is changed and opening fails with an error that names both places and how to start again; you do not need to guess which to delete.
+
+**Turning the credential store off.** With the setting `off`, a key held in the credential store moves into `tokens.key` and the credential store entry is removed. Setting it back to `on` moves it back. The key never changes. If the key cannot be written to `tokens.key`, it stays in the credential store and the same attempt runs on the next start.
+
+**Keychain on macOS.** Keychain ties access to an item to the program's code signature. Released macOS builds are not signed with a stable identity, so after each update macOS asks whether the new build may use its `reformed-agent token store` item; a build you compile yourself does the same after each rebuild. For that reason Keychain is off by default. If you turn it on, choose **Always Allow** to stop the prompt until the next update. If you choose **Deny**, or no one is there to answer (an SSH session or a background service), that start cannot read Keychain: a store whose key has moved there does not open until access is allowed.
+
+### Losing access to the key {#token-store-key-recovery}
+
+Once the key has moved into the credential store, the store opens only where that store can be read and only at the path it was created under. It does not open:
+
+- in a session that cannot read the credential store: an SSH session, a service or scheduled task without an interactive logon, a container that mounts `~/.hermes`, or a Keychain prompt that was denied. The error names the credential store's reason. Run Hermes again in a desktop session with the credential store unlocked;
+- after the folder is moved or renamed, because the entry is named from the store's path. Move it back to its old path. On another computer there is no old path: set the setting to `off` first, so the key moves into `tokens.key`, and bring that file as well, or the store cannot open there;
+- on a second computer that syncs the folder, because the move also removes `tokens.key` from the synced copy. On a computer that shares the folder this way, set `HERMES_TOKEN_STORE_CREDENTIAL_STORE=off` everywhere **before** the first start of this release;
+- with an older release, which does not read the credential store. It writes a new `tokens.key` and then cannot decrypt the store; nothing is lost. After upgrading again, the store opens with the credential store's key, removes that new `tokens.key` and logs one warning;
+- from a debug build while the setting is unset: a debug build keeps the key in `tokens.key` unless the setting is `on`. With the setting unset or `off` it moves the key out of the credential store into the file, and a release build then moves it back.
+
+A debug build that should share the key with an installed release build needs `HERMES_TOKEN_STORE_CREDENTIAL_STORE=on`.
+
+In each case Hermes reports the missing key and makes no new one. If the key cannot be reached at all, delete `auth/tokens.json` and `auth/tokens.key` (if there is one), remove the store's credential store entry (service `reformed-agent token store`, account a 64-character name derived from the store's path; the error for 2 different keys shows it), then sign in again and re-enter any API keys you had saved. On macOS: `security delete-generic-password -s 'reformed-agent token store' -a <name>`. On Windows: `cmdkey /delete:"<name>.reformed-agent token store"`, or Credential Manager, Windows Credentials, the entry of that name.
+
 ## MCP Credential Handling
 
 MCP (Model Context Protocol) server subprocesses receive a **filtered environment** to prevent accidental credential leakage.

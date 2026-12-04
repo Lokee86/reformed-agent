@@ -53,10 +53,11 @@ async fn configured_store_key_takes_precedence_over_the_local_key_file() {
     }
 
     let dir = tempdir().unwrap();
-    let path = dir.path().join("synthetic-store-key");
+    let store = dir.path().join("synthetic-store.json");
+    let path = store.with_extension("key");
     let file_key = base64::engine::general_purpose::STANDARD.encode([93; TOKEN_STORE_KEY_BYTES]);
     tokio::fs::write(&path, &file_key).await.unwrap();
-    assert_eq!(load_or_create_store_key(&path).await.unwrap(), KEY);
+    assert_eq!(store_key::load(&store, None).await.unwrap(), KEY);
     assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), file_key);
 }
 

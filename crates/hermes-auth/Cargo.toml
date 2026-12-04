@@ -23,6 +23,17 @@ futures = { workspace = true }
 reqwest = { workspace = true }
 url = { workspace = true }
 
+# The sealing key lives in Credential Manager on Windows and, when the setting turns it on,
+# in the login keychain on macOS.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+keyring-core = "1.1.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+
 [dev-dependencies]
 wiremock = "0.6"
 tempfile = "3"

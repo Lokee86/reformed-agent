@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use url::{form_urlencoded, Host, Url};
 
+mod store_key;
+
 const TOKEN_STORE_ENVELOPE_VERSION: u8 = 1;
 const TOKEN_STORE_KEY_BYTES: usize = 32;
 const TOKEN_STORE_NONCE_BYTES: usize = 12;
@@ -73,10 +75,18 @@ pub struct FileTokenStore {
 }
 
 impl FileTokenStore {
+    /// Opens the store at `path`. Its sealing key lives in the operating system's credential
+    /// store where one is usable, otherwise in an owner-only key file beside it (`<store>.key`).
     pub async fn new(path: impl AsRef<Path>) -> Result<Self, AgentError> {
-        let path = path.as_ref().to_path_buf();
-        let key_path = path.with_extension("key");
-        let key = load_or_create_store_key(&key_path).await?;
+        Self::open(path.as_ref(), store_key::platform_vault()).await
+    }
+
+    async fn open(
+        path: &Path,
+        vault: Option<Arc<dyn store_key::KeyVault>>,
+    ) -> Result<Self, AgentError> {
+        let path = path.to_path_buf();
+        let key = store_key::load(&path, vault).await?;
         let (initial, migrate_legacy) = load_token_cache(&path, &key).await?;
         register_secrets(&initial);
         let store = Self {
@@ -245,27 +255,6 @@ fn decrypt_token_cache(
         .map_err(|_| AgentError::AuthFailed("failed to decrypt token store".into()))?;
     serde_json::from_slice::<TokenCache>(&plaintext)
         .map_err(|e| AgentError::Config(hermes_core::secret_values::json_error_at(&e)))
-}
-
-async fn load_or_create_store_key(path: &Path) -> Result<[u8; TOKEN_STORE_KEY_BYTES], AgentError> {
-    if let Ok(raw) = std::env::var(TOKEN_STORE_KEY_ENV) {
-        return decode_store_key(raw.trim());
-    }
-    if tokio::fs::try_exists(path)
-        .await
-        .map_err(|e| AgentError::Io(e.to_string()))?
-    {
-        let raw = tokio::fs::read_to_string(path)
-            .await
-            .map_err(|e| AgentError::Io(e.to_string()))?;
-        return decode_store_key(raw.trim());
-    }
-
-    let mut key = [0u8; TOKEN_STORE_KEY_BYTES];
-    rand::fill(&mut key[..]);
-    let encoded = base64::engine::general_purpose::STANDARD.encode(key);
-    write_file_private(path, encoded.as_bytes()).await?;
-    Ok(key)
 }
 
 fn decode_store_key(encoded: &str) -> Result<[u8; TOKEN_STORE_KEY_BYTES], AgentError> {
@@ -699,6 +688,15 @@ mod tests {
 
     #[path = "storage_contract_tests.rs"]
     mod storage_contract_tests;
+
+    #[path = "store_key_tests.rs"]
+    mod store_key_tests;
+
+    #[path = "store_key_move_tests.rs"]
+    mod store_key_move_tests;
+
+    #[path = "store_key_setting_tests.rs"]
+    mod store_key_setting_tests;
 
     #[cfg(unix)]
     #[tokio::test]

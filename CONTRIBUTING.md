@@ -19,6 +19,8 @@ hermes --version
 hermes doctor --deep --snapshot
 ```
 
+A debug build (`cargo build`, `cargo run`, `cargo test`) keeps the OAuth token store's sealing key in `tokens.key` beside the store unless `HERMES_TOKEN_STORE_CREDENTIAL_STORE=on`, so tests never write to your credential store. A release build (the `cargo install` above) follows the platform default and keeps the key in Credential Manager on Windows. Using both on one Windows home moves the key between the two places each time you switch builds, and the store keeps opening; set the setting to `on` for the debug build to share the credential store instead.
+
 ## Development Workflow
 
 - Branch from `main` and open a pull request for repository changes.
