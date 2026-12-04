@@ -543,6 +543,11 @@ mod tests {
             std::env::set_var("WEIXIN_TOKEN", "tok_y");
             std::env::set_var("WEIXIN_DM_POLICY", "allowlist");
             std::env::set_var("WEIXIN_ALLOWED_USERS", " u1 , u2 ");
+            std::env::set_var("WEIXIN_CDN_BASE_URL", "https://cdn.example.test");
+            std::env::set_var("WEIXIN_GROUP_ALLOWED_USERS", " team-a, team-b, ");
+            std::env::set_var("WEIXIN_HOME_CHANNEL", "fixture-inbox");
+            std::env::set_var("WEIXIN_HOME_CHANNEL_NAME", "Fixture inbox");
+            std::env::set_var("WEIXIN_ALLOW_ALL_USERS", "off");
         }
         let mut cfg = GatewayConfig::default();
         apply_python_named_platform_env(&mut cfg);
@@ -564,11 +569,21 @@ mod tests {
             .unwrap_or_default();
         let ids: Vec<&str> = af.iter().filter_map(|x| x.as_str()).collect();
         assert_eq!(ids, vec!["u1", "u2"]);
+        assert_eq!(wx.extra["group_allow_from"], json!(["team-a", "team-b"]));
+        assert_eq!(wx.extra["cdn_base_url"], "https://cdn.example.test");
+        assert_eq!(wx.home_channel.as_deref(), Some("fixture-inbox"));
+        assert_eq!(wx.extra["home_channel_name"], "Fixture inbox");
+        assert_eq!(wx.extra["allow_all_users"].as_bool(), Some(false));
         unsafe {
             std::env::remove_var("WEIXIN_ACCOUNT_ID");
             std::env::remove_var("WEIXIN_TOKEN");
             std::env::remove_var("WEIXIN_DM_POLICY");
             std::env::remove_var("WEIXIN_ALLOWED_USERS");
+            std::env::remove_var("WEIXIN_CDN_BASE_URL");
+            std::env::remove_var("WEIXIN_GROUP_ALLOWED_USERS");
+            std::env::remove_var("WEIXIN_HOME_CHANNEL");
+            std::env::remove_var("WEIXIN_HOME_CHANNEL_NAME");
+            std::env::remove_var("WEIXIN_ALLOW_ALL_USERS");
         }
     }
 
@@ -794,6 +809,11 @@ mod tests {
             json_array_or_csv(r#""wake one,wake two""#),
             vec!["wake one", "wake two"]
         );
+        assert_eq!(
+            json_array_or_csv(r#"[42, " team-a,\nteam-b ", false, null, " "]"#),
+            ["42", "team-a", "team-b"]
+        );
+        assert_eq!(json_array_or_csv("42"), ["42"]);
     }
 
     #[test]
@@ -1150,6 +1170,48 @@ mod tests {
     }
 
     #[test]
+    fn platform_env_preserves_configured_values_for_unset_overrides() {
+        let _env = env_lock();
+        let overrides = [
+            ("TELEGRAM_BOT_TOKEN", ""),
+            ("TELEGRAM_REQUIRE_MENTION", "on"),
+            ("SLACK_BOT_TOKEN", ""),
+            ("SLACK_REQUIRE_MENTION", "off"),
+            ("NTFY_TOPIC", "fixture-notifications"),
+            ("NTFY_MARKDOWN", ""),
+        ];
+        unsafe {
+            for (key, value) in overrides {
+                std::env::set_var(key, value);
+            }
+        }
+
+        let mut config = GatewayConfig::default();
+        for name in ["telegram", "slack"] {
+            config.platforms.entry(name.into()).or_default().token = Some("fixture-token".into());
+        }
+        let ntfy = config.platforms.entry("ntfy".into()).or_default();
+        ntfy.extra.insert("markdown".into(), json!(true));
+        apply_python_named_platform_env(&mut config);
+
+        unsafe {
+            for (key, _) in overrides {
+                std::env::remove_var(key);
+            }
+        }
+
+        let telegram = &config.platforms["telegram"];
+        let slack = &config.platforms["slack"];
+        let ntfy = &config.platforms["ntfy"];
+        assert_eq!(telegram.token.as_deref(), Some("fixture-token"));
+        assert_eq!(telegram.require_mention, Some(true));
+        assert_eq!(slack.token.as_deref(), Some("fixture-token"));
+        assert_eq!(slack.require_mention, Some(false));
+        assert_eq!(ntfy.extra["topic"], "fixture-notifications");
+        assert_eq!(ntfy.extra["markdown"].as_bool(), Some(true));
+    }
+
+    #[test]
     fn ntfy_env_sets_topic_and_auto_enables() {
         let _env = env_lock();
         unsafe {
@@ -1158,6 +1220,8 @@ mod tests {
             std::env::set_var("NTFY_PUBLISH_TOPIC", "hermes-out");
             std::env::set_var("NTFY_TOKEN", "token");
             std::env::set_var("NTFY_MARKDOWN", "true");
+            std::env::set_var("NTFY_HOME_CHANNEL", "fixture-outbox");
+            std::env::set_var("NTFY_HOME_CHANNEL_NAME", "Fixture outbox");
         }
         let mut cfg = GatewayConfig::default();
         apply_python_named_platform_env(&mut cfg);
@@ -1180,12 +1244,16 @@ mod tests {
             ntfy.extra.get("markdown").and_then(|v| v.as_bool()),
             Some(true)
         );
+        assert_eq!(ntfy.home_channel.as_deref(), Some("fixture-outbox"));
+        assert_eq!(ntfy.extra["home_channel_name"], "Fixture outbox");
         unsafe {
             std::env::remove_var("NTFY_TOPIC");
             std::env::remove_var("NTFY_SERVER_URL");
             std::env::remove_var("NTFY_PUBLISH_TOPIC");
             std::env::remove_var("NTFY_TOKEN");
             std::env::remove_var("NTFY_MARKDOWN");
+            std::env::remove_var("NTFY_HOME_CHANNEL");
+            std::env::remove_var("NTFY_HOME_CHANNEL_NAME");
         }
     }
 }
