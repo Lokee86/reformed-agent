@@ -1,9 +1,12 @@
 use super::*;
+use clap::Parser;
 use std::fs;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const CHILD_CASE: &str = "HERMES_CLI_CATALOG_READINESS_TEST_CASE";
 
-fn run_in_test_home(case: &str, boot_profile: Option<&str>) {
+fn run_in_test_home(case: &str, boot_profile: Option<&str>, extra_env: &[(&str, &str)]) {
     let home = tempfile::tempdir().unwrap();
     let (_, module) = module_path!().split_once("::").unwrap();
     let test_name = format!("{module}::isolated_catalog_readiness_case");
@@ -12,12 +15,16 @@ fn run_in_test_home(case: &str, boot_profile: Option<&str>) {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
     command
         .args(["--ignored", "--exact", &test_name, "--nocapture"])
+        .current_dir(home.path())
+        .env_clear()
         .env(CHILD_CASE, case)
         .env("HERMES_HOME", home.path())
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
-        .env_remove("HERMES_OAUTH_GATE_MANIFEST_PATH")
-        .env_remove("HERMES_BOOT_PROFILE");
+        .envs(extra_env.iter().copied());
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
     if let Some(profile) = boot_profile {
         command.env("HERMES_BOOT_PROFILE", profile);
     }
@@ -76,23 +83,59 @@ fn boot_profiles_differ_on_warnings_but_all_block_failures() {
 #[test]
 fn readiness_report_groups_checks_and_applies_the_selected_profile() {
     for profile in [None, Some("unrecognized"), Some(" DeV "), Some("strict")] {
-        run_in_test_home("report", profile);
+        run_in_test_home("report", profile, &[]);
     }
 }
 
 #[test]
 fn malformed_default_oauth_manifest_falls_back_to_builtin() {
-    run_in_test_home("manifest", None);
+    run_in_test_home("manifest", None, &[]);
 }
 
 #[test]
 fn walkthrough_persistence_and_insights_follow_recorded_progress() {
-    run_in_test_home("walkthrough", None);
+    run_in_test_home("walkthrough", None, &[]);
 }
 
-#[test]
+#[tokio::test]
+async fn boot_readiness_reports_local_probe_outcomes() {
+    for status in [200_u16, 503] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/health"))
+            .respond_with(ResponseTemplate::new(status))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let url = server.uri();
+        tokio::task::spawn_blocking(move || {
+            run_in_test_home(
+                "probe",
+                None,
+                &[
+                    ("CONTEXTLATTICE_ORCHESTRATOR_URL", &url),
+                    ("HERMES_TEST_BOOT_PROBE_RESULT", &status.to_string()),
+                    ("NO_PROXY", "127.0.0.1"),
+                ],
+            );
+        })
+        .await
+        .expect("run the readiness fixture");
+    }
+
+    run_in_test_home(
+        "probe",
+        None,
+        &[
+            ("CONTEXTLATTICE_ORCHESTRATOR_URL", "http://["),
+            ("HERMES_TEST_BOOT_PROBE_RESULT", "error"),
+        ],
+    );
+}
+
+#[tokio::test]
 #[ignore = "invoked in a subprocess with a temporary Hermes home"]
-fn isolated_catalog_readiness_case() {
+async fn isolated_catalog_readiness_case() {
     let Ok(case) = std::env::var(CHILD_CASE) else {
         return;
     };
@@ -103,7 +146,38 @@ fn isolated_catalog_readiness_case() {
         "report" => check_readiness_report(),
         "manifest" => check_manifest_fallback(&home),
         "walkthrough" => check_walkthrough_files(&home),
+        "probe" => check_boot_probe().await,
         _ => panic!("unexpected isolated test case: {case}"),
+    }
+}
+
+async fn check_boot_probe() {
+    let cli = crate::cli::Cli::try_parse_from(["hermes"]).unwrap();
+    let app = App::new(cli).await.expect("initialize the isolated app");
+    let quick = collect_boot_readiness_checks(&app, true).await;
+    assert!(
+        quick.iter().all(|check| check.name != "ContextLattice probe")
+    );
+
+    let full = collect_boot_readiness_checks(&app, false).await;
+    let probe = full
+        .iter()
+        .find(|check| check.name == "ContextLattice probe")
+        .expect("full readiness should include the memory probe");
+    let url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL").unwrap();
+    let result = std::env::var("HERMES_TEST_BOOT_PROBE_RESULT").unwrap();
+    if result == "200" {
+        assert_eq!(probe.state, ReadinessState::Pass);
+        assert_eq!(probe.detail, format!("{url}/health"));
+    } else {
+        assert_eq!(probe.state, ReadinessState::Warn);
+        let diagnostic = if result == "503" {
+            "status=503"
+        } else {
+            assert_eq!(result, "error");
+            "error="
+        };
+        assert!(probe.detail.starts_with(&format!("{url}/health {diagnostic}")));
     }
 }
 
