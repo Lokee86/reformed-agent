@@ -262,6 +262,8 @@ Reformed Agent v0.22.0 had the smallest installed payload of the 4 Linux builds 
 [28 November 2026 footprint benchmark](docs/installed-footprint-benchmark.md). Its 41.49 MiB
 executable was 18.1% smaller than the next smallest build.
 
+On 4 December 2026 its release download was 19,111,557 bytes against 110,172,279 for a comparable Rust rewrite, its installed size 43,238,136 against 266,899,713 bytes, and its gateway answered health in 0.0617 s warm against 0.1863 s, using 23,268 KiB against 41,876 KiB. See the [gateway comparison](docs/installed-footprint-benchmark.md#release-download-install-and-gateway-start-against-a-comparable-rust-rewrite) for the method and caveats.
+
 Measured on 13 November 2026 against Hermes Agent v0.23.1 and on 15 November 2026 against OpenClaw v2026.11.3.
 
 | Measure | Reformed Agent at `5cdde8fd` | Hermes Agent v0.23.1 (`3b421578`) |
