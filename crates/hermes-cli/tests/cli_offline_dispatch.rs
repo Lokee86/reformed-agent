@@ -1367,6 +1367,40 @@ async fn offline_agent_import_plans_then_applies_into_the_explicit_home() {
     assert!(!root.path().join("hermes/memories/MEMORY.md").exists());
 }
 
+#[tokio::test]
+async fn offline_agent_import_reports_a_missing_source_without_touching_the_home() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("missing-source");
+    let selected = root.path().join("selected");
+    let memories = selected.join("memories");
+    std::fs::create_dir_all(&memories).unwrap();
+    let memory = memories.join("MEMORY.md");
+    std::fs::write(&memory, "Keep this memory.\n").unwrap();
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        isolated_hermes(root.path())
+            .arg("--config-dir")
+            .arg(&selected)
+            .args(["import-agent", "codex", "--apply", "--source"])
+            .arg(&source)
+            .output(),
+    )
+    .await
+    .expect("import-agent timed out")
+    .unwrap();
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = String::from_utf8(output.stdout).unwrap();
+    assert!(report.contains("missing-source"), "{report}");
+    assert!(report.contains("the folder does not exist"), "{report}");
+    assert_eq!(
+        std::fs::read_to_string(memory).unwrap(),
+        "Keep this memory.\n"
+    );
+    assert!(!selected.join("config.yaml").exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn native_elite_check_records_each_gate_and_enforces_strict_mode() {
@@ -1496,4 +1530,37 @@ async fn offline_slo_violations_reach_the_exit_code_without_rolling_back_in_dry_
         assert_eq!(report, on_disk);
         assert!(!root.path().join("rollback-marker").exists());
     }
+}
+
+#[tokio::test]
+async fn offline_slo_rollback_rejects_a_missing_repository_before_writing_a_report() {
+    let root = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        isolated_hermes(root.path())
+            .args([
+                "slo-rollback",
+                "--repo-root",
+                "missing-repo",
+                "--check-cmd",
+                "exit 0",
+                "--rollback-cmd",
+                "exit 0",
+                "--dry-run",
+                "--report-path",
+                "slo.json",
+                "--json",
+            ])
+            .output(),
+    )
+    .await
+    .expect("slo-rollback timed out")
+    .unwrap();
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("repo root does not exist:"), "{error}");
+    assert!(error.contains("missing-repo"), "{error}");
+    assert!(output.stdout.is_empty());
+    assert!(!root.path().join("slo.json").exists());
 }
