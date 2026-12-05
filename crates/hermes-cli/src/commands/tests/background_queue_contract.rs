@@ -50,11 +50,22 @@ async fn background_status_tail_and_stop_use_persisted_job_records() {
     })
     .to_string();
     std::fs::write(&finished_path, &finished).unwrap();
+    let old_path = jobs.join("000-imported.json");
+    std::fs::write(
+        &old_path,
+        r#"{"status":"failed","task":"Imported fixture job"}"#,
+    )
+    .unwrap();
+    let malformed_path = jobs.join("003-incomplete.json");
+    let malformed = r#"{"status":"#;
+    std::fs::write(&malformed_path, malformed).unwrap();
     let status = command_output(&mut app, "/background", &["status"]).await;
     assert!(
-        status.contains("queued=1 running=0 completed=1 failed=0"),
+        status.contains("queued=1 running=0 completed=1 failed=1"),
         "{status}"
     );
+    assert!(status.contains("000-imported [failed]"), "{status}");
+    assert!(!status.contains("003-incomplete"), "{status}");
     assert!(
         status
             .find("002-pending [queued]")
@@ -65,6 +76,10 @@ async fn background_status_tail_and_stop_use_persisted_job_records() {
     let newest = command_output(&mut app, "/background", &["tail"]).await;
     assert!(newest.contains("id: 002-pending"), "{newest}");
     assert!(newest.contains("(log file does not exist yet)"), "{newest}");
+    let old = command_output(&mut app, "/background", &["tail", "000-imported"]).await;
+    assert!(old.contains("id: 000-imported"), "{old}");
+    assert!(old.contains("status: failed"), "{old}");
+    assert!(old.contains("attempts: 0"), "{old}");
     let tail = command_output(&mut app, "/background", &["logs", "001-FIN", "1"]).await;
     assert!(tail.contains("started_at: 2026-01-01T10:01:00Z"), "{tail}");
     assert!(tail.contains("finished_at: 2026-01-01T10:02:00Z"), "{tail}");
@@ -72,6 +87,12 @@ async fn background_status_tail_and_stop_use_persisted_job_records() {
         tail.ends_with("--- log tail (5) ---\none\ntwo\nthree\nfour\nfive"),
         "{tail}"
     );
+    std::fs::write(&log_path, [0xff]).unwrap();
+    let unreadable = handle_slash_command(&mut app, "/background", &["tail", "001-fin"]).await;
+    assert!(matches!(
+        unreadable,
+        Err(AgentError::Io(message)) if message.contains("Failed to read background log")
+    ));
 
     let stopped = command_output(&mut app, "/background", &["stop"]).await;
     assert!(
@@ -91,12 +112,24 @@ async fn background_status_tail_and_stop_use_persisted_job_records() {
     assert!(saved["finished_at"]
         .as_str()
         .is_some_and(|date| !date.is_empty()));
+    let status = command_output(&mut app, "/background", &["status"]).await;
+    assert!(status.contains("002-pending [canceled]"), "{status}");
+    assert!(
+        status.contains("queued=0 running=0 completed=1 failed=1"),
+        "{status}"
+    );
+    let stopped = command_output(&mut app, "/background", &["stop"]).await;
+    assert!(
+        stopped.contains("No running/queued jobs found."),
+        "{stopped}"
+    );
     let stopped = command_output(&mut app, "/background", &["stop", "001-fin"]).await;
     assert!(
         stopped.contains("001-finished already completed"),
         "{stopped}"
     );
     assert_eq!(std::fs::read_to_string(finished_path).unwrap(), finished);
+    assert_eq!(std::fs::read_to_string(malformed_path).unwrap(), malformed);
 }
 
 #[tokio::test]

@@ -132,6 +132,104 @@ async fn subconscious_approval_and_dry_run_obey_the_selected_profile() {
     assert!(output.contains("No queued subconscious tasks."), "{output}");
 }
 
+#[test]
+fn subconscious_dispatch_can_retry_unavailable_job_storage() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::triage_contract::subconscious_dispatch_can_retry_unavailable_job_storage",
+    ) {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut app = runtime.block_on(build_test_app_with_stream(&home));
+    // Inspect the saved queue before its worker can claim the job.
+    let _runtime_guard = runtime.enter();
+    let first_prompt = "Verify the fixture receipt formatting";
+    for prompt in [first_prompt, "Check the fixture headings"] {
+        handle_subconscious_command(&mut app, &["add", prompt]).unwrap();
+        let output = latest_ui_assistant_text(&app);
+        assert!(output.contains("status=pending "), "{output}");
+    }
+
+    let queue = subconscious_state_path();
+    let pending = std::fs::read(&queue).unwrap();
+    let jobs = home.join("background_jobs");
+    std::fs::write(&jobs, "temporarily unavailable").unwrap();
+    let dispatch = ["run", "1", "profile=strict"];
+    let failed = handle_subconscious_command(&mut app, &dispatch);
+    assert!(matches!(
+        failed,
+        Err(AgentError::Io(message)) if message.contains("Failed to create background job directory")
+    ));
+    assert_eq!(std::fs::read(&queue).unwrap(), pending);
+
+    let marker = home.join("unavailable-jobs-fixture");
+    std::fs::rename(&jobs, &marker).unwrap();
+    handle_subconscious_command(&mut app, &dispatch).unwrap();
+    let output = latest_ui_assistant_text(&app);
+    assert!(
+        output.contains("reviewed=1 dispatched=1 blocked=0"),
+        "{output}"
+    );
+    let saved = load_subconscious_state();
+    let [first, second] = saved.tasks.as_slice() else {
+        panic!("expected exactly two tasks");
+    };
+    let job_id = first.job_id.as_deref().unwrap();
+    assert_eq!(first.prompt, first_prompt);
+    assert_eq!(first.status, "dispatched");
+    assert_eq!(second.status, "pending");
+    assert!(second.job_id.is_none());
+
+    let status_path = jobs.join(format!("{job_id}.json"));
+    let queued_job = std::fs::read(&status_path).unwrap();
+    let job: serde_json::Value = serde_json::from_slice(&queued_job).unwrap();
+    assert_eq!(job["id"], job_id);
+    assert_eq!(job["task"], first_prompt);
+    assert_eq!(job["attempts"], 0);
+    assert_eq!(job["status"], "queued");
+    assert!(job["started_at"].is_null());
+    let state = std::fs::read(&queue).unwrap();
+
+    handle_subconscious_command(&mut app, &["run", "1", "profile=strict", "--dry-run"]).unwrap();
+    let preview = latest_ui_assistant_text(&app);
+    assert!(
+        preview.contains(&format!("{} would dispatch", second.id)),
+        "{preview}"
+    );
+    assert_eq!(std::fs::read(&queue).unwrap(), state);
+    assert_eq!(std::fs::read(&status_path).unwrap(), queued_job);
+
+    handle_subconscious_command(&mut app, &["reject", &second.id]).unwrap();
+    assert_eq!(load_subconscious_state().tasks[1].status, "rejected");
+    let finished = std::fs::read(&queue).unwrap();
+    handle_subconscious_command(&mut app, &["run", " STRICT "]).unwrap();
+    let output = latest_ui_assistant_text(&app);
+    assert!(
+        output.contains("Executed subconscious run profile=strict"),
+        "{output}"
+    );
+    assert!(
+        output.contains("No pending tasks matched selection."),
+        "{output}"
+    );
+    assert_eq!(std::fs::read(queue).unwrap(), finished);
+    assert_eq!(std::fs::read(&status_path).unwrap(), queued_job);
+    let ids: Vec<_> = std::fs::read_dir(&jobs)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    assert_eq!(ids, [status_path]);
+    assert_eq!(
+        std::fs::read_to_string(marker).unwrap(),
+        "temporarily unavailable"
+    );
+}
+
 #[tokio::test]
 async fn invalid_triage_and_queue_commands_leave_state_untouched() {
     if !crate::isolated_test_profile::enter(

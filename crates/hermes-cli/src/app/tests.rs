@@ -1830,36 +1830,47 @@ mod tests {
     }
 
     #[test]
-    fn active_subagent_count_reads_started_lineage_records() {
-        let _guard = env_test_lock();
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let prev_home = std::env::var("HERMES_HOME").ok();
-        // SAFETY: serialized by env_test_lock.
-        unsafe { std::env::set_var("HERMES_HOME", tmp.path()) };
-        let subagents = tmp.path().join("subagents");
-        std::fs::create_dir_all(&subagents).expect("subagents dir");
-        std::fs::write(
-            subagents.join("a.json"),
-            r#"{"sub_agent_id":"a","status":"started"}"#,
-        )
-        .expect("write active");
-        std::fs::write(
-            subagents.join("b.json"),
-            r#"{"sub_agent_id":"b","status":"completed"}"#,
-        )
-        .expect("write complete");
-        std::fs::write(subagents.join("bad.json"), "{not json").expect("write bad");
-
-        let app = build_minimal_test_app();
-        assert_eq!(app.active_subagent_count(), 1);
-
-        // SAFETY: serialized by env_test_lock.
-        unsafe {
-            match prev_home {
-                Some(value) => std::env::set_var("HERMES_HOME", value),
-                None => std::env::remove_var("HERMES_HOME"),
-            }
+    fn activity_counts_follow_saved_job_and_subagent_states() {
+        if !crate::isolated_test_profile::enter(
+            "app::tests::activity_counts_follow_saved_job_and_subagent_states",
+        ) {
+            return;
         }
+        let app = build_minimal_test_app();
+        assert_eq!(app.running_background_job_count(), 0);
+        assert_eq!(app.active_subagent_count(), 0);
+
+        let home = hermes_config::hermes_home();
+        for (directory, active) in [
+            ("background_jobs", &["queued", "running"][..]),
+            (
+                "subagents",
+                &["started", "running", "background_pending"][..],
+            ),
+        ] {
+            let records = home.join(directory);
+            std::fs::create_dir_all(&records).unwrap();
+            for status in active.iter().copied().chain(["completed", "failed"]) {
+                let record = serde_json::json!({ "status": status });
+                std::fs::write(records.join(format!("{status}.json")), record.to_string()).unwrap();
+            }
+            std::fs::write(records.join("malformed.json"), "{incomplete").unwrap();
+            std::fs::write(records.join("missing-status.json"), "{}").unwrap();
+            std::fs::write(records.join("trace.log"), r#"{"status":"running"}"#).unwrap();
+            std::fs::create_dir(records.join("unreadable.json")).unwrap();
+        }
+        assert_eq!(app.running_background_job_count(), 2);
+        assert_eq!(app.active_subagent_count(), 3);
+
+        for directory in ["background_jobs", "subagents"] {
+            std::fs::write(
+                home.join(directory).join("running.json"),
+                r#"{"status":"canceled"}"#,
+            )
+            .unwrap();
+        }
+        assert_eq!(app.running_background_job_count(), 1);
+        assert_eq!(app.active_subagent_count(), 2);
     }
 
     #[test]

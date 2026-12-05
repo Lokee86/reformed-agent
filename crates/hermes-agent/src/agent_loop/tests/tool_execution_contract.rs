@@ -1,4 +1,197 @@
 #[test]
+fn agent_turn_continues_past_acknowledgements_and_pairs_textual_tool_results() {
+    const TOOL_REPLY: &str = "The fixture note is ready.";
+
+    #[derive(Default)]
+    struct TextReplyProvider {
+        requests: Mutex<Vec<(bool, Vec<Message>)>>,
+    }
+
+    impl TextReplyProvider {
+        fn next_reply(&self, streaming: bool, messages: &[Message]) -> &'static str {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push((streaming, messages.to_vec()));
+            match requests.len() {
+                1 => "I'll inspect the project note.",
+                2 => "I will read the fixture note.",
+                3 => concat!(
+                    "The first note is ready.\n",
+                    r#"<tool_call name="fixture_echo"><argument name="text">seed inventory</argument></tool_call>"#,
+                ),
+                4 => concat!(
+                    "The fixture note is ready.\n",
+                    r#"<tool_call name="fixture_echo"><argument name="text">seed recount</argument></tool_call>"#,
+                ),
+                5 => "<thinking>Finish without adding another visible reply.</thinking>",
+                n => panic!("unexpected fixture request {n}"),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for TextReplyProvider {
+        async fn chat_completion(
+            &self,
+            messages: &[Message],
+            _tools: &[ToolSchema],
+            _max_tokens: Option<u32>,
+            _temperature: Option<f64>,
+            _model: Option<&str>,
+            _extra_body: Option<&Value>,
+        ) -> Result<hermes_core::LlmResponse, AgentError> {
+            Ok(hermes_core::LlmResponse {
+                message: Message::assistant(self.next_reply(false, messages)),
+                usage: None,
+                model: "fixture-model".into(),
+                finish_reason: Some("stop".into()),
+            })
+        }
+
+        fn chat_completion_stream(
+            &self,
+            messages: &[Message],
+            _tools: &[ToolSchema],
+            _max_tokens: Option<u32>,
+            _temperature: Option<f64>,
+            _model: Option<&str>,
+            _extra_body: Option<&Value>,
+        ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+            futures::stream::iter([
+                Ok(stream_chunk_content(self.next_reply(true, messages))),
+                Ok(stream_chunk_finish("stop")),
+            ])
+            .boxed()
+        }
+    }
+
+    let _env = env_test_lock();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let schema = ToolSchema::new(
+        "fixture_echo",
+        "Echo a local note",
+        JsonSchema::new("object"),
+    );
+    let mut registry = ToolRegistry::new();
+    let long_note = "seed recount ".repeat(300);
+    let recount = long_note.clone();
+    registry.register(
+        "fixture_echo",
+        schema.clone(),
+        Arc::new(move |args| {
+            let text = args["text"].as_str().unwrap();
+            if text == "seed recount" {
+                Ok(recount.clone())
+            } else {
+                Ok(text.to_string())
+            }
+        }),
+    );
+    let registry = Arc::new(registry);
+    let context_budget = ContextManager::default_budget().max_context_chars();
+    for streaming in [false, true] {
+        let mut config = AgentConfig {
+            max_turns: 6,
+            isolated: true,
+            skip_memory: true,
+            skip_context_files: true,
+            budget_pressure_enabled: false,
+            stored_system_prompt: Some("Local fixture session".into()),
+            ..Default::default()
+        };
+        let _home = isolate_route_learning_home(&mut config);
+        let provider = Arc::new(TextReplyProvider::default());
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let recorded = warnings.clone();
+        let agent = AgentLoop::new(config, registry.clone(), provider.clone()).with_callbacks(
+            AgentCallbacks {
+                status_callback: Some(Arc::new(move |kind, message| {
+                    if kind == "lifecycle" && message.starts_with("Context pressure ") {
+                        recorded.lock().unwrap().push(message.to_string());
+                    }
+                })),
+                ..Default::default()
+            },
+        );
+        let input = vec![
+            Message::assistant("x".repeat(context_budget * 3 / 4)),
+            Message::user("Read the project note using fixture_echo."),
+        ];
+        let schemas = Some(vec![schema.clone()]);
+        let result = if streaming {
+            runtime.block_on(agent.run_stream(input, schemas, Some(Box::new(|_| {}))))
+        } else {
+            runtime.block_on(agent.run(input, schemas))
+        }
+        .unwrap();
+
+        assert!(result.finished_naturally, "streaming={streaming}");
+        assert!(result.tool_errors.is_empty(), "streaming={streaming}");
+        assert!(
+            result.compressed_transcripts.is_empty(),
+            "streaming={streaming}"
+        );
+        let warnings = warnings.lock().unwrap();
+        // The recount crosses the higher tier with less than a five-point rise.
+        // Only a tier upgrade can produce both warnings at that distance.
+        let [first_warning, second_warning] = warnings.as_slice() else {
+            panic!("expected 2 pressure warnings with streaming={streaming}: {warnings:?}");
+        };
+        let percent = |warning: &str| {
+            warning
+                .strip_prefix("Context pressure ")
+                .and_then(|text| text.split_once("% of compaction threshold"))
+                .and_then(|(value, _)| value.parse::<u32>().ok())
+                .expect("reported context pressure percentage")
+        };
+        let lower = percent(first_warning);
+        let higher = percent(second_warning);
+        assert!(
+            (85..95).contains(&lower) && (95..100).contains(&higher) && higher - lower < 5,
+            "streaming={streaming}: {warnings:?}"
+        );
+        let requests = provider.requests.lock().unwrap();
+        let [_, (_, first_retry), (_, second_retry), (_, after_first_tool), (_, after_second_tool)] =
+            requests.as_slice()
+        else {
+            panic!("expected 5 fixture requests with streaming={streaming}");
+        };
+        assert!(requests
+            .iter()
+            .all(|(called_streaming, _)| *called_streaming == streaming));
+        for request in [first_retry, second_retry] {
+            let last = request.last().unwrap();
+            assert_eq!(last.role, MessageRole::User);
+            assert_eq!(last.content.as_deref(), Some(CODEX_CONTINUE_USER_MESSAGE));
+        }
+        let calls: Vec<_> = result
+            .messages
+            .iter()
+            .filter_map(|message| message.tool_calls.as_ref())
+            .flatten()
+            .collect();
+        let [first_call, second_call] = calls.as_slice() else {
+            panic!("expected two persisted tool calls with streaming={streaming}");
+        };
+        for (call, request, expected) in [
+            (first_call, after_first_tool, "seed inventory"),
+            (second_call, after_second_tool, long_note.as_str()),
+        ] {
+            let last = request.last().unwrap();
+            assert_eq!(last.role, MessageRole::Tool);
+            assert_eq!(last.content.as_deref(), Some(expected));
+            assert_eq!(call.function.name, "fixture_echo");
+            assert_eq!(last.tool_call_id.as_deref(), Some(call.id.as_str()));
+        }
+        let final_reply = result.messages.last().unwrap();
+        assert_eq!(final_reply.role, MessageRole::Assistant);
+        assert_eq!(final_reply.content.as_deref(), Some(TOOL_REPLY));
+    }
+}
+
+#[test]
 fn terminal_delegate_passes_depth_and_remaining_budget_to_the_handler() {
     let mut registry = ToolRegistry::new();
     registry.register(
