@@ -14,7 +14,11 @@ fn graph(edges: &[(&str, &str, bool)]) -> Graph {
             dev: *dev,
         })
         .collect();
-    Graph { crates, edges }
+    Graph {
+        crates,
+        edges,
+        ..Graph::default()
+    }
 }
 
 fn rules(text: &str) -> Rules {
@@ -101,7 +105,7 @@ fn the_rule_file_reports_each_bad_line() {
         problems,
         [
             ".github/crate-layers:1: 'a' comes before the first 'layer' line",
-            ".github/crate-layers:4: 'a' is listed in more than one layer",
+            ".github/crate-layers:4: 'a' is listed twice in layer 'low'",
             ".github/crate-layers:5: an exception needs a '# reason'",
             ".github/crate-layers:6: expected 'allow <crate> -> <dependency> # reason'",
         ]
@@ -113,8 +117,9 @@ fn the_rule_file_reports_each_bad_line() {
 #[test]
 fn metadata_keeps_workspace_edges_and_marks_dev_ones() {
     let json = r#"{"packages":[
-        {"name":"a","dependencies":[{"name":"serde","kind":null},{"name":"b","kind":null},{"name":"b","kind":"dev"}]},
-        {"name":"b","dependencies":[{"name":"a","kind":"build"}]}]}"#;
+        {"name":"a","manifest_path":"/w/a/Cargo.toml","dependencies":[
+            {"name":"serde","kind":null},{"name":"b","kind":null,"path":"/w/b"},{"name":"b","kind":"dev"}]},
+        {"name":"b","manifest_path":"/w/b/Cargo.toml","dependencies":[{"name":"a","kind":"build"}]}]}"#;
     let g = parse_graph(json).unwrap();
     assert_eq!(g.crates.len(), 2);
     let kinds: Vec<_> = g.edges.iter().map(|e| (&*e.from, &*e.to, e.dev)).collect();
@@ -125,4 +130,60 @@ fn metadata_keeps_workspace_edges_and_marks_dev_ones() {
     assert!(parse_graph("[]")
         .unwrap_err()
         .starts_with("bad cargo metadata"));
+}
+
+#[test]
+fn a_path_dependency_outside_the_workspace_is_a_problem() {
+    let json = r#"{"packages":[
+        {"name":"a","manifest_path":"/w/a/Cargo.toml","dependencies":[
+            {"name":"x","kind":null,"path":"/w/x"},
+            {"name":"y","kind":"dev","path":"/w/y"},
+            {"name":"serde","kind":null,"path":null}]},
+        {"name":"b","manifest_path":"/w/b/Cargo.toml","dependencies":[]}]}"#;
+    let (problems, _) = check(&parse_graph(json).unwrap(), &rules("layer low\na\nb\n"));
+    assert_eq!(
+        problems,
+        ["a: path dependency x is outside the workspace, so its dependencies are not checked. Make it a workspace member."]
+    );
+}
+
+#[test]
+fn a_keyword_is_split_on_any_whitespace_and_a_bad_line_names_its_number() {
+    let text = "layer\tlow\na\nlayer\nLayer mid\ndeny b -> a # why\nlayer low\nb\nb\nlayer empty\n";
+    let (rules, problems) = parse_rules(text);
+    assert_eq!(rules.layers, ["low", "low", "empty"]);
+    assert_eq!(
+        problems,
+        [
+            ".github/crate-layers:3: 'layer' needs a name",
+            ".github/crate-layers:4: expected one crate name, 'layer <name>' or 'allow <crate> -> <dependency> # reason', not 'Layer mid'",
+            ".github/crate-layers:5: expected one crate name, 'layer <name>' or 'allow <crate> -> <dependency> # reason', not 'deny b -> a'",
+            ".github/crate-layers:6: 'low' is already a layer",
+            ".github/crate-layers:8: 'b' is listed twice in layer 'low'",
+            ".github/crate-layers: layer 'empty' lists no crate",
+        ]
+    );
+}
+
+#[test]
+fn a_leading_byte_order_mark_is_ignored() {
+    let (rules, problems) = parse_rules("\u{feff}layer low\na\n");
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(rules.layer_of["a"], 0);
+}
+
+#[test]
+fn a_crate_in_two_layers_is_reported() {
+    let (_, problems) = parse_rules(
+        "layer low
+a
+b
+layer high
+a
+",
+    );
+    assert_eq!(
+        problems,
+        [".github/crate-layers:5: 'a' is listed in more than one layer"]
+    );
 }

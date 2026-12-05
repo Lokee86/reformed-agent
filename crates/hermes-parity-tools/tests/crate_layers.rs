@@ -85,6 +85,44 @@ fn an_upward_dependency_fails_with_a_line_that_names_the_fix() {
     );
     assert!(out.contains("allow core_a -> app_b # reason"), "{out}");
     assert!(out.contains("owner's review"), "{out}");
+    assert!(out.ends_with("crate-layers: 1 problem\n"), "{out}");
+}
+
+#[test]
+fn problems_are_counted_in_the_plural() {
+    let dir = scratch("layer empty\n");
+    let (code, out) = on_scratch(&dir);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.ends_with("crate-layers: 3 problems\n"), "{out}");
+}
+
+#[test]
+fn a_path_crate_outside_the_workspace_fails() {
+    let dir = scratch("layer low\napp_b\nlayer high\ncore_a\n");
+    let root = dir.path();
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"core_a\", \"app_b\"]\nexclude = [\"x\"]\nresolver = \"2\"\n",
+    );
+    write(
+        root,
+        "core_a/Cargo.toml",
+        "[package]\nname = \"core_a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [dependencies]\napp_b = { path = \"../x\" }\n",
+    );
+    write(
+        root,
+        "x/Cargo.toml",
+        "[package]\nname = \"app_b\"\nversion = \"0.2.0\"\nedition = \"2021\"\n",
+    );
+    write(root, "x/src/lib.rs", "");
+    let (code, out) = on_scratch(&dir);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("core_a: path dependency app_b is outside the workspace"),
+        "{out}"
+    );
 }
 
 #[test]

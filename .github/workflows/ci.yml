@@ -67,8 +67,16 @@ jobs:
             git fetch --no-tags --depth=1 origin "+refs/heads/$DEFAULT:refs/remotes/origin/$DEFAULT"
             cargo run --locked -q -p hermes-parity-tools -- check-rust-only --allow-from "origin/$DEFAULT"
           fi
+      # The file is read from the tree, so a change to it can carry the edge it permits. Make that
+      # change loud on every run except one on the default branch.
       - name: Crate layers
-        run: cargo run --locked -q -p hermes-parity-tools -- check-crate-layers
+        env:
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          cargo run --locked -q -p hermes-parity-tools -- check-crate-layers
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ] && ! git diff --quiet "origin/$DEFAULT" -- .github/crate-layers; then
+            echo "::warning file=.github/crate-layers::This change edits the crate layers: check each moved crate and exception."
+          fi
       - name: Format check
         run: cargo fmt --all --check
       - name: Clippy Warning Gate

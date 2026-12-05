@@ -30,6 +30,7 @@ struct Metadata {
 #[derive(Deserialize)]
 struct Package {
     name: String,
+    manifest_path: PathBuf,
     dependencies: Vec<Dependency>,
 }
 
@@ -37,6 +38,7 @@ struct Package {
 struct Dependency {
     name: String,
     kind: Option<String>,
+    path: Option<PathBuf>,
 }
 
 /// One dependency between 2 workspace crates.
@@ -51,6 +53,8 @@ pub(crate) struct Edge {
 pub(crate) struct Graph {
     pub crates: BTreeSet<String>,
     pub edges: Vec<Edge>,
+    /// Normal or build dependencies of a member on a path crate that is not a member.
+    pub outside: Vec<(String, String)>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -66,7 +70,6 @@ pub fn run(args: CrateLayersArgs) -> Result<i32, String> {
             "metadata",
             "--format-version",
             "1",
-            "--locked",
             "--no-deps",
             "--manifest-path",
         ])
@@ -100,7 +103,11 @@ pub fn run(args: CrateLayersArgs) -> Result<i32, String> {
     for problem in &problems {
         println!("{problem}");
     }
-    println!("crate-layers: {} problem(s)", problems.len());
+    println!(
+        "crate-layers: {} problem{}",
+        problems.len(),
+        if problems.len() == 1 { "" } else { "s" }
+    );
     Ok(1)
 }
 
@@ -108,38 +115,61 @@ pub(crate) fn parse_graph(json: &str) -> Result<Graph, String> {
     let metadata: Metadata =
         serde_json::from_str(json).map_err(|error| format!("bad cargo metadata: {error}"))?;
     let crates: BTreeSet<String> = metadata.packages.iter().map(|p| p.name.clone()).collect();
+    let member_dirs: BTreeSet<_> = metadata
+        .packages
+        .iter()
+        .filter_map(|package| package.manifest_path.parent())
+        .collect();
     let mut edges = Vec::new();
+    let mut outside = Vec::new();
     for package in &metadata.packages {
-        for dependency in package
-            .dependencies
-            .iter()
-            .filter(|d| crates.contains(&d.name))
-        {
-            edges.push(Edge {
-                from: package.name.clone(),
-                to: dependency.name.clone(),
-                dev: dependency.kind.as_deref() == Some("dev"),
-            });
+        for dependency in &package.dependencies {
+            let dev = dependency.kind.as_deref() == Some("dev");
+            let member = match dependency.path.as_deref() {
+                Some(path) => member_dirs.contains(path),
+                None => crates.contains(&dependency.name),
+            };
+            if member {
+                edges.push(Edge {
+                    from: package.name.clone(),
+                    to: dependency.name.clone(),
+                    dev,
+                });
+            } else if dependency.path.is_some() && !dev {
+                outside.push((package.name.clone(), dependency.name.clone()));
+            }
         }
     }
-    Ok(Graph { crates, edges })
+    Ok(Graph {
+        crates,
+        edges,
+        outside,
+    })
 }
 
 /// Parse the layer file: the rules and one problem per bad line.
 pub(crate) fn parse_rules(text: &str) -> (Rules, Vec<String>) {
     let mut rules = Rules::default();
     let mut problems = Vec::new();
-    for (number, raw) in text.lines().enumerate() {
+    for (number, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let (line, comment) = raw.split_once('#').unwrap_or((raw, ""));
         let line = line.trim();
         let at = format!("{LAYERS_FILE}:{}", number + 1);
         if line.is_empty() {
             continue;
         }
-        if let Some(name) = line.strip_prefix("layer ") {
-            rules.layers.push(name.trim().to_owned());
-        } else if let Some(pair) = line.strip_prefix("allow ") {
-            match pair.split_once("->") {
+        let (keyword, rest) = line
+            .split_once(char::is_whitespace)
+            .map_or((line, ""), |(keyword, rest)| (keyword, rest.trim()));
+        match keyword {
+            "layer" if rest.is_empty() => problems.push(format!("{at}: 'layer' needs a name")),
+            "layer" => {
+                if rules.layers.iter().any(|layer| layer == rest) {
+                    problems.push(format!("{at}: '{rest}' is already a layer"));
+                }
+                rules.layers.push(rest.to_owned());
+            }
+            "allow" => match rest.split_once("->") {
                 _ if comment.trim().is_empty() => {
                     problems.push(format!("{at}: an exception needs a '# reason'"));
                 }
@@ -149,17 +179,31 @@ pub(crate) fn parse_rules(text: &str) -> (Rules, Vec<String>) {
                 None => problems.push(format!(
                     "{at}: expected 'allow <crate> -> <dependency> # reason'"
                 )),
-            }
-        } else if rules.layers.is_empty() {
-            problems.push(format!(
+            },
+            _ if line.contains(char::is_whitespace) => problems.push(format!(
+                "{at}: expected one crate name, 'layer <name>' or 'allow <crate> -> <dependency> # reason', not '{line}'"
+            )),
+            _ if rules.layers.is_empty() => problems.push(format!(
                 "{at}: '{line}' comes before the first 'layer' line"
-            ));
-        } else if rules
-            .layer_of
-            .insert(line.to_owned(), rules.layers.len() - 1)
-            .is_some()
-        {
-            problems.push(format!("{at}: '{line}' is listed in more than one layer"));
+            )),
+            _ => {
+                let layer = rules.layers.len() - 1;
+                match rules.layer_of.insert(line.to_owned(), layer) {
+                    Some(previous) if previous == layer => problems.push(format!(
+                        "{at}: '{line}' is listed twice in layer '{}'",
+                        rules.layers[layer]
+                    )),
+                    Some(_) => {
+                        problems.push(format!("{at}: '{line}' is listed in more than one layer"));
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    for (index, layer) in rules.layers.iter().enumerate() {
+        if !rules.layer_of.values().any(|&at| at == index) {
+            problems.push(format!("{LAYERS_FILE}: layer '{layer}' lists no crate"));
         }
     }
     (rules, problems)
@@ -181,6 +225,11 @@ pub(crate) fn check(graph: &Graph, rules: &Rules) -> (Vec<String>, Vec<String>) 
     for name in rules.layer_of.keys().filter(|c| !graph.crates.contains(*c)) {
         problems.push(format!(
             "{name}: listed in {LAYERS_FILE} but not a workspace crate. Remove it."
+        ));
+    }
+    for (from, to) in &graph.outside {
+        problems.push(format!(
+            "{from}: path dependency {to} is outside the workspace, so its dependencies are not checked. Make it a workspace member."
         ));
     }
     let mut used = BTreeSet::new();
