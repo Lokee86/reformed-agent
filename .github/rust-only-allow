@@ -25,6 +25,7 @@ scripts/
 docker/entrypoint.sh
 # The Homebrew formula must be Ruby.
 packaging/homebrew/hermes-agent.rb
+packaging/homebrew/reformed-agent.rb
 # Fixture trees that mimic upstream layouts.
 crates/hermes-parity-tools/tests/fixtures/
 # Fixture input for the sync worker tests.

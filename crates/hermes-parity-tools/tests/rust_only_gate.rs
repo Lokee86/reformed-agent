@@ -415,7 +415,12 @@ fn the_repository_tree_passes_its_own_gate() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let (code, out) = gate(&root, &[]);
     assert_eq!(code, Some(0), "{out}");
-    assert!(out.starts_with("rust-only: ok"), "{out}");
+    assert!(
+        out.lines()
+            .last()
+            .is_some_and(|line| line.starts_with("rust-only: ok")),
+        "{out}"
+    );
 }
 
 #[test]
