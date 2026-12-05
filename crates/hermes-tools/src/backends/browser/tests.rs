@@ -356,11 +356,15 @@ async fn managed_browser_session_reuses_attempt_id_until_creation_is_rejected() 
                     json!({"error":{"message":"Managed session creation already in progress"}}),
                 ),
                 2 => ResponseTemplate::new(400).set_body_string("fixture request rejected"),
+                3 => ResponseTemplate::new(409).set_body_string("fixture unknown conflict"),
+                4 => ResponseTemplate::new(201).set_body_string("{"),
+                5 => ResponseTemplate::new(201).set_body_json(json!({"cdpUrl":cdp_url})),
+                6 => ResponseTemplate::new(201).set_body_json(json!({"id":"fixture"})),
                 _ => ResponseTemplate::new(201)
                     .set_body_json(json!({"id":"fixture","cdpUrl":cdp_url})),
             },
         )
-        .expect(4)
+        .expect(8)
         .mount(&server)
         .await;
     Mock::given(method("PATCH"))
@@ -380,17 +384,22 @@ async fn managed_browser_session_reuses_attempt_id_until_creation_is_rejected() 
     });
     backend.client = reqwest::Client::builder().no_proxy().build().unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
-        for (status, detail) in [
+        for (context, detail) in [
             ("503", "fixture service unavailable"),
             ("409", "already in progress"),
             ("400", "fixture request rejected"),
+            ("409", "fixture unknown conflict"),
+            ("Failed to parse Browser Use response:", "EOF"),
+            ("Browser Use response", "missing session id"),
+            ("Browser Use response", "missing cdpUrl"),
         ] {
-            let error = backend
-                .session_cdp_url()
-                .await
-                .expect_err("creation rejected");
-            assert!(matches!(error, ToolError::ExecutionFailed(message)
-                if message.contains(status) && message.contains(detail)));
+            let result = backend.session_cdp_url().await;
+            assert!(
+                matches!(&result, Err(ToolError::ExecutionFailed(message))
+                    if message.contains(context) && message.contains(detail)),
+                "{result:?}",
+            );
+            assert!(backend.session.lock().await.is_none());
         }
         assert_eq!(backend.session_cdp_url().await.unwrap(), cdp_url);
         assert_eq!(backend.session_cdp_url().await.unwrap(), cdp_url);
@@ -401,7 +410,7 @@ async fn managed_browser_session_reuses_attempt_id_until_creation_is_rejected() 
     .expect("managed session lifecycle deadline");
 
     let requests = server.received_requests().await.expect("recorded requests");
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 9);
     let key = |index: usize| {
         requests[index]
             .headers
@@ -411,7 +420,12 @@ async fn managed_browser_session_reuses_attempt_id_until_creation_is_rejected() 
     assert_eq!(key(0), key(1));
     assert_eq!(key(1), key(2));
     assert_ne!(key(2), key(3));
-    assert!(requests[4].headers.get("x-idempotency-key").is_none());
+    assert_ne!(key(3), key(4));
+    assert_eq!(key(4), key(5));
+    // A parseable reply completes an attempt even when its fields are incomplete.
+    assert_ne!(key(5), key(6));
+    assert_ne!(key(6), key(7));
+    assert!(requests[8].headers.get("x-idempotency-key").is_none());
     server.verify().await;
 }
 

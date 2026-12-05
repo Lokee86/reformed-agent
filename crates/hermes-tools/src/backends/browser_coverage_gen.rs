@@ -466,3 +466,259 @@ async fn check_cloud_fallback_actions() {
         Some(FALLBACK_REASON)
     );
 }
+
+#[tokio::test]
+async fn browserbase_retries_with_fewer_optional_features_and_reuses_the_session() {
+    use std::sync::atomic::AtomicUsize;
+    use wiremock::matchers::{body_json, header, method, path};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let attempts = AtomicUsize::new(0);
+    let cdp = "ws://127.0.0.1:1/fixture-browser";
+    let rejected = [
+        ("{", "Failed to parse Browserbase response:"),
+        (
+            r#"{"connectUrl":"ws://127.0.0.1:1/fixture-browser"}"#,
+            "Browserbase response missing session id",
+        ),
+        (
+            r#"{"id":"fixture-browser"}"#,
+            "Browserbase response missing connectUrl",
+        ),
+    ];
+    Mock::given(method("POST"))
+        .and(path("/v1/sessions"))
+        .and(header("x-bb-api-key", "fixture-browserbase-key"))
+        .respond_with(move |_: &Request| {
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+            if let Some(&(body, _)) = rejected.get(attempt) {
+                ResponseTemplate::new(201).set_body_string(body)
+            } else if attempt < rejected.len() + 2 {
+                ResponseTemplate::new(402).set_body_string("fixture optional feature unavailable")
+            } else {
+                ResponseTemplate::new(201)
+                    .set_body_json(json!({"id": "fixture-browser", "connectUrl": cdp}))
+            }
+        })
+        .expect((rejected.len() + 3) as u64)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sessions/fixture-browser"))
+        .and(header("x-bb-api-key", "fixture-browserbase-key"))
+        .and(body_json(
+            json!({"projectId": "fixture-project", "status": "REQUEST_RELEASE"}),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut config =
+        BrowserbaseConfig::new("fixture-browserbase-key".into(), "fixture-project".into());
+    config.base_url = server.uri();
+    config.keep_alive = true;
+    config.proxies = true;
+    config.advanced_stealth = false;
+    config.session_timeout_secs = Some(300);
+    let mut backend = BrowserbaseBrowserBackend::new(config);
+    backend.client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    for (_, expected) in rejected {
+        let result = backend.session_cdp_url().await;
+        assert!(
+            matches!(&result, Err(ToolError::ExecutionFailed(detail)) if detail.starts_with(expected)),
+            "{result:?}",
+        );
+        assert!(backend.session.lock().await.is_none());
+    }
+    assert_eq!(backend.session_cdp_url().await.unwrap(), cdp);
+    assert_eq!(backend.session_cdp_url().await.unwrap(), cdp);
+    assert!(backend.close_active_session().await.unwrap());
+    assert!(!backend.close_active_session().await.unwrap());
+
+    let requests = server.received_requests().await.unwrap();
+    let create_requests = rejected.len() + 3;
+    assert_eq!(requests.len(), create_requests + 1);
+    let create_payloads: Vec<Value> = requests[..create_requests]
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    let initial = json!({
+        "projectId": "fixture-project", "timeout": 300, "keepAlive": true, "proxies": true
+    });
+    assert_eq!(
+        create_payloads[..=rejected.len()],
+        vec![initial; rejected.len() + 1]
+    );
+    assert_eq!(
+        create_payloads[rejected.len() + 1..],
+        [
+            json!({"projectId": "fixture-project", "timeout": 300, "proxies": true}),
+            json!({"projectId": "fixture-project", "timeout": 300}),
+        ],
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn firecrawl_retries_session_creation_after_invalid_responses() {
+    use std::sync::atomic::AtomicUsize;
+    use wiremock::matchers::{body_json, header, method, path};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let rejected = [
+        (
+            503,
+            "fixture capacity unavailable",
+            "Failed to create Firecrawl browser session: 503",
+        ),
+        (200, "{", "Failed to parse Firecrawl browser response:"),
+        (
+            201,
+            r#"{"cdpUrl":"ws://127.0.0.1:1/fixture-browser"}"#,
+            "Firecrawl browser response missing id",
+        ),
+        (
+            201,
+            r#"{"id":"fixture-browser"}"#,
+            "Firecrawl browser response missing cdpUrl",
+        ),
+    ];
+    let attempts = AtomicUsize::new(0);
+    let server = MockServer::start().await;
+    let cdp = "ws://127.0.0.1:1/fixture-browser";
+    Mock::given(method("POST"))
+        .and(path("/v2/browser"))
+        .and(header("authorization", "Bearer fixture-firecrawl-key"))
+        .and(body_json(json!({"ttl": 300})))
+        .respond_with(move |_: &Request| {
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+            if let Some(&(status, body, _)) = rejected.get(attempt) {
+                ResponseTemplate::new(status).set_body_string(body)
+            } else {
+                ResponseTemplate::new(201)
+                    .set_body_json(json!({"id": "fixture-browser", "connectUrl": cdp}))
+            }
+        })
+        .expect((rejected.len() + 1) as u64)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/v2/browser/fixture-browser"))
+        .and(header("authorization", "Bearer fixture-firecrawl-key"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut backend = FirecrawlBrowserBackend::new(FirecrawlBrowserConfig {
+        api_key: "fixture-firecrawl-key".into(),
+        base_url: server.uri(),
+        ttl_secs: 300,
+        task_id: "fixture-task".into(),
+    });
+    backend.client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    for (_, _, expected) in rejected {
+        let result = backend.session_cdp_url().await;
+        assert!(
+            matches!(&result, Err(ToolError::ExecutionFailed(detail)) if detail.starts_with(expected)),
+            "{result:?}",
+        );
+        assert!(backend.session.lock().await.is_none());
+    }
+    assert_eq!(backend.session_cdp_url().await.unwrap(), cdp);
+    assert_eq!(backend.session_cdp_url().await.unwrap(), cdp);
+    assert!(backend.close_active_session().await.unwrap());
+    assert!(!backend.close_active_session().await.unwrap());
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn cloud_browser_actions_report_session_start_failures_for_each_provider() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    for endpoint in ["/v1/sessions", "/browsers", "/v2/browser"] {
+        Mock::given(method("POST"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(503).set_body_string("fixture session unavailable"))
+            .expect(12)
+            .mount(&server)
+            .await;
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let mut config =
+        BrowserbaseConfig::new("fixture-browserbase-key".into(), "fixture-project".into());
+    config.base_url = server.uri();
+    let mut browserbase = BrowserbaseBrowserBackend::new(config);
+    browserbase.client = client.clone();
+    let mut browser_use = BrowserUseBrowserBackend::new(BrowserUseConfig {
+        api_key: "fixture-browser-use-key".into(),
+        base_url: server.uri(),
+        managed_mode: false,
+        task_id: "fixture-task".into(),
+    });
+    browser_use.client = client.clone();
+    let mut firecrawl = FirecrawlBrowserBackend::new(FirecrawlBrowserConfig {
+        api_key: "fixture-firecrawl-key".into(),
+        base_url: server.uri(),
+        ttl_secs: 300,
+        task_id: "fixture-task".into(),
+    });
+    firecrawl.client = client;
+
+    let providers: [(&str, &dyn BrowserBackend); 3] = [
+        ("Browserbase", &browserbase),
+        ("Browser Use", &browser_use),
+        ("Firecrawl browser", &firecrawl),
+    ];
+    for (provider, backend) in providers {
+        let expected = format!("Failed to create {provider} session: 503");
+        let before_navigation = server.received_requests().await.unwrap().len();
+        let navigation = backend.navigate("https://example.invalid").await;
+        // Failed navigation also attempts to clear the page.
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            before_navigation + 2,
+            "{provider} navigation and cleanup",
+        );
+        for (action, result) in [
+            ("navigate", navigation),
+            ("blank page", backend.blank_page().await),
+            ("snapshot", backend.snapshot().await),
+            ("click", backend.click("#fixture").await),
+            ("type", backend.r#type("#fixture", "fixture text").await),
+            ("scroll", backend.scroll("down", Some(80)).await),
+            ("go back", backend.go_back().await),
+            ("press", backend.press("Enter").await),
+            ("get images", backend.get_images(None).await),
+            ("screenshot", backend.screenshot().await),
+            ("console", backend.console("read").await),
+        ] {
+            assert!(
+                matches!(&result, Err(ToolError::ExecutionFailed(detail))
+                    if detail.contains(&expected) && detail.contains("fixture session unavailable")),
+                "{provider} {action}: {result:?}",
+            );
+        }
+    }
+    assert!(!browserbase.close_active_session().await.unwrap());
+    assert!(!browser_use.close_active_session().await.unwrap());
+    assert!(!firecrawl.close_active_session().await.unwrap());
+    assert_eq!(server.received_requests().await.unwrap().len(), 36);
+    server.verify().await;
+}
