@@ -100,6 +100,10 @@ const HOME_TOKEN_SOURCES: &[&str] = &[
     ".hermes/honcho.json",
     ".hindsight/config.json",
 ];
+/// Git's global configuration. A `url.<base>.insteadOf` or `core.sshCommand` planted here
+/// steers every clone, the plugin installer's included, and can run a command. Matched as
+/// stores are; Git's other files in `.config/git` stay writable.
+const HOME_GIT_CONFIGS: &[&str] = &[".gitconfig", ".config/git/config"];
 /// Home folders whose every file is a token source: the Hindsight plugin
 /// writes `<name>.env` here with the LLM key and base URL its local daemon
 /// starts with. Matched as stores are.
@@ -337,8 +341,8 @@ pub fn is_protected_file(path: &Path) -> bool {
 
 /// Check whether a file path is write-denied even if it is not a credential
 /// file by name. This covers sensitive system files, shell profiles, package
-/// manager credentials, the active Hermes home's stores and the configured
-/// OAuth store. The path is
+/// manager credentials, Git's global configuration, the active Hermes home's
+/// stores and the configured OAuth store. The path is
 /// judged where the local backend writes it (`local_write_path`).
 ///
 /// This guards the file tools only: the terminal tool (redirects, `cp`, `mv`,
@@ -490,14 +494,6 @@ fn root_forms(root: &Path) -> [PathBuf; 2] {
     })
 }
 
-fn path_has_component_prefix(path: &Path, root: &Path, prefix: &str) -> bool {
-    let rel = match path.strip_prefix(root) {
-        Ok(rel) => rel,
-        Err(_) => return false,
-    };
-    rel == Path::new(prefix) || rel.starts_with(Path::new(prefix))
-}
-
 /// Root-injected form for deterministic tests and callers that already know
 /// the active profile/home roots.
 pub fn is_write_denied_with_roots(
@@ -626,6 +622,7 @@ fn credential_stores(
         .flat_map(|home| {
             HOME_TOKEN_SOURCES
                 .iter()
+                .chain(HOME_GIT_CONFIGS)
                 .map(move |source| home.join(source))
         })
         .chain(hermes_homes.iter().flat_map(|hermes_home| {
@@ -1018,12 +1015,15 @@ fn is_expanded_write_denied(
                 let Ok(rel) = form.strip_prefix(&home) else {
                     continue;
                 };
+                // Compared as stores are, so that another case or a stream suffix that names
+                // the same file on macOS, Windows or NTFS is refused too.
+                let rel = store_key(rel);
                 if WRITE_DENY_HOME_EXACT
                     .iter()
-                    .any(|candidate| rel == Path::new(candidate))
+                    .any(|candidate| rel == store_key(Path::new(candidate)))
                     || WRITE_DENY_HOME_PREFIX
                         .iter()
-                        .any(|prefix| path_has_component_prefix(form, &home, prefix))
+                        .any(|prefix| rel.starts_with(store_key(Path::new(prefix))))
                 {
                     return true;
                 }
@@ -1649,6 +1649,89 @@ mod tests {
     }
 
     #[test]
+    fn write_deny_covers_the_global_git_config() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let hermes_home = tmp.path().join("profile");
+        std::fs::create_dir_all(home.join(".config/git")).expect("git config folder");
+        std::fs::create_dir_all(&hermes_home).expect("profile");
+        let denied =
+            |path: &Path| is_write_denied_with_roots(path, Some(&home), Some(&hermes_home));
+
+        // Each steers every clone (url.*.insteadOf) and can run a command (core.sshCommand).
+        for rel in [".gitconfig", ".config/git/config"] {
+            assert!(denied(&home.join(rel)), "{rel} is writable");
+        }
+        // A case-insensitive file system opens these as the same files.
+        assert!(denied(&home.join(".GitConfig")));
+        assert!(denied(&home.join(".config/Git/CONFIG")));
+        // Git's other files there, and a repository's own config, stay writable.
+        for path in [
+            home.join(".config/git/ignore"),
+            home.join(".gitconfig.local"),
+            tmp.path().join("project/.gitconfig"),
+        ] {
+            assert!(!denied(&path), "{} is refused", path.display());
+        }
+
+        let protected = ProtectedPaths::with_roots(Some(&home), Some(&hermes_home));
+        assert!(protected.contains(&home.join(".gitconfig")));
+        assert!(protected.contains(&home.join(".config/git/config")));
+        assert!(protected.removed_by(&home.join(".config/git")).is_some());
+        assert_eq!(protected.removed_by(&home.join(".config/git/ignore")), None);
+    }
+
+    #[test]
+    fn write_deny_folds_dots_and_separators_before_judging_the_global_git_config() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let hermes_home = tmp.path().join("profile");
+        std::fs::create_dir_all(home.join(".config/git")).expect("git config folder");
+        std::fs::create_dir_all(&hermes_home).expect("profile");
+        let denied =
+            |path: &Path| is_write_denied_with_roots(path, Some(&home), Some(&hermes_home));
+
+        for path in [
+            home.join("missing/../.gitconfig"),
+            home.join(".config/git/../git/./config"),
+            tmp.path().join("profile/../home/.gitconfig"),
+            PathBuf::from(format!("{}/.gitconfig/", home.display())),
+            PathBuf::from(format!("{}//.config//git//config", home.display())),
+            PathBuf::from("~/.config/../.gitconfig"),
+        ] {
+            assert!(denied(&path), "{} is writable", path.display());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_deny_follows_links_to_and_from_the_global_git_config() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let hermes_home = tmp.path().join("profile");
+        let dotfiles = tmp.path().join("dotfiles");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&hermes_home).expect("profile");
+        std::fs::create_dir_all(&dotfiles).expect("dotfiles");
+        std::fs::write(dotfiles.join("gitconfig"), "[user]\n").expect("config");
+        // A dotfiles checkout: the home's file links to the one Git really reads.
+        std::os::unix::fs::symlink(dotfiles.join("gitconfig"), home.join(".gitconfig"))
+            .expect("link");
+        std::os::unix::fs::symlink(home.join(".gitconfig"), tmp.path().join("notes.txt"))
+            .expect("link");
+        let denied =
+            |path: &Path| is_write_denied_with_roots(path, Some(&home), Some(&hermes_home));
+
+        assert!(denied(&dotfiles.join("gitconfig")));
+        assert!(denied(&tmp.path().join("notes.txt")));
+        assert!(!denied(&dotfiles.join("vimrc")));
+        // A second name for the same file is refused too.
+        std::fs::hard_link(dotfiles.join("gitconfig"), tmp.path().join("hard.txt"))
+            .expect("hard link");
+        assert!(denied(&tmp.path().join("hard.txt")));
+    }
+
+    #[test]
     fn write_deny_matches_upstream_sensitive_paths() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().join("home");
@@ -1745,6 +1828,43 @@ mod tests {
             Some(&home),
             Some(&hermes_home)
         ));
+    }
+
+    #[test]
+    fn write_deny_matches_home_files_and_folders_in_any_spelling_of_their_names() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let hermes_home = tmp.path().join("profile");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&hermes_home).expect("profile");
+        let denied =
+            |path: &Path| is_write_denied_with_roots(path, Some(&home), Some(&hermes_home));
+
+        // A case-insensitive file system (macOS, Windows) opens each as the protected file,
+        // and NTFS opens a name with a stream suffix as the file itself.
+        for rel in [
+            ".BASHRC",
+            ".Netrc",
+            ".ZshRC",
+            ".PGPASS",
+            ".bashrc::$DATA",
+            ".DOCKER/config.json",
+            ".Azure/config",
+            ".config/GH/hosts.yml",
+            ".Config/gh/hosts.yml",
+            ".SSH/authorized_keys",
+        ] {
+            assert!(denied(&home.join(rel)), "{rel} is writable");
+        }
+        // Names that only begin like one stay writable.
+        for rel in [
+            ".bashrc.bak",
+            ".dockerfile",
+            ".config/ghostty/config",
+            "notes/.Netrc.md",
+        ] {
+            assert!(!denied(&home.join(rel)), "{rel} is refused");
+        }
     }
 
     #[test]
