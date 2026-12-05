@@ -24,11 +24,12 @@ pub(super) fn gateway(home: &Path, api: &str) -> Arc<Chat> {
 
 /// [`gateway`] before it claims the home's admissions.
 pub(super) fn unclaimed_gateway(home: &Path, api: &str) -> Arc<Chat> {
+    // The scripted model replies never use the workspace index.
     std::fs::write(
         home.join("config.yaml"),
         format!(
             "model:\n  default: m\n  provider: local\nproviders:\n  local:\n    api: {api}\n    \
-             name: Local\n    api_mode: chat_completions\n"
+             name: Local\n    api_mode: chat_completions\nagent:\n  code_index_enabled: false\n"
         ),
     )
     .unwrap();

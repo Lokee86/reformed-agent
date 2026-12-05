@@ -45,6 +45,9 @@ mod canonical;
 mod history;
 mod host;
 mod images;
+mod interrupt;
+#[cfg(test)]
+mod interrupt_tests;
 mod model;
 mod oneshot;
 pub(crate) mod profiles;
@@ -180,6 +183,7 @@ const AREAS: &[&[(&str, Handler)]] = &[
     METHODS,
     history::METHODS,
     images::METHODS,
+    interrupt::METHODS,
     model::METHODS,
     oneshot::METHODS,
     profiles::METHODS,
@@ -1205,11 +1209,13 @@ impl Turn {
             }
             Err(error) => {
                 let streamed = streamed_text(&streamed);
-                json!({
-                    "text": streamed,
-                    "status": "error",
-                    "error": error,
-                    "partial": !streamed.is_empty(),
+                interrupt::stopped(&error, &streamed).unwrap_or_else(|| {
+                    json!({
+                        "text": streamed,
+                        "status": "error",
+                        "error": error,
+                        "partial": !streamed.is_empty(),
+                    })
                 })
             }
         };
@@ -1288,7 +1294,8 @@ impl Turn {
         let answered = match content {
             Ok(content) => {
                 messages.push(Message::user(content));
-                self.answer(&model, messages, session, streamed).await
+                interrupt::unless_stopped(session, self.answer(&model, messages, session, streamed))
+                    .await
             }
             Err(error) => Err(error),
         };

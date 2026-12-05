@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use serde_json::Value;
-use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::{Notify, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
 use super::canonical::Admission;
@@ -191,6 +191,10 @@ struct Hub {
     generation: u64,
     /// The running turn's admission, on the canonical wire.
     current: Option<Box<Admission>>,
+    /// Wakes the running turn to stop it (`session.interrupt`): set when a prompt is taken for
+    /// a turn, cleared as the turn ends, so a stop reaches only the turn running when it is
+    /// sent.
+    stop: Option<Arc<Notify>>,
     /// Turns a gateway before this one started and left with no recorded outcome.
     unknown: Vec<Admission>,
 }
@@ -420,6 +424,7 @@ impl LiveSession {
             hub.admitted = sequence;
             hub.generation = generation;
             hub.current = prompt.admission.clone();
+            hub.stop = Some(Arc::default());
             return Ok(Admitted::Start {
                 generation: hub.generation,
                 sequence,
@@ -450,6 +455,7 @@ impl LiveSession {
     pub(super) fn next(&self, slot: &mut Option<OwnedSemaphorePermit>) -> Next {
         let mut hub = self.hub();
         hub.current = None;
+        hub.stop = None;
         hub.between_turns = false;
         if hub.queue.is_empty() {
             hub.busy = false;
@@ -469,6 +475,7 @@ impl LiveSession {
             admission.generation = hub.generation;
         }
         hub.current = prompt.admission.clone();
+        hub.stop = Some(Arc::default());
         Next::Run(prompt, permit)
     }
 
@@ -527,7 +534,23 @@ impl LiveSession {
     pub(super) fn end_turn(&self) {
         let mut hub = self.hub();
         hub.current = None;
+        hub.stop = None;
         hub.between_turns = hub.busy;
+    }
+
+    /// The running turn's stop signal, which [`LiveSession::interrupt`] wakes. A turn that has
+    /// ended has none to wake: this one is never woken.
+    pub(super) fn stop_signal(&self) -> Arc<Notify> {
+        self.hub().stop.clone().unwrap_or_default()
+    }
+
+    /// Stops the turn running now, or the one just taken for a runner that has not started
+    /// it, and does nothing when none runs. The stop stays pending until the turn takes it,
+    /// whatever it is doing, so it cannot miss one that is between awaits.
+    pub(super) fn interrupt(&self) {
+        if let Some(stop) = &self.hub().stop {
+            stop.notify_one();
+        }
     }
 
     /// Leaves the session idle and drops its waiting prompts, for a turn task that ends
@@ -537,6 +560,7 @@ impl LiveSession {
         hub.busy = false;
         hub.between_turns = false;
         hub.current = None;
+        hub.stop = None;
         hub.queue.clear();
         release(&self.budget.queue, hub.queue_bytes);
         hub.queue_bytes = 0;
