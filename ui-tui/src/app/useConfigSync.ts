@@ -81,6 +81,18 @@ export const normalizeMouseTracking = (display: { mouse_tracking?: unknown; tui_
 }
 
 const MTIME_POLL_MS = 5000
+// A refused reload waits 5 seconds, then twice as long after each refusal, up to 5 minutes.
+const RELOAD_RETRY_MS = 5000
+const RELOAD_RETRY_MAX_MS = 5 * 60_000
+
+type Revision = number | string
+
+/** The server revision a reload last confirmed, kept across sessions so a pending change survives
+ * a session switch, and the revision whose reload was last refused. */
+export interface ServerReloadState {
+  applied?: Revision
+  refused?: { failures: number; retryAt: number; revision: Revision }
+}
 
 const quietRpc = async <T extends Record<string, any> = Record<string, any>>(
   gw: GatewayClient,
@@ -110,10 +122,17 @@ const _voiceRecordKeyFromConfig = (cfg: ConfigFullResponse | null): ParsedVoiceR
 export async function hydrateFullConfig(
   gw: GatewayClient,
   setBell: (v: boolean) => void,
-  setVoiceRecordKey?: (v: ParsedVoiceRecordKey) => void
+  setVoiceRecordKey?: (v: ParsedVoiceRecordKey) => void,
+  isCurrent = () => true
 ): Promise<ConfigFullResponse | null> {
   const cfg = await quietRpc<ConfigFullResponse>(gw, 'config.get', { key: 'full' })
+
+  if (!cfg || !asRpcResult(cfg.config) || !isCurrent()) {
+    return null
+  }
+
   applyDisplay(cfg, setBell, setVoiceRecordKey)
+
   return cfg
 }
 
@@ -125,16 +144,12 @@ export const applyDisplay = (
   const d = cfg?.config?.display ?? {}
 
   setBell(!!d.bell_on_complete)
-  // Only push the voice record key when the RPC actually returned a
-  // config payload. ``quietRpc()`` collapses failures to ``null``; if we
-  // reset the cached shortcut on every null we would clobber a custom
-  // binding after one transient RPC error until the next config edit
-  // (Copilot round-8 review on #19835). The mtime-poll loop advances
-  // ``mtimeRef`` before this call, so staying silent on null preserves
-  // the last-good state and lets the next successful poll refresh it.
+
+  // An explicit default display has no voice binding to apply.
   if (setVoiceRecordKey && cfg) {
     setVoiceRecordKey(_voiceRecordKeyFromConfig(cfg))
   }
+
   patchUiState({
     busyInputMode: normalizeBusyInputMode(d.busy_input_mode),
     compact: !!d.tui_compact,
@@ -151,63 +166,126 @@ export const applyDisplay = (
   })
 }
 
-export function useConfigSync({
-  gw,
-  setBellOnComplete,
-  setVoiceEnabled,
-  setVoiceRecordKey,
-  sid
-}: UseConfigSyncOptions) {
-  const mtimeRef = useRef(0)
+export function watchDisplayConfig(
+  gw: GatewayClient,
+  sid: string,
+  setBell: (v: boolean) => void,
+  setVoiceRecordKey?: (v: ParsedVoiceRecordKey) => void,
+  servers: ServerReloadState = {}
+) {
+  let appliedMtime: number | undefined
+  let wantedRevision: Revision | undefined
+  let active = true
+  let confirmedDisplay = false
+  let loading = false
+  let reloading = false
 
-  useEffect(() => {
-    if (!sid) {
+  const reloadServers = async () => {
+    const revision = wantedRevision
+    const refused = servers.refused?.revision === revision ? servers.refused : undefined
+
+    if (!active || reloading || revision === undefined || revision === servers.applied) {
       return
     }
 
-    // Keep startup cheap: voice.toggle status probes optional audio/STT deps and
-    // can run long enough to delay prompt.submit on the single stdio RPC pipe.
-    // Environment flags are enough to initialize the UI bit; the heavier status
-    // check still runs when the user opens /voice.
-    setVoiceEnabled(process.env.HERMES_VOICE === '1')
-    quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' }).then(r => {
-      mtimeRef.current = Number(r?.mtime ?? 0)
-    })
-    void hydrateFullConfig(gw, setBellOnComplete, setVoiceRecordKey)
-  }, [gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid])
-
-  useEffect(() => {
-    if (!sid) {
+    if (refused && Date.now() < refused.retryAt) {
       return
     }
 
-    const id = setInterval(() => {
-      quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' }).then(r => {
-        const next = Number(r?.mtime ?? 0)
+    reloading = true
 
-        if (!mtimeRef.current) {
-          if (next) {
-            mtimeRef.current = next
-          }
+    try {
+      const reply = await quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true })
 
-          return
-        }
+      if (!active) {
+        return
+      }
 
-        if (!next || next === mtimeRef.current) {
-          return
-        }
+      // A gateway without a server revision (stamped by file time) cannot confirm one, so any
+      // reply settles the change, as it did before revisions.
+      if (reply?.status === 'reloaded' || (reply && typeof revision === 'number')) {
+        servers.applied = revision
+        servers.refused = undefined
+        turnController.pushActivity('MCP reloaded after config change')
+      } else {
+        const failures = (refused?.failures ?? 0) + 1
+        const wait = Math.min(RELOAD_RETRY_MS * 2 ** (failures - 1), RELOAD_RETRY_MAX_MS)
 
-        mtimeRef.current = next
+        servers.refused = { failures, retryAt: Date.now() + wait, revision }
+      }
+    } finally {
+      reloading = false
+    }
+  }
 
-        quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(
-          r => r && turnController.pushActivity('MCP reloaded after config change')
-        )
-        void hydrateFullConfig(gw, setBellOnComplete, setVoiceRecordKey)
+  const refresh = async (initial = false) => {
+    if (loading) {
+      return
+    }
+
+    loading = true
+
+    try {
+      const version = quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' })
+
+      // Show an early reply without using it to acknowledge a revision.
+      if (initial) {
+        void hydrateFullConfig(gw, setBell, setVoiceRecordKey, () => active && !confirmedDisplay)
+      }
+
+      const stamp = await version
+      const mtime = Number(stamp?.mtime)
+      const revision = stamp?.mcp_rev ?? mtime
+
+      // A zero time is a missing or unreadable file: keep the last display, as before revisions.
+      if (!active || !(mtime > 0) || (mtime === appliedMtime && revision === wantedRevision)) {
+        return
+      }
+
+      // The first observed revision is what the gateway is already running.
+      servers.applied ??= revision
+
+      const config = await hydrateFullConfig(gw, setBell, setVoiceRecordKey, () => {
+        confirmedDisplay = active
+
+        return active
       })
-    }, MTIME_POLL_MS)
 
-    return () => clearInterval(id)
-  }, [gw, setBellOnComplete, setVoiceRecordKey, sid])
+      if (!config || !active) {
+        return
+      }
+
+      appliedMtime = mtime
+      wantedRevision = revision
+    } finally {
+      loading = false
+      void reloadServers()
+    }
+  }
+
+  void refresh(true)
+
+  const timer = setInterval(() => void refresh(), MTIME_POLL_MS)
+
+  return () => {
+    active = false
+    clearInterval(timer)
+  }
+}
+
+export function useConfigSync({ gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid }: UseConfigSyncOptions) {
+  const servers = useRef<ServerReloadState>({})
+
+  useEffect(() => {
+    if (!sid) {
+      return
+    }
+
+    // Avoid probing optional audio dependencies on the startup RPC pipe.
+    setVoiceEnabled(process.env.HERMES_VOICE === '1')
+
+    return watchDisplayConfig(gw, sid, setBellOnComplete, setVoiceRecordKey, servers.current)
+  }, [gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid])
 }
 
 export interface UseConfigSyncOptions {

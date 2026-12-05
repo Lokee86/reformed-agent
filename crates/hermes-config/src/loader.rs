@@ -1074,25 +1074,33 @@ fn load_managed_config_overlay_json() -> Option<serde_json::Value> {
     }
 }
 
-fn read_config_yaml_as_json(path: &Path) -> Option<serde_json::Value> {
+/// The user's `config.yaml` as JSON: `None` when it is absent or holds a document that is not a
+/// mapping (read as empty, with a warning), an empty mapping when it is blank. A file that exists
+/// but cannot be read or parsed is an error naming it.
+fn try_read_config_yaml_as_json(path: &Path) -> Result<Option<serde_json::Value>, String> {
     let contents = match std::fs::read_to_string(path) {
         Ok(contents) => contents,
-        Err(_) => return None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("Failed to read {}: {err}", path.display())),
     };
     if contents.trim().is_empty() {
-        return Some(serde_json::json!({}));
+        return Ok(Some(serde_json::json!({})));
     }
     match serde_yaml::from_str::<serde_json::Value>(&contents) {
-        Ok(value) if value.is_object() => Some(value),
+        Ok(value) if value.is_object() => Ok(Some(value)),
         Ok(_) => {
             tracing::warn!("Ignoring non-mapping config at {}", path.display());
-            None
+            Ok(None)
         }
-        Err(err) => {
-            tracing::warn!("Failed to parse {}: {err}", path.display());
-            None
-        }
+        Err(err) => Err(format!("Failed to parse {}: {err}", path.display())),
     }
+}
+
+fn read_config_yaml_as_json(path: &Path) -> Option<serde_json::Value> {
+    try_read_config_yaml_as_json(path).unwrap_or_else(|err| {
+        tracing::warn!("{err}");
+        None
+    })
 }
 
 /// Load raw user config plus managed-scope overlay for standalone runtime readers.
@@ -1101,13 +1109,29 @@ fn read_config_yaml_as_json(path: &Path) -> Option<serde_json::Value> {
 /// narrow subsystems can keep reading upstream-compatible keys that the typed
 /// config model does not own, while still honoring administrator-pinned leaves.
 pub fn load_effective_config_yaml_value(path: &Path) -> Option<serde_json::Value> {
-    let ignore_user_config = env_truthy("HERMES_IGNORE_USER_CONFIG");
-    let mut base = if ignore_user_config {
+    let user = if env_truthy("HERMES_IGNORE_USER_CONFIG") {
         None
     } else {
         read_config_yaml_as_json(path)
-    }
-    .unwrap_or_else(|| serde_json::json!({}));
+    };
+    with_managed_overlay(user)
+}
+
+/// [`load_effective_config_yaml_value`] for a reader that keeps its own last good settings: a
+/// `config.yaml` that exists but cannot be read or parsed is an error, not an empty user layer.
+pub fn try_load_effective_config_yaml_value(
+    path: &Path,
+) -> Result<Option<serde_json::Value>, String> {
+    let user = if env_truthy("HERMES_IGNORE_USER_CONFIG") {
+        None
+    } else {
+        try_read_config_yaml_as_json(path)?
+    };
+    Ok(with_managed_overlay(user))
+}
+
+fn with_managed_overlay(user: Option<serde_json::Value>) -> Option<serde_json::Value> {
+    let mut base = user.unwrap_or_else(|| serde_json::json!({}));
     let had_user = base.as_object().is_some_and(|obj| !obj.is_empty());
 
     let managed = load_managed_config_overlay_json();

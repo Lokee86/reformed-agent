@@ -103,6 +103,42 @@ fn a_config_that_is_not_a_mapping_reads_as_empty() {
     );
 }
 
+/// Upstream reads a blank file, or one holding only comments, as a home with nothing set.
+#[test]
+fn a_blank_or_commented_config_reads_as_empty() {
+    for text in ["", " \n", "# nothing set yet\n"] {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("config.yaml"), text).unwrap();
+        assert_eq!(
+            value(home.path(), "full", ""),
+            Ok(json!({"config": {"voice": {}}})),
+            "{text:?}"
+        );
+    }
+}
+
+/// A file that cannot be read or parsed is a failed read, never an empty configuration: the
+/// terminal keeps the settings it last applied, as upstream keeps its last good file. The
+/// single-setting keys still answer their defaults.
+#[test]
+fn a_config_that_cannot_be_read_fails_the_full_read() {
+    let broken = tempfile::tempdir().unwrap();
+    std::fs::write(
+        broken.path().join("config.yaml"),
+        "display:\n  skin: [unclosed\n",
+    )
+    .unwrap();
+    let unreadable = tempfile::tempdir().unwrap();
+    std::fs::create_dir(unreadable.path().join("config.yaml")).unwrap();
+    for home in [broken.path(), unreadable.path()] {
+        assert_eq!(
+            value(home, "full", ""),
+            Err((READ_FAILED, "config.yaml could not be read".into()))
+        );
+        assert_eq!(value(home, "busy", ""), Ok(json!({"value": "interrupt"})));
+    }
+}
+
 #[test]
 fn full_shows_only_listed_settings_as_plain_values() {
     let config = json!({

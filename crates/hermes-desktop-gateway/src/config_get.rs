@@ -59,9 +59,17 @@ fn value(home: &Path, key: &str, cwd: &str) -> Result<Value, RpcError> {
         "mtime" => return Ok(json!({ "mtime": mtime(&path), "mcp_rev": "" })),
         _ => {}
     }
-    let config = hermes_config::loader::load_effective_config_yaml_value(&path)
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+    // The terminal keeps the settings it last applied through a failed full read, so a file
+    // that does not parse is reported, never answered as a home with nothing set.
+    let config = if key == "full" {
+        hermes_config::try_load_effective_config_yaml_value(&path).map_err(|err| {
+            tracing::warn!("config.get full: {err}");
+            (READ_FAILED, "config.yaml could not be read".to_owned())
+        })?
+    } else {
+        hermes_config::loader::load_effective_config_yaml_value(&path)
+    };
+    let config = config.filter(Value::is_object).unwrap_or_else(|| json!({}));
     let (display, agent) = (&section(&config, "display"), &section(&config, "agent"));
     Ok(match key {
         "full" => json!({ "config": client_config(&config) }),

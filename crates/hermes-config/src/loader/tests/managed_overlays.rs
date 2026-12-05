@@ -304,6 +304,43 @@ fn effective_config_keeps_the_managed_overlay_when_user_yaml_is_unusable() {
     assert_eq!(results, vec![Some(serde_json::json!({"max_turns": 24})); 4]);
 }
 
+/// The strict read fails only a user file that exists and cannot be read or parsed; absent,
+/// blank, commented and non-mapping files read as an empty user layer, as the plain read does.
+#[test]
+fn try_effective_config_fails_only_a_user_file_that_cannot_be_read() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let user_config = home.path().join("config.yaml");
+    std::fs::write(managed.path().join("config.yaml"), "max_turns: 24\n").unwrap();
+    set_test_env("HERMES_MANAGED_DIR", managed.path());
+
+    std::fs::write(&user_config, "max_turns: [unclosed\n").unwrap();
+    let broken = try_load_effective_config_yaml_value(&user_config);
+    std::fs::remove_file(&user_config).unwrap();
+    std::fs::create_dir(&user_config).unwrap();
+    let unreadable = try_load_effective_config_yaml_value(&user_config);
+    std::fs::remove_dir(&user_config).unwrap();
+    let mut read = vec![try_load_effective_config_yaml_value(&user_config)];
+    for content in ["", "# nothing set yet\n", "- old-item\n", "skin: mono\n"] {
+        std::fs::write(&user_config, content).unwrap();
+        read.push(try_load_effective_config_yaml_value(&user_config));
+    }
+    std::fs::write(&user_config, "max_turns: [unclosed\n").unwrap();
+    set_test_env("HERMES_IGNORE_USER_CONFIG", "1");
+    read.push(try_load_effective_config_yaml_value(&user_config));
+    clear_managed_scope_test_env();
+
+    assert!(broken.unwrap_err().starts_with("Failed to parse "));
+    assert!(unreadable.unwrap_err().starts_with("Failed to read "));
+    let managed_only = Ok(Some(serde_json::json!({"max_turns": 24})));
+    let with_skin = Ok(Some(serde_json::json!({"max_turns": 24, "skin": "mono"})));
+    let mut expected = vec![managed_only.clone(); 4];
+    expected.extend([with_skin, managed_only]);
+    assert_eq!(read, expected);
+}
+
 #[test]
 fn effective_config_keeps_user_settings_when_the_managed_overlay_is_unusable() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
