@@ -208,21 +208,28 @@ fn title(req: Request) -> Reply {
 }
 
 /// Upstream's longest title, in characters (hermes_state.py `MAX_TITLE_LENGTH`).
-const MAX_TITLE_CHARS: usize = 100;
+pub(super) const MAX_TITLE_CHARS: usize = 100;
 
-/// `title` as upstream's `sanitize_title` stores it: without ASCII controls (tab and line
-/// breaks count as whitespace) or zero-width, bidi-override, object-replacement and annotation
-/// characters, each run of whitespace one space, trimmed; longer than [`MAX_TITLE_CHARS`] is
-/// refused with 4022.
-fn clean_title(title: &str) -> Result<String, RpcError> {
+/// `text` without C0, DEL or C1 controls (tab, line breaks and U+0085 count as whitespace) or
+/// zero-width, bidi-override, object-replacement and annotation characters, each run of
+/// whitespace one space, trimmed: how a title is stored and how a listing shows a title, a
+/// source and the start of a message.
+pub(super) fn visible_words(text: &str) -> String {
     let invisible = |c: &char| {
         matches!(c,
-            '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}'
+            '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}'
+            | '\u{7f}'..='\u{84}' | '\u{86}'..='\u{9f}'
             | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}'
             | '\u{feff}' | '\u{fff9}'..='\u{fffc}')
     };
-    let kept: String = title.chars().filter(|c| !invisible(c)).collect();
-    let cleaned = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let kept: String = text.chars().filter(|c| !invisible(c)).collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `title` as upstream's `sanitize_title` stores it ([`visible_words`]); longer than
+/// [`MAX_TITLE_CHARS`] is refused with 4022.
+fn clean_title(title: &str) -> Result<String, RpcError> {
+    let cleaned = visible_words(title);
     let length = cleaned.chars().count();
     if length > MAX_TITLE_CHARS {
         return Err((

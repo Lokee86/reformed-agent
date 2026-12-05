@@ -53,6 +53,8 @@ mod oneshot;
 pub(crate) mod profiles;
 mod relay;
 mod session;
+mod session_list;
+mod setup_status;
 mod slash;
 use admissions::{Admissions, Row};
 use canonical::{Admission, STORAGE_UNAVAILABLE};
@@ -190,6 +192,8 @@ const AREAS: &[&[(&str, Handler)]] = &[
     relay::METHODS,
     slash::METHODS,
     host::METHODS,
+    session_list::METHODS,
+    setup_status::METHODS,
     crate::config_get::METHODS,
 ];
 
@@ -568,22 +572,29 @@ impl Chat {
     /// Whether a turn can reach a model: one is configured and its provider has a key, or
     /// needs none (a local endpoint). The desktop keeps its set-up screen up until this is ok.
     fn runtime_check(&self) -> Value {
-        let Some(model) = self.model() else {
-            return json!({"ok": false, "error": "No model is configured: run `hermes model`."});
-        };
-        let config = match self.turn_config(model) {
-            Ok(config) => config,
-            Err(error) => return json!({"ok": false, "error": error}),
-        };
+        match self.readiness() {
+            Ok((provider, model)) => json!({"ok": true, "provider": provider, "model": model}),
+            Err(Unready::NoModel) => {
+                json!({"ok": false, "error": "No model is configured: run `hermes model`."})
+            }
+            Err(Unready::KeyRemoved(error)) => json!({"ok": false, "error": error}),
+            Err(Unready::NoKey(provider)) => json!({
+                "ok": false,
+                "error": format!("No API key for provider '{provider}'."),
+                "provider": provider,
+            }),
+        }
+    }
+
+    /// The provider and model a turn would use, or why it cannot reach one yet.
+    fn readiness(&self) -> Result<(String, String), Unready> {
+        let model = self.model().ok_or(Unready::NoModel)?;
+        let config = self.turn_config(model).map_err(Unready::KeyRemoved)?;
         let route = hermes_provider_runtime::provider_runtime_diagnostic(&config, model);
         if route.api_key_present || route.local_no_key_allowed {
-            json!({"ok": true, "provider": route.requested_provider, "model": route.model})
+            Ok((route.requested_provider, route.model))
         } else {
-            json!({
-                "ok": false,
-                "provider": route.requested_provider,
-                "error": format!("No API key for provider '{}'.", route.requested_provider),
-            })
+            Err(Unready::NoKey(route.requested_provider))
         }
     }
 
@@ -1139,6 +1150,15 @@ fn wake_status() -> Value {
         "sample_rate": 16000,
         "frame_length": 1280,
     })
+}
+
+/// Why a turn cannot reach a model yet.
+enum Unready {
+    NoModel,
+    /// A key that was there at start-up has been removed; the text says so.
+    KeyRemoved(String),
+    /// The provider named has no key and needs one.
+    NoKey(String),
 }
 
 /// Session ids are this gateway's UUIDs or the CLI's; anything else names no session.

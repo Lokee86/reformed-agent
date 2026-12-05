@@ -1403,10 +1403,15 @@ impl Drop for BudgetLock {
 }
 
 include!("session_persistence/session_io.rs");
+include!("session_persistence/session_list.rs");
 
 #[cfg(test)]
 #[path = "session_persistence/empty_snapshot_tests.rs"]
 mod empty_snapshot_tests;
+
+#[cfg(test)]
+#[path = "session_persistence/session_list_tests.rs"]
+mod session_list_tests;
 
 #[cfg(test)]
 #[path = "session_persistence/metadata_tests.rs"]
