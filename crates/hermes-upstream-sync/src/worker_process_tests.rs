@@ -187,6 +187,7 @@ fn no_git_helper_takes_an_option_for_a_ref() {
         assert!(git::collect_cli_surface(tools, path, git_ref)
             .unwrap()
             .is_none());
+        assert!(git::commit_fields(tools, path, git_ref).unwrap().is_none());
     }
     assert!(work.log().is_empty());
     assert!(!root.path().join("pwned").exists());

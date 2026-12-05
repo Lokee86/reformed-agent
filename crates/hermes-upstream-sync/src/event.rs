@@ -3,7 +3,7 @@
 
 use hermes_py::Py;
 
-use crate::drift::{artifact_name, SEEN_FILE};
+use crate::{drift, global_drift, upkeep};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyncEvent {
@@ -63,10 +63,22 @@ impl SyncEvent {
 pub fn valid_delivery_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && !id.starts_with('.')
-        && !artifact_name(id).eq_ignore_ascii_case(SEEN_FILE)
+        && !names_a_ledger(id)
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Whether a report for `id` would take the name of a file the worker keeps
+/// between runs: a drift ledger or the upkeep state.
+fn names_a_ledger(id: &str) -> bool {
+    [
+        (drift::artifact_name(id), drift::SEEN_FILE),
+        (global_drift::artifact_name(id), global_drift::SEEN_FILE),
+        (upkeep::artifact_name(id), upkeep::STATE_FILE),
+    ]
+    .iter()
+    .any(|(name, ledger)| name.eq_ignore_ascii_case(ledger))
 }
 
 #[cfg(test)]
@@ -134,11 +146,12 @@ mod tests {
     }
 
     #[test]
-    fn a_delivery_id_cannot_name_the_drift_ledger() {
-        for bad in ["seen", "SEEN", "Seen"] {
+    fn a_delivery_id_cannot_name_a_ledger_or_the_state() {
+        for bad in ["seen", "SEEN", "Seen", "state", "STATE", "State"] {
             assert!(!valid_delivery_id(bad), "{bad}");
         }
         assert!(valid_delivery_id("seen2"));
         assert!(valid_delivery_id("unseen"));
+        assert!(valid_delivery_id("states"));
     }
 }

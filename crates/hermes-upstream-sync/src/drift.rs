@@ -191,9 +191,14 @@ fn fingerprint(drift: &Py) -> String {
         ("top_level_missing", Py::strs(missing_top_level(drift))),
         ("action_missing", Py::dict(action_missing)),
     ]);
+    sha256_hex(&payload)
+}
+
+/// SHA-256 of `json.dumps(payload, sort_keys=True)`.
+pub(crate) fn sha256_hex(payload: &Py) -> String {
     format!(
         "{:x}",
-        Sha256::digest(dumps(&payload, None, true).as_bytes())
+        Sha256::digest(dumps(payload, None, true).as_bytes())
     )
 }
 
@@ -214,7 +219,7 @@ fn int(value: Option<&Py>) -> i128 {
 }
 
 /// Python's truth value of a JSON value.
-fn truthy(value: &Py) -> bool {
+pub(crate) fn truthy(value: &Py) -> bool {
     match value {
         Py::Null => false,
         Py::Bool(b) => *b,
@@ -228,7 +233,7 @@ fn truthy(value: &Py) -> bool {
 
 /// The seen file when it holds a dict whose `fingerprints` is a dict,
 /// else `{"fingerprints": {}}` (missing, unreadable or not JSON).
-fn load_seen(path: &str) -> Py {
+pub(crate) fn load_seen(path: &str) -> Py {
     fs::read_to_string(path)
         .ok()
         .and_then(|text| hermes_py::loads(&text).ok())
@@ -239,7 +244,7 @@ fn load_seen(path: &str) -> Py {
 /// `os.makedirs(dir, exist_ok=True)`, then
 /// `json.dump(value, fh, indent=2, sort_keys=True)` to `path` in it, by way
 /// of a sibling file so that a crash leaves no half-written `path`.
-fn write_json(dir: &Path, path: &str, value: &Py) -> Result<(), WorkerError> {
+pub(crate) fn write_json(dir: &Path, path: &str, value: &Py) -> Result<(), WorkerError> {
     let error = |error| WorkerError::Write {
         path: path.to_string(),
         error,

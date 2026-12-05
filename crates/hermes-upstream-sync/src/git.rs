@@ -164,6 +164,25 @@ pub fn commit_paths(
     Ok(if ok { lines(&out) } else { Vec::new() })
 }
 
+/// `git show -s --format=%H%x1f%an%x1f%aI%x1f%s`: the commit's hash,
+/// author, author date and subject, or `None` when `git` refuses, prints
+/// nothing or the line does not split into 4 (an empty subject is stripped
+/// away with the separator before it). A `sha` that begins with a dash gets
+/// `None` without running `git` (see [`is_option`]).
+pub fn commit_fields(
+    tools: &Tools,
+    repo_root: &Path,
+    sha: &str,
+) -> Result<Option<[String; 4]>, WorkerError> {
+    if is_option(sha) {
+        return Ok(None);
+    }
+    let args = ["show", "-s", "--format=%H%x1f%an%x1f%aI%x1f%s", sha];
+    let (ok, out) = git(tools, repo_root, &args)?;
+    let fields: Vec<String> = out.split('\x1f').map(str::to_string).collect();
+    Ok(if ok { fields.try_into().ok() } else { None })
+}
+
 /// The commits a push brought, oldest first: `before..after` (the last
 /// `max_commits` when that is positive) when both exist and `before` is
 /// not all zeros, else the last `max(1, max_commits)` up to `after`.

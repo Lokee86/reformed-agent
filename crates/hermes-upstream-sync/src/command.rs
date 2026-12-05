@@ -37,6 +37,9 @@ use crate::{log, Level};
 /// How long one `git` or `gh` run may take before it is killed.
 pub const TIMEOUT: Duration = Duration::from_secs(300);
 
+/// How long one `cargo run` of a parity tool may take: the script's 1,800 s.
+pub const CARGO_TIMEOUT: Duration = Duration::from_secs(1800);
+
 /// The programs the worker runs.
 pub struct Tools {
     /// `git`, by name from `PATH` unless a path is given.
@@ -44,6 +47,10 @@ pub struct Tools {
     /// `gh` where `shutil.which` would find it; `None` skips each `gh` call.
     pub gh: Option<PathBuf>,
     pub timeout: Duration,
+    /// `cargo`, by name from `PATH` unless a path is given; it runs the
+    /// parity tools, which may build them first.
+    pub cargo: PathBuf,
+    pub cargo_timeout: Duration,
 }
 
 impl Tools {
@@ -65,6 +72,8 @@ impl Tools {
             git: PathBuf::from("git"),
             gh,
             timeout: TIMEOUT,
+            cargo: PathBuf::from("cargo"),
+            cargo_timeout: CARGO_TIMEOUT,
         }
     }
 }
@@ -118,6 +127,9 @@ impl fmt::Display for WorkerError {
 #[derive(Debug)]
 pub struct Output {
     pub success: bool,
+    /// The exit code, or minus the signal that ended the run, as
+    /// `subprocess` reports it.
+    pub code: i32,
     pub stdout: String,
     pub stderr: String,
 }
@@ -174,9 +186,21 @@ pub fn run(
     let (stdout, stderr) = (text(stdout)?, text(stderr)?);
     Ok(Output {
         success: status.success(),
+        code: exit_code(status),
         stdout,
         stderr,
     })
+}
+
+#[cfg(unix)]
+fn exit_code(status: ExitStatus) -> i32 {
+    std::os::unix::process::ExitStatusExt::signal(&status)
+        .map_or_else(|| status.code().unwrap_or(0), |signal| -signal)
+}
+
+#[cfg(not(unix))]
+fn exit_code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(-1)
 }
 
 /// Polls until `poll` gives a status, `deadline` passes (`None`) or `poll`

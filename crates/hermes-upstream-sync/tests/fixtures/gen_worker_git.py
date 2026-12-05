@@ -32,6 +32,14 @@ _LOG = (
 SCRIPTS = {
     "git": _LOG + 'read -r git < "$d/real-git"\nexec "$git" "$@"\n',
     "gh": _LOG + 'cat "$d/gh-stdout"\nread -r code < "$d/gh-code"\nexit "$code"\n',
+    # The nth run prints `cargo-<n>-out` and `cargo-<n>-err` and exits with
+    # the code in `cargo-<n>-code` (0 when absent; `kill` kills itself).
+    "cargo": _LOG + (
+        'n=$(($(cat "$d/n" 2>/dev/null || echo 0) + 1))\necho $n > "$d/n"\n'
+        'cat "$d/cargo-$n-out" 2>/dev/null\ncat "$d/cargo-$n-err" >&2 2>/dev/null\n'
+        'code=0\n{ read -r code < "$d/cargo-$n-code"; } 2>/dev/null\n'
+        '[ "$code" = kill ] && kill -KILL $$\nexit "$code"\n'
+    ),
 }
 SETUP = [
     ["init", "-q", "--object-format=sha1"],

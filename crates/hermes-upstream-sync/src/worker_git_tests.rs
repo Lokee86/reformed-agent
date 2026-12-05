@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use hermes_py::{dumps, loads, str_of, Py};
 use tempfile::TempDir;
 
-use crate::command::{find, run, Tools, WorkerError, TIMEOUT};
+use crate::command::{find, run, Tools, WorkerError, CARGO_TIMEOUT, TIMEOUT};
 use crate::drift::{maybe_check_cli_surface_drift, DriftCheck};
 use crate::event::SyncEvent;
 use crate::worker_parity_tests::hex;
@@ -26,14 +26,14 @@ use crate::{git, github};
 static FIXTURE: LazyLock<Py> =
     LazyLock::new(|| loads(include_str!("../tests/fixtures/worker-git.json")).unwrap());
 
-fn strs(value: &Py) -> Vec<String> {
+pub(crate) fn strs(value: &Py) -> Vec<String> {
     let Py::List(items) = value else {
         panic!("not a list: {value:?}")
     };
     items.iter().map(str_of).collect()
 }
 
-fn int(value: &Py) -> i64 {
+pub(crate) fn int(value: &Py) -> i64 {
     let Py::Int(i) = value else {
         panic!("not an int: {value:?}")
     };
@@ -41,7 +41,7 @@ fn int(value: &Py) -> i64 {
 }
 
 /// A string as UTF-8, or `{"hex": ...}` as bytes.
-fn blob(spec: &Py) -> Vec<u8> {
+pub(crate) fn blob(spec: &Py) -> Vec<u8> {
     match spec.get("hex") {
         Some(digits) => hex(&str_of(digits)),
         None => str_of(spec).into_bytes(),
@@ -120,7 +120,10 @@ impl Work {
 }
 
 pub(crate) fn work(root: &Path, case: &Py) -> Work {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let bin = dir.path().join("bin");
     fs::create_dir(&bin).unwrap();
     let real_git = find("git", std::env::var_os("PATH")).unwrap();
@@ -154,20 +157,22 @@ pub(crate) fn work(root: &Path, case: &Py) -> Work {
         git: bin.join("git"),
         gh: gh.map(|_| find("gh", Some(bin.clone().into())).unwrap()),
         timeout: Duration::from_secs(60),
+        cargo: bin.join("cargo"),
+        cargo_timeout: Duration::from_secs(60),
     };
     Work { dir, tools }
 }
 
-fn event(spec: &Py) -> SyncEvent {
+pub(crate) fn event(spec: &Py) -> SyncEvent {
     let field = |key: &str, default: &str| spec.get(key).map_or(default.to_string(), str_of);
     SyncEvent {
         delivery_id: field("delivery_id", "d-1"),
         event_name: "push".to_string(),
         repository: field("repository", "NousResearch/hermes-agent"),
-        git_ref: "refs/heads/main".to_string(),
+        git_ref: field("ref", "refs/heads/main"),
         before_sha: field("before", ""),
         after_sha: field("after", ""),
-        compare_url: String::new(),
+        compare_url: field("compare_url", ""),
         pushed_at: String::new(),
         payload: Py::Dict(Vec::new()),
     }
@@ -233,7 +238,7 @@ fn call(work: &Work, root: &Path, case: &Py) -> Result<Py, WorkerError> {
 }
 
 /// The exception the script raised where the port returned `error`.
-fn exception(error: &WorkerError) -> &'static str {
+pub(crate) fn exception(error: &WorkerError) -> &'static str {
     match error {
         WorkerError::NotUtf8 { .. } => "UnicodeDecodeError",
         WorkerError::Spawn { error, .. } if error.kind() == std::io::ErrorKind::InvalidInput => {
@@ -439,6 +444,10 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
         (tools.git.as_os_str(), tools.timeout),
         ("git".as_ref(), TIMEOUT)
     );
+    assert_eq!(
+        (tools.cargo.as_os_str(), tools.cargo_timeout),
+        ("cargo".as_ref(), CARGO_TIMEOUT)
+    );
 
     // The fake `gh` records only the variables named here, into an owner-only
     // file in an owner-only folder: the worker's whole environment may hold
@@ -462,6 +471,8 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
         git: dir.path().join("no-such-git"),
         gh: Some(gh),
         timeout: Duration::from_secs(60),
+        cargo: dir.path().join("no-such-cargo"),
+        cargo_timeout: TIMEOUT,
     };
     assert!(github::gh_issue_comment(&tools, dir.path(), 1, "b").unwrap());
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o077;

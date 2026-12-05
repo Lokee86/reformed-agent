@@ -11,18 +11,24 @@ mod event;
 mod git;
 #[allow(dead_code)] // the worker, which calls these, lands next
 mod github;
+#[allow(dead_code)] // the worker, which calls these, lands next
+mod global_drift;
 mod listen;
 mod queue;
 #[allow(dead_code)] // the worker, which calls these, lands next
 mod report;
 #[allow(dead_code)] // the worker, which calls these, lands next
 mod surface;
+#[allow(dead_code)] // the worker, which calls these, lands next
+mod upkeep;
 #[cfg(all(test, unix))]
 mod worker_git_tests;
 #[cfg(test)]
 mod worker_parity_tests;
 #[cfg(all(test, unix))]
 mod worker_process_tests;
+#[cfg(all(test, unix))]
+mod worker_state_tests;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
