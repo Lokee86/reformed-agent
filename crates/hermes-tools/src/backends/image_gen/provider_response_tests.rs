@@ -300,7 +300,7 @@ async fn image_provider_failures_distinguish_credentials_and_connection_errors()
     std::fs::write(&reference, b"local-reference-data").unwrap();
     let mut edit = request("Edit the fixture");
     edit.image_url = Some(reference.to_string_lossy().into_owned());
-    let (generation, edit, xai, krea) = tokio::join!(
+    let (generation, edit, xai_result, krea_result) = tokio::join!(
         openai.generate(request("Generate the fixture")),
         openai.generate(edit),
         xai.generate(request("Generate the fixture")),
@@ -309,14 +309,26 @@ async fn image_provider_failures_distinguish_credentials_and_connection_errors()
     for (result, expected) in [
         (generation, "OpenAI image generation failed:"),
         (edit, "OpenAI image edit failed:"),
-        (xai, "xAI connection error:"),
-        (krea, "Krea connection error:"),
+        (xai_result, "xAI connection error:"),
+        (krea_result, "Krea connection error:"),
     ] {
         assert!(
             matches!(&result, Err(ToolError::ExecutionFailed(detail)) if detail.starts_with(expected)),
             "expected {expected:?}, got {result:?}"
         );
     }
+    let image_url = format!("{unavailable}/result.png");
+    assert!(matches!(
+        save_openrouter_compat_remote_image(&openai.client, &image_url, &cache, "openai").await,
+        Err(ToolError::ExecutionFailed(detail))
+            if detail.starts_with(&format!("Could not download generated image {image_url}:"))
+    ));
+    krea.config.poll_timeout = Duration::ZERO;
+    assert!(matches!(
+        krea.poll_krea_job("fixture-job").await,
+        Err(ToolError::ExecutionFailed(detail))
+            if detail.starts_with("Krea poll timed out for job fixture-job:")
+    ));
     assert!(!cache.exists());
 }
 
@@ -329,18 +341,20 @@ async fn image_providers_report_incomplete_response_bodies_without_caching() {
     let directory = tempfile::tempdir().unwrap();
     let cache = directory.path().join("cache");
     let serve = async move {
-        for route in [
-            "/images/generations",
-            "/responses",
-            "/chat/completions",
-            "/v1/images/generations",
-            "/generate/image/krea/krea-2/medium",
+        for (method, route) in [
+            ("POST", "/images/generations"),
+            ("POST", "/responses"),
+            ("POST", "/chat/completions"),
+            ("POST", "/v1/images/generations"),
+            ("POST", "/generate/image/krea/krea-2/medium"),
+            ("GET", "/result.png"),
+            ("GET", "/jobs/fixture-job"),
         ] {
             let (stream, _) = listener.accept().await.unwrap();
             let mut stream = BufReader::new(stream.take(8192));
             let mut line = String::new();
             stream.read_line(&mut line).await.unwrap();
-            assert_eq!(line, format!("POST {route} HTTP/1.1\r\n"));
+            assert_eq!(line, format!("{method} {route} HTTP/1.1\r\n"));
             let mut body_length = 0;
             loop {
                 line.clear();
@@ -355,8 +369,12 @@ async fn image_providers_report_incomplete_response_bodies_without_caching() {
                 }
             }
 
-            assert!((1..=4096).contains(&body_length));
-            stream.read_exact(&mut vec![0; body_length]).await.unwrap();
+            if method == "POST" {
+                assert!((1..=4096).contains(&body_length));
+                stream.read_exact(&mut vec![0; body_length]).await.unwrap();
+            } else {
+                assert_eq!(body_length, 0);
+            }
             let mut stream = stream.into_inner().into_inner();
             stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n{")
@@ -387,6 +405,10 @@ async fn image_providers_report_incomplete_response_bodies_without_caching() {
         },
         cache.clone(),
     );
+    let krea_poll = KreaImageGenBackend {
+        client: krea.client.clone(),
+        config: krea.config.clone(),
+    };
     let cases: [(ImageGenRuntimeBackend, &str); 5] = [
         (
             backend(base_url.clone(), cache.clone()).into(),
@@ -398,7 +420,7 @@ async fn image_providers_report_incomplete_response_bodies_without_caching() {
             "Failed to read Nous Portal image response:",
         ),
         (
-            xai_backend(base_url, cache.clone()).into(),
+            xai_backend(base_url.clone(), cache.clone()).into(),
             "Failed to read xAI image response:",
         ),
         (krea.into(), "Failed to read Krea submit response:"),
@@ -414,6 +436,18 @@ async fn image_providers_report_incomplete_response_bodies_without_caching() {
         );
         assert!(!cache.exists());
     }
+    let image_url = format!("{base_url}/result.png");
+    assert!(matches!(
+        save_openrouter_compat_remote_image(&krea_poll.client, &image_url, &cache, "openai").await,
+        Err(ToolError::ExecutionFailed(detail))
+            if detail.starts_with(&format!("Could not read generated image {image_url}:"))
+    ));
+    assert!(matches!(
+        krea_poll.poll_krea_job("fixture-job").await,
+        Err(ToolError::ExecutionFailed(detail))
+            if detail.starts_with("Failed to read Krea poll response:")
+    ));
+    assert!(!cache.exists());
     server.await.unwrap().expect("response fixtures timed out");
 }
 
@@ -899,6 +933,12 @@ async fn malformed_provider_responses_do_not_create_an_image() {
             ResponseTemplate::new(200).set_body_json(json!({"data": [{"b64_json": "%"}]})),
             "was not valid base64",
         ),
+        (
+            "fixture missing data URI payload",
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": [{"url": "data:image/png;base64"}]})),
+            "did not contain base64 data",
+        ),
     ] {
         Mock::given(method("POST"))
             .and(path("/images/generations"))
@@ -914,6 +954,85 @@ async fn malformed_provider_responses_do_not_create_an_image() {
         assert!(!cache.exists());
     }
     server.verify().await;
+}
+
+#[tokio::test]
+async fn openai_caches_a_nested_image_url_and_reports_a_blocked_cache() {
+    let server = MockServer::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let cache = directory.path().join("cache");
+    let download = format!("{}/result", server.uri());
+    let image = b"RIFF\x04\0\0\0WEBP";
+    Mock::given(method("POST"))
+        .and(path("/images/generations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{
+                "b64_json": " ",
+                "url": " ",
+                "file_output": {"public_url": download}
+            }]
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/result"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(image.as_slice(), "image/webp"))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let input = request("Sketch the library at Croft Manor");
+    let output = backend(server.uri(), cache.clone())
+        .generate(input.clone())
+        .await
+        .unwrap();
+    let output: Value = serde_json::from_str(&output).unwrap();
+    let saved = Path::new(output["image"].as_str().unwrap());
+    assert_eq!(saved.parent(), Some(cache.as_path()));
+    assert_eq!(saved.extension().and_then(|ext| ext.to_str()), Some("webp"));
+    assert_eq!(std::fs::read(saved).unwrap(), image);
+
+    let obstruction = directory.path().join("existing-file");
+    std::fs::write(&obstruction, b"keep this file").unwrap();
+    let blocked_cache = obstruction.join("cache");
+    let error = backend(server.uri(), blocked_cache.clone())
+        .generate(input)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ToolError::ExecutionFailed(detail)
+            if detail.starts_with(&format!("Could not create image cache directory {}:", blocked_cache.display()))
+    ));
+    assert_eq!(std::fs::read(obstruction).unwrap(), b"keep this file");
+    server.verify().await;
+}
+
+#[test]
+fn codex_image_events_ignore_keepalives_and_reject_invalid_data() {
+    let heartbeat = ": keep-alive\r\n\r\n";
+    assert!(collect_codex_image_b64_from_sse(heartbeat)
+        .unwrap()
+        .is_none());
+    let broken =
+        format!("{heartbeat}event: response.output_item.done\r\ndata: malformed JSON\r\n\r\n");
+    assert!(matches!(
+        collect_codex_image_b64_from_sse(&broken),
+        Err(ToolError::ExecutionFailed(detail)) if detail.starts_with("Failed to parse Codex image SSE payload:")
+    ));
+}
+
+#[test]
+fn krea_poll_backoff_scales_and_caps_delays() {
+    let cap = Duration::from_secs(5);
+    for (current, next) in [
+        (Duration::ZERO, Duration::ZERO),
+        (Duration::from_secs(2), Duration::from_secs(3)),
+        (Duration::from_secs(4), cap),
+    ] {
+        assert_eq!(scale_duration(current, 1.5, cap), next, "{current:?}");
+    }
 }
 
 #[tokio::test]

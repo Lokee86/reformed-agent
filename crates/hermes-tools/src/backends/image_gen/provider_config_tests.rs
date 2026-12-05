@@ -12,6 +12,7 @@ async fn image_provider_selection_preserves_scoped_settings() {
             "fal"
         );
         assert_openai_image_config(&home);
+        assert_openai_image_tier_fallbacks(&home);
         assert_xai_image_config(&home);
         assert_nous_image_config(&home);
         assert_krea_image_config(&home);
@@ -91,6 +92,27 @@ fn assert_openai_image_config(home: &Path) {
     assert_eq!(config.base_url, "https://images.fixture.invalid/v1");
     assert_eq!(config.api_key.as_deref(), Some("fixture-image-value"));
     assert_eq!(config.output_dir, home.join("cache/images"));
+}
+
+fn assert_openai_image_tier_fallbacks(home: &Path) {
+    std::fs::write(
+        home.join("config.yaml"),
+        r#"image_gen:
+  model: gpt-image-2-high
+  openai:
+    model: unavailable-fixture-tier
+  openai-codex:
+    model: unavailable-fixture-tier
+"#,
+    )
+    .unwrap();
+
+    let openai = OpenAiImageGenConfig::new(None);
+    assert_eq!(openai.model(), "gpt-image-2-high");
+    assert_eq!(openai.quality(), "high");
+    let codex = OpenAICodexImageGenConfig::new(None);
+    assert_eq!(codex.tier_id(), "gpt-image-2-high");
+    assert_eq!(codex.quality(), "high");
 }
 
 fn assert_xai_image_config(home: &Path) {

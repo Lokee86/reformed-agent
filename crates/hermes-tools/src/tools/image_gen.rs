@@ -312,6 +312,34 @@ mod tests {
         assert!(props.contains_key("reference_image_urls"));
     }
 
+    struct TextOnlyFixture;
+
+    #[async_trait]
+    impl ImageGenBackend for TextOnlyFixture {
+        async fn generate(&self, request: ImageGenerateRequest) -> Result<String, ToolError> {
+            assert!(request.source_image_urls().is_empty());
+            Ok(request.prompt)
+        }
+    }
+
+    #[tokio::test]
+    async fn text_only_image_tool_rejects_missing_prompts_and_ignores_untyped_references() {
+        let handler = ImageGenerateHandler::new(Arc::new(TextOnlyFixture));
+        assert!(handler.schema().description.contains("text-to-image only"));
+        for params in [json!({}), json!({"prompt": " "}), json!({"prompt": 7})] {
+            assert!(matches!(
+                handler.execute(params).await,
+                Err(ToolError::InvalidParams(detail)) if detail == "Missing 'prompt' parameter"
+            ));
+        }
+
+        let result = handler
+            .execute(json!({"prompt": " a sunset ", "reference_image_urls": {"url": "unused"}}))
+            .await
+            .unwrap();
+        assert_eq!(result, "a sunset");
+    }
+
     #[tokio::test]
     async fn test_image_generate_execute() {
         let backend = Arc::new(MockImageGenBackend::new(ImageGenCapabilities::text_only()));
