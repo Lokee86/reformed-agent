@@ -622,6 +622,36 @@
     }
 
     #[test]
+    fn classify_error_reads_status_codes_as_whole_tokens() {
+        for (err, want) in [
+            // A number that merely contains a code is not that status.
+            ("upstream http://127.0.0.1:50312/v1 rejected the request", ErrorClass::Fatal),
+            ("proxy at host.internal:40412 refused the body", ErrorClass::Fatal),
+            ("bad gateway config for localhost:503", ErrorClass::Fatal),
+            ("request id 1429 failed validation", ErrorClass::Fatal),
+            ("payload of 5000 bytes rejected", ErrorClass::Fatal),
+            ("bad request issued 20260429T104130Z", ErrorClass::Fatal),
+            ("quota id 4011 exceeded", ErrorClass::Fatal),
+            ("client v1.403.2 rejected the schema", ErrorClass::Fatal),
+            ("body of 1,502 items rejected", ErrorClass::Fatal),
+            ("request req_8f404ab rejected", ErrorClass::Fatal),
+            ("HTTP 401 from http://[::1]:4290/v1", ErrorClass::Auth),
+            // A real status still classifies.
+            ("HTTP 503", ErrorClass::Retryable),
+            ("status: 429", ErrorClass::RateLimit),
+            ("upstream replied (404)", ErrorClass::Retryable),
+            ("503 Service Unavailable", ErrorClass::Retryable),
+            (r#"{"error":{"status":500}}"#, ErrorClass::Retryable),
+            ("API error 403 Forbidden", ErrorClass::Auth),
+            ("HTTP 413.", ErrorClass::ContextOverflow),
+            ("status=502", ErrorClass::Retryable),
+            ("API error 429, slow down", ErrorClass::RateLimit),
+        ] {
+            assert_eq!(classify_error(err), want, "{err}");
+        }
+    }
+
+    #[test]
     fn tool_payload_validation_error_detector_matches_known_provider_signatures() {
         let strict_shape = "API error 400 Bad Request: Invalid input: expected \"function\"";
         assert!(is_tool_payload_validation_error(strict_shape));
