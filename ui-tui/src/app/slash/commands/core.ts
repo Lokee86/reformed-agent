@@ -57,10 +57,15 @@ export const coreCommands: SlashCommand[] = [
     help: 'list commands + hotkeys',
     name: 'help',
     run: (_arg, ctx) => {
-      const sections: PanelSection[] = (ctx.local.catalog?.categories ?? []).map(cat => ({
-        rows: cat.pairs,
-        title: cat.name
-      }))
+      const sections: PanelSection[] = []
+
+      for (const cat of ctx.local.catalog?.categories ?? []) {
+        const rows = cat.pairs.filter(([usage]) => !ctx.localSlashNames.includes(usage.split(/[\s,]/, 1)[0]!.slice(1).toLowerCase()))
+
+        if (rows.length) {
+          sections.push({ rows, title: cat.name })
+        }
+      }
 
       if (ctx.local.catalog?.skillCount) {
         sections.push({ text: `${ctx.local.catalog.skillCount} skill commands available — /skills to browse` })
@@ -69,12 +74,11 @@ export const coreCommands: SlashCommand[] = [
       sections.push(
         {
           rows: [
-            ['/details [hidden|collapsed|expanded|cycle]', 'set global agent detail visibility mode'],
+            ...ctx.localSlashHelp,
             [
               '/details <section> [hidden|collapsed|expanded|reset]',
               'override one section (thinking/tools/subagents/activity)'
-            ],
-            ['/fortune [random|daily]', 'show a random or daily local fortune']
+            ]
           ],
           title: 'TUI'
         },
@@ -243,6 +247,7 @@ export const coreCommands: SlashCommand[] = [
     aliases: ['detail'],
     help: 'control agent detail visibility (global or per-section)',
     name: 'details',
+    usage: '/details [hidden|collapsed|expanded|cycle]',
     run: (arg, ctx) => {
       const { gateway, transcript, ui } = ctx
 
@@ -306,6 +311,7 @@ export const coreCommands: SlashCommand[] = [
   {
     help: 'local fortune',
     name: 'fortune',
+    usage: '/fortune [random|daily]',
     run: (arg, ctx) => {
       const key = arg.trim().toLowerCase()
 

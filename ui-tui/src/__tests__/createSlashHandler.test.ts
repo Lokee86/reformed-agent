@@ -34,6 +34,23 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
+  it('shows terminal commands and aliases once in help alongside remote commands', () => {
+    const ctx = buildCtx({ local: { ...buildLocal(), catalog: {
+      canon: {}, categories: [
+        { name: 'Backend', pairs: [['/quit', 'remote meaning'], ['/version', 'Version']] },
+        { name: 'Old shortcuts', pairs: [['/q', 'Queue']] }
+      ], pairs: [], skillCount: 0, sub: {}
+    } as any } })
+
+    createSlashHandler(ctx)('/help')
+    const sections = ctx.transcript.panel.mock.calls[0]![1] as Array<{ title: string; rows?: [string, string][] }>
+    const rows = sections.find(section => section.title === 'TUI')!.rows!
+
+    expect(rows.map(([name]) => name)).toEqual(expect.arrayContaining(['/quit, /exit, /q', '/status', '/reload-skills, /reload_skills']))
+    expect(sections.find(section => section.title === 'Backend')?.rows).toEqual([['/version', 'Version']])
+    expect(sections.some(section => section.title === 'Old shortcuts')).toBe(false)
+  })
+
   it('routes /status to live session.status instead of slash worker', async () => {
     patchUiState({ sid: 'sid-abc' })
     const rpc = vi.fn(() => Promise.resolve({ output: 'Hermes TUI Status' }))
@@ -223,12 +240,45 @@ describe('createSlashHandler', () => {
 
     expect(rpc).toHaveBeenCalledWith('skills.reload', {})
     await vi.waitFor(() => {
+      expect(rpc).toHaveBeenCalledWith('commands.catalog', {
+        local_names: expect.arrayContaining(['queue', 'help', 'q'])
+      })
       expect(ctx.transcript.page).toHaveBeenCalledWith('42 skill(s) available', 'Reload Skills')
       expect(ctx.local.setCatalog).toHaveBeenCalledWith(
         expect.objectContaining({ canon: { '/new-skill': '/new-skill' }, pairs: [['/new-skill', 'demo']] })
       )
     })
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
+  })
+
+  it('runs a skill added mid-session after /reload-skills, whether or not the reload succeeds', async () => {
+    const canon = { '/git': '/git', '/git-commit': '/git-commit' }
+
+    for (const reloaded of [{ output: 'Reloaded' }, null]) {
+      const rpc = vi.fn((method: string) =>
+        Promise.resolve(
+          method === 'skills.reload' ? reloaded : method === 'commands.catalog' ? { canon, pairs: [['/git', 'Git']] } : {}
+        )
+      )
+
+      const before = buildCtx({ gateway: { ...buildGateway(), rpc }, local: { catalog: { canon: { '/git-commit': '/git-commit' } } } })
+
+      createSlashHandler(before)('/reload-skills')
+      await vi.waitFor(() => expect(before.local.setCatalog).toHaveBeenCalledWith(expect.objectContaining({ canon })))
+
+      // The app builds a new handler when the catalogue changes.
+      const request = vi.fn((method: string, params?: { name?: string }) =>
+        method === 'slash.exec'
+          ? Promise.reject(new Error('use command.dispatch'))
+          : Promise.resolve({ message: 'Show the status.', name: params?.name, type: 'skill' })
+      )
+
+      const after = buildCtx({ gateway: { gw: { getLogTail: vi.fn(() => ''), request } }, local: { catalog: { canon } } })
+
+      expect(createSlashHandler(after)('/git')).toBe(true)
+      await vi.waitFor(() => expect(after.transcript.sys).toHaveBeenCalledWith('⚡ loading skill: git'))
+      expect(request).toHaveBeenCalledWith('slash.exec', { command: 'git', session_id: null })
+    }
   })
 
   // Regressions from Copilot review on #19835: /voice output + frontend
@@ -508,6 +558,36 @@ describe('createSlashHandler', () => {
     expect(ctx.transcript.panel).toHaveBeenCalledWith(expect.any(String), expect.any(Array))
   })
 
+  it('dispatches the Unicode spelling advertised by the gateway, including through an alias', async () => {
+    const request = vi.fn((method: string, params: Record<string, unknown>) => {
+      if (method === 'slash.exec') {
+        return Promise.reject(new Error('use command.dispatch'))
+      }
+
+      if (params.name === 'chain') {
+        return Promise.resolve({ type: 'alias', target: 'Édit' })
+      }
+
+      if (params.name === 'Édit') {
+        return Promise.resolve({ type: 'send', message: String(params.arg) })
+      }
+
+      return Promise.reject(new Error('unknown command'))
+    })
+
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), gw: { ...buildGateway().gw, request } },
+      local: { catalog: { canon: { '/chain': '/chain', '/Édit': '/Édit', '/édit': '/édit' } } }
+    })
+
+    const handle = createSlashHandler(ctx)
+
+    handle('/ÉD first')
+    await vi.waitFor(() => expect(ctx.transcript.send).toHaveBeenCalledWith('first'))
+    handle('/CHAIN second')
+    await vi.waitFor(() => expect(ctx.transcript.send).toHaveBeenCalledWith('second'))
+  })
+
   it('lets exact catalog commands win over longer prefix matches', async () => {
     const ctx = buildCtx({
       local: {
@@ -545,6 +625,91 @@ describe('createSlashHandler', () => {
     expect(createSlashHandler(ctx)('/stat')).toBe(true)
     expect(ctx.transcript.sys).toHaveBeenCalledWith('ambiguous command: /status, /statusbar')
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
+  })
+
+  it('counts terminal commands the catalogue leaves out when expanding a prefix', () => {
+    const ctx = buildCtx({ local: { catalog: { canon: { '/stencil': '/stencil' } } } })
+    const handle = createSlashHandler(ctx)
+
+    expect(handle('/ste hello')).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('ambiguous command: /stencil, /steer')
+    expect(handle('/redr')).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('ui redrawn')
+    expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
+  })
+
+  it('expands a prefix of one terminal alias to that alias, which reads its own name', () => {
+    const ctx = buildCtx({ local: { catalog: { canon: {} } } })
+
+    expect(createSlashHandler(ctx)('/ne My title')).toBe(true)
+    getOverlayState().confirm?.onConfirm()
+    expect(ctx.session.newSession).toHaveBeenCalledWith('new session started', 'My title')
+  })
+
+  it('expands a prefix of several names of one terminal command to that command', () => {
+    const ctx = buildCtx({ local: { catalog: { canon: {} } } })
+
+    expect(createSlashHandler(ctx)('/deta')).toBe(true)
+    expect(ctx.gateway.rpc).toHaveBeenCalledWith('config.get', { key: 'details_mode' })
+    expect(ctx.transcript.sys).not.toHaveBeenCalled()
+  })
+
+  it('sends a typed gateway name as typed, even where it begins a terminal name', async () => {
+    for (const [name, target] of [
+      ['c', 'compress'],
+      ['e', 'compress'],
+      ['y', 'compress']
+    ]) {
+      const ctx = buildCtx({
+        gateway: {
+          gw: {
+            getLogTail: vi.fn(() => ''),
+            request: vi.fn((method: string) =>
+              method === 'slash.exec'
+                ? Promise.reject(new Error('use command.dispatch'))
+                : Promise.resolve({ target, type: 'alias' })
+            )
+          }
+        },
+        local: { catalog: { canon: { [`/${name}`]: `/${name}` } } }
+      })
+
+      expect(createSlashHandler(ctx)(`/${name}`)).toBe(true)
+      await vi.waitFor(() => expect(ctx.gateway.rpc).toHaveBeenCalledWith('session.compress', { session_id: null }))
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith('command.dispatch', { arg: '', name, session_id: null })
+      expect(ctx.session.die).not.toHaveBeenCalled()
+      expect(ctx.transcript.sys).not.toHaveBeenCalledWith(expect.stringMatching(/^ambiguous/))
+    }
+  })
+
+  it('runs an alias target only as a full name, never as a prefix of another', async () => {
+    const request = vi.fn((method: string, params?: { name?: string }) =>
+      method === 'command.dispatch' && params?.name === 'x'
+        ? Promise.resolve({ target: 'e', type: 'alias' })
+        : Promise.reject(new Error(`unknown command: ${params?.name ?? method}`))
+    )
+
+    const ctx = buildCtx({ gateway: { gw: { getLogTail: vi.fn(() => ''), request } }, local: { catalog: { canon: { '/x': '/x' } } } })
+
+    expect(createSlashHandler(ctx)('/x')).toBe(true)
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledWith('error: unknown command: e'))
+    expect(request).toHaveBeenCalledWith('slash.exec', { command: 'e', session_id: null })
+    expect(ctx.session.die).not.toHaveBeenCalled()
+  })
+
+  it('sends an unserved gateway name as typed, and any name while the catalogue is missing', () => {
+    for (const catalog of [{ canon: { '/redr': '/redr' } }, null]) {
+      const ctx = buildCtx({ local: { catalog } })
+
+      expect(createSlashHandler(ctx)('/redr')).toBe(true)
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', { command: 'redr', session_id: null })
+      expect(ctx.transcript.sys).not.toHaveBeenCalledWith('ui redrawn')
+    }
+
+    const ctx = buildCtx({ local: { catalog: { canon: {} } } })
+
+    expect(createSlashHandler(ctx)('/zzqx')).toBe(true)
+    expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', { command: 'zzqx', session_id: null })
   })
 
   it('falls through to command.dispatch for skill commands and sends the message', async () => {

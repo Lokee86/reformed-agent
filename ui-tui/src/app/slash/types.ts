@@ -6,6 +6,8 @@ export interface SlashRunCtx extends SlashHandlerContext {
   flight: number
   guarded: <T>(fn: (r: T) => void) => (r: null | T) => void
   guardedErr: (e: unknown) => void
+  localSlashHelp: [string, string][]
+  localSlashNames: string[]
   sid: null | string
   slashFlightRef: MutableRefObject<number>
   stale: () => boolean

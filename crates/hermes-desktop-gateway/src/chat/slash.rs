@@ -1,5 +1,6 @@
-//! Slash commands and pasted text: `slash.exec`, `command.dispatch` and `paste.collapse`
-//! (upstream tui_gateway/methods_tools.py and methods_complete.py).
+//! Slash commands and pasted text: `slash.exec`, `command.dispatch`, `skills.reload` and
+//! `paste.collapse` (upstream tui_gateway/methods_tools.py and methods_complete.py); the
+//! catalogue and its completion are in `catalog`.
 //!
 //! The CLI's own slash commands run against the interactive CLI and cannot be reached from
 //! here, so `slash.exec` answers a few itself and refuses the rest with 4018, which sends both
@@ -27,13 +28,29 @@ use serde_json::{json, Map, Value};
 
 use super::{Chat, Handler, Request, RpcError, INVALID_PARAMS, SESSION_NOT_FOUND};
 
+mod catalog;
+
 pub(super) const METHODS: &[(&str, Handler)] = &[
+    ("commands.catalog", |r| {
+        Box::pin(blocking(r, catalog::catalog))
+    }),
+    ("complete.slash", |r| {
+        Box::pin(blocking(r, catalog::complete))
+    }),
     ("slash.exec", |r| Box::pin(blocking(r, slash_exec))),
     ("command.dispatch", |r| {
         Box::pin(blocking(r, command_dispatch))
     }),
+    ("skills.reload", |r| Box::pin(blocking(r, skills_reload))),
     ("paste.collapse", |r| Box::pin(blocking(r, paste_collapse))),
 ];
+
+/// `skills.reload {}`: `{output}`, the installed skills now. Skills are read from disk whenever
+/// a name is resolved, so nothing is cached to clear; the terminal reads the catalogue after this.
+fn skills_reload(chat: &Chat, _: &Map<String, Value>) -> Result<Value, RpcError> {
+    let snapshot = installed_skill_slash_command_snapshot(&skill_config(chat));
+    Ok(json!({"output": render_skill_slash_command_snapshot(&snapshot)}))
+}
 
 /// Upstream's codes: an empty command or paste, and a command this backend cannot run.
 const EMPTY: i64 = 4004;
@@ -97,13 +114,17 @@ fn dispatchable(chat: &Chat, name: &str, arg: &str) -> Result<bool, RpcError> {
     if let Some(quick) = chat.config.quick_commands.get(name) {
         // command.dispatch answers a quick command before anything else, and serves only an
         // alias with a target: an exec quick command runs nothing here.
-        return Ok(quick.kind.trim().eq_ignore_ascii_case("alias")
-            && quick
-                .target
-                .as_deref()
-                .is_some_and(|t| !t.trim().is_empty()));
+        return Ok(quick_alias(quick).is_some());
     }
     Ok(matches!(name, "queue" | "q" | "steer") || skill(chat, name, arg)?.is_some())
+}
+
+fn quick_alias(quick: &hermes_config::QuickCommandConfig) -> Option<&str> {
+    let target = quick.target.as_deref()?.trim().trim_start_matches('/');
+    (quick.kind.trim().eq_ignore_ascii_case("alias")
+        && !target.is_empty()
+        && !target.starts_with(char::is_whitespace))
+    .then_some(target)
 }
 
 /// `command.dispatch {name, arg, session_id?}`: a directive for the client, in upstream's
@@ -117,15 +138,8 @@ fn command_dispatch(chat: &Chat, params: &Map<String, Value>) -> Result<Value, R
     let arg = string(params, "arg")?.trim();
     if let Some(quick) = chat.config.quick_commands.get(&name) {
         return match quick.kind.trim().to_ascii_lowercase().as_str() {
-            "alias" => match quick
-                .target
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-            {
-                Some(target) => {
-                    Ok(json!({"type": "alias", "target": target.trim_start_matches('/')}))
-                }
+            "alias" => match quick_alias(quick) {
+                Some(target) => Ok(json!({"type": "alias", "target": target})),
                 None => Err((
                     DISPATCH_FAILED,
                     format!("quick command /{name} has no target"),

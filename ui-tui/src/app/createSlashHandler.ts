@@ -1,9 +1,9 @@
-import { parseSlashCommand } from '../domain/slash.js'
+import { gatewayCommandName, parseSlashCommand } from '../domain/slash.js'
 import type { SlashExecResponse } from '../gatewayTypes.js'
 import { asCommandDispatch, rpcErrorMessage } from '../lib/rpc.js'
 
 import type { SlashHandlerContext } from './interfaces.js'
-import { findSlashCommand } from './slash/registry.js'
+import { findSlashCommand, localSlashHelp, localSlashNames } from './slash/registry.js'
 import type { SlashRunCtx } from './slash/types.js'
 import { getUiState } from './uiStore.js'
 
@@ -12,7 +12,8 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
   const { catalog } = ctx.local
   const { page, send, sys } = ctx.transcript
 
-  const handler = (cmd: string): boolean => {
+  // `viaAlias`: an alias's target runs only as a full name, as it did before the catalogue.
+  const handler = (cmd: string, viaAlias = false): boolean => {
     const flight = ++ctx.slashFlightRef.current
     const ui = getUiState()
     const sid = ui.sid
@@ -35,7 +36,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
       }
     }
 
-    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, sid, stale, ui }
+    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, localSlashHelp, localSlashNames, sid, stale, ui }
 
     const found = findSlashCommand(parsed.name)
 
@@ -46,24 +47,29 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
     }
 
     if (catalog?.canon) {
-      const needle = `/${parsed.name}`.toLowerCase()
-      const exact = Object.entries(catalog.canon).find(([alias]) => alias.toLowerCase() === needle)?.[1]
+      const needle = `/${parsed.name}`
+      const exact = Object.entries(catalog.canon).find(([alias]) => gatewayCommandName(alias) === needle)?.[1]
 
       if (exact) {
-        if (exact.toLowerCase() !== needle) {
+        if (gatewayCommandName(exact) !== needle) {
           return handler(`${exact}${argTail}`)
         }
-      } else {
+      } else if (!viaAlias) {
+        // The gateway leaves this terminal's commands out of `canon`, so they join the test here.
+        const local = localSlashNames.filter(name => `/${name}`.startsWith(needle))
+
         const matches = [
-          ...new Set(
-            Object.entries(catalog.canon)
-              .filter(([alias]) => alias.startsWith(needle))
-              .map(([, canon]) => canon)
-          )
+          ...new Set([
+            ...Object.entries(catalog.canon)
+              .filter(([alias]) => gatewayCommandName(alias).startsWith(needle))
+              .map(([, canon]) => canon),
+            ...local.map(name => `/${findSlashCommand(name)!.name}`)
+          ])
         ]
 
-        if (matches.length === 1 && matches[0]!.toLowerCase() !== needle) {
-          return handler(`${matches[0]}${argTail}`)
+        if (matches.length === 1 && gatewayCommandName(matches[0]!) !== needle) {
+          // A lone terminal alias runs under its own name, which `/new` reads.
+          return handler(`${local.length === 1 ? `/${local[0]}` : matches[0]}${argTail}`)
         }
 
         if (matches.length > 1) {
@@ -104,7 +110,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
             }
 
             if (d.type === 'alias') {
-              return handler(`/${d.target}${argTail}`)
+              return handler(`/${d.target}${argTail}`, true)
             }
 
             if (d.type === 'skill') {

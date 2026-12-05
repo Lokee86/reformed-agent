@@ -297,12 +297,11 @@ pub fn installed_skill_slash_command_snapshot(
             continue;
         }
         let slug = slugify_skill_command_name(&skill.name);
-        if slug.is_empty() || !skill_allowed(&skill.name, &slug, &config.enabled, &config.disabled)
+        // Invocation stops at the first matching slug even when that skill is disabled.
+        if slug.is_empty()
+            || !seen_slugs.insert(slug.clone())
+            || !skill_allowed(&skill.name, &slug, &config.enabled, &config.disabled)
         {
-            skipped = skipped.saturating_add(1);
-            continue;
-        }
-        if !seen_slugs.insert(slug.clone()) {
             skipped = skipped.saturating_add(1);
             continue;
         }

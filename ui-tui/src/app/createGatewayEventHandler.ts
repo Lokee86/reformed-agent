@@ -18,6 +18,7 @@ import type { Msg, SubagentProgress } from '../types.js'
 import { applyDelegationStatus, getDelegationState } from './delegationStore.js'
 import type { GatewayEventHandlerContext } from './interfaces.js'
 import { patchOverlayState } from './overlayStore.js'
+import { localSlashNames } from './slash/registry.js'
 import { turnController } from './turnController.js'
 import { getUiState, patchUiState } from './uiStore.js'
 
@@ -190,7 +191,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       applySkin(skin)
     }
 
-    rpc<CommandsCatalogResponse>('commands.catalog', {})
+    rpc<CommandsCatalogResponse>('commands.catalog', { local_names: localSlashNames })
       .then(r => {
         if (!r?.pairs) {
           return

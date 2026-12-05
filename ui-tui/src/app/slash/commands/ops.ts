@@ -447,29 +447,31 @@ export const opsCommands: SlashCommand[] = [
     run: (_arg, ctx) => {
       ctx.gateway
         .rpc<SkillsReloadResponse>('skills.reload', {})
-        .then(
-          ctx.guarded<SkillsReloadResponse>(r => {
-            ctx.transcript.page(r.output || 'skills reloaded', 'Reload Skills')
-            ctx.gateway
-              .rpc<CommandsCatalogResponse>('commands.catalog', {})
-              .then(
-                ctx.guarded<CommandsCatalogResponse>(catalog => {
-                  if (!catalog?.pairs) {
-                    return
-                  }
+        .then(reloaded => {
+          ctx.guarded<SkillsReloadResponse>(r => ctx.transcript.page(r.output || 'skills reloaded', 'Reload Skills'))(
+            reloaded
+          )
 
-                  ctx.local.setCatalog({
-                    canon: (catalog.canon ?? {}) as Record<string, string>,
-                    categories: catalog.categories ?? [],
-                    pairs: catalog.pairs as [string, string][],
-                    skillCount: (catalog.skill_count ?? 0) as number,
-                    sub: (catalog.sub ?? {}) as Record<string, string[]>
-                  })
+          // Read the catalogue again even when the reload failed: a gateway without
+          // `skills.reload` still lists skills added since it started.
+          return ctx.gateway
+            .rpc<CommandsCatalogResponse>('commands.catalog', { local_names: ctx.localSlashNames })
+            .then(
+              ctx.guarded<CommandsCatalogResponse>(catalog => {
+                if (!catalog?.pairs) {
+                  return
+                }
+
+                ctx.local.setCatalog({
+                  canon: (catalog.canon ?? {}) as Record<string, string>,
+                  categories: catalog.categories ?? [],
+                  pairs: catalog.pairs as [string, string][],
+                  skillCount: (catalog.skill_count ?? 0) as number,
+                  sub: (catalog.sub ?? {}) as Record<string, string[]>
                 })
-              )
-              .catch(() => {})
-          })
-        )
+              })
+            )
+        })
         .catch(ctx.guardedErr)
     }
   },

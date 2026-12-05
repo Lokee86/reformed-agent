@@ -573,6 +573,9 @@ describe('createGatewayEventHandler', () => {
     createGatewayEventHandler(ctx)({ payload: {}, type: 'gateway.ready' } as any)
 
     await vi.waitFor(() => expect(newSession).toHaveBeenCalled())
+    expect(ctx.gateway.rpc).toHaveBeenCalledWith('commands.catalog', {
+      local_names: expect.arrayContaining(['queue', 'help', 'q'])
+    })
     expect(resumeById).not.toHaveBeenCalled()
   })
 
