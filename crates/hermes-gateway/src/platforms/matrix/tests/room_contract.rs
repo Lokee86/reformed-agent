@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use wiremock::matchers::{body_json, body_string, header, path_regex, query_param};
 
 const ROOM: &str = "!room:fixture.invalid";
@@ -121,6 +122,57 @@ async fn rejected_uploads_and_bad_replies_never_send_a_room_event() {
 }
 
 #[tokio::test]
+async fn uploaded_files_report_rejected_sends_and_invalid_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("field-notes.txt");
+    std::fs::write(&source, b"notes").unwrap();
+
+    for (status, body, expected) in [
+        (
+            429,
+            "fixture rate limit",
+            "Matrix media send error: fixture rate limit",
+        ),
+        (200, "{", "Matrix media parse:"),
+    ] {
+        let server = MockServer::start().await;
+        let adapter = room_adapter(&server);
+        let authorization = format!("Bearer {TOKEN}");
+        let uri = "mxc://fixture.invalid/notes";
+        Mock::given(method("POST"))
+            .and(path(UPLOAD))
+            .and(header("authorization", authorization.clone()))
+            .and(query_param("filename", "field-notes.txt"))
+            .and(body_string("notes"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"content_uri": uri})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path_regex(SEND))
+            .and(header("authorization", authorization))
+            .and(body_json(json!({
+                "msgtype": "m.file",
+                "body": "field-notes.txt",
+                "url": uri,
+                "info": {"mimetype": "text/plain", "size": 5}
+            })))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        assert!(
+            matches!(
+                adapter.send_file(ROOM, source.to_str().unwrap(), None).await,
+                Err(GatewayError::SendFailed(detail)) if detail.contains(expected)
+            ),
+            "response {status} should produce {expected}"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+}
+#[tokio::test]
 async fn rejected_image_downloads_send_plain_text_with_optional_captions() {
     let server = MockServer::start().await;
     let adapter = room_adapter(&server);
@@ -149,7 +201,7 @@ async fn rejected_image_downloads_send_plain_text_with_optional_captions() {
 }
 
 #[tokio::test]
-async fn sync_delivers_messages_and_stops_when_the_continuation_is_rejected() {
+async fn sync_retries_a_transient_failure_then_stops_when_the_continuation_is_rejected() {
     let server = MockServer::start().await;
     let mut adapter = room_adapter(&server);
     adapter.native_decrypt = None;
@@ -158,23 +210,46 @@ async fn sync_delivers_messages_and_stops_when_the_continuation_is_rejected() {
     Mock::given(method("GET"))
         .and(path(SYNC))
         .and(header("authorization", authorization.clone()))
+        .and(query_param("since", "fixture-malformed"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(matches!(
+        adapter.sync_once(Some("fixture-malformed")).await,
+        Err(GatewayError::ConnectionFailed(detail)) if detail.starts_with("Matrix sync parse failed:")
+    ));
+
+    Mock::given(method("GET"))
+        .and(path(SYNC))
+        .and(header("authorization", authorization.clone()))
         .and(query_param("since", "fixture-next"))
         .respond_with(ResponseTemplate::new(403).set_body_string("fixture sync access denied"))
         .expect(1)
         .mount(&server)
         .await;
+    let attempts = AtomicUsize::new(0);
+    let success = ResponseTemplate::new(200).set_body_json(json!({
+        "next_batch":"fixture-next",
+        "rooms":{"join":{(ROOM):{"timeline":{"events":[
+            {"type":"m.room.message","event_id":"$sync-fixture","sender":"@alice:fixture.invalid",
+             "content":{"msgtype":"m.text","body":"fixture message"}}
+        ]}}}}
+    }));
     Mock::given(method("GET"))
         .and(path(SYNC))
         .and(header("authorization", authorization))
-        .and(|request: &wiremock::Request| !request.url.query_pairs().any(|(key, _)| key == "since"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "next_batch":"fixture-next",
-            "rooms":{"join":{(ROOM):{"timeline":{"events":[
-                {"type":"m.room.message","event_id":"$sync-fixture","sender":"@alice:fixture.invalid",
-                 "content":{"msgtype":"m.text","body":"fixture message"}}
-            ]}}}}
-        })))
-        .expect(1)
+        .and(|request: &wiremock::Request| {
+            !request.url.query_pairs().any(|(key, _)| key == "since")
+        })
+        .respond_with(move |_: &wiremock::Request| {
+            if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                ResponseTemplate::new(503).set_body_string("fixture temporarily unavailable")
+            } else {
+                success.clone()
+            }
+        })
+        .expect(2)
         .mount(&server)
         .await;
     adapter.start().await.unwrap();
@@ -189,9 +264,184 @@ async fn sync_delivers_messages_and_stops_when_the_continuation_is_rejected() {
         matches!(stopped, Err(GatewayError::Auth(detail)) if detail.contains("fixture sync access denied"))
     );
     assert!(!adapter.is_running());
+    assert!(!adapter.is_sync_running());
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].body, "fixture message");
     assert_eq!(messages[0].event_id, "$sync-fixture");
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn room_key_claims_stop_at_the_failed_homeserver_step() {
+    let peer = "@alice:fixture.invalid";
+    let stages = [
+        (
+            "GET",
+            MEMBERS,
+            None,
+            json!({"chunk": [{"state_key": peer, "content": {"membership": "join"}}]}),
+            "Matrix room members",
+        ),
+        (
+            "POST",
+            "/_matrix/client/v3/keys/query",
+            Some(json!({"device_keys": {(peer): []}})),
+            json!({"device_keys": {(peer): {"PEER": {}}}}),
+            "Matrix keys/query",
+        ),
+        (
+            "POST",
+            "/_matrix/client/v3/keys/claim",
+            Some(json!({
+                "timeout": 10_000,
+                "one_time_keys": {(peer): {"PEER": "signed_curve25519"}}
+            })),
+            json!({}),
+            "Matrix keys/claim",
+        ),
+    ];
+    for (failed, (_, _, _, _, prefix)) in stages.iter().enumerate() {
+        for (status, body, failure) in [
+            (503, "fixture homeserver unavailable", "error"),
+            (200, "{", "parse"),
+        ] {
+            let server = MockServer::start().await;
+            let adapter = room_adapter(&server);
+            let e2ee = MatrixE2ee::new(
+                adapter.client.clone(),
+                server.uri(),
+                TOKEN.into(),
+                adapter.config.user_id.clone(),
+            );
+            for (step, (verb, route, payload, reply, _)) in
+                stages.iter().enumerate().take(failed + 1)
+            {
+                let mut mock = Mock::given(method(*verb))
+                    .and(path(*route))
+                    .and(header("authorization", format!("Bearer {TOKEN}")));
+                if let Some(payload) = payload {
+                    mock = mock.and(body_json(payload.clone()));
+                }
+                let response = if step == failed {
+                    ResponseTemplate::new(status).set_body_string(body)
+                } else {
+                    ResponseTemplate::new(200).set_body_json(reply)
+                };
+                mock.respond_with(response).expect(1).mount(&server).await;
+            }
+
+            let result = e2ee.share_room_keys(ROOM).await;
+            let Err(GatewayError::ConnectionFailed(detail)) = result else {
+                panic!("{prefix} should report {failure}: {result:?}");
+            };
+            assert!(
+                detail.starts_with(&format!("{prefix} {failure}")),
+                "{detail}"
+            );
+            if status == 503 {
+                assert!(detail.contains(body), "{detail}");
+            }
+            assert!(!e2ee.is_room_marked_encrypted(ROOM));
+            assert_eq!(server.received_requests().await.unwrap().len(), failed + 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn sync_delivers_plain_messages_when_the_crypto_requests_fail() {
+    let server = MockServer::start().await;
+    let mut adapter = room_adapter(&server);
+    adapter.native_decrypt = Some(MatrixNativeDecryptConfig {
+        device_id_override: Some("FIXTUREDEVICE".into()),
+    });
+    adapter.decrypt_ffi = None;
+    let authorization = format!("Bearer {TOKEN}");
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/keys/upload"))
+        .and(header("authorization", authorization.clone()))
+        .respond_with(ResponseTemplate::new(503).set_body_string("fixture key upload unavailable"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(SYNC))
+        .and(header("authorization", authorization))
+        .and(query_param("since", "fixture-cursor"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "next_batch": "fixture-next",
+            "device_one_time_keys_count": {"signed_curve25519": "invalid count"},
+            "rooms": {"join": {(ROOM): {"timeline": {"events": [{
+                "type": "m.room.message",
+                "event_id": "$fixture-plain",
+                "sender": "@alice:fixture.invalid",
+                "content": {"msgtype": "m.text", "body": "The meeting moved."}
+            }]}}}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (messages, cursor) = adapter.sync_once(Some("fixture-cursor")).await.unwrap();
+    assert_eq!(cursor.as_deref(), Some("fixture-next"));
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].body, "The meeting moved.");
+    assert_eq!(messages[0].event_id, "$fixture-plain");
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    server.verify().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn decrypt_bridge_reports_process_output_and_timeout_errors() {
+    let server = MockServer::start().await;
+    let adapter = room_adapter(&server);
+    let fixture = tempfile::tempdir().unwrap();
+    let pid_file = fixture.path().join("bridge.pid");
+    for (script, expected) in [
+        (
+            "printf '%s' 'fixture decoder error' >&2; exit 7",
+            "fixture decoder error",
+        ),
+        ("exit 8", "process exited with"),
+        (r"printf '\377'", "stdout is not valid UTF-8"),
+        (
+            r#"printf '%s' "$$" > "$1"; exec sleep 5"#,
+            "process timed out",
+        ),
+    ] {
+        let config = MatrixDecryptFfiConfig {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("cat >/dev/null; {script}"),
+                "matrix-bridge".into(),
+                pid_file.to_str().unwrap().into(),
+            ],
+            timeout: std::time::Duration::from_secs(2),
+        };
+        let result = adapter.run_decrypt_ffi(
+            ROOM,
+            "$fixture-encrypted",
+            "@alice:fixture.invalid",
+            &json!({"type": "m.room.encrypted"}),
+            &config,
+        );
+        let detail = result.expect_err(script);
+        assert!(detail.contains(expected), "{script}: {detail}");
+    }
+    let pid: u32 = std::fs::read_to_string(pid_file).unwrap().parse().unwrap();
+    assert!(pid > 1);
+    let still_present = tokio::process::Command::new("/bin/sh")
+        .args(["-c", "kill -0 \"$1\"", "matrix-bridge", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await
+        .unwrap()
+        .success();
+    assert!(
+        !still_present,
+        "timed-out bridge process {pid} still exists"
+    );
 }
 
 #[tokio::test]
