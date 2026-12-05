@@ -163,6 +163,7 @@ async fn a_home_with_no_config_reads_upstreams_defaults() {
         ("daybreak", json!({"value": false})),
         ("prompt", json!({"prompt": ""})),
         ("skin", json!({"value": "default"})),
+        ("indicator", json!({"value": "kaomoji"})),
         ("details_mode", json!({"value": "collapsed"})),
         ("thinking_mode", json!({"value": "collapsed"})),
         ("density", json!({"value": "off"})),
@@ -408,6 +409,28 @@ async fn a_profile_this_chat_does_not_serve_is_refused() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn indicator_reports_the_style_the_terminal_draws() {
+    let (mut client, home) = start("").await;
+    for (configured, expected) in [
+        (" ASCII ", "ascii"),
+        ("Emoji", "emoji"),
+        ("kaomoji", "kaomoji"),
+        ("unicode", "unicode"),
+        ("unknown", "kaomoji"),
+    ] {
+        std::fs::write(
+            home.path().join("config.yaml"),
+            format!("display:\n  tui_status_indicator: '{configured}'\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            result(&mut client, json!({"key": "indicator"})).await,
+            json!({"value": expected})
+        );
+    }
+}
+
 /// Upstream's other keys: a stock client reads each of these as an unserved key (the
 /// approval keys it swallows) and goes on with its own default.
 #[tokio::test(flavor = "multi_thread")]
@@ -417,7 +440,6 @@ async fn the_keys_not_served_here_answer_unknown_key() {
         "fast",
         "personality",
         "provider",
-        "indicator",
         "focus",
         "profile",
         "approval_mode",
