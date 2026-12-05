@@ -5734,14 +5734,23 @@ dependencies = [
 name = "reformed-desktop"
 version = "0.22.0"
 dependencies = [
+ "axum",
  "clap",
  "eframe",
  "egui_kittest",
  "fontdb",
+ "futures",
  "hermes-config",
+ "hermes-desktop-gateway",
+ "serde",
+ "serde_json",
  "skrifa",
  "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
  "winit",
+ "zeroize",
 ]
 
 [[package]]

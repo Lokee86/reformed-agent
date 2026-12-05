@@ -1,0 +1,46 @@
+//! The gateway's session token: the one type for it in the app, held in a zeroising buffer
+//! and never printed.
+
+use std::fmt;
+use std::net::SocketAddr;
+
+use zeroize::Zeroizing;
+
+use crate::client::Error;
+
+/// The gateway takes tokens of at least this many characters.
+const MIN_LEN: usize = 32;
+
+/// ... and at most this many: its token line holds 4096 bytes with its ending.
+const MAX_LEN: usize = 4095;
+
+/// A gateway session token. It has no `Display`, no `Clone` and no way to read it back, and
+/// its `Debug` shows no value. The buffer is zeroised on drop; the copies the WebSocket
+/// library makes of the request are not the app's to clear.
+pub struct Token(Zeroizing<String>);
+
+impl Token {
+    /// Takes `value`, which must be 32 to 4095 characters of `A-Z a-z 0-9 . _ ~ -`, so that
+    /// it is a token the gateway accepts and can go into a URL as it is. A token the engine
+    /// supervisor generated (random bytes as hexadecimal text, 64 characters) is one. The
+    /// error never contains the value, and a rejected value is zeroised too.
+    pub fn new(value: String) -> Result<Token, Error> {
+        let value = Zeroizing::new(value);
+        let allowed = |c: char| c.is_ascii_alphanumeric() || "._~-".contains(c);
+        if !(MIN_LEN..=MAX_LEN).contains(&value.len()) || !value.chars().all(allowed) {
+            return Err(Error::BadToken);
+        }
+        Ok(Token(value))
+    }
+
+    /// The WebSocket URL for `addr`, in a buffer that is zeroised on drop.
+    pub(crate) fn url(&self, addr: SocketAddr) -> Zeroizing<String> {
+        Zeroizing::new(format!("ws://{addr}/api/ws?token={}", self.0.as_str()))
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Token(..)")
+    }
+}
