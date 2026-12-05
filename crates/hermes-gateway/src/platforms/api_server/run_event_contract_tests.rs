@@ -215,6 +215,146 @@ async fn api_run_reports_a_closed_response_channel_and_clears_pending_state() {
 }
 
 #[tokio::test]
+async fn api_adapter_rejects_unsafe_or_invalid_bind_before_starting() {
+    for (token, error_prefix) in [
+        (None, "Refusing to bind API server"),
+        (Some("fixture-api-key"), "Invalid address:"),
+    ] {
+        let adapter = ApiServerAdapter::new(ApiServerConfig {
+            host: "fixture.invalid".into(),
+            port: 0,
+            auth_token: token.map(str::to_string),
+        });
+        let error = adapter
+            .start()
+            .await
+            .expect_err("invalid server configuration");
+        let detail = match (token, error) {
+            (None, GatewayError::Auth(message))
+            | (Some(_), GatewayError::ConnectionFailed(message)) => message,
+            (_, error) => panic!("unexpected start error: {error}"),
+        };
+        assert!(detail.starts_with(error_prefix), "{detail}");
+        assert!(!adapter.is_running());
+        assert!(adapter.shutdown_tx.read().await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn api_adapter_delivers_file_and_edited_replies_through_the_mailbox() {
+    let adapter = ApiServerAdapter::new(ApiServerConfig::default());
+    let session = "fixture-delivery";
+    let (tx, mut rx) = mpsc::channel(1);
+    adapter
+        .mailbox
+        .write()
+        .await
+        .pending
+        .insert(session.into(), tx);
+
+    adapter
+        .send_file(session, "report.txt", Some("Fixture report"))
+        .await
+        .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), "[File: report.txt] Fixture report");
+    adapter.send_file(session, "notes.txt", None).await.unwrap();
+    assert_eq!(rx.try_recv().unwrap(), "[File: notes.txt]");
+    adapter
+        .edit_message(session, "fixture-message", "Updated fixture")
+        .await
+        .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), "Updated fixture");
+    assert_eq!(rx.try_recv().unwrap_err(), mpsc::error::TryRecvError::Empty);
+}
+
+#[tokio::test]
+async fn completion_endpoints_release_pending_state_when_stopped_or_disconnected() {
+    for (path, body) in [
+        (
+            "/v1/chat/completions",
+            serde_json::json!({
+                "session_id": "fixture-session",
+                "messages": [{"role": "user", "content": "Summarise the fixture"}],
+            }),
+        ),
+        (
+            "/v1/responses",
+            serde_json::json!({
+                "session_id": "fixture-session",
+                "input": "Summarise the fixture",
+            }),
+        ),
+    ] {
+        let (tx, mut rx) = mpsc::channel(1);
+        let state = ApiTestState::new(tx);
+        let dispatcher = state.inbound_tx.write().await.take();
+        let unavailable = state
+            .roundtrip(json_request("POST", path, body.clone()), None)
+            .await;
+        assert!(unavailable.starts_with("HTTP/1.1 503 "), "{unavailable}");
+        assert_eq!(
+            json_body(&unavailable)["error"]["message"],
+            "Gateway inbound pipeline is not configured"
+        );
+        assert!(state.mailbox.read().await.pending.is_empty());
+        assert!(state.run_cancels.read().await.pending.is_empty());
+        assert_eq!(rx.try_recv().unwrap_err(), mpsc::error::TryRecvError::Empty);
+        *state.inbound_tx.write().await = dispatcher;
+
+        for (stop, status, kind, message) in [
+            (true, "409", "cancelled_error", "Run stopped"),
+            (
+                false,
+                "502",
+                "internal_error",
+                "Gateway closed response channel",
+            ),
+        ] {
+            let request = state.roundtrip(json_request("POST", path, body.clone()), None);
+            let gateway = async {
+                let inbound = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                    .await
+                    .expect("dispatch the fixture request")
+                    .expect("receive the fixture request");
+                assert_eq!(inbound.session_id, "fixture-session");
+                assert_eq!(inbound.prompt, "Summarise the fixture");
+                if stop {
+                    let stop_path = format!("/v1/runs/{}/stop", inbound.request_id);
+                    let stopped = state
+                        .roundtrip(empty_request("POST", &stop_path), None)
+                        .await;
+                    assert!(stopped.starts_with("HTTP/1.1 200 "), "{stopped}");
+                    let stopped = json_body(&stopped);
+                    assert_eq!(stopped["run_id"], inbound.request_id);
+                    assert_eq!(stopped["status"], "stopping");
+                } else {
+                    assert!(state
+                        .mailbox
+                        .write()
+                        .await
+                        .pending
+                        .remove(&inbound.session_id)
+                        .is_some());
+                }
+            };
+            let (response, ()) = tokio::join!(request, gateway);
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{response}"
+            );
+            let error = &json_body(&response)["error"];
+            assert_eq!(error["type"], kind, "{path}");
+            assert_eq!(error["message"], message, "{path}");
+            assert!(state.mailbox.read().await.pending.is_empty());
+            assert!(state.run_cancels.read().await.pending.is_empty());
+            assert!(state.response_store.read().await.entries.is_empty());
+            assert!(state.run_store.read().await.records.is_empty());
+            assert_eq!(rx.try_recv().unwrap_err(), mpsc::error::TryRecvError::Empty);
+        }
+    }
+}
+
+#[tokio::test]
 async fn api_run_routes_distinguish_missing_runs_and_invalid_input() {
     let (tx, mut rx) = mpsc::channel(1);
     let state = ApiTestState::new(tx);

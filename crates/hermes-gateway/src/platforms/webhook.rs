@@ -330,9 +330,15 @@ fn decode_hex(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-#[async_trait]
-impl PlatformAdapter for WebhookAdapter {
-    async fn start(&self) -> Result<(), GatewayError> {
+impl WebhookAdapter {
+    async fn spawn_listener<BindFuture>(
+        &self,
+        bind: impl FnOnce(SocketAddr) -> BindFuture + Send + 'static,
+    ) -> Result<tokio::task::JoinHandle<()>, GatewayError>
+    where
+        BindFuture:
+            std::future::Future<Output = std::io::Result<tokio::net::TcpListener>> + Send + 'static,
+    {
         // Resolves names and bare IPv6 literals, which `"{host}:{port}"` parsing rejects.
         let host = self.config.host.as_str();
         let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, self.config.port))
@@ -358,8 +364,8 @@ impl PlatformAdapter for WebhookAdapter {
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         *self.shutdown_tx.write().await = Some(shutdown_tx);
 
-        tokio::spawn(async move {
-            let listener = match tokio::net::TcpListener::bind(addr).await {
+        let task = tokio::spawn(async move {
+            let listener = match bind(addr).await {
                 Ok(l) => l,
                 Err(e) => {
                     error!("Webhook server failed to bind: {e}");
@@ -401,6 +407,14 @@ impl PlatformAdapter for WebhookAdapter {
         });
 
         self.base.mark_running();
+        Ok(task)
+    }
+}
+
+#[async_trait]
+impl PlatformAdapter for WebhookAdapter {
+    async fn start(&self) -> Result<(), GatewayError> {
+        drop(self.spawn_listener(tokio::net::TcpListener::bind).await?);
         Ok(())
     }
 
@@ -1136,6 +1150,76 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{host}: {e}"));
             adapter.stop().await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_bind_host_leaves_adapter_stopped() {
+        let config = config_with_route_secret("127.0.0.1\0", "fixture-route-secret");
+        let adapter = WebhookAdapter::new(config);
+        let error = adapter.start().await.unwrap_err();
+        assert!(matches!(
+            error,
+            GatewayError::ConnectionFailed(message) if message.starts_with("Invalid address")
+        ));
+        assert!(!adapter.is_running());
+        assert!(adapter.shutdown_tx.read().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn started_loopback_listener_delivers_one_request_and_stops() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut config = config_with_route_secret("127.0.0.1", "fixture-route-secret");
+        config.port = addr.port();
+        config.path = "/fixture-webhook".into();
+        let request = signed_post(
+            &config.path,
+            &config.secret,
+            r#"{"chat_id":"fixture-chat","text":"A fixture note","user_id":"fixture-sender"}"#,
+            "",
+        );
+        let adapter = WebhookAdapter::new(config);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        adapter.set_inbound_sender(tx).await;
+        let task = adapter
+            .spawn_listener(move |configured| {
+                assert_eq!(configured, addr);
+                std::future::ready(Ok(listener))
+            })
+            .await
+            .unwrap();
+        let started = adapter.is_running();
+
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut client = TcpStream::connect(addr).await?;
+            client.write_all(request.as_bytes()).await?;
+            client.shutdown().await?;
+            let mut response = String::new();
+            client.read_to_string(&mut response).await?;
+            Ok::<_, std::io::Error>(response)
+        })
+        .await;
+        adapter.stop().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the stopped adapter closes its listener")
+            .expect("listener task");
+        assert!(started);
+        assert!(!adapter.is_running());
+
+        let response = result.expect("complete signed loopback request").unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+        let payload = rx.try_recv().expect("one dispatch before the HTTP reply");
+        assert_eq!(payload.chat_id, "fixture-chat");
+        assert_eq!(payload.text, "A fixture note");
+        assert_eq!(payload.user_id.as_deref(), Some("fixture-sender"));
+        assert_eq!(
+            rx.try_recv().unwrap_err(),
+            tokio::sync::mpsc::error::TryRecvError::Empty
+        );
     }
 
     /// An INSECURE_NO_AUTH bind starts exactly when every address its host resolves to here

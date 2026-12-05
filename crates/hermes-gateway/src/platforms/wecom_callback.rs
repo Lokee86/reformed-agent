@@ -367,19 +367,13 @@ impl WeComCallbackAdapter {
     }
 }
 
-#[async_trait]
-impl PlatformAdapter for WeComCallbackAdapter {
-    async fn start(&self) -> Result<(), GatewayError> {
-        info!(
-            "WeCom callback adapter starting ({} app(s), endpoint {}:{}{})",
-            self.config.apps.len(),
-            self.config.host,
-            self.config.port,
-            self.config.path
-        );
-        let addr: SocketAddr = format!("{}:{}", self.config.host, self.config.port)
-            .parse()
-            .map_err(|e| GatewayError::ConnectionFailed(format!("invalid address: {e}")))?;
+impl WeComCallbackAdapter {
+    async fn spawn_listener(
+        &self,
+        bind: impl std::future::Future<Output = std::io::Result<tokio::net::TcpListener>>
+            + Send
+            + 'static,
+    ) -> tokio::task::JoinHandle<()> {
         let apps = self.config.apps.clone();
         let path = self.config.path.clone();
         let inbound_tx = self.inbound_tx.clone();
@@ -387,8 +381,8 @@ impl PlatformAdapter for WeComCallbackAdapter {
         let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         *self.shutdown_tx.write().await = Some(shutdown_tx);
 
-        tokio::spawn(async move {
-            let listener = match tokio::net::TcpListener::bind(addr).await {
+        let task = tokio::spawn(async move {
+            let listener = match bind.await {
                 Ok(l) => l,
                 Err(e) => {
                     error!("WeCom callback bind failed: {e}");
@@ -419,6 +413,27 @@ impl PlatformAdapter for WeComCallbackAdapter {
         });
 
         self.base.mark_running();
+        task
+    }
+}
+
+#[async_trait]
+impl PlatformAdapter for WeComCallbackAdapter {
+    async fn start(&self) -> Result<(), GatewayError> {
+        info!(
+            "WeCom callback adapter starting ({} app(s), endpoint {}:{}{})",
+            self.config.apps.len(),
+            self.config.host,
+            self.config.port,
+            self.config.path
+        );
+        let addr: SocketAddr = format!("{}:{}", self.config.host, self.config.port)
+            .parse()
+            .map_err(|e| GatewayError::ConnectionFailed(format!("invalid address: {e}")))?;
+        drop(
+            self.spawn_listener(tokio::net::TcpListener::bind(addr))
+                .await,
+        );
         Ok(())
     }
 

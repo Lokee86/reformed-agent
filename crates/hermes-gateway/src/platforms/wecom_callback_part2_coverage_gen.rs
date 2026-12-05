@@ -299,6 +299,59 @@ async fn start_and_stop_toggle_running() {
 }
 
 #[tokio::test]
+async fn started_callback_listener_delivers_signed_message_once_and_stops() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let app = make_app("receipt-app", "ww_test", 1);
+    let xml = concat!(
+        "<xml><FromUserName>fixture-sender</FromUserName><MsgType>text</MsgType>",
+        "<Content>Filing receipt ready</Content><MsgId>fixture-receipt</MsgId></xml>",
+    );
+    let request = post_request(&app, 1, xml);
+    let adapter = WeComCallbackAdapter::new(make_config("127.0.0.1", addr.port(), vec![app]))
+        .expect("adapter");
+    let (tx, mut rx) = mpsc::channel(2);
+    adapter.set_inbound_sender(tx).await;
+    let task = adapter
+        .spawn_listener(std::future::ready(Ok(listener)))
+        .await;
+    let started = adapter.is_running() && adapter.shutdown_tx.read().await.is_some();
+    let replies = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut replies = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let mut client = TcpStream::connect(addr).await?;
+            client.write_all(&request).await?;
+            client.shutdown().await?;
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).await?;
+            replies.push(reply);
+        }
+        Ok::<_, std::io::Error>(replies)
+    })
+    .await;
+    adapter.stop().await.expect("stop");
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("the stopped adapter closes its listener")
+        .expect("listener task");
+    assert!(started);
+    assert!(!adapter.is_running());
+    assert!(adapter.shutdown_tx.read().await.is_none());
+    for reply in replies.expect("complete both callback requests").unwrap() {
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+        assert!(reply.ends_with("success"), "{reply}");
+    }
+    let message = rx.try_recv().expect("one callback is dispatched");
+    assert_eq!(message.platform, "wecom_callback");
+    assert_eq!(message.chat_id, "ww_test:fixture-sender");
+    assert_eq!(message.user_id, "fixture-sender");
+    assert_eq!(message.message_id.as_deref(), Some("fixture-receipt"));
+    assert_eq!(message.text, "Filing receipt ready");
+    assert_eq!(rx.try_recv().unwrap_err(), mpsc::error::TryRecvError::Empty);
+}
+
+#[tokio::test]
 async fn start_rejects_invalid_address() {
     let adapter = WeComCallbackAdapter::new(make_config(
         "not a host",
