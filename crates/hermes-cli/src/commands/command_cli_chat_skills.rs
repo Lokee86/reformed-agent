@@ -72,6 +72,67 @@ pub fn read_chat_query(
     Ok(Some(text.to_string()))
 }
 
+/// Largest prompt `--query-file` reads, in bytes, so a huge or endless source fails early.
+pub const MAX_QUERY_FILE_BYTES: usize = 4 << 20;
+
+const STDIN_PROMPT_END: &str = if cfg!(windows) {
+    "Ctrl-Z then Enter"
+} else {
+    "Ctrl-D"
+};
+
+/// Tells someone at a terminal that the prompt is being read from standard input, which
+/// would otherwise wait silently for end of input.
+pub fn announce_stdin_prompt(stdin_is_terminal: bool, mut out: impl std::io::Write) {
+    if stdin_is_terminal {
+        let _ = writeln!(
+            out,
+            "Reading the prompt from standard input; end it with {STDIN_PROMPT_END}."
+        );
+    }
+}
+
+/// Reads a prompt from a file, or from standard input when the path is `-`, as UTF-8 text
+/// with an optional BOM and universal newlines, so the same bytes give the same prompt by
+/// either route. Surrounding whitespace is preserved.
+pub fn read_chat_query_file(
+    path: &std::path::Path,
+    stdin: impl std::io::Read,
+) -> Result<String, hermes_core::AgentError> {
+    use std::io::Read;
+    let cannot_read = |reason: &dyn std::fmt::Display| {
+        hermes_core::AgentError::Io(format!(
+            "Cannot read --query-file {}: {reason}",
+            path.display()
+        ))
+    };
+    let limit = MAX_QUERY_FILE_BYTES as u64 + 1;
+    let mut bytes = Vec::new();
+    if path.as_os_str() == "-" {
+        stdin.take(limit).read_to_end(&mut bytes)
+    } else {
+        std::fs::File::open(path).and_then(|file| file.take(limit).read_to_end(&mut bytes))
+    }
+    .map_err(|e| cannot_read(&e))?;
+    if bytes.len() > MAX_QUERY_FILE_BYTES {
+        return Err(cannot_read(&format_args!(
+            "larger than {MAX_QUERY_FILE_BYTES} bytes"
+        )));
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| cannot_read(&format_args!("not UTF-8 text ({e})")))?
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    if text.trim().is_empty() {
+        return Err(hermes_core::AgentError::Config(format!(
+            "--query-file {} is empty",
+            path.display()
+        )));
+    }
+    Ok(text)
+}
+
 /// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`. A query run that the
 /// installed [`crate::cli::RunLimitArgs`] stopped, or whose `--max-cost` could not be enforced,
 /// returns the exit code and the line to print on stderr.

@@ -865,6 +865,9 @@ pub struct ChatArgs {
     /// Single-shot query (non-interactive); `-` reads it from standard input.
     #[arg(short, long)]
     pub query: Option<String>,
+    /// Read a single query from a UTF-8 file, or from standard input with `-`.
+    #[arg(long, value_name = "PATH", conflicts_with = "query")]
+    pub query_file: Option<std::path::PathBuf>,
     /// Preload a skill before chatting.
     #[arg(long)]
     pub preload_skill: Option<String>,

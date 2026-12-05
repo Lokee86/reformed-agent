@@ -37,12 +37,12 @@ async fn run_main() {
     if (cli.oneshot.is_none() || runs_before_oneshot)
         && !matches!(
             &effective_command,
-            CliCommand::Chat(ChatArgs { query: Some(_), .. })
+            CliCommand::Chat(args) if args.query.is_some() || args.query_file.is_some()
         )
     {
         refuse_run_limits(
             cli.run_limits,
-            "apply only to query runs (`-z` or `chat --query`)",
+            "apply only to query runs (`-z`, `chat --query` or `chat --query-file`)",
         );
     }
     if cli.oneshot.is_some() && matches!(effective_command, CliCommand::Resume(_)) {
@@ -400,14 +400,30 @@ async fn run_main() {
 
     let effective_command = match effective_command {
         CliCommand::Chat(mut args) => {
-            match hermes_cli::commands::read_chat_query(args.query, std::io::stdin().lock()) {
+            let stdin = std::io::stdin().lock();
+            let reads_stdin = args.query_file.as_deref().map_or(
+                args.query.as_deref() == Some("-"),
+                |path| path.as_os_str() == "-",
+            );
+            hermes_cli::commands::announce_stdin_prompt(
+                reads_stdin && stdin.is_terminal(),
+                std::io::stderr(),
+            );
+            let (result, error_code) = match args.query_file.as_deref() {
+                Some(path) => (
+                    hermes_cli::commands::read_chat_query_file(path, stdin).map(Some),
+                    2,
+                ),
+                None => (hermes_cli::commands::read_chat_query(args.query, stdin), 1),
+            };
+            match result {
                 Ok(query) => {
                     args.query = query;
                     CliCommand::Chat(args)
                 }
                 Err(e) => {
                     eprintln!("Error: {}", e);
-                    std::process::exit(1);
+                    std::process::exit(error_code);
                 }
             }
         }
@@ -420,6 +436,7 @@ async fn run_main() {
             query,
             preload_skill,
             yolo,
+            ..
         }) => {
             if let Some(prompt) = query.clone() {
                 match handle_local_slash_query(cli.clone(), &prompt).await {

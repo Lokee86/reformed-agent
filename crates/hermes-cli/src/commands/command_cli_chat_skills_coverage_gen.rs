@@ -28,6 +28,101 @@ fn read_chat_query_passes_through_non_dash_query() {
 }
 
 #[test]
+fn query_file_preserves_the_prompt_and_decodes_utf8_text_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("my prompt.txt");
+    std::fs::write(&file, b"\xef\xbb\xbf  first\r\nsecond\r").unwrap();
+    assert_eq!(
+        read_chat_query_file(&file, FailingReader).unwrap(),
+        "  first\nsecond\n"
+    );
+    // Bytes that are not UTF-8, including UTF-16 with its byte-order mark, are refused.
+    for bytes in [&b"second\xff\n"[..], b"\xff\xfe/\x00h\x00e\x00l\x00p\x00"] {
+        std::fs::write(&file, bytes).unwrap();
+        for source in [file.as_path(), std::path::Path::new("-")] {
+            let err = read_chat_query_file(source, bytes).unwrap_err();
+            assert!(
+                matches!(&err, hermes_core::AgentError::Io(msg) if msg.contains("not UTF-8")),
+                "{err:?}"
+            );
+        }
+    }
+    std::fs::write(&file, "-").unwrap();
+    assert_eq!(read_chat_query_file(&file, FailingReader).unwrap(), "-");
+
+    let stdin = std::path::Path::new("-");
+    // A trailing separator still names a filesystem path.
+    assert!(matches!(
+        read_chat_query_file(std::path::Path::new("-/"), &b"from stdin"[..]),
+        Err(hermes_core::AgentError::Io(_))
+    ));
+    assert_eq!(
+        read_chat_query_file(stdin, &b"  from stdin\n"[..]).unwrap(),
+        "  from stdin\n"
+    );
+    assert!(matches!(
+        read_chat_query_file(stdin, FailingReader),
+        Err(hermes_core::AgentError::Io(_))
+    ));
+    assert!(matches!(
+        read_chat_query_file(stdin, &b" \t\n"[..]),
+        Err(hermes_core::AgentError::Config(_))
+    ));
+}
+
+#[test]
+fn query_file_gives_the_same_prompt_from_a_file_and_from_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("prompt.txt");
+    let bytes = b"\xef\xbb\xbf/help\r\nmore\r";
+    std::fs::write(&file, bytes).unwrap();
+    let from_file = read_chat_query_file(&file, FailingReader).unwrap();
+    let from_stdin = read_chat_query_file(std::path::Path::new("-"), &bytes[..]).unwrap();
+    assert_eq!(from_file, "/help\nmore\n");
+    assert_eq!(from_stdin, from_file);
+    // A byte-order mark alone is an empty prompt by either route.
+    std::fs::write(&file, b"\xef\xbb\xbf").unwrap();
+    for source in [file.as_path(), std::path::Path::new("-")] {
+        assert!(matches!(
+            read_chat_query_file(source, &b"\xef\xbb\xbf"[..]),
+            Err(hermes_core::AgentError::Config(_))
+        ));
+    }
+}
+
+#[test]
+fn query_file_accepts_the_size_limit_and_refuses_one_byte_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("big.txt");
+    let stdin = std::path::Path::new("-");
+    let at_limit = vec![b'a'; MAX_QUERY_FILE_BYTES];
+    std::fs::write(&file, &at_limit).unwrap();
+    assert_eq!(read_chat_query_file(&file, FailingReader).unwrap().len(), MAX_QUERY_FILE_BYTES);
+    assert_eq!(read_chat_query_file(stdin, &at_limit[..]).unwrap().len(), MAX_QUERY_FILE_BYTES);
+    let over = vec![b'a'; MAX_QUERY_FILE_BYTES + 1];
+    std::fs::write(&file, &over).unwrap();
+    for source in [file.as_path(), stdin] {
+        let err = read_chat_query_file(source, &over[..]).unwrap_err();
+        assert!(
+            matches!(&err, hermes_core::AgentError::Io(msg) if msg.contains("larger than")),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
+fn stdin_prompt_hint_is_printed_only_for_a_terminal() {
+    let mut out = Vec::new();
+    announce_stdin_prompt(false, &mut out);
+    assert!(out.is_empty());
+    announce_stdin_prompt(true, &mut out);
+    let line = String::from_utf8(out).unwrap();
+    assert!(line.starts_with("Reading the prompt from standard input"), "{line}");
+    assert!(line.contains(if cfg!(windows) { "Ctrl-Z" } else { "Ctrl-D" }), "{line}");
+    assert_eq!(line.lines().count(), 1);
+}
+
+#[test]
 fn skills_extra_has_flag_matches_whole_words_only() {
     assert!(skills_extra_has_flag(Some("--remove --yes"), "--remove"));
     assert!(skills_extra_has_flag(Some("  -y  "), "-y"));

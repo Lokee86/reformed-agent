@@ -1277,7 +1277,7 @@ fn e2e_cli_run_limit_flags_refuse_a_run_without_a_query() {
         let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
         assert!(
             stderr.contains(
-                "Error: --max-turns and --max-cost apply only to query runs (`-z` or `chat --query`)."
+                "Error: --max-turns and --max-cost apply only to query runs (`-z`, `chat --query` or `chat --query-file`)."
             ),
             "{args:?}: {stderr}"
         );
@@ -1328,6 +1328,51 @@ fn e2e_cli_run_limit_flags_refuse_a_slash_command() {
         "{output:?}"
     );
     assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[test]
+fn e2e_cli_query_file_dispatches_and_reports_input_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let prompt = dir.path().join("my prompt.txt");
+    fs::write(&prompt, b"\xef\xbb\xbf/help\r\n").unwrap();
+    let command = || {
+        let mut cmd = Command::cargo_bin("hermes").expect("hermes binary");
+        cmd.current_dir(dir.path())
+            .env("HERMES_HOME", dir.path())
+            .arg("chat");
+        cmd
+    };
+    for source in [prompt.as_os_str(), std::ffi::OsStr::new("-")] {
+        let result = command()
+            .arg("--query-file")
+            .arg(source)
+            .args(["--max-turns", "1"])
+            .write_stdin("/help\n")
+            .assert()
+            .code(1);
+        let stderr = String::from_utf8_lossy(&result.get_output().stderr);
+        assert!(
+            stderr.contains("do not apply to a slash command"),
+            "{stderr}"
+        );
+    }
+    let conflict = command()
+        .args(["--query", "hello", "--query-file", "-"])
+        .assert()
+        .code(2);
+    assert!(String::from_utf8_lossy(&conflict.get_output().stderr).contains("cannot be used with"));
+    let missing = command()
+        .args(["--query-file", "missing.txt"])
+        .assert()
+        .code(2);
+    assert!(String::from_utf8_lossy(&missing.get_output().stderr)
+        .contains("Cannot read --query-file missing.txt"));
+    fs::write(&prompt, b"\xff\xfe/\x00h\x00").unwrap();
+    let utf16 = command().arg("--query-file").arg(&prompt).assert().code(2);
+    assert!(String::from_utf8_lossy(&utf16.get_output().stderr).contains("not UTF-8 text"));
+    fs::write(&prompt, b"\xef\xbb\xbf \n").unwrap();
+    let blank = command().arg("--query-file").arg(&prompt).assert().code(2);
+    assert!(String::from_utf8_lossy(&blank.get_output().stderr).contains("is empty"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
