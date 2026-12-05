@@ -17,6 +17,78 @@ mod rest_contract {
     }
 
     #[tokio::test]
+    async fn invalid_rest_base_reports_which_delivery_operation_failed() {
+        let mut config = test_config();
+        config.api_base_url = Some("invalid-base-url".into());
+        config.application_id = Some("fixture-app".into());
+        let adapter = DiscordAdapter::new(config).unwrap();
+
+        for (operation, result) in [
+            (
+                "send",
+                adapter
+                    .send_text("channel", "Workshop outline")
+                    .await
+                    .map(|_| ()),
+            ),
+            (
+                "remove_reaction",
+                adapter.remove_reaction("channel", "message", "check").await,
+            ),
+            (
+                "create_thread",
+                adapter
+                    .create_thread("channel", "message", "Workshop", None)
+                    .await
+                    .map(|_| ()),
+            ),
+            (
+                "rename_thread",
+                adapter.rename_thread_channel("thread", "Workshop").await,
+            ),
+            (
+                "register_commands",
+                adapter.register_slash_commands(&[]).await,
+            ),
+            (
+                "register_guild_commands",
+                adapter
+                    .register_guild_slash_commands("fixture-guild", &[])
+                    .await,
+            ),
+            (
+                "interaction response",
+                adapter
+                    .respond_to_interaction("interaction", "fixture", "Workshop outline")
+                    .await,
+            ),
+            (
+                "defer interaction",
+                adapter.defer_interaction("interaction", "fixture").await,
+            ),
+        ] {
+            let prefix = format!("Discord {operation} failed:");
+            assert!(
+                matches!(&result, Err(GatewayError::SendFailed(message)) if message.starts_with(&prefix)),
+                "{operation}: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_forum_post_does_not_start_a_thread() {
+        let server = MockServer::start().await;
+        let adapter = adapter_for_mock(&server, None);
+        for content in ["", " \t\n"] {
+            let result = adapter.send_forum_post("forum", content, None).await;
+            assert!(
+                matches!(result, Err(GatewayError::SendFailed(message)) if message == "Discord forum post requires content")
+            );
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn forum_post_preserves_starter_ids_when_a_follow_up_fails() {
         let server = MockServer::start().await;
         let adapter = adapter_for_mock(&server, None);

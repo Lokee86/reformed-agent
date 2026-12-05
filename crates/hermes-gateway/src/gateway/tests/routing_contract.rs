@@ -1,6 +1,185 @@
 use super::*;
 
 #[tokio::test]
+async fn streaming_preview_and_final_reply_keep_the_incoming_thread() {
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gateway = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm_manager,
+        GatewayConfig {
+            streaming_enabled: true,
+            ..GatewayConfig::default()
+        },
+    );
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(ThreadOptionTestAdapter {
+                sends: sends.clone(),
+            }),
+        )
+        .await;
+    let preview = "The timetable and the first section of the workshop outline are ready.";
+    let observed = sends.clone();
+    gateway
+        .set_streaming_handler(Arc::new(move |_, on_chunk| {
+            let observed = observed.clone();
+            Box::pin(async move {
+                on_chunk(preview.to_owned());
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while {
+                        let sends = observed.lock().unwrap();
+                        !sends.iter().any(|send| send.1 == preview)
+                    } {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("the preview reached the adapter during the turn");
+                Ok("The complete workshop outline is ready.".to_owned())
+            })
+        }))
+        .await;
+    let mut input = test_incoming("Prepare the workshop outline");
+    input.thread_id = Some("workshop-thread".into());
+
+    gateway.route_message(&input).await.unwrap();
+
+    assert_eq!(gateway.stream_manager().active_stream_count().await, 0);
+    let sends = sends.lock().unwrap();
+    let deliveries: Vec<_> = sends
+        .iter()
+        .map(|(chat, text, thread, notify)| {
+            (chat.as_str(), text.as_str(), thread.as_deref(), *notify)
+        })
+        .collect();
+    assert_eq!(
+        deliveries,
+        [
+            ("chat1", "...", Some("workshop-thread"), false),
+            ("chat1", preview, Some("workshop-thread"), false),
+            (
+                "chat1",
+                "The complete workshop outline is ready.",
+                Some("workshop-thread"),
+                true,
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn provider_errors_keep_their_details_and_notify_the_incoming_thread() {
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gateway = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm_manager,
+        GatewayConfig::default(),
+    );
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(ThreadOptionTestAdapter {
+                sends: sends.clone(),
+            }),
+        )
+        .await;
+    type ErrorCase = (&'static str, fn() -> GatewayError);
+    let cases: [ErrorCase; 4] = [
+        ("ConnectionFailed", || {
+            GatewayError::ConnectionFailed("provider unavailable".into())
+        }),
+        ("Auth", || GatewayError::Auth("sign-in required".into())),
+        ("RateLimited", || GatewayError::RateLimited {
+            retry_after_secs: Some(9),
+        }),
+        ("SessionExpired", || {
+            GatewayError::SessionExpired("conversation window elapsed".into())
+        }),
+    ];
+    for (variant, fail) in cases {
+        gateway
+            .set_message_handler(Arc::new(move |_| Box::pin(async move { Err(fail()) })))
+            .await;
+        let mut input = test_incoming("Prepare the workshop outline");
+        input.thread_id = Some("workshop-thread".into());
+
+        let error = gateway.route_message(&input).await.unwrap_err();
+        let expected = fail();
+        assert_eq!(
+            std::mem::discriminant(&error),
+            std::mem::discriminant(&expected)
+        );
+        let detail = expected.to_string();
+        assert_eq!(error.to_string(), detail);
+        let mut sends = sends.lock().unwrap();
+        assert_eq!(sends.len(), 1, "{variant}");
+        let (chat, notice, thread, _) = sends.pop().unwrap();
+        assert_eq!(chat, "chat1");
+        assert_eq!(thread.as_deref(), Some("workshop-thread"));
+        assert!(notice.contains(&format!("error ({variant})")));
+        assert!(notice.contains(&detail));
+        assert!(notice.contains("/reset"));
+    }
+}
+
+#[tokio::test]
+async fn gateway_reports_background_cancellation_and_its_status() {
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gateway = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm_manager,
+        GatewayConfig::default(),
+    );
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: messages.clone(),
+            }),
+        )
+        .await;
+    gateway
+        .background_tasks
+        .submit_with_id("bg-workshop".into(), "Prepare the timetable".into())
+        .unwrap();
+
+    for command in [
+        "/background cancel bg-workshop",
+        "/background status bg-workshop",
+        "/background cancel bg-workshop",
+    ] {
+        gateway
+            .route_message(&test_incoming(command))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        gateway.background_tasks.get_status("bg-workshop"),
+        Some(TaskStatus::Cancelled)
+    );
+    let messages = messages.lock().unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Cancelled background task bg-workshop",
+            "Task bg-workshop was cancelled",
+            "Task bg-workshop was not running or not found",
+        ]
+    );
+}
+
+#[tokio::test]
 async fn quick_aliases_send_the_expected_reply_and_preserve_arguments() {
     let cases = [
         (
@@ -38,6 +217,23 @@ async fn quick_aliases_send_the_expected_reply_and_preserve_arguments() {
             " ",
             "",
             "Quick command `empty` has no target defined.",
+        ),
+        ("fresh", "/new", "", "🆕 New conversation started."),
+        ("detail", "/verbose", "", "📝 Verbose mode toggled."),
+        (
+            "thinkmore",
+            "/reasoning",
+            "",
+            "🧠 Reasoning display toggled.",
+        ),
+        ("usageinfo", "/usage", "", "Usage statistics will be shown."),
+        ("compact", "/compress", "", "📦 Context compressed."),
+        ("halt", "/stop", "", "⏹ Agent stopped."),
+        (
+            "speed",
+            "/fast",
+            "off",
+            "⚡ Priority processing disabled for this gateway session.",
         ),
     ];
     let mut config = GatewayConfig::default();
@@ -84,6 +280,94 @@ async fn quick_aliases_send_the_expected_reply_and_preserve_arguments() {
         assert_eq!(messages[index].0, incoming.chat_id, "{command}");
         assert_eq!(messages[index].1, expected, "{command}");
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn quick_exec_reports_stdout_stderr_and_empty_output() {
+    let cases = [
+        (
+            "report",
+            r"printf 'report ready\n'; printf 'a secondary note\n' >&2",
+            "report ready",
+        ),
+        (
+            "unavailable",
+            r"printf 'the report is unavailable\n' >&2; exit 1",
+            "the report is unavailable",
+        ),
+        (
+            "empty_report",
+            "exit 0",
+            "Quick command completed with no output.",
+        ),
+    ];
+    let mut config = GatewayConfig::default();
+    for (name, command, _) in cases {
+        config.quick_commands.insert(
+            name.into(),
+            QuickCommandConfig {
+                kind: "exec".into(),
+                command: Some(command.into()),
+                timeout_secs: Some(5),
+                ..QuickCommandConfig::default()
+            },
+        );
+    }
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gateway = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm_manager,
+        config,
+    );
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: sends.clone(),
+            }),
+        )
+        .await;
+    for (name, _, expected) in cases {
+        gateway
+            .route_message(&test_incoming(format!("/{name}")))
+            .await
+            .unwrap();
+        let mut sends = sends.lock().unwrap();
+        assert_eq!(sends.pop(), Some(("chat1".into(), expected.into())));
+        assert!(sends.is_empty(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn quick_command_explains_unsupported_configured_types() {
+    let mut config = GatewayConfig::default();
+    config.quick_commands.insert(
+        "report".into(),
+        QuickCommandConfig {
+            kind: " schedule ".into(),
+            ..QuickCommandConfig::default()
+        },
+    );
+    let gateway = Gateway::with_defaults(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        config,
+    );
+    assert_eq!(
+        gateway
+            .resolve_quick_command("/report")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Quick command `report` has unsupported type `schedule`.")
+    );
+    assert!(gateway
+        .resolve_quick_command("/missing")
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]

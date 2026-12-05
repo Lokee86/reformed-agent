@@ -753,6 +753,119 @@ async fn a_writer_stopping_on_the_old_final_pass_is_still_retried_until_delivery
 }
 
 #[tokio::test]
+async fn a_failed_deferred_notice_does_not_lose_the_next_notice_or_the_reply() {
+    let home = tempfile::tempdir().unwrap();
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    let gateway = Arc::new(
+        recovery_gateway(
+            home.path(),
+            Arc::new(FailThenOkAdapter {
+                succeed_first: Mutex::new(1),
+                fail_remaining: Mutex::new(1),
+                messages: sends.clone(),
+            }),
+        )
+        .await,
+    );
+    let gateway_ref = Arc::downgrade(&gateway);
+    gateway
+        .set_message_handler_with_context(Arc::new(move |_, context| {
+            let notify = gateway_ref
+                .upgrade()
+                .unwrap()
+                .post_delivery_notify_callback(&context);
+            Box::pin(async move {
+                notify("The draft was saved.");
+                notify("The timetable is attached.");
+                Ok("The workshop outline is ready.".into())
+            })
+        }))
+        .await;
+
+    gateway
+        .route_message(&incoming("Prepare the outline"))
+        .await
+        .unwrap();
+
+    assert!(record_files(home.path()).is_empty());
+    let sends = sends.lock().unwrap();
+    let messages = sends
+        .iter()
+        .map(|(_, text)| text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        [
+            "The workshop outline is ready.",
+            "The draft was saved.",
+            "The timetable is attached.",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn failed_stream_anchor_clears_pending_reply_before_retry() {
+    let home = tempfile::tempdir().unwrap();
+    let sends = Arc::new(Mutex::new(Vec::new()));
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gateway = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm_manager,
+        GatewayConfig {
+            streaming_enabled: true,
+            ..GatewayConfig::default()
+        },
+    );
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(FailThenOkAdapter {
+                succeed_first: Mutex::new(0),
+                fail_remaining: Mutex::new(1),
+                messages: sends.clone(),
+            }),
+        )
+        .await;
+    gateway.enable_reply_recovery(home.path(), |_| false);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = calls.clone();
+    gateway
+        .set_streaming_handler(Arc::new(move |_, _| {
+            observed.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok("The workshop outline is ready.".into()) })
+        }))
+        .await;
+
+    assert!(matches!(
+        gateway.route_message(&incoming("Prepare the outline")).await,
+        Err(GatewayError::Platform(message)) if message == "platform offline"
+    ));
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    assert_eq!(gateway.stream_manager().active_stream_count().await, 0);
+    assert!(record_files(home.path()).is_empty());
+
+    gateway
+        .route_message(&incoming("Retry the outline"))
+        .await
+        .unwrap();
+
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(gateway.stream_manager().active_stream_count().await, 0);
+    assert!(record_files(home.path()).is_empty());
+    let sends = sends.lock().unwrap();
+    assert_eq!(sends.len(), 4);
+    assert_eq!(sends[0], ("chat1".into(), "...".into()));
+    assert_eq!(sends[1].0, "chat1");
+    assert!(sends[1].1.contains("Platform error: platform offline"));
+    assert_eq!(sends[2], ("chat1".into(), "...".into()));
+    assert_eq!(
+        sends[3],
+        ("chat1".into(), "The workshop outline is ready.".into())
+    );
+}
+
+#[tokio::test]
 async fn streaming_turns_record_recover_and_count_live_sends() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let attempts = Arc::new(Mutex::new(Vec::new()));

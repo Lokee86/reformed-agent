@@ -280,7 +280,7 @@ impl DiscordAdapter {
         auto_archive_duration: Option<u32>,
     ) -> Result<DiscordForumSendOutcome, GatewayError> {
         let chunks = split_message(content, MAX_MESSAGE_LENGTH);
-        let Some(first_chunk) = chunks.first() else {
+        let Some(first_chunk) = chunks.first().filter(|_| !content.trim().is_empty()) else {
             return Err(GatewayError::SendFailed(
                 "Discord forum post requires content".into(),
             ));

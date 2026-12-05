@@ -47,6 +47,16 @@ async fn discord_liveness_failure_marks_adapter_offline_for_reconnect_watcher() 
         !adapter.is_running(),
         "liveness failures should mark adapter offline for platform_reconnect_watcher"
     );
+    let result = adapter.send_text("channel", "Workshop outline").await;
+    assert!(
+        matches!(result, Err(GatewayError::ConnectionFailed(message)) if message.contains("liveness probe marked adapter unhealthy"))
+    );
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|request| request.url.path() == "/users/@me"));
     adapter.stop().await.expect("stop");
 }
 

@@ -677,6 +677,81 @@ fn telegram_group_gating_covers_mentions_guests_threads_and_topics() {
 }
 
 #[test]
+fn telegram_group_accepts_caption_mentions_addressed_commands_and_replies() {
+    let mut config = test_config();
+    config.bot_username = Some("fixture_helper".into());
+    config.allowed_chats = vec!["-100".into()];
+    config.require_mention = true;
+    let adapter = test_adapter(config);
+    let chat = make_chat(-100, "supergroup");
+    let participant = make_user(11, Some("workshop_member"));
+    let mut message = make_text_message(1, chat.clone(), participant, "Workshop update");
+    assert!(!adapter.should_process_message(&message, false));
+
+    let caption = "Notes for @Fixture_Helper";
+    message.text = None;
+    message.photo = Some(vec![PhotoSize {
+        file_id: "workshop-photo".into(),
+        file_unique_id: "workshop-photo-id".into(),
+        width: 640,
+        height: 480,
+    }]);
+    message.caption = Some(caption.into());
+    message.caption_entities = vec![MessageEntity {
+        entity_type: "mention".into(),
+        offset: "Notes for ".len(),
+        length: "@Fixture_Helper".len(),
+    }];
+    assert!(adapter.should_process_message(&message, false));
+
+    message.photo = None;
+    message.caption = None;
+    message.caption_entities.clear();
+    for (text, expected) in [
+        ("Notes for (@Fixture_Helper).", true),
+        ("Notes for @Fixture_Helper_News.", false),
+    ] {
+        message.text = Some(text.into());
+        assert_eq!(adapter.should_process_message(&message, false), expected);
+    }
+
+    for (command, expected) in [
+        ("/status@Fixture_Helper", true),
+        ("/status@Other_Helper", false),
+    ] {
+        message.text = Some(command.into());
+        message.entities = vec![MessageEntity {
+            entity_type: "bot_command".into(),
+            offset: 0,
+            length: command.len(),
+        }];
+        assert_eq!(adapter.should_process_message(&message, true), expected);
+    }
+
+    message.text = Some("Thanks for the workshop outline.".into());
+    message.entities.clear();
+    message.message_id = 3;
+    message.reply_to_message = Some(Box::new(make_text_message(
+        2,
+        chat.clone(),
+        make_user(12, Some("workshop_host")),
+        "The workshop outline is ready.",
+    )));
+    assert!(!adapter.should_process_message(&message, false));
+
+    let mut bot = make_user(42, Some("fixture_helper"));
+    bot.is_bot = Some(true);
+    message.message_id = 5;
+    message.reply_to_message = Some(Box::new(make_text_message(
+        4,
+        chat,
+        bot,
+        "The workshop outline is ready.",
+    )));
+    assert!(adapter.should_process_message(&message, false));
+}
+
+#[test]
 fn telegram_routing_filters_own_bot_messages_before_private_or_group_accept() {
     let mut cfg = test_config();
     cfg.bot_username = Some("HermesBot".into());
