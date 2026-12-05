@@ -132,3 +132,76 @@ async fn nous_device_code_missing_verification_uri_errors() {
         "unexpected error: {text}"
     );
 }
+
+#[tokio::test]
+async fn nous_device_poll_stops_on_terminal_replies() {
+    use wiremock::matchers::body_string_contains;
+
+    const TEST: &str = concat!(
+        "auth::coverage_gen_auth_provider_oauth_anthropic_nous_openai::",
+        "nous_device_poll_stops_on_terminal_replies"
+    );
+    if !crate::isolated_test_profile::enter(TEST) {
+        return;
+    }
+    std::env::set_var("NO_PROXY", "127.0.0.1");
+
+    for (status, body, expected) in [
+        (200, "{", "invalid token response:"),
+        (200, r#"{"token_type":"Bearer"}"#, "token response missing access_token"),
+        (
+            400,
+            r#"{"error":"access_denied","error_description":"fixture approval refused"}"#,
+            "Nous token exchange failed: fixture approval refused",
+        ),
+        (
+            503,
+            "fixture token service unavailable",
+            "Nous token exchange failed: status 503 Service Unavailable: fixture token service unavailable",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let origin = server.uri();
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/device/code"))
+            .and(body_string_contains("client_id=fixture-client"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "device_code": "fixture-device",
+                "user_code": "FIXTURE",
+                "verification_uri": format!("{origin}/verify"),
+                "interval": 1,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/token"))
+            .and(body_string_contains("device_code=fixture-device"))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let options = NousDeviceCodeOptions {
+            portal_base_url: Some(origin.clone()),
+            inference_base_url: Some(origin),
+            client_id: Some("fixture-client".into()),
+            open_browser: false,
+            ..NousDeviceCodeOptions::default()
+        };
+        let error = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            login_nous_device_code(options),
+        )
+        .await
+        .expect("terminal token polling deadline")
+        .expect_err("the token reply cannot authorise the fixture");
+        assert!(
+            matches!(&error, AgentError::AuthFailed(detail) if detail.starts_with(expected)),
+            "{error}",
+        );
+        assert!(read_nous_auth_state().unwrap().is_none());
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+        server.verify().await;
+    }
+}
