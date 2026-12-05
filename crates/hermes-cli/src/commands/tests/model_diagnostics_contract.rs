@@ -310,6 +310,106 @@ async fn model_harness_and_refresh_report_offline_catalogues() {
 }
 
 #[tokio::test]
+async fn model_catalog_refresh_replaces_verified_models_and_preserves_selection() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::model_diagnostics_contract::model_catalog_refresh_replaces_verified_models_and_preserves_selection",
+    ) {
+        return;
+    }
+    std::env::set_var("HERMES_HF_CATALOG_DISABLE_LIVE", "1");
+    let catalog = hermes_intelligence::models_dev::default_client();
+    catalog.seed_cache(json!({
+        "huggingface": {"models": {"fixture/tawny": {"tool_call": true}}}
+    }));
+    let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+    app.current_model = "huggingface:tawny".into();
+
+    let report = command_output(&mut app, "/model", &["harness"]).await;
+    assert!(report.contains("selected_in_catalog: yes"), "{report}");
+    assert!(
+        report.contains("catalog_cache: verified=yes age_secs="),
+        "{report}"
+    );
+    assert!(report.contains("huggingface_hint:"), "{report}");
+
+    catalog.seed_cache(json!({
+        "huggingface": {"models": {"fixture/kestrel": {"tool_call": true}}}
+    }));
+    let cached = command_output(&mut app, "/model", &["harness"]).await;
+    assert!(cached.contains("selected_in_catalog: yes"), "{cached}");
+
+    let refresh = command_output(&mut app, "/model", &["refresh", "huggingface"]).await;
+    assert!(refresh.contains("cache_cleared: yes"), "{refresh}");
+    assert!(
+        refresh.contains("catalog_cache: verified=yes age_secs="),
+        "{refresh}"
+    );
+    let previous = command_output(&mut app, "/model", &["harness"]).await;
+    assert!(previous.contains("selected_in_catalog: no"), "{previous}");
+    let refreshed = command_output(&mut app, "/model", &["harness", "huggingface:kestrel"]).await;
+    assert!(
+        refreshed.contains("selected_in_catalog: yes"),
+        "{refreshed}"
+    );
+    assert_eq!(app.current_model, "huggingface:tawny");
+}
+
+#[tokio::test]
+async fn model_catalog_guard_rejects_unknown_models_and_persists_a_resolved_alias() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::model_diagnostics_contract::model_catalog_guard_rejects_unknown_models_and_persists_a_resolved_alias",
+    ) {
+        return;
+    }
+    let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+    let endpoint = "http://127.0.0.1:1/v1";
+    Arc::make_mut(&mut app.config).llm_providers.insert(
+        "fixture-local".into(),
+        hermes_config::LlmProviderConfig {
+            api_key: Some("fixture-model-key".into()),
+            base_url: Some(endpoint.into()),
+            models: vec!["fixture/tawny".into(), "fixture/kestrel".into()],
+            discover_models: false,
+            ..Default::default()
+        },
+    );
+    let model = app.current_model.clone();
+    let agent = app.agent.clone();
+    let path = app.state_root.join("config.yaml");
+    let initial = "model: {default: original, provider: fixture-local}\n";
+    std::fs::write(&path, initial).expect("write the model preference fixture");
+
+    let rejected = handle_slash_command(&mut app, "/model", &["fixture-local:zzzzz"]).await;
+    assert!(matches!(
+        rejected,
+        Err(AgentError::Config(message))
+            if message.contains("Model 'zzzzz' is not available for provider 'fixture-local'")
+                && message.contains("Use `/model fixture-local`")
+    ));
+    assert_eq!(app.current_model, model);
+    assert!(Arc::ptr_eq(&app.agent, &agent));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
+
+    let switched = command_output(&mut app, "/model", &["fixture-local:kestrel"]).await;
+    assert!(
+        switched.contains("Model catalog guard remapped"),
+        "{switched}"
+    );
+    assert_eq!(app.current_model, "fixture-local:fixture/kestrel");
+    let persisted: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        persisted["model"]["provider"].as_str(),
+        Some("fixture-local")
+    );
+    assert_eq!(
+        persisted["model"]["default"].as_str(),
+        Some("fixture/kestrel")
+    );
+    assert_eq!(persisted["model"]["base_url"].as_str(), Some(endpoint));
+}
+
+#[tokio::test]
 async fn model_backend_lists_profiles_and_applies_only_the_requested_local_preset() {
     if !crate::isolated_test_profile::enter(
         "commands::tests::model_diagnostics_contract::model_backend_lists_profiles_and_applies_only_the_requested_local_preset",

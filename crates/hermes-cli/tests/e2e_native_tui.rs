@@ -458,6 +458,41 @@ llm_providers:
         .expect("wait for isolated CLI")
         .success());
     assert_eq!(terminal_flags(&terminal), initial_flags);
+
+    let saved = std::fs::read(&config).unwrap();
+    for (select_provider, confirm_model) in [(false, false), (true, false), (true, true)] {
+        let (mut child, mut terminal, initial_flags) = start_in_pty(
+            sandbox.path(),
+            &["--ignore-rules", "--oneshot", "/model"],
+            false,
+        );
+        read_until(&mut terminal, "❯ local-test".as_bytes()).await;
+        if select_provider {
+            terminal.write_all(b"\r").unwrap();
+            read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
+        }
+        if confirm_model {
+            terminal.write_all(b"k").unwrap();
+            read_until(&mut terminal, "❯ fixture-a".as_bytes()).await;
+            terminal.write_all(b"\r").unwrap();
+            read_until(&mut terminal, b"Model switched to: local-test:fixture-a").await;
+        } else {
+            terminal.write_all(b"q").unwrap();
+            read_until(&mut terminal, b"Model switch cancelled.").await;
+        }
+        assert!(timeout(Duration::from_secs(10), child.wait())
+            .await
+            .expect("one-shot model picker shutdown timeout")
+            .expect("wait for isolated CLI")
+            .success());
+        assert_eq!(terminal_flags(&terminal), initial_flags);
+        if !confirm_model {
+            assert_eq!(std::fs::read(&config).unwrap(), saved);
+        }
+    }
+    let persisted: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(persisted["model"]["default"].as_str(), Some("fixture-a"));
 }
 
 #[tokio::test]
