@@ -5739,6 +5739,7 @@ dependencies = [
  "egui_kittest",
  "fontdb",
  "hermes-config",
+ "skrifa",
  "tempfile",
  "winit",
 ]

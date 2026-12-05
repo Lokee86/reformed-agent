@@ -21,6 +21,7 @@ clap = { workspace = true }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "wgpu", "x11"] }
 fontdb = "0.24"
 hermes-config = { workspace = true }
+skrifa = "0.49"
 
 # Only to force the X11 back end; the version eframe already locks.
 [target.'cfg(target_os = "linux")'.dependencies]

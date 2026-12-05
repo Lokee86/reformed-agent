@@ -80,8 +80,8 @@ pub fn visuals(theme: Theme) -> Visuals {
         (&mut widgets.active, Stroke::new(2.0, roles.frame), 2.0),
         (&mut widgets.open, Stroke::new(2.0, roles.frame), 2.0),
     ] {
-        style.bg_fill = TYRIAN_PURPLE;
-        style.weak_bg_fill = TYRIAN_PURPLE;
+        style.bg_fill = roles.canvas;
+        style.weak_bg_fill = roles.canvas;
         style.bg_stroke = stroke;
         style.expansion = expansion;
     }

@@ -104,9 +104,10 @@ fn about(ui: &mut Ui, state: &mut AppState) {
 
 /// A button whose text is PLATINUM on its purple fill in every theme.
 fn button(ui: &mut Ui, label: impl Into<String>) -> egui::Response {
-    ui.add(egui::Button::new(
-        egui::RichText::new(label).color(palette::PLATINUM),
-    ))
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).color(palette::PLATINUM))
+            .fill(palette::TYRIAN_PURPLE),
+    )
 }
 
 fn go(state: &mut AppState, screen: Screen) {

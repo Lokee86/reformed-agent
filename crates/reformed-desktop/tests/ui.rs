@@ -94,6 +94,35 @@ fn every_widget_on_every_screen_has_an_accessible_name() {
 }
 
 #[test]
+fn light_theme_buttons_draw_platinum_text_on_purple() {
+    use eframe::egui::{epaint::Primitive, Shape};
+
+    let mut harness = harness();
+    harness.state_mut().theme = ThemePreference::Light;
+    harness.run();
+    assert_eq!(harness.ctx.theme(), eframe::egui::Theme::Light);
+    let bounds = harness.get_by_label("About").rect();
+    let shapes = &harness.output().shapes;
+    assert!(shapes.iter().any(|shape| matches!(&shape.shape,
+        Shape::Rect(rect) if rect.rect.contains(bounds.center()) && rect.fill == palette::TYRIAN_PURPLE
+    )));
+    let label = shapes
+        .iter()
+        .find(|shape| {
+            matches!(&shape.shape,
+                Shape::Text(text) if text.galley.text() == "About"
+            )
+        })
+        .expect("About button text");
+    let primitives = harness
+        .ctx
+        .tessellate(vec![label.clone()], harness.output().pixels_per_point);
+    assert!(primitives.iter().any(|p| matches!(&p.primitive,
+        Primitive::Mesh(mesh) if !mesh.vertices.is_empty() && mesh.vertices.iter().all(|v| v.color == palette::PLATINUM)
+    )));
+}
+
+#[test]
 fn theme_switch_cycles_and_changes_the_palette() {
     let mut harness = harness();
     assert_eq!(harness.state().theme, ThemePreference::System);
