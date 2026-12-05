@@ -415,6 +415,211 @@ async fn quick_setup_saves_the_gemini_provider_and_keeps_the_key_out_of_config()
     server.verify().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn quick_setup_refreshes_imported_nous_credentials_and_saves_managed_tools_preference() {
+    use base64::{engine::general_purpose, Engine as _};
+    use serde_json::json;
+    use wiremock::matchers::header;
+
+    let server = MockServer::start().await;
+    let portal = server.uri();
+    let inference_url = format!("{portal}/inference/v1");
+    let sealing_key = general_purpose::STANDARD.encode([0u8; 32]);
+    let initial_refresh = "setup-original-renewal";
+    let rotated_refresh = "setup-rotated-renewal";
+    let fixture_token = |subject| {
+        let payload = json!({
+            "sub": subject,
+            "exp": jiff::Timestamp::now().as_second() + 3600,
+            "scope": "inference:invoke",
+        });
+        format!(
+            "e30.{}.fixture",
+            general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap())
+        )
+    };
+    let original = fixture_token("original");
+    let rotated = fixture_token("rotated");
+    Mock::given(method("POST"))
+        .and(path("/api/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": rotated,
+            "refresh_token": rotated_refresh,
+            "expires_in": 3600,
+            "scope": "inference:invoke",
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/inference/v1/models"))
+        .and(header("authorization", format!("Bearer {rotated}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"id": "fixture-nous-model"}],
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    for (index, (answer, setting)) in [("y\ny\n", "1"), ("y\nn\n", "0")].into_iter().enumerate() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let source = sandbox.path().join("nous-import-fixture.json");
+        let home = sandbox.path().join("hermes");
+        std::fs::create_dir_all(home.join("auth")).unwrap();
+        std::fs::write(
+            &source,
+            serde_json::to_vec(&json!({
+                "portal_base_url": portal,
+                "inference_base_url": inference_url,
+                "client_id": "setup-fixture-client",
+                "scope": "inference:invoke",
+                "token_type": "Bearer",
+                "access_token": original,
+                "refresh_token": initial_refresh,
+                "obtained_at": hermes_core::time::now_rfc3339(),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let stderr_path = sandbox.path().join("setup.stderr");
+        let mut command = isolated_hermes::isolated_hermes(sandbox.path());
+        command
+            .env("NO_PROXY", "127.0.0.1")
+            .env("HERMES_NOUS_OAUTH_FILE", &source)
+            .env("HERMES_PORTAL_BASE_URL", &portal)
+            .env("NOUS_INFERENCE_BASE_URL", &inference_url)
+            .env("HERMES_TOKEN_STORE_KEY_B64", &sealing_key)
+            .stderr(Stdio::from(std::fs::File::create(&stderr_path).unwrap()));
+        let stdout = run_authenticated_setup(
+            command,
+            &portal,
+            "Nous",
+            answer,
+            Some("fixture-setup-model"),
+        )
+        .await;
+        assert!(stdout.contains("Detected existing Nous OAuth session"));
+        assert!(stdout.contains("Enable Nous managed tool-gateway integrations"));
+        assert!(stdout.contains("Stored Nous key in encrypted vault"));
+        assert!(stdout.contains("fixture-nous-model"));
+
+        let requests = server.received_requests().await.unwrap();
+        let exchanges: Vec<_> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/api/oauth/token")
+            .collect();
+        assert_eq!(exchanges.len(), index + 1);
+        let exchange = exchanges[index];
+        let mut form_url = exchange.url.clone();
+        form_url.set_query(Some(std::str::from_utf8(&exchange.body).unwrap()));
+        let form: std::collections::HashMap<_, _> = form_url.query_pairs().into_owned().collect();
+        assert_eq!(form.len(), 3);
+        assert_eq!(form["grant_type"], "refresh_token");
+        assert_eq!(form["client_id"], "setup-fixture-client");
+        assert_eq!(form["refresh_token"], initial_refresh);
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.url.path() == "/inference/v1/models")
+                .count(),
+            index + 1
+        );
+
+        let config_path = home.join("config.yaml");
+        let config = hermes_config::load_user_config_file(&config_path).unwrap();
+        assert_eq!(config.model.as_deref(), Some("nous:fixture-setup-model"));
+        let nous = &config.llm_providers["nous"];
+        assert_eq!(nous.base_url.as_deref(), Some(inference_url.as_str()));
+        assert_eq!(
+            nous.oauth_token_url.as_deref(),
+            Some(format!("{portal}/api/oauth/token").as_str())
+        );
+        assert_eq!(
+            nous.oauth_client_id.as_deref(),
+            Some("setup-fixture-client")
+        );
+        assert!(nous.api_key.is_none());
+        assert!(home.join("auth/tokens.json").is_file());
+        let generated_settings = std::fs::read_to_string(home.join(".env")).unwrap();
+        assert!(generated_settings
+            .lines()
+            .filter_map(hermes_config::dotenv_assignment)
+            .any(|(key, value)| key == "HERMES_ENABLE_NOUS_MANAGED_TOOLS" && value == setting));
+
+        let stderr = std::fs::read_to_string(stderr_path).unwrap();
+        let saved_config = std::fs::read_to_string(config_path).unwrap();
+        for output in [&stdout, &stderr, &saved_config, &generated_settings] {
+            for value in [
+                original.as_str(),
+                rotated.as_str(),
+                initial_refresh,
+                rotated_refresh,
+            ] {
+                assert!(
+                    !output.contains(value),
+                    "setup exposed a fixture credential"
+                );
+            }
+        }
+
+        let fresh = tokio::time::timeout(
+            Duration::from_secs(15),
+            isolated_hermes::isolated_hermes(sandbox.path())
+                .env("HERMES_TOKEN_STORE_KEY_B64", &sealing_key)
+                .env("HTTP_PROXY", &portal)
+                .env("HTTPS_PROXY", &portal)
+                .args(["secrets", "list"])
+                .output(),
+        )
+        .await
+        .expect("vault listing timed out")
+        .unwrap();
+        assert!(fresh.status.success(), "{fresh:?}");
+        assert!(String::from_utf8_lossy(&fresh.stdout).contains("nous (env: NOUS_API_KEY)"));
+    }
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn quick_setup_keeps_provider_specific_authentication_prompts() {
+    let proxy = MockServer::start().await;
+    for (menu, provider, answer, guidance) in [
+        (
+            "Nous",
+            "nous",
+            "n\n\n",
+            "Nous managed tool-gateway integrations require Nous OAuth login",
+        ),
+        (
+            "AWS Bedrock",
+            "bedrock",
+            "",
+            "AWS Bedrock uses AWS credential chain (env/profile/role). Skipping API key prompt.",
+        ),
+    ] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let mut command = isolated_hermes::isolated_hermes(sandbox.path());
+        command.env("AWS_REGION", "ap-southeast-2");
+        let stdout =
+            run_authenticated_setup(command, &proxy.uri(), menu, answer, Some("fixture-model"))
+                .await;
+        assert!(stdout.contains(guidance), "{stdout}");
+        let home = sandbox.path().join("hermes");
+        let config = hermes_config::load_user_config_file(&home.join("config.yaml")).unwrap();
+        assert_eq!(
+            config.model.as_deref(),
+            Some(format!("{provider}:fixture-model").as_str())
+        );
+        assert!(config
+            .llm_providers
+            .get(provider)
+            .is_none_or(|settings| settings.api_key.is_none()));
+        assert!(!home.join("auth/tokens.json").exists());
+    }
+}
+
 async fn run_authenticated_setup(
     mut command: tokio::process::Command,
     proxy: &str,

@@ -903,6 +903,241 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn restrict_auth_fixture_to_loopback() {
+        for proxy in ["HTTP_PROXY", "HTTPS_PROXY"] {
+            std::env::set_var(proxy, "http://127.0.0.1:1");
+        }
+        std::env::set_var("NO_PROXY", "127.0.0.1");
+    }
+
+    #[cfg(unix)]
+    fn refresh_form_with_token(token: &str) -> impl wiremock::Match {
+        let token_field = format!("refresh_token={token}");
+        move |request: &wiremock::Request| {
+            let mut fields = request.body.split(|byte| *byte == b'&');
+            fields.clone().any(|field| field == b"grant_type=refresh_token")
+                && fields.any(|field| field == token_field.as_bytes())
+        }
+    }
+
+    #[cfg(unix)]
+    fn assert_runtime_auth_notice(
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<crate::tui::Event>,
+        expected: &str,
+    ) {
+        assert!(
+            matches!(
+                events.try_recv().unwrap(),
+                crate::tui::Event::StreamChunk(chunk)
+                    if chunk.delta.as_ref().and_then(|delta| delta.extra.as_ref())
+                        .is_some_and(|event| {
+                            event["ui_event"] == "lifecycle" && event["message"] == expected
+                        })
+            ),
+            "expected auth lifecycle message {expected:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_auth_refresh_gemini_rotates_and_reuses_saved_state() {
+        const TEST: &str =
+            "app::tests::runtime_auth_refresh_gemini_rotates_and_reuses_saved_state";
+        const REFRESHED: &str = "fixture-gemini-renewed";
+        if !crate::isolated_test_profile::enter(TEST) {
+            return;
+        }
+
+        let home = hermes_home_dir();
+        let auth_file = home.join("gemini-fixture.json");
+        std::fs::write(
+            &auth_file,
+            json!({
+                "access": "fixture-gemini-original",
+                "refresh": "fixture-renewal|fixture-project|fixture-managed-project",
+                "expires": 0,
+                "email": "provider-fixture@example.test",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(refresh_form_with_token("fixture-renewal"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": REFRESHED,
+                "refresh_token": "fixture-next-renewal",
+                "expires_in": 3600,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        restrict_auth_fixture_to_loopback();
+        std::env::set_var("HERMES_GEMINI_OAUTH_FILE", &auth_file);
+        std::env::set_var(
+            "HERMES_GEMINI_OAUTH_TOKEN_URL",
+            format!("{}/token", server.uri()),
+        );
+        std::env::set_var("HERMES_GEMINI_CLIENT_ID", "fixture-client");
+        std::env::set_var("HERMES_GEMINI_CLIENT_SECRET", "fixture-client-setting");
+
+        let mut app = build_minimal_test_app_with_memory(home, false);
+        app.current_model = "gemini-oauth:fixture".into();
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(StreamHandle::from(tx)));
+        assert!(app.force_auth_refresh_after_error().await);
+        assert_runtime_auth_notice(
+            &mut events,
+            "Gemini OAuth auto-refresh succeeded; retrying request.",
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(auth_file).unwrap()).unwrap();
+        assert_eq!(saved["access"], REFRESHED);
+        assert_eq!(
+            saved["refresh"],
+            "fixture-next-renewal|fixture-project|fixture-managed-project"
+        );
+
+        let credential_names = [
+            "HERMES_GEMINI_OAUTH_API_KEY",
+            "GOOGLE_API_KEY",
+            "GEMINI_API_KEY",
+        ];
+        for name in credential_names {
+            assert_eq!(std::env::var(name).unwrap(), REFRESHED);
+            std::env::remove_var(name);
+        }
+        app.refresh_runtime_provider_credentials_if_needed(false)
+            .await;
+        assert_runtime_auth_notice(&mut events, "refreshed Gemini OAuth runtime credential");
+        for name in credential_names {
+            assert_eq!(std::env::var(name).unwrap(), REFRESHED);
+        }
+        assert!(events.try_recv().is_err());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        server.verify().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_auth_refresh_nous_reuses_saved_credential_during_contention() {
+        use base64::{engine::general_purpose, Engine as _};
+
+        const TEST: &str =
+            "app::tests::runtime_auth_refresh_nous_reuses_saved_credential_during_contention";
+        if !crate::isolated_test_profile::enter(TEST) {
+            return;
+        }
+
+        let home = hermes_home_dir();
+        std::fs::create_dir_all(home.join("auth")).unwrap();
+        let server = MockServer::start().await;
+        let origin = server.uri();
+        let inference_url = format!("{origin}/inference/v1");
+        let fixture_jwt = |subject| {
+            let claims = json!({
+                "sub": subject,
+                "exp": jiff::Timestamp::now().as_second() + 3600,
+                "scope": "inference:invoke",
+            });
+            format!(
+                "e30.{}.fixture",
+                general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+            )
+        };
+        let refreshed = fixture_jwt("refreshed");
+        let legacy = home.join("nous-fixture.json");
+        std::fs::write(
+            &legacy,
+            json!({
+                "portal_base_url": origin,
+                "inference_base_url": inference_url,
+                "client_id": "fixture-client",
+                "scope": "inference:invoke",
+                "token_type": "Bearer",
+                "access_token": fixture_jwt("original"),
+                "refresh_token": "fixture-renewal",
+                "obtained_at": hermes_core::time::now_rfc3339(),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/token"))
+            .and(refresh_form_with_token("fixture-renewal"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": refreshed,
+                "refresh_token": "fixture-next-renewal",
+                "expires_in": 3600,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/token"))
+            .and(refresh_form_with_token("fixture-next-renewal"))
+            .respond_with(ResponseTemplate::new(429).set_body_json(json!({"error": "slow_down"})))
+            .expect(2)
+            .mount(&server)
+            .await;
+        restrict_auth_fixture_to_loopback();
+        std::env::set_var("HERMES_NOUS_OAUTH_FILE", &legacy);
+        std::env::set_var("HERMES_PORTAL_BASE_URL", &origin);
+        std::env::set_var("NOUS_INFERENCE_BASE_URL", &inference_url);
+        std::env::set_var("HERMES_AUTO_NOUS_REAUTH", "off");
+        std::env::set_var(
+            "HERMES_TOKEN_STORE_KEY_B64",
+            general_purpose::STANDARD.encode([0u8; 32]),
+        );
+
+        let mut app = build_minimal_test_app_with_memory(home.clone(), false);
+        app.current_model = "nous:fixture".into();
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(StreamHandle::from(tx)));
+        assert!(app.force_auth_refresh_after_error().await);
+        assert_runtime_auth_notice(
+            &mut events,
+            "Nous auth auto-refresh succeeded; retrying request.",
+        );
+        assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        let saved = crate::auth::read_nous_auth_state().unwrap().unwrap();
+        assert_eq!(saved.access_token, refreshed);
+        assert_eq!(saved.refresh_token.as_deref(), Some("fixture-next-renewal"));
+        assert!(events.try_recv().is_err());
+
+        drop(app);
+        std::env::remove_var("NOUS_API_KEY");
+        let mut app = build_minimal_test_app_with_memory(home, false);
+        app.current_model = "nous:fixture".into();
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(StreamHandle::from(tx)));
+        assert!(app.force_auth_refresh_after_error().await);
+        assert_runtime_auth_notice(
+            &mut events,
+            "Nous refresh busy; reused cached runtime credential and retrying request.",
+        );
+        assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+
+        std::env::remove_var("NOUS_API_KEY");
+        app.refresh_runtime_provider_credentials_if_needed(true)
+            .await;
+        assert_runtime_auth_notice(
+            &mut events,
+            "Nous refresh busy; reused cached runtime credential",
+        );
+        assert_eq!(std::env::var("NOUS_API_KEY").unwrap(), refreshed);
+        assert!(events.try_recv().is_err());
+        assert_eq!(app.current_model, "nous:fixture");
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+        server.verify().await;
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn contextlattice_preflight_reports_the_loopback_service_state() {
         const TEST: &str =

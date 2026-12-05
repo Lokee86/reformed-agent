@@ -13,24 +13,39 @@ fn discover_setup_env_sources_orders_the_isolated_legacy_profiles() {
     let working = root.join("working");
     std::fs::create_dir(&working).unwrap();
     std::env::set_current_dir(working).unwrap();
+    let explicit = root.join("setup-import.env");
+    let python = root.join("python-fixture/.env");
     let first = root.join("Documents/Projects/hermes-agent/.env");
     let second = root.join("Projects/hermes-agent/.env");
+    let claw = root.join(".openclaw/.env");
     for (path, contents) in [
+        (&explicit, "SURVEY_EXPLICIT=selected\n"),
+        (&python, "SURVEY_PYTHON=custom\n"),
         (&first, "SURVEY_ONE=first\n"),
         (&second, "SURVEY_TWO=second\n"),
+        (&claw, "SURVEY_CLAW=claw\n"),
     ] {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
     }
-    assert_eq!(discover_setup_env_sources(), [first, second]);
+    std::env::set_var("HERMES_SETUP_IMPORT_ENV_PATH", explicit.as_os_str());
+    std::env::set_var("HERMES_PYTHON_HOME", python.parent().unwrap());
+    assert_eq!(
+        discover_setup_env_sources(),
+        [explicit, python.clone(), first.clone(), second.clone(), claw.clone()]
+    );
+
+    std::env::set_var("HERMES_SETUP_IMPORT_ENV_PATH", &python);
+    assert_eq!(discover_setup_env_sources(), [python, first, second, claw]);
 }
 
 #[test]
 fn read_env_key_skips_other_keys_and_returns_none_when_missing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(".env");
-    std::fs::write(&path, "OTHER=1\nFOO=\"bar\"\n").unwrap();
+    std::fs::write(&path, "OTHER=1\nFOO=\"bar\"\nEMPTY=\"\"\n").unwrap();
     assert_eq!(read_env_key(&path, "FOO").as_deref(), Some("bar"));
+    assert_eq!(read_env_key(&path, "EMPTY"), None);
     assert_eq!(read_env_key(&path, "MISSING"), None);
 }
 

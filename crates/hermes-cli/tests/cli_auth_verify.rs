@@ -10,7 +10,7 @@ use isolated::isolated_hermes;
 // OAuth discovery uses the Unix home directory, which the fixture sets via HOME.
 #[cfg(unix)]
 #[tokio::test]
-async fn oneshot_verifies_and_retries_oauth_rejection_once_without_opening_login() {
+async fn oneshot_retries_oauth_rejection_once_without_opening_login() {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wiremock::matchers::{body_partial_json, header};
@@ -18,7 +18,7 @@ async fn oneshot_verifies_and_retries_oauth_rejection_once_without_opening_login
     let prompt = "Read the fixture";
     let reply = "Reply after the verified retry.";
     let fixture_key = "fixture-oneshot-key";
-    for retry_succeeds in [true, false] {
+    for (retry_succeeds, vault_unreadable) in [(true, false), (false, false), (true, true)] {
         let provider = MockServer::start().await;
         let attempts = AtomicUsize::new(0);
         Mock::given(method("POST"))
@@ -52,6 +52,10 @@ async fn oneshot_verifies_and_retries_oauth_rejection_once_without_opening_login
         let sandbox = tempfile::tempdir().expect("temporary CLI home");
         let home = sandbox.path().join("hermes");
         std::fs::create_dir(&home).expect("create fixture home");
+        let vault = home.join("auth/tokens.json");
+        if vault_unreadable {
+            std::fs::create_dir_all(&vault).expect("put a directory at the vault path");
+        }
         let endpoint = format!("{}/v1", provider.uri());
         std::fs::write(
             home.join("config.yaml"),
@@ -82,10 +86,22 @@ async fn oneshot_verifies_and_retries_oauth_rejection_once_without_opening_login
             retry_succeeds,
             "{stdout}\n{stderr}"
         );
-        assert!(
-            stdout.contains("Auth verify: provider='openai', status=unverified"),
-            "{stdout}\n{stderr}"
-        );
+        if vault_unreadable {
+            assert!(
+                stderr.contains("automatic `auth verify openai` failed")
+                    && stderr.contains(
+                        "automatic credential hydration after `auth verify openai` failed"
+                    ),
+                "{stderr}"
+            );
+            assert!(!stdout.contains("Auth verify:"), "{stdout}");
+            assert!(vault.is_dir());
+        } else {
+            assert!(
+                stdout.contains("Auth verify: provider='openai', status=unverified"),
+                "{stdout}\n{stderr}"
+            );
+        }
         assert_eq!(stderr.matches("and retrying once").count(), 1, "{stderr}");
         assert!(!stdout.contains(fixture_key) && !stderr.contains(fixture_key));
         assert!(!stderr.contains("launching `hermes-ultra auth login"));
@@ -947,4 +963,377 @@ async fn qwen_login_and_pool_import_use_the_isolated_cli_state() {
     let stored = std::fs::read_to_string(vault).unwrap();
     assert!(!stored.is_empty());
     assert!(!stored.contains(access) && !stored.contains(refresh));
+}
+
+const NOUS_ORIGINAL_REFRESH: &str = "fixture-nous-refresh-original";
+const NOUS_ROTATED_REFRESH: &str = "fixture-nous-refresh-rotated";
+
+fn nous_fixture_token(valid_for_seconds: i64) -> String {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    use serde_json::json;
+
+    let claims = json!({
+        "exp": jiff::Timestamp::now().as_second() + valid_for_seconds,
+        "scope": "inference:invoke",
+    });
+    format!(
+        "e30.{}.fixture",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+    )
+}
+
+fn write_nous_import(sandbox: &std::path::Path, origin: &str, access: &str) -> std::path::PathBuf {
+    let legacy = sandbox.join("nous-import.json");
+    let state = serde_json::json!({
+        "portal_base_url": origin,
+        "inference_base_url": format!("{origin}/inference/v1"),
+        "client_id": "fixture-client",
+        "scope": "inference:invoke",
+        "token_type": "Bearer",
+        "access_token": access,
+        "refresh_token": NOUS_ORIGINAL_REFRESH,
+        "obtained_at": hermes_core::time::now_rfc3339(),
+    });
+    std::fs::write(&legacy, serde_json::to_vec(&state).unwrap()).expect("write Nous fixture");
+    legacy
+}
+
+fn nous_cli(sandbox: &std::path::Path, origin: &str) -> tokio::process::Command {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let home = sandbox.join("hermes");
+    std::fs::create_dir_all(home.join("auth")).expect("create the fixture vault directory");
+    let mut command = isolated_hermes(sandbox);
+    command
+        .env("HERMES_AUTH_FILE", home.join("auth.json"))
+        .env("HERMES_PORTAL_BASE_URL", origin)
+        .env("NOUS_PORTAL_BASE_URL", origin)
+        .env("NOUS_INFERENCE_BASE_URL", format!("{origin}/inference/v1"))
+        .env("HERMES_MODEL", "nous:fixture-model")
+        .env("HERMES_TOKEN_STORE_KEY_B64", STANDARD.encode([0u8; 32]))
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .env("NO_PROXY", "127.0.0.1")
+        .stdin(std::process::Stdio::null());
+    command
+}
+
+async fn assert_nous_cli(
+    mut command: tokio::process::Command,
+    args: &[&str],
+    success: bool,
+    expected: &[&str],
+    hidden: &[&str],
+) {
+    let output = tokio::time::timeout(Duration::from_secs(30), command.args(args).output())
+        .await
+        .unwrap_or_else(|_| panic!("Nous fixture command timed out: {args:?}"))
+        .expect("run Nous fixture command");
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8 stderr");
+    for value in hidden {
+        assert!(
+            !stdout.contains(value) && !stderr.contains(value),
+            "{args:?} exposed a fixture credential"
+        );
+    }
+    assert_eq!(
+        output.status.success(),
+        success,
+        "{args:?}: {stdout}\n{stderr}"
+    );
+    for text in expected {
+        assert!(
+            stdout.contains(text) || stderr.contains(text),
+            "{args:?}: expected {text:?} in {stdout}\n{stderr}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn nous_portal_imports_and_verifies_credentials_across_cli_commands() {
+    use serde_json::json;
+    use wiremock::matchers::{body_partial_json, body_string_contains, header};
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let portal = MockServer::start().await;
+    let origin = portal.uri();
+    let before = nous_fixture_token(300);
+    let renewed = nous_fixture_token(900);
+    let env_key = "fixture-nous-environment";
+    let hidden = [
+        before.as_str(),
+        renewed.as_str(),
+        NOUS_ORIGINAL_REFRESH,
+        NOUS_ROTATED_REFRESH,
+        env_key,
+    ];
+    let portal_info = ["portal", "info"];
+    let verify = ["auth", "verify", "nous"];
+    assert_nous_cli(
+        nous_cli(sandbox.path(), &origin),
+        &portal_info,
+        true,
+        &["credential_present=false, source=none"],
+        &hidden,
+    )
+    .await;
+    assert_nous_cli(
+        nous_cli(sandbox.path(), &origin),
+        &verify,
+        false,
+        &["status=missing, source=none, credential_present=false, oauth_state_present=false"],
+        &hidden,
+    )
+    .await;
+    let mut env_status = nous_cli(sandbox.path(), &origin);
+    env_status.env("NOUS_API_KEY", env_key);
+    assert_nous_cli(
+        env_status,
+        &portal_info,
+        true,
+        &["credential_present=true, source=env"],
+        &hidden,
+    )
+    .await;
+
+    let legacy = write_nous_import(sandbox.path(), &origin, &before);
+    let original_import = std::fs::read(&legacy).unwrap();
+    let mut imported_status = nous_cli(sandbox.path(), &origin);
+    imported_status.env("HERMES_NOUS_OAUTH_FILE", &legacy);
+    assert_nous_cli(
+        imported_status,
+        &portal_info,
+        true,
+        &["credential_present=true, source=auth_json"],
+        &hidden,
+    )
+    .await;
+
+    for (refresh, requests) in [(NOUS_ORIGINAL_REFRESH, 1), (NOUS_ROTATED_REFRESH, 2)] {
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .and(body_string_contains(format!("refresh_token={refresh}")))
+            .and(body_string_contains("client_id=fixture-client"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": renewed,
+                "refresh_token": NOUS_ROTATED_REFRESH,
+                "scope": "inference:invoke",
+                "expires_in": 900,
+                "inference_base_url": format!("{origin}/inference/v1"),
+            })))
+            .expect(requests)
+            .mount(&portal)
+            .await;
+    }
+    for (priority, status) in [(1, 200), (2, 401), (3, 401), (4, 200)] {
+        Mock::given(method("POST"))
+            .and(path("/inference/v1/chat/completions"))
+            .and(header("authorization", format!("Bearer {renewed}")))
+            .and(body_partial_json(
+                json!({"model": "fixture-model", "max_tokens": 1}),
+            ))
+            .respond_with(ResponseTemplate::new(status))
+            .with_priority(priority)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&portal)
+            .await;
+    }
+
+    let mut setup = nous_cli(sandbox.path(), &origin);
+    setup.env("HERMES_NOUS_OAUTH_FILE", &legacy);
+    assert_nous_cli(
+        setup,
+        &["portal", "setup"],
+        true,
+        &["Nous OAuth credential saved as provider 'nous'"],
+        &hidden,
+    )
+    .await;
+    assert_nous_cli(
+        nous_cli(sandbox.path(), &origin),
+        &["secrets", "list"],
+        true,
+        &["Stored providers (1):", "- nous (env: NOUS_API_KEY)"],
+        &hidden,
+    )
+    .await;
+
+    let add = ["auth", "add", "nous", "--type", "oauth"];
+    assert_nous_cli(
+        nous_cli(sandbox.path(), &origin),
+        &add,
+        true,
+        &["Added Nous OAuth credential (label='nous-1'"],
+        &hidden,
+    )
+    .await;
+    assert_nous_cli(
+        nous_cli(sandbox.path(), &origin),
+        &[
+            "auth",
+            "add",
+            "nous",
+            "--type",
+            "oauth",
+            "--label",
+            "wattle-notes",
+        ],
+        true,
+        &["Added Nous OAuth credential (label='wattle-notes'"],
+        &hidden,
+    )
+    .await;
+    assert_nous_cli(
+        nous_cli(sandbox.path(), &origin),
+        &["auth", "list", "nous"],
+        true,
+        &["nous (2 credentials):", "nous-1", "wattle-notes"],
+        &hidden,
+    )
+    .await;
+
+    assert_nous_cli(
+        nous_cli(sandbox.path(), &origin),
+        &verify,
+        true,
+        &["status=valid, source=invoke_jwt, credential_present=true, oauth_state_present=true"],
+        &hidden,
+    )
+    .await;
+    assert_nous_cli(
+        nous_cli(sandbox.path(), &origin),
+        &verify,
+        false,
+        &[
+            "status=refresh_failed, source=invoke_jwt, credential_present=true, oauth_state_present=true",
+            "detail=live_probe_failed: HTTP 401",
+        ],
+        &hidden,
+    )
+    .await;
+    assert_eq!(std::fs::read(&legacy).unwrap(), original_import);
+    let home = sandbox.path().join("hermes");
+    let auth_path = home.join("auth.json");
+    let auth: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&auth_path).unwrap()).unwrap();
+    assert_eq!(auth["providers"]["nous"]["access_token"], renewed);
+    assert_eq!(
+        auth["providers"]["nous"]["refresh_token"],
+        NOUS_ROTATED_REFRESH
+    );
+    let pool: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join("auth/pool.json")).unwrap()).unwrap();
+    let entries = pool["providers"]["nous"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_ne!(entries[0]["id"], entries[1]["id"]);
+    for entry in entries {
+        assert_eq!(entry["auth_type"], "oauth");
+        assert_eq!(entry["access_token"], renewed);
+    }
+
+    // Leave only the vault credential available to the verifier.
+    std::fs::rename(&auth_path, home.join("auth.before-vault-recovery.json")).unwrap();
+    assert_nous_cli(
+        nous_cli(sandbox.path(), &origin),
+        &verify,
+        false,
+        &[
+            "status=refresh_failed, source=vault_invoke_jwt, credential_present=true, oauth_state_present=false",
+            "detail=live_probe_failed: HTTP 401",
+        ],
+        &hidden,
+    )
+    .await;
+    let rejected: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&auth_path).unwrap()).unwrap();
+    assert!(rejected["providers"]["nous"].is_null());
+    assert_nous_cli(
+        nous_cli(sandbox.path(), &origin),
+        &verify,
+        true,
+        &["status=valid_refreshed, source=vault_invoke_jwt, credential_present=true, oauth_state_present=false"],
+        &hidden,
+    )
+    .await;
+    let recovered: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&auth_path).unwrap()).unwrap();
+    assert_eq!(recovered["providers"]["nous"]["access_token"], renewed);
+    assert_eq!(
+        recovered["providers"]["nous"]["refresh_token"],
+        NOUS_ROTATED_REFRESH
+    );
+}
+
+#[tokio::test]
+async fn nous_portal_reports_refresh_failures_without_saving_a_vault_credential() {
+    use serde_json::json;
+    use wiremock::matchers::body_string_contains;
+
+    for (status, payload, starts_device_login, detail) in [
+        (
+            503,
+            json!({"error": "fixture unavailable"}),
+            false,
+            "fixture unavailable",
+        ),
+        (
+            200,
+            json!({"refresh_token": NOUS_ROTATED_REFRESH}),
+            false,
+            "missing access_token",
+        ),
+        (
+            400,
+            json!({"error": "invalid_grant"}),
+            true,
+            "fixture device endpoint unavailable",
+        ),
+    ] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let portal = MockServer::start().await;
+        let origin = portal.uri();
+        let access = nous_fixture_token(300);
+        let legacy = write_nous_import(sandbox.path(), &origin, &access);
+        let hidden = [access.as_str(), NOUS_ORIGINAL_REFRESH, NOUS_ROTATED_REFRESH];
+
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .and(body_string_contains(format!(
+                "refresh_token={NOUS_ORIGINAL_REFRESH}"
+            )))
+            .respond_with(ResponseTemplate::new(status).set_body_json(payload))
+            .expect(1)
+            .mount(&portal)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/device/code"))
+            .respond_with(ResponseTemplate::new(503).set_body_json(json!({
+                "error": "fixture device endpoint unavailable"
+            })))
+            .expect(u64::from(starts_device_login))
+            .mount(&portal)
+            .await;
+
+        let mut command = nous_cli(sandbox.path(), &origin);
+        command.env("HERMES_NOUS_OAUTH_FILE", &legacy);
+        assert_nous_cli(command, &["portal", "setup"], false, &[detail], &hidden).await;
+        let expected = if starts_device_login {
+            "credential_present=false, source=none"
+        } else {
+            "credential_present=true, source=auth_json"
+        };
+        assert_nous_cli(
+            nous_cli(sandbox.path(), &origin),
+            &["portal", "info"],
+            true,
+            &[expected],
+            &hidden,
+        )
+        .await;
+    }
 }
