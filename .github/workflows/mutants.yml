@@ -1,0 +1,112 @@
+name: Mutants
+
+# Advisory mutation testing of the lines a pull request changes. A missed mutant
+# means no test failed when the code was altered there: a gap to look at, not a
+# merge gate. The job fails only when the baseline tests fail or the tool errors.
+
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - ".github/workflows/mutants.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutants-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # The pull request's own head, so the tree matches the new side of the diff.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # Three dots: the diff from the merge base, so commits that landed on the
+      # base after the branch was cut are not counted as this change.
+      - name: Collect the Rust diff
+        id: diff
+        run: |
+          git diff "${BASE_SHA}...${HEAD_SHA}" -- 'crates/*.rs' > "${RUNNER_TEMP}/pr.diff"
+          if [ -s "${RUNNER_TEMP}/pr.diff" ]; then
+            echo "empty=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "empty=true" >> "$GITHUB_OUTPUT"
+            echo "No Rust changes under crates/ in this pull request, so there is nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # The tests compare against the pinned upstream revision, as in ci.yml.
+      - name: Fetch upstream parity reference
+        if: steps.diff.outputs.empty == 'false'
+        run: |
+          git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
+          git fetch --no-tags --depth=1 upstream \
+            "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
+      - name: Install the pinned Rust toolchain
+        if: steps.diff.outputs.empty == 'false'
+        run: rustup toolchain install
+      - name: Cache cargo
+        if: steps.diff.outputs.empty == 'false'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: "false"
+      - name: Install cargo-mutants
+        if: steps.diff.outputs.empty == 'false'
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      # --in-place mutates this disposable checkout instead of copying the tree, so
+      # one build directory serves every mutant and no copies share a target
+      # directory (--in-place cannot be combined with --jobs, which is what makes
+      # copies). By default each mutant runs only the tests of its own package.
+      # Exit codes: 0 all caught and 2 missed mutants pass; 3 timeouts pass and are
+      # listed on their own; 1, 4 (baseline failing), 5, 6 (bad diff) and 70 fail.
+      - name: Mutate the changed lines
+        if: steps.diff.outputs.empty == 'false'
+        run: |
+          set +e
+          cargo mutants --in-place --in-diff "${RUNNER_TEMP}/pr.diff" --cargo-arg=--locked --no-times
+          code=$?
+          {
+            echo "## Mutation testing (advisory)"
+            echo
+            echo "cargo-mutants exit code: ${code}"
+            echo
+            for kind in caught missed timeout unviable; do
+              file="mutants.out/${kind}.txt"
+              count=$(grep -c . "$file" 2>/dev/null || true)
+              echo "- ${kind}: ${count:-0}"
+            done
+            for kind in missed timeout; do
+              file="mutants.out/${kind}.txt"
+              if [ -s "$file" ]; then
+                echo
+                echo "### ${kind^} mutants"
+                echo
+                echo '```'
+                cat "$file"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$code" in
+            0|2|3) exit 0 ;;
+            *) echo "cargo-mutants failed with exit code ${code}" >&2; exit "$code" ;;
+          esac
+      - name: Keep the mutants output
+        if: always() && steps.diff.outputs.empty == 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-out
+          path: mutants.out
+          if-no-files-found: ignore

@@ -61,6 +61,15 @@ The parity gates compare against the upstream revision recorded in `docs/parity/
 
 If your change touches parity governance artifacts, regenerate and commit the affected files under `docs/parity/`.
 
+## Mutation testing
+
+Pull requests that change Rust under `crates/` get an advisory `Mutants` job. It runs `cargo mutants --in-diff` over the changed lines only and lists every missed mutant (a code change no test noticed) and every timeout in the job summary. It never blocks a merge on a missed mutant; it fails only if the baseline tests fail or the tool errors. To run the same check locally, with `cargo-mutants` 27.1.0 installed:
+
+```bash
+git diff origin/main...HEAD -- 'crates/*.rs' > /tmp/pr.diff
+cargo mutants --in-diff /tmp/pr.diff
+```
+
 ## Parity Contributions
 
 For upstream parity ports, inspect the upstream source first, then implement the Rust equivalent in the relevant crate. Add or update tests and fixtures when behavior is comparable. Keep intentional divergence documented through the parity queue and surface-coverage allowlists rather than hiding it in code comments.
