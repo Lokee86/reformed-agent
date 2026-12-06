@@ -379,6 +379,7 @@ pub struct XaiImageGenConfig {
     model: String,
     resolution: String,
     output_dir: PathBuf,
+    storage: XaiImagineStorage,
 }
 
 /// Image generation backend using fal.ai (direct or via Nous-managed
@@ -886,6 +887,7 @@ impl XaiImageGenConfig {
             model: resolve_xai_image_model(),
             resolution: resolve_xai_image_resolution(),
             output_dir: hermes_config::hermes_home().join("cache").join("images"),
+            storage: XaiImagineStorage::from_effective_config(),
         }
     }
 
@@ -1090,6 +1092,7 @@ struct CodexImageAuth {
 include!("image_gen/fal_payloads.rs");
 include!("image_gen/provider_config_payloads.rs");
 include!("image_gen/auth_and_save.rs");
+include!("image_gen/xai_storage.rs");
 #[cfg(test)]
 mod fal_managed_tests;
 
@@ -1098,3 +1101,9 @@ mod provider_config_tests;
 
 #[cfg(test)]
 mod provider_response_tests;
+
+#[cfg(test)]
+mod xai_storage_tests;
+
+#[cfg(test)]
+mod xai_storage_request_tests;

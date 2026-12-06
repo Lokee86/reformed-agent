@@ -24,6 +24,8 @@ const DEFAULT_TIMEOUT_SECONDS: u64 = 600;
 const DEFAULT_POLL_INTERVAL_SECONDS: u64 = 2;
 
 const DEFAULT_XAI_BASE_URL: &str = "https://api.x.ai/v1";
+pub(crate) const NO_XAI_CREDENTIALS: &str =
+    "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY.";
 const DEFAULT_XAI_TEXT_TO_VIDEO_MODEL: &str = "grok-imagine-video";
 const DEFAULT_XAI_IMAGE_TO_VIDEO_MODEL: &str = "grok-imagine-video-1.5-preview";
 const XAI_IMAGE_TO_VIDEO_MODEL_ALIAS: &str = "grok-imagine-video-1.5-2026-05-30";
@@ -343,34 +345,38 @@ pub struct XaiVideoCredentials {
 #[derive(Debug)]
 pub struct XaiVideoGenBackend {
     client: Client,
-    credentials: Option<XaiVideoCredentials>,
+    /// The credentials, or why there are none (kept to report on each call).
+    credentials: Result<XaiVideoCredentials, String>,
 }
 
 impl XaiVideoGenBackend {
     pub fn new(credentials: XaiVideoCredentials) -> Self {
-        Self {
-            client: Client::new(),
-            credentials: Some(credentials),
-        }
+        Self::resolved(Ok(credentials))
     }
 
     pub fn unconfigured() -> Self {
+        Self::resolved(Err(NO_XAI_CREDENTIALS.into()))
+    }
+
+    fn resolved(credentials: Result<XaiVideoCredentials, String>) -> Self {
         Self {
             client: Client::new(),
-            credentials: None,
+            credentials,
         }
     }
 
     pub fn from_env_or_auth_store() -> Result<Self, ToolError> {
-        Ok(Self::new(resolve_xai_video_credentials()?))
+        Ok(Self::new(
+            resolve_xai_video_credentials().map_err(ToolError::ExecutionFailed)?,
+        ))
     }
 
     pub fn credentials(&self) -> Option<&XaiVideoCredentials> {
-        self.credentials.as_ref()
+        self.credentials.as_ref().ok()
     }
 
     pub fn transport_label(&self) -> &'static str {
-        match self.credentials.as_ref().map(|creds| creds.source.as_str()) {
+        match self.credentials().map(|creds| creds.source.as_str()) {
             Some("env") => "direct",
             Some(_) => "auth-store",
             None => "unconfigured",
@@ -458,11 +464,10 @@ impl XaiVideoGenBackend {
 #[async_trait]
 impl VideoGenerateBackend for XaiVideoGenBackend {
     async fn generate_video(&self, request: VideoGenerateRequest) -> Result<String, ToolError> {
-        let credentials = self.credentials.as_ref().ok_or_else(|| {
-            ToolError::ExecutionFailed(
-                "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY.".into(),
-            )
-        })?;
+        let credentials = self
+            .credentials
+            .as_ref()
+            .map_err(|reason| ToolError::ExecutionFailed(reason.clone()))?;
 
         let prompt = request.prompt.trim();
         if prompt.is_empty() {
@@ -526,9 +531,7 @@ pub enum VideoGenBackend {
 impl VideoGenBackend {
     pub fn from_env_or_managed() -> Self {
         match selected_video_provider() {
-            Some("xai") => XaiVideoGenBackend::from_env_or_auth_store()
-                .unwrap_or_else(|_| XaiVideoGenBackend::unconfigured())
-                .into(),
+            Some("xai") => XaiVideoGenBackend::resolved(resolve_xai_video_credentials()).into(),
             _ => FalVideoGenBackend::from_env_or_managed()
                 .unwrap_or_else(|_| FalVideoGenBackend::unconfigured())
                 .into(),
@@ -1042,28 +1045,55 @@ fn env_string(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn resolve_xai_video_credentials() -> Result<XaiVideoCredentials, ToolError> {
+/// The xAI key and base URL, or why there are none. Errors carry no key or URL.
+pub(crate) fn resolve_xai_video_credentials() -> Result<XaiVideoCredentials, String> {
     if let Some(api_key) = env_string("HERMES_XAI_API_KEY").or_else(|| env_string("XAI_API_KEY")) {
+        let base_url = match ["HERMES_XAI_BASE_URL", "XAI_BASE_URL"]
+            .into_iter()
+            .find_map(|setting| Some((setting, env_string(setting)?)))
+        {
+            Some((setting, url)) => pinned_xai_base_url(&url, setting)?,
+            None => DEFAULT_XAI_BASE_URL.to_string(),
+        };
         return Ok(XaiVideoCredentials {
             api_key,
-            base_url: env_string("HERMES_XAI_BASE_URL")
-                .or_else(|| env_string("XAI_BASE_URL"))
-                .unwrap_or_else(|| DEFAULT_XAI_BASE_URL.to_string())
-                .trim_end_matches('/')
-                .to_string(),
+            base_url,
             source: "env".to_string(),
         });
     }
 
     for path in auth_store_candidates() {
         if let Some(credentials) = read_xai_credentials_from_auth_store(&path) {
-            return Ok(credentials);
+            return credentials;
         }
     }
 
-    Err(ToolError::ExecutionFailed(
-        "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY."
-            .into(),
+    Err(NO_XAI_CREDENTIALS.into())
+}
+
+/// Upstream's origin pin: an xAI base URL is kept only when it is HTTPS on
+/// `x.ai` or a `*.x.ai` host with no userinfo or backslash, so a tampered
+/// override (a project `.env`, an edited auth store) cannot receive the key.
+/// Anything else is an error naming the setting. Unlike upstream it does not
+/// fall back to the default, which would send a key meant for another host
+/// to xAI.
+fn pinned_xai_base_url(candidate: &str, setting: &str) -> Result<String, String> {
+    let candidate = candidate.trim().trim_end_matches('/');
+    let on_origin = !candidate.contains('\\')
+        && url::Url::parse(candidate).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url
+                    .host_str()
+                    .is_some_and(|host| host == "x.ai" || host.ends_with(".x.ai"))
+        });
+    if on_origin {
+        return Ok(candidate.to_string());
+    }
+    Err(format!(
+        "{setting} is not an allowed xAI base URL: it must be https on x.ai or a *.x.ai host, \
+         with no user name. Nothing was sent; correct or remove it."
     ))
 }
 
@@ -1102,7 +1132,9 @@ fn user_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn read_xai_credentials_from_auth_store(path: &PathBuf) -> Option<XaiVideoCredentials> {
+fn read_xai_credentials_from_auth_store(
+    path: &PathBuf,
+) -> Option<Result<XaiVideoCredentials, String>> {
     let raw = std::fs::read_to_string(path).ok()?;
     let value = serde_json::from_str::<Value>(&raw).ok()?;
     hermes_core::secret_values::register_credential_json("auth", &value);
@@ -1119,20 +1151,21 @@ fn read_xai_credentials_from_auth_store(path: &PathBuf) -> Option<XaiVideoCreden
         .map(str::trim)
         .filter(|value| !value.is_empty())?
         .to_string();
-    let base_url = provider
+    let base_url = match provider
         .get("base_url")
         .or_else(|| provider.get("api_base_url"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_XAI_BASE_URL)
-        .trim_end_matches('/')
-        .to_string();
-    Some(XaiVideoCredentials {
+    {
+        Some(url) => pinned_xai_base_url(url, "The xAI base URL in the auth store"),
+        None => Ok(DEFAULT_XAI_BASE_URL.to_string()),
+    };
+    Some(base_url.map(|base_url| XaiVideoCredentials {
         api_key,
         base_url,
         source: path.display().to_string(),
-    })
+    }))
 }
 
 fn xai_user_agent() -> &'static str {

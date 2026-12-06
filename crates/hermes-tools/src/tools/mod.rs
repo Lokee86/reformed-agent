@@ -52,3 +52,4 @@ pub mod video;
 pub mod vision;
 pub mod voice_mode;
 pub mod web;
+pub mod x_search;

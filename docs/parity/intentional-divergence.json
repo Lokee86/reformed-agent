@@ -269,6 +269,21 @@
       ]
     },
     {
+      "id": "rust-xai-imagine-storage-and-x-search-parity",
+      "status": "approved",
+      "workstream": "WS3",
+      "summary": "Keep xAI Imagine storage options and the X Search tool in the Rust image backend and tool registry instead of vendoring upstream's Python plugin files.",
+      "owner": "yungSNAT",
+      "ticket": 3524,
+      "last_reviewed": "2026-12-06",
+      "review_date": "2027-03-06",
+      "rationale": "crates/hermes-tools/src/backends/image_gen/xai_storage.rs ports plugins/image_gen/xai/storage.py (image_gen.xai.storage settings, the storage_options request field and the storage notice) and crates/hermes-tools/src/tools/x_search.rs ports plugins/web/xai/x_search.py (the x_search tool over the xAI Responses API), each with Rust tests against a local fake server; the upstream Python files are reference-only. This entry does not claim behavioural equivalence for storage options on xAI video generation (upstream's video_gen.xai.storage shares storage.py), the setup-screen storage notice, enabling the x_search toolset automatically when xAI credentials exist (here it is offered only through a configured toolset list naming x_search, all or *, or through the MCP server), per-call resolution of credentials, OAuth refresh, x_search settings and image_gen.xai.storage settings (read when tools are registered here, so a change applies after a restart), an xAI base URL that is not HTTPS on x.ai or a *.x.ai host (an error naming the setting here for video generation and x_search; upstream falls back to the default URL), upstream's success: false results (tool errors here), the storage defaults (off here unless image_gen.xai.storage.public_url or enabled is set, so by default xAI is not asked at our request to keep an image or give it a public link; upstream stores with a public URL and no expiry by default), where image_gen.xai.storage is read (here from the effective configuration: config.yaml unless --ignore-user-config, with the managed config laid over it; an unclear value in either, or a managed config that cannot be read, refuses every image call before any request; no configuration at all, including a config.yaml the loader cannot parse, is storage off), image_gen.xai.storage itself when it is not a mapping (refused here before any request), image_gen.xai.storage.enabled and public_url values (a YAML boolean or the words true/false, yes/no, on/off or enabled/disabled here; numbers, other words, lists and maps are refused before any request; upstream reads the quoted words 1 and 0 as on and off and uses its default, on, for anything else, YAML numbers included), image_gen.xai.storage.expires_after values (here only whole seconds from 3600 to 2592000, as a YAML integer or unsigned digits, or exactly never, are accepted, and anything else is refused before any request: 1 to 3599, which upstream sends; 0, negatives, false and upstream's words for permanent (none, null, default, permanent, forever and the empty string), which upstream reads as no expiry; over 2592000, which upstream caps at 30 days; finite floats, which upstream truncates to whole seconds; unquoted digits with a leading zero or underscores, which upstream's YAML 1.1 parser reads as octal or decimal integers (03600 is 1920 seconds there); other text and lists, which upstream sends as 2 days; NaN and infinity, on which upstream fails; true, which upstream reads as 1 second; and never in another case or with spaces, which upstream reads as no expiry), storage switched on with no retention chosen (expires_after unset or null: refused here before any request; upstream stores with no expiry), or the storage notice (logged before each request that asks for storage and returned with every stored image, worded for the settings in force here; once per home upstream).",
+      "path_prefixes": [
+        "plugins/image_gen/xai/storage.py",
+        "plugins/web/xai/x_search.py"
+      ]
+    },
+    {
       "id": "rust-direct-provider-plugin-parity",
       "status": "approved",
       "workstream": "WS3",

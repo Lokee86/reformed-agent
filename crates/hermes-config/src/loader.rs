@@ -993,6 +993,11 @@ fn env_truthy(name: &str) -> bool {
     })
 }
 
+/// Whether this run ignores the user's config files (`--ignore-user-config`).
+pub fn user_config_ignored() -> bool {
+    env_truthy("HERMES_IGNORE_USER_CONFIG")
+}
+
 /// Whether the most recent [`load_config`] in this process skipped the managed scope's
 /// `config.yaml`: one it could not read, parse, take as a mapping or convert, or whose overlay
 /// did not deserialise or validate. A missing file, or one naming nothing, is not skipped.
@@ -1109,7 +1114,7 @@ fn read_config_yaml_as_json(path: &Path) -> Option<serde_json::Value> {
 /// narrow subsystems can keep reading upstream-compatible keys that the typed
 /// config model does not own, while still honoring administrator-pinned leaves.
 pub fn load_effective_config_yaml_value(path: &Path) -> Option<serde_json::Value> {
-    let user = if env_truthy("HERMES_IGNORE_USER_CONFIG") {
+    let user = if user_config_ignored() {
         None
     } else {
         read_config_yaml_as_json(path)
@@ -1122,7 +1127,7 @@ pub fn load_effective_config_yaml_value(path: &Path) -> Option<serde_json::Value
 pub fn try_load_effective_config_yaml_value(
     path: &Path,
 ) -> Result<Option<serde_json::Value>, String> {
-    let user = if env_truthy("HERMES_IGNORE_USER_CONFIG") {
+    let user = if user_config_ignored() {
         None
     } else {
         try_read_config_yaml_as_json(path)?
@@ -1180,7 +1185,7 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
     let config_yaml_path = Path::new(&effective_home).join("config.yaml");
     let cli_config_yaml_path = Path::new(&effective_home).join("cli-config.yaml");
     let gateway_json_path = Path::new(&effective_home).join("gateway.json");
-    let ignore_user_config = env_truthy("HERMES_IGNORE_USER_CONFIG");
+    let ignore_user_config = user_config_ignored();
 
     // Start from defaults
     let mut config = GatewayConfig::default();

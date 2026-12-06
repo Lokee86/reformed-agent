@@ -127,7 +127,7 @@ fn video_coverage_config_in_isolated_home() {
     }
     std::fs::write(
         &preferred,
-        r#"{"providers":{"xai-oauth":{"access_token":"  preferred  ","api_base_url":"https://example.invalid/v1///"}}}"#,
+        r#"{"providers":{"xai-oauth":{"access_token":"  preferred  ","api_base_url":"https://eu.api.x.ai/v1///"}}}"#,
     )
     .unwrap();
     std::fs::write(&legacy, r#"{"providers":{"xai":{"api_key":"legacy"}}}"#).unwrap();
@@ -138,7 +138,7 @@ fn video_coverage_config_in_isolated_home() {
         backend.credentials(),
         Some(&XaiVideoCredentials {
             api_key: "preferred".into(),
-            base_url: "https://example.invalid/v1".into(),
+            base_url: "https://eu.api.x.ai/v1".into(),
             source: preferred.display().to_string(),
         })
     );
@@ -405,7 +405,7 @@ fn fal_at(origin: String) -> FalVideoGenBackend {
 fn xai_at(base_url: String) -> XaiVideoGenBackend {
     XaiVideoGenBackend {
         client: loopback_client(),
-        credentials: Some(XaiVideoCredentials {
+        credentials: Ok(XaiVideoCredentials {
             api_key: "test-xai-token".into(),
             base_url,
             source: "env".into(),

@@ -1193,6 +1193,7 @@ fn xai_backend(base_url: String, cache: PathBuf) -> XaiImageGenBackend {
         source: "env".into(),
         model: "fixture-image-model".into(),
         resolution: "2k".into(),
+        storage: XaiImagineStorage { plan: Ok(None) },
         output_dir: cache,
     });
     backend.client = Client::builder()

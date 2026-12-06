@@ -44,4 +44,5 @@ hermes-agent = { workspace = true }
 hermes-config = { workspace = true, features = ["test-helpers"] }
 hermes-environments = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { workspace = true }
 wiremock = "0.6"

@@ -106,6 +106,7 @@ const WITHHELD: &[&str] = &[
     "web_crawl",
     "web_extract",
     "write_file",
+    "x_search",
 ];
 
 fn sorted(names: impl IntoIterator<Item = impl ToString>) -> Vec<String> {

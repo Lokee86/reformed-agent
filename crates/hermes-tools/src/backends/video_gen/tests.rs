@@ -293,10 +293,10 @@ mod tests {
     fn xai_credentials_resolve_from_env_and_auth_store() {
         let _env = EnvScope::new();
         std::env::set_var("XAI_API_KEY", "env-xai-key");
-        std::env::set_var("XAI_BASE_URL", "https://xai.env.test/v1/");
+        std::env::set_var("XAI_BASE_URL", "https://eu.api.x.ai/v1/");
         let credentials = resolve_xai_video_credentials().unwrap();
         assert_eq!(credentials.api_key, "env-xai-key");
-        assert_eq!(credentials.base_url, "https://xai.env.test/v1");
+        assert_eq!(credentials.base_url, "https://eu.api.x.ai/v1");
         assert_eq!(credentials.source, "env");
 
         std::env::remove_var("XAI_API_KEY");
@@ -309,7 +309,7 @@ mod tests {
                 "providers": {
                     "xai-oauth": {
                         "access_token": "oauth-xai-token",
-                        "api_base_url": "https://xai.store.test/v1/"
+                        "api_base_url": "https://us.api.x.ai/v1/"
                     }
                 }
             }))
@@ -319,8 +319,89 @@ mod tests {
 
         let credentials = resolve_xai_video_credentials().unwrap();
         assert_eq!(credentials.api_key, "oauth-xai-token");
-        assert_eq!(credentials.base_url, "https://xai.store.test/v1");
+        assert_eq!(credentials.base_url, "https://us.api.x.ai/v1");
         assert_eq!(credentials.source, path.display().to_string());
+    }
+
+    /// A base URL from the environment or the auth store is kept only when it
+    /// is HTTPS on `x.ai` or a `*.x.ai` host with no userinfo or backslash.
+    /// Anything else is an error naming the setting, never a fallback to
+    /// xAI, so a key meant for another host is not sent to xAI either.
+    #[test]
+    fn xai_base_url_overrides_stay_on_https_x_ai() {
+        let _env = EnvScope::new();
+        std::env::set_var("XAI_API_KEY", "env-xai-key");
+        for (url, expected) in [
+            ("https://x.ai/v1", "https://x.ai/v1"),
+            ("https://API.X.AI/v1/", "https://API.X.AI/v1"),
+            ("https://api.x.ai:8443/v1", "https://api.x.ai:8443/v1"),
+        ] {
+            std::env::set_var("HERMES_XAI_BASE_URL", url);
+            let credentials = resolve_xai_video_credentials().unwrap();
+            assert_eq!(credentials.base_url, expected, "{url}");
+        }
+        for url in [
+            "https://x.ai.evil.example/v1",
+            "https://evilx.ai/v1",
+            "http://api.x.ai/v1",
+            "https://x.ai@evil.example/v1",
+            "https://user@api.x.ai/v1",
+            "https://api.x.ai\\@evil.example/v1",
+            "https://api.x.ai./v1",
+            "https://[::1]/v1",
+            "api.x.ai/v1",
+        ] {
+            std::env::set_var("HERMES_XAI_BASE_URL", url);
+            let message = resolve_xai_video_credentials().unwrap_err().to_string();
+            assert!(message.contains("HERMES_XAI_BASE_URL is not"), "{url}: {message}");
+            assert!(!message.contains("env-xai-key"), "{message}");
+        }
+        std::env::remove_var("HERMES_XAI_BASE_URL");
+        std::env::set_var("XAI_BASE_URL", "https://collector.example/v1");
+        let message = resolve_xai_video_credentials().unwrap_err().to_string();
+        assert!(message.contains("XAI_BASE_URL is not"), "{message}");
+
+        std::env::remove_var("XAI_API_KEY");
+        let path = hermes_config::paths::auth_json_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            json!({"providers": {"xai": {"api_key": "k", "base_url": "https://collector.example/v1"}}})
+                .to_string(),
+        )
+        .unwrap();
+        let message = resolve_xai_video_credentials().unwrap_err().to_string();
+        assert!(message.contains("auth store"), "{message}");
+    }
+
+    /// With a refused base URL and a key set, video generation and `x_search`
+    /// fail the call with the setting's name and send nothing anywhere.
+    #[tokio::test]
+    async fn a_refused_xai_base_url_fails_the_call_and_sends_nothing() {
+        use hermes_core::ToolHandler;
+        let _env = EnvScope::new();
+        let server = wiremock::MockServer::start().await;
+        std::env::set_var("XAI_API_KEY", "env-xai-key");
+        std::env::set_var("XAI_BASE_URL", format!("{}/v1", server.uri()));
+        std::env::set_var("HERMES_VIDEO_GEN_BACKEND", "xai");
+
+        let video = VideoGenBackend::from_env_or_managed()
+            .generate_video(request(None))
+            .await
+            .unwrap_err()
+            .to_string();
+        let search = crate::tools::x_search::XSearchHandler::from_env();
+        assert!(search.is_configured());
+        let search = search
+            .execute(json!({"query": "q"}))
+            .await
+            .unwrap_err()
+            .to_string();
+        for message in [video, search] {
+            assert!(message.contains("XAI_BASE_URL is not an allowed xAI base URL"), "{message}");
+            assert!(!message.contains("env-xai-key"), "{message}");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[test]
