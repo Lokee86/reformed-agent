@@ -55,7 +55,7 @@ cargo run --locked -q -p hermes-parity-tools -- run-upstream-slash-parity-gate -
 cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref upstream/parity-reference --local-ref HEAD
 ```
 
-`bash scripts/run-repo-ci.sh` runs all of these and the governance checks in one pass. The compiler is the version pinned in `rust-toolchain.toml`.
+`cargo run --locked -q -p hermes-parity-tools -- run-repo-ci` runs all of these and the governance checks in one pass on Linux (written for macOS too, but no CI job runs it there); on Windows it exits with an error before any step. The compiler is the version pinned in `rust-toolchain.toml`.
 
 The parity gates compare against the upstream revision recorded in `docs/parity/upstream-reference.txt`, not against upstream `main`, so upstream's daily commits cannot fail an unrelated change. To move the pin, change that file in its own PR together with the ports and regenerated `docs/parity/` artifacts the new revision needs.
 

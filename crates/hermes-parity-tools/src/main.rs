@@ -37,6 +37,7 @@ mod readme_sync_status;
 mod redteam_gate;
 mod release_readiness;
 mod release_secret_scan;
+mod repo_ci;
 mod report_io;
 mod rust_only_gate;
 mod rustsec_patches;
@@ -108,6 +109,9 @@ enum Command {
     WorkstreamStatus(workstream_status::WorkstreamStatusArgs),
     /// Verify the required fork behaviour contracts by executing their exact Rust tests.
     CheckForkCarry(fork_carry::ForkCarryArgs),
+    /// Run the repository-local CI contract: every gate CI runs, stopping at the first failure.
+    #[command(name = "run-repo-ci")]
+    RunRepoCi(repo_ci::RepoCiArgs),
     /// Fail when the tree tracks non-Rust source or another ecosystem's manifest.
     #[command(name = "check-rust-only")]
     RustOnly(rust_only_gate::RustOnlyArgs),
@@ -261,6 +265,7 @@ fn main() {
         Command::SharedDiffBacklog(args) => shared_diff_backlog::run(args),
         Command::WorkstreamStatus(args) => workstream_status::run(args),
         Command::CheckForkCarry(args) => fork_carry::run(args),
+        Command::RunRepoCi(args) => repo_ci::run(args),
         Command::RustOnly(args) => rust_only_gate::run(args),
         Command::CrateLayers(args) => crate_layers::run(args),
         Command::UpstreamQueue(args) => upstream_queue::run(args),

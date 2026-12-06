@@ -1,8 +1,12 @@
-//! The local CI runner (`scripts/run-repo-ci.sh`) mirrors the hosted
+//! The local CI runner (`run-repo-ci` in hermes-parity-tools) mirrors the hosted
 //! workflow's gates, and both compare against the pinned upstream revision.
+//! That the runner runs every hosted `test`-job gate, whole and in the old
+//! script's order, is tested beside it in hermes-parity-tools (`repo_ci_tests.rs`).
 
 use std::fs;
 use std::path::PathBuf;
+
+const RUNNER: &str = "crates/hermes-parity-tools/src/repo_ci.rs";
 
 fn read(path: &str) -> String {
     let full = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -15,10 +19,10 @@ fn read(path: &str) -> String {
 
 #[test]
 fn repo_ci_runner_exists_and_declares_authority() {
-    let text = read("scripts/run-repo-ci.sh");
+    let text = read(RUNNER);
     assert!(text.contains("repository-local CI contract"));
     assert!(text.contains("hosted GitHub Actions are a convenience mirror"));
-    assert!(text.contains("+${UPSTREAM_REVISION}:refs/remotes/${UPSTREAM_REF}"));
+    assert!(text.contains(r#""+{}:refs/remotes/{upstream_ref}""#));
     assert!(text.contains("[repo-ci] PASS"));
 }
 
@@ -31,7 +35,7 @@ fn parity_gates_use_the_pinned_upstream_revision() {
         .chars()
         .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
 
-    let script = read("scripts/run-repo-ci.sh");
+    let script = read(RUNNER);
     let workflow = read(".github/workflows/ci.yml");
     assert!(script.contains("docs/parity/upstream-reference.txt"));
     assert!(workflow.contains("docs/parity/upstream-reference.txt"));
@@ -68,45 +72,11 @@ fn scheduled_audit_builds_proof_from_single_revision_pair_before_readiness() {
 }
 
 #[test]
-fn repo_ci_runner_covers_workflow_test_job_gates() {
-    let script = read("scripts/run-repo-ci.sh");
-    let workflow = read(".github/workflows/ci.yml");
-    for command in [
-        "bash scripts/run-python-parity-governance-tests.sh",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-parity-matrix --local-ref HEAD",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-workstream-status",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-test-intent-mapping",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-test-coverage-audit --check",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-adapter-matrix",
-        "cargo run --locked -q -p hermes-parity-tools -- validate-intentional-divergence --check --allow-warnings",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-shared-diff-backlog --local-ref HEAD --no-fetch",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof",
-        "cargo fmt --all --check",
-        "bash scripts/clippy-warning-gate.sh --check",
-        "cargo test -p hermes-source-parity-tests --test rust_module_size_policy -- --nocapture",
-        "bash scripts/check-runtime-placeholders.sh",
-        "cargo nextest run --locked --workspace --no-fail-fast",
-        "cargo test --workspace --locked --doc",
-        "cargo run --locked -q -p hermes-parity-tools -- check-fork-carry",
-        "cargo test -p hermes-parity-tests",
-        "cargo test -p hermes-source-parity-tests --test cli_command_contract",
-        "cargo test -p hermes-protocol-parity-tests --test protocol_differential_contracts",
-        "cargo test -p hermes-source-parity-tests --test global_parity_governance",
-        "cargo run --locked -q -p hermes-parity-tools -- run-upstream-slash-parity-gate --upstream-ref",
-        "cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref",
-    ] {
-        assert!(workflow.contains(command), "ci.yml lacks: {command}");
-        assert!(script.contains(command), "run-repo-ci.sh lacks: {command}");
-    }
-}
-
-#[test]
 fn readme_names_repo_ci_as_gold_standard() {
     let text = read("README.md");
     assert!(text.contains("Repo-local CI is the authoritative gate"));
     assert!(text.contains("GitHub Actions are a hosted mirror"));
-    assert!(text.contains("bash scripts/run-repo-ci.sh"));
+    assert!(text.contains("-p hermes-parity-tools -- run-repo-ci"));
 }
 
 #[test]

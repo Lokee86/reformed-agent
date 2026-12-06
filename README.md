@@ -340,8 +340,10 @@ The parity governance tests use pytest 9.2.0. Set `PARITY_PYTHON` to the
 Python executable for that environment if it differs from `python3`.
 
 ```bash
-CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} bash scripts/run-repo-ci.sh
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} cargo run --locked -q -p hermes-parity-tools -- run-repo-ci
 ```
+
+Run it on Linux; it is not supported on Windows.
 
 The Rust toolchain is pinned in [`rust-toolchain.toml`](./rust-toolchain.toml). See [docs/demo.md](./docs/demo.md) for the one-command demo/readiness path.
 

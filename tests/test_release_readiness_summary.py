@@ -8,7 +8,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "crates" / "hermes-parity-tools" / "src" / "release_readiness.rs"
 PARITY_AUDIT = REPO_ROOT / ".github" / "workflows" / "parity-audit.yml"
-RUN_REPO_CI = REPO_ROOT / "scripts" / "run-repo-ci.sh"
+RUN_REPO_CI = REPO_ROOT / "crates" / "hermes-parity-tools" / "src" / "repo_ci.rs"
 
 
 @pytest.mark.parametrize("pending", [0, 1])
@@ -74,11 +74,9 @@ def test_release_readiness_summary_uses_public_artifacts_only() -> None:
 
 def test_repo_ci_runs_readiness_summary_after_global_parity_proof() -> None:
     text = RUN_REPO_CI.read_text()
-    assert "cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof" in text
-    assert "cargo run --locked -q -p hermes-parity-tools -- generate-release-readiness-summary --check" in text
-    assert text.index("cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof") < text.index(
-        "cargo run --locked -q -p hermes-parity-tools -- generate-release-readiness-summary --check"
-    )
+    proof = text.index('"generate-global-parity-proof"')
+    summary = text.index('"generate-release-readiness-summary", "--check"')
+    assert proof < summary
 
 
 def test_parity_audit_reports_live_drift_without_gating_on_it() -> None:

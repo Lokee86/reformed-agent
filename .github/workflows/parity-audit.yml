@@ -34,7 +34,7 @@ jobs:
           printf 'LOCAL_SHA=%s\nUPSTREAM_SHA=%s\n' "$local_sha" "$upstream_sha" >> "$GITHUB_ENV"
       # Upstream's live main moves daily, so this audit reports drift in the job
       # summary instead of failing on it; PR CI gates on the pinned revision
-      # (scripts/run-repo-ci.sh). Errors and script crashes still fail the run.
+      # (`run-repo-ci` in hermes-parity-tools). Errors and script crashes still fail the run.
       - name: Generate global parity artifacts
         run: |
           cargo run --locked -q -p hermes-parity-tools -- generate-parity-matrix --local-ref "$LOCAL_SHA" --upstream-branch parity-audit --no-fetch
