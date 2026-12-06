@@ -1,8 +1,8 @@
 {
   "commits": [
     {
-      "classification_rule": "default_pending",
-      "disposition": "pending",
+      "classification_rule": "sha_override",
+      "disposition": "superseded",
       "files_sample": [
         ".coderabbit.yaml",
         ".dockerignore",
@@ -26,8 +26,8 @@
         ".github/actions/plugin-validate/action.yml"
       ],
       "files_touched": 28401,
-      "notes": "",
-      "owner": "",
+      "notes": "Not carried: upstream refines how its compaction re-statement of an unfinished request is displayed (the STILL IN PROGRESS frame in JSON parts, merged carriers, /steer and withheld-prompt rows in the desktop REST projection, verbatim request text). The Rust compressor (crates/hermes-agent/src/compression.rs) assembles head, handoff summary and the unchanged tail without writing a re-statement row or frame (compression::tests::compress_rehydrates_previous_summary_from_handoff_message), so no stored or shown row carries the frame this display code strips.",
+      "owner": "rust-runtime",
       "rust_only_guard": {
         "allow_python_test_surfaces": false,
         "python_test_only_commit": false,
@@ -40,9 +40,9 @@
       "target_ticket_name": "GPAR-01 tests+CI parity"
     }
   ],
-  "generated_at_utc": "2026-12-06T15:31:51.667973+00:00",
+  "generated_at_utc": "2026-12-06T19:03:26.477620+00:00",
   "refs": {
-    "baseline_start_sha": "a428f5344f777ccafe389c79d5b09384abef1437",
+    "baseline_start_sha": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
     "local_ref": "HEAD",
     "prior_ref": "HEAD",
     "prior_source": "HEAD",
@@ -52,7 +52,7 @@
   },
   "summary": {
     "by_disposition": {
-      "pending": 1
+      "superseded": 1
     },
     "by_target_ticket": {
       "20": 1

@@ -4965,6 +4965,11 @@
       "notes": "Upstream Electron desktop/bootstrap-only delta is superseded by Hermes Agent Ultra's Rust-first shipped surfaces: the local repo does not ship apps/desktop or apps/bootstrap-installer as runtime products, while Rust CLI/TUI/gateway/provider surfaces own operator UX, model/tool visibility, update/status behavior, preview rendering, pet UX, project/coding panes, and platform integration. Mixed commits touching gateway/provider/install/runtime files remain pending for separate Rust evidence.",
       "owner": "rust-runtime"
     },
+    "a6d60eda2aa6d0bf59189a79647ca8e35600a141": {
+      "disposition": "superseded",
+      "notes": "Not carried: upstream refines how its compaction re-statement of an unfinished request is displayed (the STILL IN PROGRESS frame in JSON parts, merged carriers, /steer and withheld-prompt rows in the desktop REST projection, verbatim request text). The Rust compressor (crates/hermes-agent/src/compression.rs) assembles head, handoff summary and the unchanged tail without writing a re-statement row or frame (compression::tests::compress_rehydrates_previous_summary_from_handoff_message), so no stored or shown row carries the frame this display code strips.",
+      "owner": "rust-runtime"
+    },
     "a72bb03757c0": {
       "disposition": "superseded",
       "notes": "Docker image-size tuning for upstream Python/Node layers is superseded by local Rust packaging and build policy."

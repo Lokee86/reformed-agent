@@ -230,7 +230,7 @@
       "unverified_cases": 0
     }
   },
-  "generated_at_utc": "2026-12-06T15:31:52.308142+00:00",
+  "generated_at_utc": "2026-12-06T19:03:26.897682+00:00",
   "gpar_completion": {
     "GPAR-01": true,
     "GPAR-02": true,
@@ -257,7 +257,7 @@
     "max_deferred_review_overdue": 0.0,
     "max_divergence_review_overdue": 0.0,
     "max_files_only_upstream": 26785.0,
-    "max_queue_pending_commits": 1.0,
+    "max_queue_pending_commits": 0.0,
     "max_shared_diff_deferred_rows": 18.0,
     "max_sota_harness_critical_gaps": 0.0,
     "max_sota_harness_missing_rust_refs": 0.0,
@@ -284,7 +284,7 @@
   },
   "queue_summary": {
     "by_disposition": {
-      "pending": 1
+      "superseded": 1
     },
     "by_target_ticket": {
       "20": 1
@@ -452,10 +452,10 @@
         "status": "pass"
       },
       {
-        "actual": 1.0,
+        "actual": 0.0,
         "limit": 0,
         "metric": "max_queue_pending_commits",
-        "status": "fail"
+        "status": "pass"
       },
       {
         "actual": {

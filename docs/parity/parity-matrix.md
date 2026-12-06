@@ -1,10 +1,10 @@
 # Parity Matrix
 
-Generated: `2026-12-06T15:31:00.577999+00:00`
+Generated: `2026-12-06T19:02:34.155279+00:00`
 
 ## Scope
 
-- Local ref: `HEAD` (`71ab29edcd728e60c126c43f7c91d02970bbd4aa`)
+- Local ref: `HEAD` (`410063fb900828a6e237e7938e86e8dcc686b90a`)
 - Upstream ref: `upstream/parity-reference` (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`)
 - Merge base: `none (history divergence)`
 
@@ -23,7 +23,7 @@ Generated: `2026-12-06T15:31:00.577999+00:00`
 | Shared files different content | 1073 |
 | Total files changed (`local` vs `upstream`) | 30277 |
 | Insertions (`local` vs `upstream`) | 4963500 |
-| Deletions (`local` vs `upstream`) | 1081827 |
+| Deletions (`local` vs `upstream`) | 1080559 |
 
 ## Top 40 upstream-only buckets
 

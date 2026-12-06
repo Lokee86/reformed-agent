@@ -1,14 +1,14 @@
 # Parity Dashboard
 
-_Generated from source artifacts: `2026-12-06T15:31:52.308142+00:00`_
+_Generated from source artifacts: `2026-12-06T19:03:26.897682+00:00`_
 
 ## Snapshot
 
 - Upstream target: `upstream/parity-reference` @ `a6d60eda2aa6d0bf59189a79647ca8e35600a141`
-- Workstream snapshot generated: `2026-12-07T02:30:53+11:00`
-- Parity matrix generated: `2026-12-06T15:31:00.577999+00:00`
-- Queue snapshot generated: `2026-12-06T15:31:51.667973+00:00`
-- Proof snapshot generated: `2026-12-06T15:31:52.308142+00:00`
+- Workstream snapshot generated: `2026-12-07T03:38:51+11:00`
+- Parity matrix generated: `2026-12-06T19:02:34.155279+00:00`
+- Queue snapshot generated: `2026-12-06T19:03:26.477620+00:00`
+- Proof snapshot generated: `2026-12-06T19:03:26.897682+00:00`
 
 ## Gate Status
 
@@ -18,7 +18,7 @@ _Generated from source artifacts: `2026-12-06T15:31:52.308142+00:00`_
 - SOTA harness matrix: **PASS**
 - Behavioral similarity diff: **PASS**
 - Deep problem-solving diff: **PASS**
-- Release gate failures: min_test_coverage_tracked_behavior_ratio (actual=0.0708, limit=1.0); max_shared_diff_deferred_rows (actual=18.0, limit=0); max_test_coverage_not_rechecked_rows (actual=299.0, limit=0); max_queue_pending_commits (actual=1.0, limit=0)
+- Release gate failures: min_test_coverage_tracked_behavior_ratio (actual=0.0708, limit=1.0); max_shared_diff_deferred_rows (actual=18.0, limit=0); max_test_coverage_not_rechecked_rows (actual=299.0, limit=0)
 - CI gate failures: none
 - CI gate warnings: none
 
@@ -74,9 +74,9 @@ _Generated from source artifacts: `2026-12-06T15:31:52.308142+00:00`_
 | Metric | Value |
 | --- | ---: |
 | Total commits in queue | 1 |
-| Pending | 1 |
+| Pending | 0 |
 | Ported | 0 |
-| Superseded | 0 |
+| Superseded | 1 |
 
 ## Tree/Patch Drift
 
