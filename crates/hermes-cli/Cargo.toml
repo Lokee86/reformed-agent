@@ -186,7 +186,7 @@ arboard = "3.4"
 unicode-width = "0.1"
 tempfile = "3"
 toml = "0.8"
-rusqlite = { workspace = true }
+rusqlite = { workspace = true, features = ["backup"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -118,6 +118,16 @@ async fn profile_rename_preserves_active_selection_alias_and_exported_content() 
     assert_eq!(config["max_turns"].as_u64(), Some(7));
     command(root, &["profile", "export", "--output", "export.yaml"], 0).await;
     assert_eq!(fs::read(root.join("export.yaml")).unwrap(), imported);
+    fs::write(root.join("taken.yaml"), "Field notes").unwrap();
+    let refused = command(root, &["profile", "export", "--output", "taken.yaml"], 1).await;
+    assert!(
+        refused.contains("copy ") && refused.contains("taken.yaml"),
+        "{refused}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("taken.yaml")).unwrap(),
+        "Field notes"
+    );
 
     let export_dir = root.join("export-target");
     fs::create_dir(&export_dir).unwrap();

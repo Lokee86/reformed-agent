@@ -70,3 +70,6 @@ pub use paths::{
 pub use platform::{PlatformConfig, UnauthorizedDmBehavior};
 pub use session::{DailyReset, IdleReset, SessionConfig, SessionResetPolicy, SessionType};
 pub use streaming::StreamingConfig;
+
+pub mod confined_path;
+pub use confined_path::join_confined;

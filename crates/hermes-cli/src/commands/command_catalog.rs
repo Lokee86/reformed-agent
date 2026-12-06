@@ -76,6 +76,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/tt", "Alias for /timetravel"),
     ("/snapshot", "Create/list snapshot checkpoints"),
     ("/snap", "Alias for /snapshot"),
+    (
+        "/backup",
+        "State snapshots and profile files (`snapshot [list|create [label]|restore <id>|prune [N]]`, `export`, `import`)",
+    ),
     ("/rollback", "List rollback checkpoints"),
     (
         "/diff",

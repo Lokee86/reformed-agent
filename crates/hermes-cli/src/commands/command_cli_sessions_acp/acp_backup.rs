@@ -666,6 +666,28 @@ fn backup_collect_regular_files(base: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Archives `hermes_dir` as `hermes/`, leaving out `state-snapshots`: up to 20 local copies of
+/// the home's state that `/backup snapshot` keeps, which would make each archive about 20 times
+/// larger, and the archive is itself a copy of that state.
+fn append_home<W: std::io::Write>(
+    tar: &mut tar::Builder<W>,
+    hermes_dir: &Path,
+) -> std::io::Result<()> {
+    tar.append_dir(CLI_BACKUP_HERMES_PREFIX, hermes_dir)?;
+    for entry in std::fs::read_dir(hermes_dir)? {
+        let entry = entry?;
+        if entry.file_name() == "state-snapshots" {
+            continue;
+        }
+        let name = Path::new(CLI_BACKUP_HERMES_PREFIX).join(entry.file_name());
+        match entry.path().is_dir() {
+            true => tar.append_dir_all(&name, entry.path())?,
+            false => tar.append_path_with_name(entry.path(), &name)?,
+        }
+    }
+    Ok(())
+}
+
 fn collect_memory_provider_external_backup_files(
     hermes_dir: &Path,
     home_dir: &Path,
@@ -822,7 +844,7 @@ pub async fn handle_cli_backup(output: Option<String>) -> Result<(), hermes_core
             .map_err(|e| hermes_core::AgentError::Io(format!("Cannot create {}: {}", out, e)))?;
         let enc = flate2::write::GzEncoder::new(tar_gz, flate2::Compression::default());
         let mut tar = tar::Builder::new(enc);
-        tar.append_dir_all("hermes", &hermes_dir)
+        append_home(&mut tar, &hermes_dir)
             .map_err(|e| hermes_core::AgentError::Io(format!("Tar error: {}", e)))?;
         let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         let external_files = collect_memory_provider_external_backup_files(&hermes_dir, &home_dir);

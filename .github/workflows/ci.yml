@@ -354,6 +354,7 @@ jobs:
         run: |
           cargo test --locked -p hermes-config --lib check_implicit_home
           cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
+          cargo test --locked -p hermes-cli --lib backup_command
 
   # Process, environment and path behaviour that differs on macOS, such as the
   # write guard's /private/var/folders allowance; the macOS jobs above only

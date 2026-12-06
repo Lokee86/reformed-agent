@@ -12,7 +12,7 @@ pub fn kanban_store_path() -> PathBuf {
     kanban_store_path_in(&hermes_config::hermes_home())
 }
 
-pub(super) fn kanban_store_path_in(home: &Path) -> PathBuf {
+pub(crate) fn kanban_store_path_in(home: &Path) -> PathBuf {
     home.join(KANBAN_STATE_DIR).join(KANBAN_STORE_FILE)
 }
 
