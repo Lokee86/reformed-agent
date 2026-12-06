@@ -747,11 +747,15 @@ async fn stalled_turn(addr: SocketAddr) -> (PlainSocket, String) {
 fn open_saved_reply_db(started: &Started) -> rusqlite::Connection {
     let store = hermes_agent::SessionPersistence::new(started.home.path());
     store.ensure_db().expect("initialise test session database");
-    rusqlite::Connection::open_with_flags(
+    let db = rusqlite::Connection::open_with_flags(
         store.db_path(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
-    .expect("open test session database for reading")
+    .expect("open test session database for reading");
+    // The gateway writes whilst this polls; wait out its locks as its own connections do.
+    db.busy_timeout(Duration::from_secs(30))
+        .expect("set busy timeout");
+    db
 }
 
 async fn wait_for_saved_reply(db: &rusqlite::Connection, session: &str) {
