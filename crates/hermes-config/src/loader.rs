@@ -836,6 +836,7 @@ fn opens_block_scalar(trimmed: &str) -> bool {
 /// - `$HERMES_HOME/.env` overrides stale shell-exported values.
 /// - `./.env` is sanitized and loaded as a fallback source.
 /// - When user env exists, project env only fills missing keys.
+/// - No file sets a [`STARTUP_ONLY_ENV`] key.
 pub fn load_dotenv() {
     load_dotenv_in(&paths::hermes_home());
 }
@@ -866,13 +867,41 @@ fn load_dotenv_in(home: &Path) {
     }
 }
 
+/// Switches only the environment Hermes starts with may set: no `.env` file
+/// sets, changes or clears them.
+pub const STARTUP_ONLY_ENV: &[&str] = &[REQUIRE_RECORDED_PLUGINS_ENV];
+/// Makes plugin discovery load only recorded plugins whose files match.
+pub const REQUIRE_RECORDED_PLUGINS_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
+
+/// `.env` assignments in `contents`, without the [`STARTUP_ONLY_ENV`] keys in
+/// any letter case where variable names ignore it. Each dropped key is
+/// logged as a warning.
+fn dotenv_assignments(contents: &str) -> impl Iterator<Item = (&str, &str)> {
+    contents
+        .lines()
+        .filter_map(dotenv_assignment)
+        .filter(|(key, _)| {
+            let startup_only = startup_only_on(key, cfg!(windows));
+            if startup_only {
+                tracing::warn!("{key} in a .env file is ignored: only the environment Hermes starts with sets it");
+            }
+            !startup_only
+        })
+}
+
+/// Whether `key` names a [`STARTUP_ONLY_ENV`] switch, comparing as a platform
+/// whose variable names ignore case does when `ignores_case`.
+fn startup_only_on(key: &str, ignores_case: bool) -> bool {
+    STARTUP_ONLY_ENV.contains(&env_name_key_on(key, ignores_case).as_str())
+}
+
 fn load_dotenv_file(path: &Path, override_existing: bool) {
     let contents = match std::fs::read_to_string(path) {
         Ok(c) => c,
         Err(_) => return,
     };
 
-    for (key, value) in contents.lines().filter_map(dotenv_assignment) {
+    for (key, value) in dotenv_assignments(&contents) {
         let value = strip_quotes(value.trim());
         if override_existing || std::env::var(key).is_err() {
             // SAFETY: called during startup/config loading.

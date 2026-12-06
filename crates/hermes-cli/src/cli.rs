@@ -898,7 +898,7 @@ pub struct SkillsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct PluginsArgs {
-    /// Action: install/update/remove/list/enable/disable/inspect
+    /// Action: install/update/remove/list/enable/disable/inspect/record/verify
     pub action: Option<String>,
     /// Plugin name.
     pub name: Option<String>,
@@ -908,6 +908,9 @@ pub struct PluginsArgs {
     /// Allow clone from hosts outside the default allowlist (high risk).
     #[arg(long)]
     pub allow_untrusted_git_host: bool,
+    /// With `record`: mark a plugin you develop in place, so your edits show as `local-edited`, not `changed`.
+    #[arg(long)]
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, Args)]

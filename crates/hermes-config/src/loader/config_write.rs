@@ -470,6 +470,7 @@ fn env_name_writable_on(key: &str, ignores_case: bool) -> bool {
     is_env_name(key)
         && !ENV_WRITE_DENY_PREFIXES.iter().any(|p| policy.starts_with(p))
         && !ENV_WRITE_DENYLIST.contains(&policy.as_str())
+        && !startup_only_on(key, ignores_case)
 }
 
 /// Sets `key` to `value` in the `.env` file at `path`, or removes it when `value` is `None`, as
@@ -502,8 +503,8 @@ pub fn set_env_file_value(path: &Path, key: &str, value: Option<&str>) -> Result
 /// The values [`load_dotenv`] sets for `home`, worked out without changing the process
 /// environment, in its order: the home `.env` over the environment, the project `.env` only
 /// where neither sets one (over the environment when there is no home `.env`), and the
-/// administrator-pinned managed `.env` over everything. The home and project files are
-/// sanitised first, as at start-up.
+/// administrator-pinned managed `.env` over everything, never a [`STARTUP_ONLY_ENV`] key. The
+/// home and project files are sanitised first, as at start-up.
 pub fn dotenv_values_in(home: &Path) -> std::collections::BTreeMap<String, String> {
     fn read(
         path: &Path,
@@ -513,7 +514,7 @@ pub fn dotenv_values_in(home: &Path) -> std::collections::BTreeMap<String, Strin
         let Ok(contents) = std::fs::read_to_string(path) else {
             return;
         };
-        for (key, value) in contents.lines().filter_map(dotenv_assignment) {
+        for (key, value) in dotenv_assignments(&contents) {
             if fill_only && (values.contains_key(key) || std::env::var_os(key).is_some()) {
                 continue;
             }

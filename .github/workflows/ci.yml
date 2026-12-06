@@ -420,6 +420,10 @@ jobs:
             coverage-rust-macos-reply.lcov
           if-no-files-found: error
           retention-days: 1
+      # Plugin records fold case and meet other name rules on macOS volumes.
+      - name: Plugin provenance tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p hermes-agent --lib plugin_provenance
 
   desktop-gateway:
     strategy:
@@ -562,3 +566,7 @@ jobs:
           path: coverage-rust-windows.lcov
           if-no-files-found: error
           retention-days: 1
+      # Plugin records fold case and meet reparse points on Windows.
+      - name: Plugin provenance tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p hermes-agent --lib plugin_provenance

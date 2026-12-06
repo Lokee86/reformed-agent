@@ -946,11 +946,13 @@ Unified plugin management — general plugins, memory providers, and context eng
 |------------|-------------|
 | *(none)* | Composite interactive UI — general plugin toggles + provider plugin configuration. |
 | `install <identifier> [--force]` | Install a plugin from a Git URL or `owner/repo`. |
-| `update <name>` | Pull latest changes for an installed plugin. |
-| `remove <name>` (aliases: `rm`, `uninstall`) | Remove an installed plugin. |
+| `update <name>` | Clone a `verified` plugin's recorded source afresh into a new folder, check it and swap it in place of the old folder, then record the new commit. Git never runs in the plugin's own folder. Files in the folder that are not part of the repository are not kept. A `.disabled` marker is carried over. Unrecorded, `changed`, `local` and `local-edited` plugins, plugins recorded from a folder, plugins pinned by `record` (no commit) and plugins installed with `--ref` are refused; reinstall an unrecorded plugin from its source to update it. |
+| `remove <name>` (aliases: `rm`, `uninstall`) | Remove an installed plugin and its provenance entry. A run that finds a recorded plugin of that name whose folder is gone drops that entry and removes no plugin folder; run it again to remove the plugin. |
 | `enable <name>` | Enable a disabled plugin. |
 | `disable <name>` | Disable a plugin without removing it. |
-| `list` (alias: `ls`) | List installed plugins with enabled/disabled status. |
+| `list` (alias: `ls`) | List installed plugins with enabled/disabled status and provenance (`verified`, `changed`, `missing`, `local`, `local-edited`, `unrecorded` or `record-unreadable`), source and commit. |
+| `record <name> [--local]` | Pin a plugin's files as they are now, after you review them, and print the folder, source, commit and fingerprint pinned; `--local` marks a plugin you develop in place. See [Provenance](../user-guide/features/plugins.md#provenance). |
+| `verify` | Print the list and exit non-zero when a recorded plugin is `changed`, `missing` (its manifest included) or no longer listed, when a plugins folder or one of its entries cannot be read, or when the record cannot be read. Each recorded plugin is checked by its recorded path. |
 
 Provider plugin selections are saved to `config.yaml`:
 - `memory.provider` — active memory provider (empty = built-in only)

@@ -29,6 +29,7 @@ pub mod memory_plugins;
 pub mod model_normalize;
 pub mod oauth;
 pub mod oneshot;
+pub mod plugin_provenance;
 pub mod plugins;
 pub mod provider;
 pub mod provider_profiles;

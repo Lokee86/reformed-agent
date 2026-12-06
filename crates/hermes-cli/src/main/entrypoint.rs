@@ -679,12 +679,14 @@ async fn run_main() {
             name,
             git_ref,
             allow_untrusted_git_host,
+            local,
         }) => {
             hermes_cli::commands::handle_cli_plugins(
                 action,
                 name,
                 git_ref,
                 allow_untrusted_git_host,
+                local,
             )
             .await
         }
