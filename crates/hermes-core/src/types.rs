@@ -303,6 +303,28 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
+/// Trusted source binding carried to the session commit by the native memory provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeMemoryCapture {
+    pub profile: String,
+    pub scope: String,
+    pub source_session: String,
+    pub turn: String,
+    pub rel: [u8; 16],
+    pub phy: [u8; 16],
+    pub user_index: usize,
+    pub captured_at_ns: i64,
+    pub retention: Option<NativeMemoryRetention>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeMemoryRetention {
+    pub request: [u8; 32],
+    pub owner: [u8; 16],
+    pub history_generation: [u8; 32],
+    pub phy: Option<[u8; 16]>,
+}
+
 /// Final result of an agent run.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct AgentResult {
@@ -327,6 +349,9 @@ pub struct AgentResult {
     /// summary of the turns these replaced. Not serialised.
     #[serde(skip)]
     pub compressed_transcripts: Vec<Vec<Message>>,
+    /// Host-only binding. Provider and IPC results carry the regular transcript.
+    #[serde(skip)]
+    pub native_memory: Option<NativeMemoryCapture>,
 }
 
 // ---------------------------------------------------------------------------
@@ -524,6 +549,7 @@ mod tests {
         let result = AgentResult {
             interrupted: true,
             session_started_hooks_fired: true,
+            native_memory: None,
             compressed_transcripts: vec![vec![Message::user("Earlier draft")]],
             tool_errors: vec![tool_error.clone()],
             ..Default::default()

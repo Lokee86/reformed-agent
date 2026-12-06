@@ -19,9 +19,17 @@ impl AgentLoop {
                 if let Some(refused) = self.session_cap_refusal(&messages) {
                     return Ok(refused);
                 }
-                let result =
-                    Self::complete_memory_flush(self.run_stream_inner(messages, tools, on_chunk))
-                        .await;
+                #[cfg(feature = "reliquary")]
+                let question = messages
+                    .iter()
+                    .rfind(|row| row.role == hermes_core::MessageRole::User)
+                    .and_then(|row| row.content.clone());
+                let run =
+                    Self::complete_memory_flush(self.run_stream_inner(messages, tools, on_chunk));
+                #[cfg(feature = "reliquary")]
+                let result = self.run_with_native_memory(question, run).await;
+                #[cfg(not(feature = "reliquary"))]
+                let result = run.await;
                 self.note_sub_agent_results_delivered(&result);
                 if result.is_ok() {
                     self.arm_cache_keep_alive();
@@ -321,6 +329,7 @@ impl AgentLoop {
                         interrupted: false,
                         session_cost_usd: Some(session_cost_usd),
                         session_started_hooks_fired,
+                        native_memory: None,
                         compressed_transcripts: ctx.take_compressed_transcripts(),
                     });
                 }
@@ -728,6 +737,7 @@ impl AgentLoop {
                         interrupted: false,
                         session_cost_usd: Some(session_cost_usd - spent_before_run_usd),
                         session_started_hooks_fired,
+                        native_memory: None,
                         compressed_transcripts: ctx.take_compressed_transcripts(),
                     });
                 }
@@ -1041,6 +1051,7 @@ impl AgentLoop {
                     interrupted: false,
                     session_cost_usd: Some(session_cost_usd),
                     session_started_hooks_fired,
+                    native_memory: None,
                     compressed_transcripts: ctx.take_compressed_transcripts(),
                 });
             }
@@ -1081,7 +1092,10 @@ impl AgentLoop {
 
             let invalid_tool_calls: Vec<String> = tool_calls
                 .iter()
-                .filter(|tc| !advertised_tool_names.contains(tc.function.name.as_str()))
+                .filter(|tc| {
+                    !advertised_tool_names.contains(tc.function.name.as_str())
+                        && !delivered_native_tool(&tc.function.name)
+                })
                 .map(|tc| tc.function.name.clone())
                 .collect();
             if !invalid_tool_calls.is_empty() {
@@ -1121,6 +1135,7 @@ impl AgentLoop {
                         interrupted: false,
                         session_cost_usd: Some(session_cost_usd),
                         session_started_hooks_fired,
+                        native_memory: None,
                         compressed_transcripts: ctx.take_compressed_transcripts(),
                     });
                 }
@@ -1130,7 +1145,9 @@ impl AgentLoop {
                             "Tool '{}' does not exist. Available tools: {}",
                             tc.function.name, advertised_tool_names_display
                         )
-                    } else if !advertised_tool_names.contains(tc.function.name.as_str()) {
+                    } else if !advertised_tool_names.contains(tc.function.name.as_str())
+                        && !delivered_native_tool(&tc.function.name)
+                    {
                         format!(
                             "Tool '{}' is not enabled in this session. Available tools: {}",
                             tc.function.name, advertised_tool_names_display
@@ -1467,6 +1484,7 @@ impl AgentLoop {
                     interrupted: false,
                     session_cost_usd: Some(session_cost_usd),
                     session_started_hooks_fired,
+                    native_memory: None,
                     compressed_transcripts: ctx.take_compressed_transcripts(),
                 });
             }

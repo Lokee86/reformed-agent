@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Agent loop engine for Hermes Agent"
 
+[features]
+reliquary = ["dep:reliquary-memory"]
+
 [dependencies]
 hermes-config = { workspace = true }
 hermes-core = { workspace = true }
@@ -39,6 +42,8 @@ hex = "0.4"
 hmac = "0.12"
 jsonwebtoken = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+reliquary-memory = { git = "https://github.com/Lokee86/Reliquary.git", rev = "1c638ed81fa255092cbac890157a6a917a16b604", optional = true }
 
 [dev-dependencies]
 # Commit hooks let tests refuse a commit.

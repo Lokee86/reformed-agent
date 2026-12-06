@@ -594,6 +594,16 @@ impl SessionManager {
         (entry.generation == expected?).then(action)
     }
 
+    pub(crate) async fn logical_session_id(
+        &self,
+        session_key: &str,
+        generation: &SessionGeneration,
+    ) -> Option<String> {
+        let sessions = self.sessions.read().await;
+        let entry = sessions.get(session_key)?;
+        (&entry.generation == generation).then(|| entry.session.id.clone())
+    }
+
     /// Reset a session by key, clearing all messages.
     pub async fn reset_session(&self, session_id: &str) {
         let _ = self.reset_session_with_snapshots(session_id).await;
@@ -622,6 +632,35 @@ impl SessionManager {
         }
         entry.session.last_active_at = Timestamp::now();
         Some(update(&mut entry.session.messages))
+    }
+
+    pub(crate) async fn rewind_turn_messages(
+        &self,
+        session_key: &str,
+        generation: &SessionGeneration,
+        choose_retained: impl FnOnce(&[Message]) -> usize,
+        persist: impl FnOnce(&str, usize) -> Result<(), String>,
+    ) -> Result<Option<usize>, String> {
+        let mut sessions = self.sessions.write().await;
+        let Some(entry) = sessions
+            .get_mut(session_key)
+            .filter(|entry| &entry.generation == generation)
+        else {
+            return Ok(None);
+        };
+        let messages = &mut entry.session.messages;
+        let retained = choose_retained(messages).min(messages.len());
+        let removed = messages.len() - retained;
+        if removed > 0 {
+            let user_turns = messages[retained..]
+                .iter()
+                .filter(|message| message.role == hermes_core::MessageRole::User)
+                .count();
+            persist(&entry.session.id, user_turns.max(1))?;
+            messages.truncate(retained);
+            entry.session.last_active_at = Timestamp::now();
+        }
+        Ok(Some(removed))
     }
 
     pub(crate) async fn replace_turn_messages_if_unchanged(

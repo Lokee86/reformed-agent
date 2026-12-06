@@ -360,6 +360,10 @@ impl Gateway {
 
         GatewayRuntimeContext {
             session_key: session_key.to_string(),
+            logical_session_id: self
+                .session_manager
+                .logical_session_id(session_key, generation)
+                .await,
             browser,
             session_generation: Some(generation.clone()),
             platform: incoming.platform.clone(),

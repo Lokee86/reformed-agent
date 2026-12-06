@@ -107,6 +107,7 @@ impl AgentLoop {
             interrupted: true,
             session_cost_usd: Some(session_cost_usd),
             session_started_hooks_fired,
+            native_memory: None,
             compressed_transcripts: ctx.take_compressed_transcripts(),
         }
     }
@@ -234,6 +235,8 @@ impl AgentLoop {
             llm_provider,
             interrupt: InterruptController::new(),
             memory_manager: None,
+            #[cfg(feature = "reliquary")]
+            native_reliquary_caller: crate::native_reliquary::Caller::Ineligible,
             plugin_manager: None,
             callbacks: Arc::new(AgentCallbacks::default()),
             delegate_depth: 0,
@@ -265,6 +268,8 @@ impl AgentLoop {
             llm_provider,
             interrupt,
             memory_manager: None,
+            #[cfg(feature = "reliquary")]
+            native_reliquary_caller: crate::native_reliquary::Caller::Ineligible,
             plugin_manager: None,
             callbacks: Arc::new(AgentCallbacks::default()),
             delegate_depth: 0,
@@ -522,6 +527,8 @@ impl AgentLoop {
     pub fn clone_with_tool_registry(&self, tool_registry: Arc<ToolRegistry>) -> Self {
         Self {
             config: self.config.clone(),
+            #[cfg(feature = "reliquary")]
+            native_reliquary_caller: self.native_reliquary_caller.clone(),
             tool_registry,
             llm_provider: self.llm_provider.clone(),
             interrupt: self.interrupt.clone(),
@@ -541,5 +548,60 @@ impl AgentLoop {
             ),
             session_budget_root: self.session_budget_root.clone(),
         }
+    }
+}
+
+#[cfg(feature = "reliquary")]
+impl AgentLoop {
+    /// Attach the caller admitted by the host, before running the agent.
+    pub fn with_native_reliquary_caller(mut self, caller: crate::native_reliquary::Caller) -> Self {
+        let home = crate::context::resolve_hermes_home(self.config.hermes_home.as_deref());
+        if crate::native_reliquary::selected_at(&home, &caller) {
+            self.memory_manager = None;
+        }
+        self.native_reliquary_caller = caller;
+        self
+    }
+
+    async fn run_with_native_memory(
+        &self,
+        query: Option<String>,
+        run: impl std::future::Future<Output = Result<AgentResult, AgentError>>,
+    ) -> Result<AgentResult, AgentError> {
+        use crate::native_reliquary::{turn, Caller};
+        let caller = if self.config.skip_memory || self.delegate_depth > 0 {
+            Caller::Ineligible
+        } else {
+            self.native_reliquary_caller.clone()
+        };
+        let home = crate::context::resolve_hermes_home(self.config.hermes_home.as_deref());
+        let input = get_model_context_length(&self.config.model)
+            .saturating_sub(u64::from(self.config.max_tokens.unwrap_or(4096)));
+        let ego_budget = usize::try_from(input / 5).unwrap_or(usize::MAX);
+        let uses_profile_identity = self
+            .config
+            .personality
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(|value| value.is_empty() || value.eq_ignore_ascii_case("default"));
+        turn::admitted_run(
+            &home,
+            self.config.session_id.as_deref(),
+            caller,
+            query,
+            (ego_budget, uses_profile_identity),
+            run,
+        )
+        .await
+    }
+}
+
+fn delivered_native_tool(name: &str) -> bool {
+    #[cfg(feature = "reliquary")]
+    return crate::native_reliquary::turn::exact_tool_available(name);
+    #[cfg(not(feature = "reliquary"))]
+    {
+        let _ = name;
+        false
     }
 }

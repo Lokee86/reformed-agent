@@ -109,6 +109,10 @@ jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 indexmap = { version = "2", features = ["serde"] }
 once_cell = "1"
 
+# Use the same Git-only project history build as Mercury.
+[patch."https://github.com/Lokee86/Reliquary.git"]
+reliquary-project-environment = { path = "vendor/reliquary-project-environment" }
+
 [patch.crates-io]
 tungstenite = { path = "third_party/rustsec-patches/tungstenite-0.29.0" }
 

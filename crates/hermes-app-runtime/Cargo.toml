@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Non-UI application runtime policy and agent configuration for Hermes"
 
+[features]
+reliquary = ["hermes-agent/reliquary"]
+
 [dependencies]
 hermes-core = { workspace = true }
 hermes-config = { workspace = true }
@@ -14,6 +17,7 @@ hermes-intelligence = { workspace = true }
 hermes-provider-runtime = { workspace = true }
 hermes-tools = { workspace = true }
 serde_json = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 async-trait = { workspace = true }

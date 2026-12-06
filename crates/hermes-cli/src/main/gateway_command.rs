@@ -305,6 +305,23 @@ async fn run_gateway(
             let clarify_for_stream = clarify_dispatcher.clone();
             let config_arc = Arc::new(config.clone());
             let config_arc_stream = config_arc.clone();
+            #[cfg(feature = "reliquary")]
+            {
+                let default_home = config.home_dir.clone();
+                gateway
+                    .set_session_rewind_handler(Arc::new(move |home, logical_session, count| {
+                        let home = home
+                            .or(default_home.as_deref())
+                            .map(PathBuf::from)
+                            .unwrap_or_else(hermes_config::hermes_home);
+                        let sessions = SessionPersistence::new(&home);
+                        sessions
+                            .rewind_active_user_turns(logical_session, count)
+                            .map(|_| ())
+                            .map_err(|error| error.to_string())
+                    }))
+                    .await;
+            }
             let gateway_for_review = gateway.clone();
             let gateway_for_review_stream = gateway.clone();
             gateway
@@ -546,13 +563,7 @@ async fn run_gateway(
                             .await
                             .map_err(|e| hermes_gateway::GatewayError::Platform(e.to_string()))?;
                         ctx.add_session_spent_usd(result.session_cost_usd);
-                        persist_gateway_result(
-                            ctx.home.as_deref().or(config.home_dir.as_deref()),
-                            &ctx.session_key,
-                            &result,
-                            &effective_model,
-                            &ctx.platform,
-                        );
+                        persist_admitted_gateway_result(&ctx, &config, &result, &effective_model);
                         Ok(extract_last_assistant_reply(&result.messages))
                     })
                 }))
@@ -836,13 +847,7 @@ async fn run_gateway(
                             .await
                             .map_err(|e| hermes_gateway::GatewayError::Platform(e.to_string()))?;
                         ctx.add_session_spent_usd(result.session_cost_usd);
-                        persist_gateway_result(
-                            ctx.home.as_deref().or(config.home_dir.as_deref()),
-                            &ctx.session_key,
-                            &result,
-                            &effective_model,
-                            &ctx.platform,
-                        );
+                        persist_admitted_gateway_result(&ctx, &config, &result, &effective_model);
                         Ok(extract_last_assistant_reply(&result.messages))
                     })
                 }))

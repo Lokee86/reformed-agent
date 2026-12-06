@@ -325,12 +325,14 @@ pub async fn handle_cli_chat(
             println!("{}", outcome.reply);
             // Scripts parse one-shot stdout and exit codes, so a failed save
             // only warns on stderr, and a failed warning is ignored.
-            let warning = match crate::app::save_oneshot_session(
+            let warning = match crate::app::save_oneshot_result(
                 &hermes_config::hermes_home(),
+                &outcome.session_id,
                 &outcome.active_model,
                 config.personality.clone(),
                 &outcome.result.messages,
                 &outcome.result.compressed_transcripts,
+                outcome.result.native_memory.as_ref(),
             ) {
                 Ok(true) => None,
                 Ok(false) => Some(

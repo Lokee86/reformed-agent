@@ -1,0 +1,21 @@
+Reliquary
+=========
+
+Reformed Agent embeds portions of Reliquary, copyright the Reliquary
+contributors, under the Mozilla Public License, version 2.0 (MPL-2.0).
+
+The exact corresponding source is Reliquary commit
+1c638ed81fa255092cbac890157a6a917a16b604. Download it at:
+
+https://github.com/Lokee86/Reliquary/archive/1c638ed81fa255092cbac890157a6a917a16b604.tar.gz
+
+The distribution uses the Git-only version of reliquary-project-environment
+from Mercury at 7ba8e7e20d45b25c78e6065dac4aa7ea13a31c26. Its MPL-2.0
+source is in vendor/reliquary-project-environment in the corresponding
+Reformed Agent source release.
+
+https://github.com/itsflownium/mercury-hermes-rust-rewrite/tree/7ba8e7e20d45b25c78e6065dac4aa7ea13a31c26/vendor/reliquary-project-environment
+
+The MPL-2.0 license text is included in the vendored source and is available at
+https://www.mozilla.org/MPL/2.0/. The surrounding Reformed Agent work is
+distributed under its own license.

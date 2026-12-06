@@ -33,6 +33,31 @@ impl SessionPersistence {
         platform: Option<&str>,
         system_prompt: Option<&str>,
     ) -> Result<(), AgentError> {
+        self.persist_session_with_memory(
+            session_id,
+            compressed,
+            messages,
+            model,
+            platform,
+            system_prompt,
+            None,
+        )
+    }
+
+    /// Save a native memory event with the transcript that authorized it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn persist_session_with_memory(
+        &self,
+        session_id: &str,
+        compressed: &[Vec<Message>],
+        messages: &[Message],
+        model: Option<&str>,
+        platform: Option<&str>,
+        system_prompt: Option<&str>,
+        memory: Option<&hermes_core::NativeMemoryCapture>,
+    ) -> Result<(), AgentError> {
+        #[cfg(not(feature = "reliquary"))]
+        let _ = memory;
         self.write_session(|tx| {
             Self::upsert_session(
                 tx,
@@ -46,8 +71,19 @@ impl SessionPersistence {
             for transcript in compressed {
                 Self::insert_compressed_parent(tx, session_id, transcript)?;
             }
+            #[cfg(feature = "reliquary")]
+            if let Some(capture) = memory {
+                crate::native_reliquary::capture::commit(tx, session_id, messages, capture)?;
+            }
             Ok(())
-        })
+        })?;
+        #[cfg(feature = "reliquary")]
+        if memory.is_some() {
+            if let Some(home) = self.db_path.parent() {
+                crate::native_reliquary::capture::wake(home.to_owned());
+            }
+        }
+        Ok(())
     }
 
     /// Persist a finished agent run as session `session_id`, as the gateway
@@ -61,13 +97,14 @@ impl SessionPersistence {
         model: Option<&str>,
         platform: Option<&str>,
     ) -> Result<(), AgentError> {
-        self.persist_session_after_compression(
+        self.persist_session_with_memory(
             session_id,
             &result.compressed_transcripts,
             &result.messages,
             model,
             platform,
             leading_system_prompt_for_persist(&result.messages).as_deref(),
+            result.native_memory.as_ref(),
         )
     }
 
@@ -120,7 +157,12 @@ impl SessionPersistence {
             ],
         )
         .map_err(|e| AgentError::Io(format!("Failed to upsert session: {e}")))?;
-        Self::flush_messages_to_session_db(conn, session_id, messages)
+        #[cfg(feature = "reliquary")]
+        let saved = crate::native_reliquary::capture::saved_keys(conn, session_id)?;
+        Self::flush_messages_to_session_db(conn, session_id, messages)?;
+        #[cfg(feature = "reliquary")]
+        crate::native_reliquary::capture::relink_keys(conn, session_id, saved)?;
+        Ok(())
     }
 
     /// Store `transcript` as a new row that ended with compression, between
@@ -460,6 +502,8 @@ impl SessionPersistence {
         let tx = conn
             .unchecked_transaction()
             .map_err(|e| AgentError::Io(format!("Failed to open rewind transaction: {e}")))?;
+        #[cfg(feature = "reliquary")]
+        crate::native_reliquary::capture::note_removal(&tx, session_id, Some(target_message_id))?;
         let inactive_count = tx
             .execute(
                 "UPDATE messages
@@ -500,6 +544,10 @@ impl SessionPersistence {
         tx.commit()
             .map_err(|e| AgentError::Io(format!("Failed to commit rewind transaction: {e}")))?;
 
+        #[cfg(feature = "reliquary")]
+        if let Some(home) = self.db_path.parent() {
+            crate::native_reliquary::capture::wake(home.to_owned());
+        }
         Ok(Some(RewindOutcome {
             target_message_id,
             target_content,

@@ -49,6 +49,7 @@ assets = [
     ["target/release/hermes-agent-ultra", "usr/bin/", "755"],
     { dest = "usr/bin/hermes-ultra", link_name = "hermes-agent-ultra" },
     ["../../NOTICE", "usr/share/doc/hermes-agent-ultra/NOTICE", "644"],
+    ["../../RELIQUARY-NOTICE", "usr/share/doc/hermes-agent-ultra/RELIQUARY-NOTICE", "644"],
     ["../../UPSTREAM_ATTRIBUTION.md", "usr/share/doc/hermes-agent-ultra/UPSTREAM_ATTRIBUTION.md", "644"],
 ]
 
@@ -59,6 +60,7 @@ assets = [
     { source = "target/release/hermes-agent-ultra", dest = "/usr/bin/hermes-agent-ultra", mode = "755" },
     { source = "../../LICENSE", dest = "/usr/share/doc/hermes-agent-ultra/LICENSE", mode = "644", doc = true },
     { source = "../../NOTICE", dest = "/usr/share/doc/hermes-agent-ultra/NOTICE", mode = "644", doc = true },
+    { source = "../../RELIQUARY-NOTICE", dest = "/usr/share/doc/hermes-agent-ultra/RELIQUARY-NOTICE", mode = "644", doc = true },
     { source = "../../UPSTREAM_ATTRIBUTION.md", dest = "/usr/share/doc/hermes-agent-ultra/UPSTREAM_ATTRIBUTION.md", mode = "644", doc = true },
 ]
 
@@ -73,7 +75,8 @@ pkg-url = "{ repo }/releases/download/v{ version }/hermes-windows-x86_64.zip"
 pkg-fmt = "zip"
 
 [features]
-default = ["gateway-adapters-all"]
+default = ["gateway-adapters-all", "reliquary"]
+reliquary = ["hermes-agent/reliquary", "hermes-app-runtime/reliquary"]
 otlp = ["hermes-telemetry/otlp"]
 swarms = ["hermes-intelligence/swarms"]
 gateway-adapters-all = [

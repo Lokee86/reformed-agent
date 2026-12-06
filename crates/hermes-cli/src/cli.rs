@@ -3,6 +3,7 @@
 //! Defines the command-line interface for the hermes binaries.
 
 use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
 
 // ---------------------------------------------------------------------------
 // CliCommand
@@ -912,7 +913,7 @@ pub struct PluginsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct MemoryArgs {
-    /// Action: setup/status/off/reset
+    /// Action: setup/status/off/reset, or Reliquary pause/resume/retry/archive/archive-tree/identity.
     pub action: Option<String>,
     /// Provider for `memory setup` (e.g. mem0) or reset target (all|memory|user).
     pub target: Option<String>,
@@ -928,6 +929,12 @@ pub struct MemoryArgs {
     /// Memory provider API key, currently written to `$HERMES_HOME/.env` for Mem0.
     #[arg(long = "api-key")]
     pub api_key: Option<String>,
+    /// Attach an existing REL when enrolling Reliquary.
+    #[arg(long)]
+    pub rel: Option<PathBuf>,
+    /// Attach an existing PHY when enrolling Reliquary.
+    #[arg(long)]
+    pub phy: Option<PathBuf>,
     /// Show the provider setup plan without writing config or env files.
     #[arg(long)]
     pub dry_run: bool,

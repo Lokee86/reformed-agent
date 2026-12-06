@@ -392,6 +392,8 @@ Ultra keeps parity work separate from intentional extensions.
 
 ### Memory Setup
 
+[Configure native Reliquary memory](docs/reliquary.md) to use REL and PHY owners with Reformed's chat runtime.
+
 Mem0 memory setup supports cloud, self-hosted, and OSS-style endpoints:
 
 ```bash

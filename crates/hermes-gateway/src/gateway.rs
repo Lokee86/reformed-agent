@@ -202,10 +202,16 @@ pub type MessageHandler = Arc<
         + Sync,
 >;
 
+/// Persist a removed gateway turn against its admitted profile and logical session.
+pub type SessionRewindHandler =
+    Arc<dyn Fn(Option<&str>, &str, usize) -> Result<(), String> + Send + Sync>;
+
 /// Structured runtime context passed to V2 handlers.
 #[derive(Debug, Clone, Default)]
 pub struct GatewayRuntimeContext {
     pub session_key: String,
+    /// Logical session behind the reusable routing key.
+    pub logical_session_id: Option<String>,
     /// Browser tools pinned to the session generation admitted for this turn.
     pub browser: Option<BrowserLease>,
     /// Permission scope of the conversation that admitted this turn.
@@ -433,6 +439,7 @@ pub struct Gateway {
     streaming_handler: RwLock<Option<StreamingMessageHandler>>,
     /// Optional context-aware streaming message handler.
     streaming_handler_with_context: RwLock<Option<StreamingMessageHandlerWithContext>>,
+    session_rewind_handler: RwLock<Option<SessionRewindHandler>>,
     /// Runtime command state for each session.
     runtime_state: RwLock<HashMap<String, SessionRuntimeState>>,
     /// Process-wide gateway default model updated by persistent `/model` switches.

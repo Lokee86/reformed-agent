@@ -819,6 +819,7 @@ fn gateway_runs_keep_compressed_turns_searchable_and_the_system_prompt() {
             Message::user("[Conversation summary] a heron"),
             Message::user("and the kingfisher"),
         ],
+        native_memory: None,
         compressed_transcripts: vec![vec![
             Message::system("be brief"),
             Message::user("where did the heron nest"),
