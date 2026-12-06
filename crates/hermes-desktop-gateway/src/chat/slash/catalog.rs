@@ -114,11 +114,11 @@ fn commands(chat: &Chat, params: &Map<String, Value>) -> Result<Found, RpcError>
     for (key, quick) in &chat.config.quick_commands {
         // `command.dispatch` looks a quick command up by the typed name in lower case. The
         // terminal sends `/a/b` as a prompt, so a key with a slash anywhere is left out, as is
-        // one a terminal could not show.
+        // one a terminal could not show or whose name its `\s` split would cut (U+FEFF too).
         let reachable = !key.is_empty()
             && *key == key.to_ascii_lowercase()
             && !key.contains('/')
-            && !key.contains(|c: char| c.is_whitespace() || c.is_control());
+            && !key.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\u{feff}');
         let name = format!("/{key}");
         if reachable {
             keys.push(name.clone());

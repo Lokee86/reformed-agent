@@ -772,6 +772,25 @@ async fn skill_and_key_text_reaches_the_terminal_as_one_plain_line() {
 }
 
 #[tokio::test]
+async fn a_key_the_client_would_split_is_not_catalogued() {
+    // The client splits names on /\s/, which includes U+FEFF: such a key could only expand to itself.
+    let (mut socket, _home) = start_config(
+        "quick_commands:\n  \"zz\\uFEFFx\": {type: alias, target: /version}\n  \
+         ok: {type: alias, target: /version}\n",
+    )
+    .await;
+    let catalog = call(&mut socket, "commands.catalog", json!({})).await;
+    let canon = catalog["result"]["canon"].as_object().unwrap();
+    assert_eq!(canon["/ok"], "/ok");
+    assert!(
+        !canon.keys().any(|name| name.starts_with("/zz")),
+        "{canon:?}"
+    );
+    let reply = call(&mut socket, "complete.slash", json!({"text": "/zz"})).await;
+    assert_eq!(reply["result"]["items"], json!([]), "{reply}");
+}
+
+#[tokio::test]
 async fn skills_reload_lists_a_skill_added_since_the_catalogue_was_read() {
     let (mut socket, home) = start().await;
     add_skill(home.path(), "git-commit", "Commit", "Write the commit.");
