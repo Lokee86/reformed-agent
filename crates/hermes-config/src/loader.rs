@@ -1162,7 +1162,15 @@ pub fn load_config(home_dir: Option<&str>) -> Result<GatewayConfig, ConfigError>
         Some(home) => load_dotenv_in(Path::new(home)),
         None => load_dotenv(),
     }
+    load_config_keeping_env(home_dir)
+}
 
+/// [`load_config`] without loading any `.env` into the process environment,
+/// which start-up has already done: for a read after start-up, such as a tool
+/// reading its settings, which must not change values the host manages (the
+/// desktop gateway tracks key changes apart from the environment, and a later
+/// `.env` load would bring back a key it removed).
+pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, ConfigError> {
     // Determine effective hermes home
     let effective_home = home_dir
         .map(|s| s.to_string())

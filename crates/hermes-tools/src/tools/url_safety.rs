@@ -36,7 +36,7 @@ fn config_allow_private_urls() -> bool {
 
 #[cfg(not(test))]
 fn config_allow_private_urls() -> bool {
-    match hermes_config::load_config(None) {
+    match hermes_config::load_config_keeping_env(None) {
         Ok(cfg) => {
             if cfg.security.allow_private_urls {
                 return true;

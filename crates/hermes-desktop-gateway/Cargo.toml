@@ -12,6 +12,7 @@ name = "hermes-desktop-gateway"
 path = "src/main.rs"
 
 [dependencies]
+async-trait = { workspace = true }
 axum = { version = "0.8", features = ["ws"] }
 base64 = { workspace = true }
 clap = { workspace = true }
@@ -21,8 +22,11 @@ hermes-agent = { workspace = true }
 hermes-app-runtime = { workspace = true }
 hermes-config = { workspace = true }
 hermes-core = { workspace = true }
+hermes-environments = { workspace = true }
 hermes-intelligence = { workspace = true }
 hermes-provider-runtime = { workspace = true }
+hermes-skills = { workspace = true }
+hermes-tool-planning = { workspace = true }
 hermes-tools = { workspace = true }
 percent-encoding = "2"
 reqwest = { workspace = true }

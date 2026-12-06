@@ -88,7 +88,8 @@ async fn start(pieces: Vec<&'static str>, delay: Duration) -> Started {
 }
 
 /// As [`start`], with the gateway's socket write timeout when given and `extra_config` appended
-/// to `config.yaml`.
+/// to `config.yaml`. Its turns are offered no tools (`platform_toolsets` turns the desktop's
+/// off): these tests follow the turn itself, and `chat/tools_tests.rs` its tools.
 async fn start_with(
     pieces: Vec<&'static str>,
     delay: Duration,
@@ -116,7 +117,8 @@ async fn start_with(
         format!(
             "model:\n  default: mock-model\n  provider: mock\nproviders:\n  mock:\n    \
              api: http://{model_addr}/v1\n    name: Mock\n    api_mode: chat_completions\n    \
-             key_env: DESKTOP_CHAT_TEST_KEY\n    models:\n      mock-model: {{}}\n{extra_config}"
+             key_env: DESKTOP_CHAT_TEST_KEY\n    models:\n      mock-model: {{}}\n\
+             platform_toolsets:\n  desktop: []\n{extra_config}"
         ),
     )
     .unwrap();
@@ -305,8 +307,9 @@ async fn a_turn_streams_its_reply_and_is_saved() {
     assert_eq!(complete["status"], "complete");
     assert_eq!(complete["text"], "Hello wörld 😀!");
 
-    // The model was asked once, saw the user's words and was offered no tools. The reply
-    // lacks the prompt's `U1-x7`, which the agent re-asks for only when tools are offered.
+    // The model was asked once, saw the user's words and was offered no tools (this
+    // configuration turns them off). The reply lacks the prompt's `U1-x7`, which the agent
+    // re-asks for only when tools are offered.
     let requests = started.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 1, "{requests:?}");
     let first = &requests[0];

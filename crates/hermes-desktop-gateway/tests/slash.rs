@@ -134,13 +134,15 @@ async fn slash_exec_answers_the_commands_this_backend_serves() {
         json!({"command": "tools", "session_id": id}),
     )
     .await;
-    // True until tool-running turns land: whichever of that change and this one merges second
-    // lists the offered tools here and changes this assertion.
+    // The tools this backend's turns are offered, by toolset: the default desktop toolsets
+    // include the terminal.
+    let listing = tools["result"]["output"].as_str().unwrap();
     assert!(
-        tools["result"]["output"]
-            .as_str()
-            .unwrap()
-            .contains("run without tools"),
+        listing.starts_with("Tools offered to this backend's turns ("),
+        "{tools}"
+    );
+    assert!(
+        listing.contains(": ") && listing.contains("terminal"),
         "{tools}"
     );
     let skills = call(

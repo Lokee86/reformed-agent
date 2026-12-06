@@ -1,8 +1,12 @@
-//! `session.interrupt`: the desktop's Stop. It ends the session's running turn at once: the
-//! call to the model is dropped, and the turn ends as any failed one does, with its prompt and
-//! the reply streamed so far saved, its admission settled as failed (so no restart runs it
-//! again) and one `message.complete` whose status is `interrupted`. The prompts waiting behind
-//! it run as they would after any turn.
+//! `session.interrupt`: the desktop's Stop. It ends the session's running turn within
+//! [`GRACE`]: the agent is asked to stop where it can keep what it did (between the model's
+//! chunks, or once its tools return; a running command is ended, see `tools.rs`), and the
+//! turn's messages, its tools' calls and results included, are saved with the prompt. An agent
+//! that has not stopped by then (a model call that has not answered, another tool still
+//! running) is dropped, and the turn ends as any failed one does, with its prompt and the reply
+//! streamed so far saved. Either way its admission is settled as failed (so no restart runs it
+//! again) and it sends one `message.complete` whose status is `interrupted`. The prompts
+//! waiting behind it run as they would after any turn.
 //!
 //! The stop belongs to the turn that is running when it is sent (see `Hub::stop` in
 //! `session.rs`): with no turn running it does nothing and still succeeds, a turn that is
@@ -11,7 +15,9 @@
 //! credential may stop any session it can name.
 
 use std::future::Future;
+use std::time::Duration;
 
+use hermes_agent::InterruptController;
 use serde_json::{json, Value};
 
 use super::{ready, Chat, Handler, LiveSession, RpcError, INVALID_PARAMS, SESSION_NOT_FOUND};
@@ -37,17 +43,29 @@ impl Chat {
     }
 }
 
-/// Runs `work`, the turn's call to the model, until it ends or `session`'s turn is stopped;
-/// a stop drops it and fails with [`STOPPED`].
+/// How long a stopped agent has to end where it can keep what it did. Ending runs its session
+/// end (the memory flush), which on a loaded machine took over 300 ms.
+const GRACE: Duration = Duration::from_secs(1);
+
+/// Runs `work`, the turn's agent run, until it ends or `session`'s turn is stopped. A stop
+/// interrupts the agent through `agent` and gives it [`GRACE`] to return what it did; otherwise
+/// `work` is dropped and fails with [`STOPPED`].
 pub(super) async fn unless_stopped<T>(
     session: &LiveSession,
+    agent: &InterruptController,
     work: impl Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     let stop = session.stop_signal();
+    tokio::pin!(work);
     tokio::select! {
         biased;
-        () = stop.notified() => Err(STOPPED.to_string()),
-        done = work => done,
+        () = stop.notified() => {}
+        done = &mut work => return done,
+    }
+    agent.interrupt(None);
+    match tokio::time::timeout(GRACE, work).await {
+        Ok(Ok(done)) => Ok(done),
+        Ok(Err(_)) | Err(_) => Err(STOPPED.to_string()),
     }
 }
 

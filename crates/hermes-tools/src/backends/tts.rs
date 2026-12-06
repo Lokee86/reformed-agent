@@ -500,7 +500,7 @@ fn load_tts_config_from_env_or_file() -> Value {
             return value;
         }
     }
-    hermes_config::load_config(None)
+    hermes_config::load_config_keeping_env(None)
         .map(|cfg| cfg.tts)
         .unwrap_or(Value::Null)
 }

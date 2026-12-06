@@ -178,7 +178,10 @@ pub use teams_pipeline::{
 };
 
 // Re-export builtin registration helper
-pub use register_builtins::{register_builtin_tools, register_builtin_tools_with_browser};
+pub use register_builtins::{
+    register_builtin_tools, register_builtin_tools_with_browser,
+    register_builtin_tools_with_data_dir,
+};
 pub use session_browsers::{browser_overrides, unbound_browser, SessionBrowsers};
 
 // Re-export core types needed by consumers

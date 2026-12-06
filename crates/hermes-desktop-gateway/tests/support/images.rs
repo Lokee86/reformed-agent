@@ -48,7 +48,7 @@ pub struct Started {
 }
 
 /// A gateway whose model takes image parts (`image_input_mode: native`), launched privately by
-/// its client, as the terminal UI launches its own.
+/// its client, as the terminal UI launches its own. Its turns are offered no tools.
 pub async fn start() -> Started {
     start_with(true).await
 }
@@ -70,7 +70,7 @@ pub async fn start_with(private_launch: bool) -> Started {
             "model:\n  default: mock-model\n  provider: mock\nproviders:\n  mock:\n    \
              api: http://{model_addr}/v1\n    name: Mock\n    api_mode: chat_completions\n    \
              key_env: DESKTOP_IMAGES_TEST_KEY\n    models:\n      mock-model: {{}}\n\
-             agent:\n  image_input_mode: native\n"
+             agent:\n  image_input_mode: native\nplatform_toolsets:\n  desktop: []\n"
         ),
     )
     .unwrap();

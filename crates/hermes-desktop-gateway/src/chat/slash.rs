@@ -92,9 +92,9 @@ fn slash_exec(chat: &Chat, params: &Map<String, Value>) -> Result<Value, RpcErro
         "skills" if matches!(arg, "" | "list") => render_skill_slash_command_snapshot(
             &installed_skill_slash_command_snapshot(&skill_config(chat)),
         ),
-        "tools" if arg.is_empty() || arg == "list" => {
-            "No tools are available: this backend's turns run without tools.".to_string()
-        }
+        "tools" if arg.is_empty() || arg == "list" => super::tools::listing(
+            &super::tools::offered_by_toolset(chat.gateway_tools(), &chat.config),
+        ),
         "version" => hermes_core::version::version_label(),
         _ => {
             // command.dispatch serves these; both clients call it after this refusal.

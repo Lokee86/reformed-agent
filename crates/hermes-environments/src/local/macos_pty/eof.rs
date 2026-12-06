@@ -91,14 +91,13 @@ pub(super) fn send_silent_pty_eof_cancellable(
         silent.c_lflag &= !echo_mask;
         set_termios(slave_fd, &silent)?;
     }
-    let write_result = (|| -> io::Result<()> {
-        // Canonical mode treats one VEOF after a partial line as flush-only; send
-        // a second VEOF when the last stdin byte did not terminate the line.
-        let double_eof = last_byte.is_some_and(|b| !matches!(b, b'\n' | b'\r') && b != veof);
-        let count = if double_eof { 2 } else { 1 };
-        let eof_bytes = [veof; 2];
-        write_pty_cancellable(master.as_raw_fd(), &eof_bytes[..count], cancel_rx, |_| {})
-    })();
+    // Canonical mode treats one VEOF after a partial line as flush-only; send
+    // a second VEOF when the last stdin byte did not terminate the line.
+    let double_eof = last_byte.is_some_and(|b| !matches!(b, b'\n' | b'\r') && b != veof);
+    let count = if double_eof { 2 } else { 1 };
+    let eof_bytes = [veof; 2];
+    let write_result =
+        write_pty_cancellable(master.as_raw_fd(), &eof_bytes[..count], cancel_rx, |_| {});
     between_eof_and_restore();
     let restore_result = if cleared_echo != 0 {
         restore_echo_preserving_child_termios(slave_fd, cleared_echo)

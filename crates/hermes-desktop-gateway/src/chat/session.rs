@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+use hermes_tools::gateway_approval::{self, SessionGeneration};
 use serde_json::Value;
 use tokio::sync::{Notify, OwnedSemaphorePermit};
 use tokio::time::Instant;
@@ -207,6 +208,12 @@ pub(crate) struct LiveSession {
     /// The model `config.set model` chose for this session's turns (`provider:model` when it
     /// named a provider); the gateway's model when unset.
     model: Mutex<Option<String>>,
+    /// The scope its turns' command approvals are bound to (`hermes_tools::gateway_approval`),
+    /// retired when it drops.
+    approvals: SessionGeneration,
+    /// The key its pending request and grant are kept under: its own, so no other session, nor
+    /// a later one for the same stored session, can use them. Cleared when it drops.
+    approval_key: String,
 }
 
 impl LiveSession {
@@ -216,6 +223,8 @@ impl LiveSession {
             budget: Arc::clone(&budget),
             images: Mutex::default(),
             model: Mutex::default(),
+            approvals: SessionGeneration::default(),
+            approval_key: format!("desktop:{}", uuid::Uuid::new_v4().simple()),
         });
         budget
             .sessions
@@ -291,15 +300,26 @@ impl LiveSession {
         self.hub().subscribers.retain(|(conn, _)| *conn != id);
     }
 
+    /// The approval scope of this session's turns.
+    pub(super) fn approvals(&self) -> &SessionGeneration {
+        &self.approvals
+    }
+
+    /// The key this session's command approvals are kept under.
+    pub(super) fn approval_key(&self) -> &str {
+        &self.approval_key
+    }
+
     /// Sends one event, its `params` stamped with the next seq, to every connection and keeps
-    /// it in the log. `slot` is a turn's slot and the connection that prompted the turn: it
-    /// rides on that connection's copy only, and frees once that copy is written or dropped,
-    /// or at once when that connection no longer streams the session.
+    /// it in the log; the number of connections it was sent to. `slot` is a turn's slot and the
+    /// connection that prompted the turn: it rides on that connection's copy only, and frees
+    /// once that copy is written or dropped, or at once when that connection no longer streams
+    /// the session.
     pub(crate) fn publish(
         &self,
         mut params: Value,
         slot: Option<(u64, Arc<OwnedSemaphorePermit>)>,
-    ) {
+    ) -> usize {
         let (owner, mut slot) = match slot {
             Some((owner, slot)) => (Some(owner), Some(slot)),
             None => (None, None),
@@ -324,6 +344,7 @@ impl LiveSession {
                 .send(Outgoing::shared(Arc::clone(&frame), queued, carried))
                 .is_ok()
         });
+        hub.subscribers.len()
     }
 
     /// Logs event `seq`, then drops the oldest events past the session's limits.
@@ -598,6 +619,10 @@ impl Hub {
 
 impl Drop for LiveSession {
     fn drop(&mut self) {
+        // A grant made in this session cannot outlive it: retiring first refuses a call still
+        // being decided, then its pending request and grant go.
+        self.approvals.retire();
+        gateway_approval::clear(&self.approval_key);
         let hub = self.hub.get_mut().unwrap_or_else(|e| e.into_inner());
         release(&self.budget.log, hub.log_bytes);
         release(&self.budget.queue, hub.queue_bytes);

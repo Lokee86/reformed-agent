@@ -3,9 +3,9 @@
 //! each row checked and trimmed, one per (connection, profile), in `<root>/bot_relay/roster.json`
 //! with owner-only access.
 //!
-//! Nothing in this runtime reads the roster yet: desktop turns run no tools, so no
-//! `message_agent` call resolves a name through it. It is kept in upstream's place and shape for
-//! that reader.
+//! Nothing in this runtime reads the roster yet: no tool that desktop turns are offered is
+//! `message_agent`, so no call resolves a name through it. It is kept in upstream's place and
+//! shape for that reader.
 
 use std::collections::BTreeMap;
 use std::path::Path;

@@ -2,11 +2,14 @@
 //! streamed back as `message.start`, `message.delta` and `message.complete` events, saved to
 //! the sessions database the CLI uses.
 //!
-//! Turns run the configured model with no tools, so no request can run a command, and the only
-//! files one writes are an attachment under `<working folder>/.hermes/attachments` and an image
-//! (`image.attach_bytes`) under `<home>/images`, which the next prompt sends the model. The agent
-//! expands a prompt's `@file:` references, confined to the working folder, so the model reads
-//! an attachment's text. Tool calls and their approval prompts come with a later change.
+//! Turns run the configured model with the gateway's tools for the `desktop` platform's
+//! toolsets ([`tools`]): the terminal holds a command that needs confirmation (only one matching
+//! the approval patterns does) for the session's approval, and each call is reported with
+//! `tool.start` and `tool.complete`. Besides what its
+//! tools write, a request writes only an attachment under `<working folder>/.hermes/attachments`
+//! and an image (`image.attach_bytes`) under `<home>/images`, which the next prompt sends the
+//! model. The agent expands a prompt's `@file:` references, confined to the working folder, so
+//! the model reads an attachment's text. Answering an approval comes with a later change.
 //!
 //! Every connection that creates, resumes or prompts a session gets its events (see
 //! [`session`]); a prompt sent during a turn waits for it.
@@ -21,10 +24,10 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use hermes_agent::agent_loop::ToolRegistry;
-use hermes_agent::{AgentLoop, SessionPersistence};
+use hermes_agent::{AgentLoop, InterruptController, SessionPersistence};
 use hermes_config::GatewayConfig;
-use hermes_core::{AgentResult, Message, MessageRole, StreamChunk};
+use hermes_core::{AgentResult, Message, MessageRole, StreamChunk, ToolSchema};
+use hermes_tools::gateway_approval;
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -56,6 +59,13 @@ mod session;
 mod session_list;
 mod setup_status;
 mod slash;
+mod tools;
+#[cfg(test)]
+mod tools_approval_tests;
+#[cfg(test)]
+mod tools_offered_tests;
+#[cfg(test)]
+mod tools_tests;
 use admissions::{Admissions, Row};
 use canonical::{Admission, STORAGE_UNAVAILABLE};
 pub(crate) use session::LiveSession;
@@ -318,6 +328,8 @@ pub struct Chat {
     keys: model::Keys,
     /// Where prompts are recorded, once this gateway owns its home's ([`Chat::claim_admissions`]).
     admissions: OnceLock<Arc<Admissions>>,
+    /// The tools turns are offered, built when first needed.
+    tools: OnceLock<tools::GatewayTools>,
 }
 
 /// The reply streamed so far and its length in UTF-16 units, the desktop's offsets.
@@ -396,6 +408,7 @@ impl Chat {
             keys: model::Keys::at_start_up(&home),
             home,
             admissions: OnceLock::new(),
+            tools: OnceLock::new(),
         }
     }
 
@@ -612,12 +625,19 @@ impl Chat {
         })
     }
 
-    /// A session's `info`: the model, no tools or skills, and the working folder.
+    /// A session's `info`: the model, the tools its turns are offered by toolset, no skills, and
+    /// the working folder.
     fn session_info(&self) -> Value {
         let cwd = std::env::current_dir()
             .map(|dir| dir.display().to_string())
             .unwrap_or_default();
-        json!({"model": self.model().unwrap_or_default(), "tools": {}, "skills": {}, "cwd": cwd})
+        let tools = tools::offered_by_toolset(self.gateway_tools(), &self.config);
+        json!({"model": self.model().unwrap_or_default(), "tools": tools, "skills": {}, "cwd": cwd})
+    }
+
+    /// The tools turns are offered, built when first needed.
+    fn gateway_tools(&self) -> &tools::GatewayTools {
+        self.tools.get_or_init(|| tools::GatewayTools::new(self))
     }
 
     /// Stages a file the desktop sends as a `data_url` (upstream's reply shape). A `path`
@@ -1186,19 +1206,20 @@ struct Turn {
 }
 
 impl Turn {
+    /// Sends the event to the session's connections; the number it reached.
     fn emit(
         &self,
         session: &LiveSession,
         kind: &str,
         payload: Value,
         slot: Option<Arc<OwnedSemaphorePermit>>,
-    ) {
+    ) -> usize {
         let mut params = json!({"type": kind, "session_id": self.id, "payload": payload});
         if let Some(admission) = &self.admission {
             admission.stamp(&mut params);
         }
         // With no connection left the turn still runs and is saved.
-        session.publish(params, slot.map(|slot| (self.owner, slot)));
+        session.publish(params, slot.map(|slot| (self.owner, slot)))
     }
 
     async fn run(self, text: String, images: Vec<StagedImage>, session: Arc<LiveSession>) {
@@ -1222,7 +1243,11 @@ impl Turn {
             panic!("a turn that panics");
         }
         let streamed = Arc::new(Mutex::new(Streamed::default()));
-        let payload = match self.ask(text, images, session, &streamed).await {
+        let started = std::time::Instant::now();
+        let asked = self.ask(text, images, session, &streamed).await;
+        // A command approval granted before this turn began lapses with it.
+        gateway_approval::end_turn(session.approval_key(), started);
+        let payload = match asked {
             Ok((reply, None)) => json!({"text": reply, "status": "complete"}),
             Ok((reply, Some(warning))) => {
                 json!({"text": reply, "status": "complete", "warning": warning})
@@ -1256,7 +1281,9 @@ impl Turn {
         session.end_turn();
         let slot = self.slot.take();
         match &self.admission {
-            None => self.emit(session, "message.complete", payload, slot),
+            None => {
+                self.emit(session, "message.complete", payload, slot);
+            }
             Some(admission) => {
                 admission.complete(&mut payload);
                 self.emit(session, "message.complete", payload, None);
@@ -1314,8 +1341,7 @@ impl Turn {
         let answered = match content {
             Ok(content) => {
                 messages.push(Message::user(content));
-                interrupt::unless_stopped(session, self.answer(&model, messages, session, streamed))
-                    .await
+                self.run_agent(&model, messages, session, streamed).await
             }
             Err(error) => Err(error),
         };
@@ -1355,9 +1381,13 @@ impl Turn {
                 keep_words(replaced);
             }
         }
+        let stopped = result.interrupted;
+        if stopped {
+            without_blank_reply(&mut result.messages);
+        }
         let reply = hermes_app_runtime::assistant_reply_from_result(&result);
         let id = self.id.clone();
-        let warning = self
+        let unsaved = self
             .chat
             .write_store(move |store| {
                 store
@@ -1366,24 +1396,53 @@ impl Turn {
             })
             .await
             .and_then(|saved| saved)
-            .err()
-            .map(|e| format!("The reply was not saved: {e}"));
-        Ok((reply, warning))
+            .err();
+        // Stopped where the agent could end: what it did is saved with the prompt, in the form
+        // `interrupt::stopped` reads.
+        if stopped {
+            return Err(match unsaved {
+                None => interrupt::STOPPED.to_string(),
+                Some(e) => format!("{} (the prompt was not saved: {e})", interrupt::STOPPED),
+            });
+        }
+        Ok((
+            reply,
+            unsaved.map(|e| format!("The reply was not saved: {e}")),
+        ))
     }
 
-    /// One tool-less agent run over `messages`, streaming the reply as it comes.
-    async fn answer(
+    /// The turn's agent run over `messages` until it ends or the turn is stopped; a call it
+    /// started and never finished is then closed with `tool.complete`.
+    async fn run_agent(
         &self,
         model: &str,
         messages: Vec<Message>,
         session: &Arc<LiveSession>,
         streamed: &Arc<Mutex<Streamed>>,
     ) -> Result<AgentResult, String> {
+        let (agent, offered, unfinished) = self.prepare(model, session).await?;
+        let run = self.answer(&agent, messages, offered, session, streamed);
+        let answered = interrupt::unless_stopped(session, &agent.interrupt, run).await;
+        unfinished.close(|payload| {
+            self.emit(session, "tool.complete", payload, None);
+        });
+        answered
+    }
+
+    /// The turn's agent, with its tools ([`tools`]), the schemas its model is offered, and the
+    /// calls its tools start and have not finished. The agent starts no review agent once the
+    /// turn ends: that would run the turn's tools unseen, and no stop could end it.
+    async fn prepare(
+        &self,
+        model: &str,
+        session: &Arc<LiveSession>,
+    ) -> Result<(AgentLoop, Vec<ToolSchema>, tools::Unfinished), String> {
         let chat = &self.chat;
         // The gateway's configuration, with a key changed since start-up.
         let config = chat.turn_config(model)?;
         let mut agent_config = hermes_app_runtime::build_agent_config(&config, model);
         agent_config.session_id = Some(self.id.clone());
+        agent_config.background_review_enabled = false;
         let home = chat.home.clone();
         let agent_config = tokio::task::spawn_blocking(move || {
             AgentLoop::hydrate_stored_system_prompt_from_hermes_home(&mut agent_config, &home)
@@ -1393,8 +1452,23 @@ impl Turn {
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
         let provider = hermes_provider_runtime::build_provider(&config, model);
-        let agent = AgentLoop::new(agent_config, Arc::new(ToolRegistry::new()), provider);
+        let stop = InterruptController::new();
+        let turn_tools = tools::for_turn(chat.gateway_tools(), &config, self, session, &stop);
+        let tools = Arc::new(turn_tools.agent);
+        let mut agent = AgentLoop::with_interrupt(agent_config, tools, provider, stop);
+        agent.callbacks = Arc::new(turn_tools.callbacks);
+        Ok((agent, turn_tools.offered, turn_tools.unfinished))
+    }
 
+    /// `agent`'s run over `messages`, offering `offered` and streaming the reply as it comes.
+    async fn answer(
+        &self,
+        agent: &AgentLoop,
+        messages: Vec<Message>,
+        offered: Vec<ToolSchema>,
+        session: &Arc<LiveSession>,
+        streamed: &Arc<Mutex<Streamed>>,
+    ) -> Result<AgentResult, String> {
         let delta = DeltaSink {
             id: self.id.clone(),
             turn_id: self.turn_id.clone(),
@@ -1405,9 +1479,22 @@ impl Turn {
         let on_chunk: Box<dyn Fn(StreamChunk) + Send + Sync> =
             Box::new(move |chunk| delta.send(chunk));
         agent
-            .run_stream(messages, Some(Vec::new()), Some(on_chunk))
+            .run_stream(messages, Some(offered), Some(on_chunk))
             .await
             .map_err(|e| e.to_string())
+    }
+}
+
+/// Drops the blank reply a stopped agent can end with (stopped before the model sent anything),
+/// so the session keeps no empty message.
+fn without_blank_reply(messages: &mut Vec<Message>) {
+    let blank = messages.last().is_some_and(|m| {
+        m.role == MessageRole::Assistant
+            && m.content.as_deref().unwrap_or_default().trim().is_empty()
+            && m.tool_calls.as_ref().is_none_or(Vec::is_empty)
+    });
+    if blank {
+        messages.pop();
     }
 }
 

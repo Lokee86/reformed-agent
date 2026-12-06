@@ -2778,6 +2778,7 @@ dependencies = [
 name = "hermes-desktop-gateway"
 version = "0.22.0"
 dependencies = [
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "clap",
@@ -2787,8 +2788,11 @@ dependencies = [
  "hermes-app-runtime",
  "hermes-config",
  "hermes-core",
+ "hermes-environments",
  "hermes-intelligence",
  "hermes-provider-runtime",
+ "hermes-skills",
+ "hermes-tool-planning",
  "hermes-tools",
  "libc",
  "percent-encoding",
