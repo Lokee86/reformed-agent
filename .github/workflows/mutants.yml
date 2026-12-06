@@ -2,65 +2,103 @@ name: Mutants
 
 # Advisory mutation testing of the lines a pull request changes. A missed mutant
 # means no test failed when the code was altered there: a gap to look at, not a
-# merge gate. The job fails only when the baseline tests fail or the tool errors.
+# merge gate. A shard fails only when the baseline tests fail or the tool errors.
+# A shard that runs out of time stops early, reports how far it got and passes:
+# incomplete advisory evidence is not a fault in the pull request.
 
 on:
   pull_request:
     paths:
       - "crates/**"
       - ".github/workflows/mutants.yml"
+  # Manual runs against any two commits, to try the workflow on a past diff.
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Full SHA of the base commit
+        required: true
+      head:
+        description: Full SHA of the head commit (the tree that is mutated)
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: mutants-${{ github.event.pull_request.number }}
+  group: mutants-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+env:
+  BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head }}
+
 jobs:
-  mutants:
+  diff:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    timeout-minutes: 10
+    outputs:
+      empty: ${{ steps.diff.outputs.empty }}
     steps:
-      # The pull request's own head, so the tree matches the new side of the diff.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ env.HEAD_SHA }}
           fetch-depth: 0
           persist-credentials: false
       # Three dots: the diff from the merge base, so commits that landed on the
       # base after the branch was cut are not counted as this change.
-      - name: Collect the Rust diff
+      - name: Check for a Rust diff
         id: diff
         run: |
-          git diff "${BASE_SHA}...${HEAD_SHA}" -- 'crates/*.rs' > "${RUNNER_TEMP}/pr.diff"
-          if [ -s "${RUNNER_TEMP}/pr.diff" ]; then
-            echo "empty=false" >> "$GITHUB_OUTPUT"
-          else
+          [[ $BASE_SHA =~ ^[0-9a-f]{40}$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "base and head must be full commit SHAs" >&2; exit 1; }
+          if git diff --quiet "${BASE_SHA}...${HEAD_SHA}" -- 'crates/*.rs'; then
             echo "empty=true" >> "$GITHUB_OUTPUT"
             echo "No Rust changes under crates/ in this pull request, so there is nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "empty=false" >> "$GITHUB_OUTPUT"
           fi
+
+  # One serial run does not fit the job limit on a large diff: on one of 86
+  # mutants the baseline took 8.5 minutes, each mutant about 4.7 minutes and a
+  # hang up to 30 minutes. Eight shards of about 11 mutants fit with room for a
+  # hang. Round-robin spreads slow packages evenly. Every shard must use the
+  # same arguments and denominator, or the shards will not agree on the split.
+  shard:
+    needs: diff
+    if: needs.diff.outputs.empty == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      SHARD: ${{ matrix.shard }}/8
+      # Below the job limit, leaving time for setup, the summary and the upload.
+      SOFT_LIMIT_MINUTES: 75
+    steps:
+      # The head commit, so the tree matches the new side of the diff.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Collect the Rust diff
+        run: git diff "${BASE_SHA}...${HEAD_SHA}" -- 'crates/*.rs' > "${RUNNER_TEMP}/pr.diff"
       # The tests compare against the pinned upstream revision, as in ci.yml.
       - name: Fetch upstream parity reference
-        if: steps.diff.outputs.empty == 'false'
         run: |
           git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
           git fetch --no-tags --depth=1 upstream \
             "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
       - name: Install the pinned Rust toolchain
-        if: steps.diff.outputs.empty == 'false'
         run: rustup toolchain install
       - name: Cache cargo
-        if: steps.diff.outputs.empty == 'false'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: "false"
       - name: Install cargo-mutants
-        if: steps.diff.outputs.empty == 'false'
         uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-mutants@27.1.0
@@ -69,24 +107,41 @@ jobs:
       # one build directory serves every mutant and no copies share a target
       # directory (--in-place cannot be combined with --jobs, which is what makes
       # copies). By default each mutant runs only the tests of its own package.
+      # A test timeout of twice the baseline still gives each package's tests
+      # about three times their usual time, and costs a hang less than the default
+      # of five times.
       # Exit codes: 0 all caught and 2 missed mutants pass; 3 timeouts pass and are
       # listed on their own; 1, 4 (baseline failing), 5, 6 (bad diff) and 70 fail.
+      # 124 is the soft limit from `timeout`: the shard stops early and passes.
       - name: Mutate the changed lines
-        if: steps.diff.outputs.empty == 'false'
         run: |
           set +e
-          cargo mutants --in-place --in-diff "${RUNNER_TEMP}/pr.diff" --cargo-arg=--locked --no-times
-          code=$?
+          timeout --signal=INT --kill-after=2m "${SOFT_LIMIT_MINUTES}m" \
+            cargo mutants --in-place --in-diff "${RUNNER_TEMP}/pr.diff" --cargo-arg=--locked --no-times \
+              --shard "${SHARD}" --sharding round-robin --timeout-multiplier 2 \
+            2>&1 | tee "${RUNNER_TEMP}/mutants.log"
+          code=${PIPESTATUS[0]}
+          # 137: still running after the grace period, so `timeout` killed it.
+          if [ "$code" = 137 ] && [ "$SECONDS" -ge $((SOFT_LIMIT_MINUTES * 60)) ]; then code=124; fi
+          total=$(sed -n 's/^Found \([0-9]*\) mutants\? to test.*/\1/p' "${RUNNER_TEMP}/mutants.log")
+          tested=0
           {
-            echo "## Mutation testing (advisory)"
+            echo "## Mutation testing (advisory), shard ${SHARD}"
             echo
             echo "cargo-mutants exit code: ${code}"
             echo
             for kind in caught missed timeout unviable; do
               file="mutants.out/${kind}.txt"
               count=$(grep -c . "$file" 2>/dev/null || true)
+              tested=$((tested + ${count:-0}))
               echo "- ${kind}: ${count:-0}"
             done
+            echo
+            if [ "$code" = 124 ]; then
+              echo "**INCOMPLETE:** stopped at the ${SOFT_LIMIT_MINUTES}-minute limit after testing ${tested} of ${total:-an unknown number of} mutants."
+            else
+              echo "Tested ${tested} of ${total:-0} mutants."
+            fi
             for kind in missed timeout; do
               file="mutants.out/${kind}.txt"
               if [ -s "$file" ]; then
@@ -100,13 +155,30 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
           case "$code" in
-            0|2|3) exit 0 ;;
+            0|2|3|124) exit 0 ;;
             *) echo "cargo-mutants failed with exit code ${code}" >&2; exit "$code" ;;
           esac
       - name: Keep the mutants output
-        if: always() && steps.diff.outputs.empty == 'false'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-out
+          name: mutants-out-${{ matrix.shard }}
           path: mutants.out
           if-no-files-found: ignore
+
+  # One stable check name whatever the shard count: it fails only when a shard
+  # failed or was cut off by the job limit.
+  mutants:
+    needs: [diff, shard]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the shards
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: ${RESULTS}"
+          case " ${RESULTS} " in
+            *" failure "*|*" cancelled "*) exit 1 ;;
+          esac
