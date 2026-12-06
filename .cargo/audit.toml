@@ -1,4 +1,14 @@
 # Exceptions for `cargo audit` (.github/workflows/audit.yml: `--deny unsound --deny yanked` on push/PR, `--deny warnings` on schedule).
 # Each needs more than a compatible update; the comment says what removes it.
 [advisories]
-ignore = []
+ignore = [
+    # Added 2026-12-07; review 2027-03-07 or on any accesskit / atspi / zbus upgrade.
+    # Path (Cargo.lock): crates/reformed-desktop -> eframe 0.38.0 -> egui-winit ->
+    # accesskit_winit 0.34.2 -> accesskit_unix 0.24.1 -> atspi 0.29.0 -> atspi-common 0.13.0 ->
+    # zbus 5.19.0 / zbus_names 4.3.5 / zvariant 5.15.1 / zvariant_derive 5.15.1.
+    # All three advisories (dated 2026-10-16) mark these crates unmaintained with no fixed
+    # upgrade available; scheduled `cargo-audit audit --deny warnings` fails on them.
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
+]
