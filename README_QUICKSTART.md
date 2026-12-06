@@ -36,6 +36,42 @@ hash -r
 Add `--bin hermes` only if you also want the `hermes` command; it replaces one
 installed by upstream Hermes.
 
+### Check the install without an API key
+
+`--version` needs no provider key, profile or gateway. These commands pin
+[v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0), the
+latest release; the version command prints `Reformed Agent 0.22.0`.
+
+Linux and macOS: the installer verifies the archive against `SHA256SUMS`, copies
+its `hermes` binary to `hermes-agent-ultra` and links `hermes-ultra` to it.
+`--skip-setup` skips its setup prompt. It also creates
+`~/.hermes-agent-ultra/SOUL.md`, a default personality file:
+
+```bash
+curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/download/v0.22.0/install.sh -o install.sh
+bash install.sh v0.22.0 --skip-setup
+hermes-ultra --version
+```
+
+Windows: `hermes-windows-x86_64.zip` holds a single `hermes.exe`. Run it under
+that name: `hermes-ultra` is the alias the Unix installer adds, not a file in any
+archive. Check the archive against the release's `SHA256SUMS`, then run it from
+the unpacked folder:
+
+```powershell
+$base = 'https://github.com/yungSNAT/reformed-agent/releases/download/v0.22.0'
+curl.exe -fsSL -O "$base/hermes-windows-x86_64.zip" -O "$base/SHA256SUMS"
+$hash = (Get-FileHash hermes-windows-x86_64.zip).Hash
+if ($LASTEXITCODE -eq 0 -and (Select-String SHA256SUMS -Pattern "^$hash  hermes-windows-x86_64\.zip$" -Quiet)) {
+  Expand-Archive hermes-windows-x86_64.zip -DestinationPath reformed-agent-v0.22.0
+  .\reformed-agent-v0.22.0\hermes.exe --version
+} else { throw 'Download or SHA256 check failed' }
+```
+
+The release workflow ran these version checks on every archive before
+publishing v0.22.0, and the installer check again afterwards on Linux `x86_64`;
+see the [release smoke proof](./docs/demo.md#release-artefact-smoke).
+
 ## 2) Run Setup Wizard
 
 ```bash

@@ -211,6 +211,8 @@ let reply = agent.ask("What time is it?").await?; // reply.text, reply.ending
 - By default the agent runs in its own empty home, removed when it is dropped, and reads nothing of the person running the program: no `SOUL.md`, memories or skills from `HERMES_HOME`, and no `AGENTS.md`, `@file:` references, code index or LSP notes from the working folder. It posts no checkpoint anywhere. `.home(path)` points it at a Hermes home instead.
 - A model is required, and `max_turns` defaults to 30. `reply.ending` says whether the run finished or stopped at the turn limit, the cost cap, an interrupt or another reason.
 
+[Try it without an API key](./README_QUICKSTART.md#check-the-install-without-an-api-key) · [Downloads](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0) · [Release smoke proof](./docs/demo.md#release-artefact-smoke)
+
 ## Against Hermes Agent
 
 What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.1) (`3b421578`, released 10 November 2026), checked on 16 November 2026 against this repository's `main` and Hermes's source at that tag. Each cell links its evidence.
@@ -322,7 +324,7 @@ Guides for this fork live in the repository; there is no published documentation
 - [Local backends](./docs/local-backends.md): local and self-hosted model endpoints.
 - [Session lifecycle](./docs/session-lifecycle.md): where sessions live and who owns them.
 - [Security](./website/docs/user-guide/security.md): command approval, the tool guard and other controls.
-- [Demo and readiness](./docs/demo.md): the source-tree proof path.
+- [Demo and readiness](./docs/demo.md): the source-tree proof path and the release smoke evidence.
 - [Parity reports](./docs/parity/README.md) and [upstream sync](./docs/upstream-sync.md): how parity is measured and upstream changes are brought in.
 - [How a turn runs](./docs/architecture/how-a-turn-runs.md): from a prompt to the answer, with the file that owns each step.
 - [Decision records](./docs/decisions/README.md): the pinned upstream parity reference and the Rust runtime without Python.

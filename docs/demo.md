@@ -1,8 +1,12 @@
 # Reformed Agent Demo And Readiness Path
 
-Reformed Agent has published no release yet, so the proof path that works today
-is the source tree one. The release artefact smoke further down is inherited
-from Hermes Agent Ultra and applies once this fork publishes a release.
+The latest Reformed Agent release is
+[v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0),
+published on 24 November 2026. The source tree path below needs no release. The
+release artefact smoke, inherited from Hermes Agent Ultra, installs a release's
+archives. The v0.22.0 release run checked every archive before publishing, with
+this script or a direct check, and ran the script again on Linux `x86_64` after
+publishing; the results are linked below.
 
 ## Source Tree Confidence Path
 
@@ -27,8 +31,8 @@ CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} cargo test -p hermes-http dashboard
 bash scripts/smoke-release-artifact.sh --version <tag>
 ```
 
-The script downloads from `yungSNAT/reformed-agent`, so it fails until a release
-with that tag exists there. What it proves when one does:
+The script downloads the given tag from `yungSNAT/reformed-agent`; use
+`--version v0.22.0` for the latest release. What it proves:
 
 - downloads the published `install.sh` from that GitHub release
 - installs the published platform artifact into a temporary `bin` directory
@@ -37,6 +41,25 @@ with that tag exists there. What it proves when one does:
 - verifies an existing upstream `hermes` command is not clobbered by default
 - checks setup help, auth status, memory status, provider route health,
   systems release/status, and one-true-harness tool registry entries
+
+### v0.22.0 Evidence
+
+The [v0.22.0 release run](https://github.com/yungSNAT/reformed-agent/actions/runs/45376806146)
+passed every smoke job:
+
+- Linux and macOS: the script passed against the staged assets on
+  [`ubuntu-latest`](https://github.com/yungSNAT/reformed-agent/actions/runs/45376806146/job/138401533912),
+  [`ubuntu-24.04-arm`](https://github.com/yungSNAT/reformed-agent/actions/runs/45376806146/job/138401533959),
+  [`macos-latest`](https://github.com/yungSNAT/reformed-agent/actions/runs/45376806146/job/138401534068) and
+  [`macos-15-intel`](https://github.com/yungSNAT/reformed-agent/actions/runs/45376806146/job/138401534146),
+  and again against the published release on Linux `x86_64` in
+  [`release-smoke`](https://github.com/yungSNAT/reformed-agent/actions/runs/45376806146/job/138402381506).
+- Windows: `install.sh` does not install on Windows, so
+  [`smoke-direct (windows-latest)`](https://github.com/yungSNAT/reformed-agent/actions/runs/45376806146/job/138401533909)
+  checked the staged `hermes-windows-x86_64.zip` against `SHA256SUMS`, unpacked it and ran
+  `hermes.exe --version`, which printed `Reformed Agent 0.22.0`, and
+  `hermes.exe tools list`. The musl Linux archive had the same direct check in
+  [`smoke-direct (ubuntu-latest)`](https://github.com/yungSNAT/reformed-agent/actions/runs/45376806146/job/138401534051).
 
 ## Differentiator Proof Map
 
@@ -61,6 +84,6 @@ that summary for issue comments when drift breaks the audit. It compares against
 upstream's live `main`, not the pinned revision, and runs only if scheduled
 workflows are enabled for this fork.
 
-Future tag releases also run the release-artifact smoke after the sign/publish
+Tag releases also run the release-artifact smoke after the sign/publish
 job, so installers are checked against the actual uploaded assets rather than a
 local build.
