@@ -38,7 +38,11 @@ impl LlmProvider for ScriptedChat {
                             id: "fixture-context".into(),
                             function: hermes_core::FunctionCall {
                                 name: tool.into(),
-                                arguments: json!({"question": "Quasar packet flag"}).to_string(),
+                                arguments: if tool == "create_memory" {
+                                    json!({"scope": "phy"}).to_string()
+                                } else {
+                                    json!({"question": "Quasar packet flag"}).to_string()
+                                },
                             },
                             extra_content: None,
                         }],
@@ -111,7 +115,10 @@ async fn native_reliquary_saves_and_withdraws_copied_turns() {
     let profile = Profile::load_with_runtime(home, true, Some(runtime()))
         .expect("mount enrolled pair")
         .unwrap();
-    let provider = Arc::new(ScriptedChat::default());
+    let provider = Arc::new(ScriptedChat {
+        first_tool: Some("create_memory"),
+        ..Default::default()
+    });
     let config = AgentConfig {
         hermes_home: Some(home.to_string_lossy().into_owned()),
         session_id: Some("disposable-session".into()),
@@ -122,7 +129,7 @@ async fn native_reliquary_saves_and_withdraws_copied_turns() {
     let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone())
         .with_native_reliquary_caller(Caller::Local);
     let persistence = SessionPersistence::new(home);
-    let prompt = Message::user("The fixture gate uses a red key.");
+    let prompt = Message::user("Remember that I prefer concise answers.");
     let first = agent.run(vec![prompt], None).await.unwrap();
     assert!(
         first.finished_naturally,
@@ -161,6 +168,29 @@ async fn native_reliquary_saves_and_withdraws_copied_turns() {
     };
     capture::drain(&profile).unwrap();
     let import = staged_id().expect("durable Core import id");
+    let request = event
+        .retention
+        .as_ref()
+        .expect("a pending PHY retention request");
+    let read_receipt = |scope: &super::profile::Scope| {
+        scope
+            .instance
+            .memory_retention_status(scope.rel, request.request, None)
+            .unwrap()
+    };
+    let first_receipt = read_receipt(&owners);
+    assert!(
+        matches!(&first_receipt,
+            Some(reliquary_memory::MemoryRetentionStatus::Saved { memory }) if memory.owner == event.phy
+        ),
+        "{first_receipt:?}"
+    );
+    persistence
+        .persist_agent_result("disposable-session", &first, Some("fixture"), Some("cli"))
+        .unwrap();
+    capture::drain(&profile).unwrap();
+    assert_eq!(read_receipt(&owners), first_receipt);
+
     assert_eq!(
         owners
             .instance
@@ -209,7 +239,10 @@ use reliquary_memory::{
     SwitchboardEmbeddingMode,
 };
 
-struct CoreScript;
+#[derive(Default)]
+struct CoreScript {
+    retained_node: Mutex<Option<String>>,
+}
 
 impl GeneralEndpoint for CoreScript {
     fn model(&self) -> &str {
@@ -226,24 +259,62 @@ impl GeneralEndpoint for CoreScript {
         let input: Value = serde_json::from_str(text).unwrap();
         let response = match stage {
             "insomnia_authority_disposition_ledger" => {
+                let source = input["explicit_retention"]["source_node_id"]
+                    .as_str()
+                    .map(str::to_owned);
+                if let Some(node) = &source {
+                    *self.retained_node.lock().unwrap() = Some(node.clone());
+                }
                 let turns = schema["properties"]["turns"]["required"]
                     .as_array()
                     .unwrap();
                 let entries: serde_json::Map<_, _> = turns
                     .iter()
                     .map(|id| {
-                        (
-                            id.as_str().unwrap().to_owned(),
+                        let id = id.as_str().unwrap();
+                        let row = if Some(id) == source.as_deref() {
+                            json!([{
+                                "disposition": "retain", "authority_kind": "retention",
+                                "category": "preference", "type": "communication",
+                                "lifecycle": "current", "proposition": "I prefer concise answers.",
+                                "authority_source_node_id": "", "grounding_source_node_id": "",
+                                "reason": "explicit user request"
+                            }])
+                        } else {
                             json!([{
                                 "disposition": "omit", "authority_kind": "none", "category": "none",
                                 "type": "none", "lifecycle": "none", "proposition": "",
                                 "authority_source_node_id": "", "grounding_source_node_id": "",
                                 "reason": "ordinary synthetic exchange"
-                            }]),
-                        )
+                            }])
+                        };
+                        (id.to_owned(), row)
                     })
                     .collect();
                 json!({"turns": entries, "evidence_requests": []})
+            }
+            "insomnia_memory_ownership" => json!({"ownership": {"g000":"user"}}),
+            "insomnia_memory_wording" => json!({"candidates": [{
+                "authority_kind": "retention", "category": "preference", "memory_type": "communication",
+                "temporal_status": "current", "ownership": "user", "title": "Concise answers",
+                "content": "The user prefers concise answers.",
+                "source_node_id": self.retained_node.lock().unwrap().clone().unwrap(),
+                "source_quote": "Remember that I prefer concise answers.",
+                "authority_source": null, "grounding_source": null, "routing_mentions": [],
+            }]}),
+            "insomnia_memory_entity_mentions" => {
+                let rows: serde_json::Map<_, _> = schema["properties"]["memories"]["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|key| {
+                        (
+                            key.as_str().unwrap().to_owned(),
+                            json!({"entity_mentions":[]}),
+                        )
+                    })
+                    .collect();
+                json!({"memories":rows})
             }
             "decision_response" => {
                 let choices = input["state"]["candidates"]
@@ -322,7 +393,7 @@ impl EmbeddingEndpoint for CoreScript {
 }
 
 fn runtime() -> Arc<ConfiguredRuntime> {
-    let endpoint = Arc::new(CoreScript);
+    let endpoint = Arc::new(CoreScript::default());
     Arc::new(
         ConfiguredRuntime::hosted(
             endpoint.clone(),

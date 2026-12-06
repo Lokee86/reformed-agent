@@ -452,8 +452,11 @@ impl Turn {
             _ => return Err(config_error("select rel or phy")),
         };
         let instance = &self.scope.instance;
-        let value = match tool {
-            "list_pins" => serde_json::to_value(instance.ego_pins(scope).map_err(config_error)?),
+        match tool {
+            "list_pins" => {
+                let pins = instance.ego_pins(scope).map_err(config_error)?;
+                Ok(Value::Array(pins.into_iter().map(pin_value).collect()))
+            }
             "pin_anchor" => {
                 let priority =
                     serde_json::from_value::<Option<EgoPinPriority>>(arguments["priority"].clone())
@@ -461,11 +464,10 @@ impl Turn {
                 let text = arguments["text"]
                     .as_str()
                     .ok_or_else(|| config_error("Pin text is required"))?;
-                serde_json::to_value(
-                    instance
-                        .pin_anchor(scope, text.to_owned(), priority)
-                        .map_err(config_error)?,
-                )
+                instance
+                    .pin_anchor(scope, text.to_owned(), priority)
+                    .map(pin_value)
+                    .map_err(config_error)
             }
             _ => {
                 let mut id = [0; 16];
@@ -484,15 +486,22 @@ impl Turn {
                     json!({"text":arguments["text"], "priority":arguments["priority"]}),
                 )
                 .map_err(config_error)?;
-                serde_json::to_value(
-                    instance
-                        .modify_anchor(scope, EgoPinId(id), revision, patch)
-                        .map_err(config_error)?,
-                )
+                instance
+                    .modify_anchor(scope, EgoPinId(id), revision, patch)
+                    .map(pin_value)
+                    .map_err(config_error)
             }
-        };
-        value.map_err(config_error)
+        }
     }
+}
+
+fn pin_value(pin: reliquary_memory::EgoPin) -> Value {
+    json!({
+        "id": hex::encode(pin.id.0),
+        "revision": pin.revision,
+        "priority": pin.priority,
+        "text": pin.text,
+    })
 }
 
 pub(crate) fn is_native_tool(tool: &str) -> bool {
@@ -818,6 +827,8 @@ fn safe_projection(content: &str) -> bool {
                         | "body_id"
                         | "result_id"
                         | "package_id"
+                        | "reference"
+                        | "references"
                         | "id"
                         | "source_head"
                         | "history_generation"
@@ -844,4 +855,25 @@ pub(crate) fn exact_tool_available(name: &str) -> bool {
                 .lock()
                 .is_ok_and(|state| state.context.has_exact_tools())
         })
+}
+
+#[cfg(test)]
+mod projection_tests {
+    #[test]
+    fn native_reliquary_redaction_preserves_reference_ids() {
+        let id = "012345678901234567890123456789ab";
+        assert!(super::safe_projection(
+            &serde_json::json!({
+                "claims": [{"text":"Read the source.", "references":[id]}],
+                "evidence": [{"reference":id}],
+            })
+            .to_string()
+        ));
+        assert!(!super::safe_projection(
+            &serde_json::json!({
+                "claims": [{"text":"Authorization: Bearer synthetic-fixture-private-token", "references":[id]}],
+            })
+            .to_string()
+        ));
+    }
 }
