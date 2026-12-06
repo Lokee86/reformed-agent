@@ -13,8 +13,12 @@ pub fn report_status(report_path: &str) -> Result<String, String> {
     if !Path::new(report_path).exists() {
         return Ok("unknown".to_string());
     }
-    let bytes = fs::read(report_path).map_err(|e| format!("report {report_path}: {e}"))?;
-    let text = String::from_utf8(bytes).map_err(|e| format!("report {report_path}: {e}"))?;
+    // Named by file name, so no local folder reaches the row's error.
+    let name = Path::new(report_path)
+        .file_name()
+        .map_or("(no file name)".into(), |name| name.to_string_lossy());
+    let bytes = fs::read(report_path).map_err(|e| format!("report {name}: {e}"))?;
+    let text = String::from_utf8(bytes).map_err(|e| format!("report {name}: {e}"))?;
     let mut status = "unknown";
     let mut risk = "";
     // Python's text mode reads `\r\n` and a lone `\r` as `\n`; splitting on

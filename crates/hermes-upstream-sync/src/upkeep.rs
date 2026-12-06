@@ -12,7 +12,9 @@
 //! repository); each file is written whole or not at all, where the script
 //! wrote in place; a state path without a folder part is written in the
 //! working directory, where the script raised; after a later command fails,
-//! the worker still saves earlier issue records for the next run; and see
+//! the worker still saves earlier issue records for the next run and writes
+//! the report and the parent comment for the issues it opened before
+//! returning the error, where the script lost them all; and see
 //! `command.rs` and `github.rs`.
 
 use std::fs;
@@ -196,7 +198,12 @@ pub fn maybe_create_upkeep_commit_issues(
             .unwrap_or(Path::new(""));
         write_json(state_dir, check.state_path, &state)?;
     }
-    result?;
+    // Issues opened before the error still get their report and parent
+    // comment, as a retry skips them; the error is returned after.
+    let failed = match result {
+        Err(error) if created.is_empty() => return Err(error),
+        other => other,
+    };
 
     let report_dir = Path::new(check.report_dir);
     let artifact_name = artifact_name(&event.delivery_id);
@@ -232,6 +239,7 @@ pub fn maybe_create_upkeep_commit_issues(
         summary.extend(links.into_iter().take(20));
         gh_issue_comment(tools, root, check.parent_issue, &summary.join("\n"))?;
     }
+    failed?;
 
     Ok(Py::dict([
         ("enabled", Py::Bool(true)),

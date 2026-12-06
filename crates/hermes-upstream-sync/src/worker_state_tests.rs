@@ -365,7 +365,14 @@ fn a_failure_part_way_through_the_upkeep_check_keeps_the_commits_it_handled() {
         panic!("no seen commits in {state:?}");
     };
     assert_eq!(seen.len(), 1, "the first commit is recorded: {state:?}");
-    assert!(!work.reports().join("upkeep-commit-queue-d-1.json").exists());
+    assert!(work.reports().join("upkeep-commit-queue-d-1.json").exists());
+    let comments = bodies(&work);
+    let comment = comments.last().unwrap();
+    assert!(
+        comment.starts_with("Automated upstream upkeep"),
+        "{comments:?}"
+    );
+    assert!(comment.contains("- created: `1`"), "{comment}");
 
     work.tools.git = git;
     call(&work, root.path(), &case).unwrap();

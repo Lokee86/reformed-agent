@@ -120,19 +120,8 @@ impl SqliteQueue {
         };
         let [delivery_id, event_name, repository, git_ref, before_sha, after_sha, compare_url, pushed_at, payload_json] =
             columns.map(|c| c.map_err(db_error));
-        let attempts = attempts + 1;
-        tx.execute(
-            "UPDATE queue_events SET status='processing', attempts=?1, updated_at=?2 WHERE id=?3",
-            params![attempts, hermes_py::utc_isoformat(), id],
-        )
-        .map_err(db_error)?;
-        tx.commit().map_err(db_error)?;
-        let payload = hermes_py::loads(&payload_json?)
-            .map_err(|e| format!("queued payload {id} is not JSON: {e}"))?;
-        Ok(Some(QueueItem {
-            id,
-            attempts,
-            event: SyncEvent {
+        let event = || -> Result<SyncEvent, String> {
+            Ok(SyncEvent {
                 delivery_id: delivery_id?,
                 event_name: event_name?,
                 repository: repository?,
@@ -141,8 +130,41 @@ impl SqliteQueue {
                 after_sha: after_sha?,
                 compare_url: compare_url?,
                 pushed_at: pushed_at?,
-                payload,
-            },
+                payload: hermes_py::loads(&payload_json?)
+                    .map_err(|e| format!("queued payload {id} is not JSON: {e}"))?,
+            })
+        };
+        let attempts = attempts + 1;
+        let now = hermes_py::utc_isoformat();
+        let event = match event() {
+            Ok(event) => event,
+            Err(error) => {
+                // A row that cannot be read is dead at once, where the
+                // script left it `processing` and stopped; the claim moves
+                // on to the next row.
+                crate::log(
+                    crate::Level::Error,
+                    &format!("queued row {id} is dead: {error}"),
+                );
+                tx.execute(
+                    "UPDATE queue_events SET status='dead', attempts=?1, last_error=?2, updated_at=?3 WHERE id=?4",
+                    params![attempts, error, now, id],
+                )
+                .map_err(db_error)?;
+                tx.commit().map_err(db_error)?;
+                return self.claim_next();
+            }
+        };
+        tx.execute(
+            "UPDATE queue_events SET status='processing', attempts=?1, updated_at=?2 WHERE id=?3",
+            params![attempts, now, id],
+        )
+        .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        Ok(Some(QueueItem {
+            id,
+            attempts,
+            event,
         }))
     }
 
@@ -376,5 +398,32 @@ mod tests {
             queue.claim_next().unwrap().unwrap().event.delivery_id,
             "by-script"
         );
+    }
+
+    /// A row whose payload is not JSON is `dead` at once, never left
+    /// `processing`, and the claim takes the next row.
+    #[test]
+    fn a_row_that_cannot_be_read_is_dead_and_the_claim_moves_on() {
+        let scratch = tempfile::tempdir().unwrap();
+        let db = scratch.path().join("queue.sqlite");
+        let queue = SqliteQueue::open(&db).unwrap();
+        for id in ["bad", "good"] {
+            assert!(queue.enqueue(&push_event(id), id).unwrap());
+        }
+        let conn = Connection::open(&db).unwrap();
+        let broken = "UPDATE queue_events SET payload_json='not json' WHERE delivery_id='bad'";
+        conn.execute(broken, []).unwrap();
+        let item = queue.claim_next().unwrap().unwrap();
+        assert_eq!(item.event.delivery_id, "good");
+        let (status, attempts, error): (String, i64, String) = conn
+            .query_row(
+                "SELECT status, attempts, last_error FROM queue_events WHERE delivery_id='bad'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((status.as_str(), attempts), ("dead", 1));
+        assert!(error.starts_with("queued payload 1 is not JSON"), "{error}");
+        assert!(queue.claim_next().unwrap().is_none());
     }
 }

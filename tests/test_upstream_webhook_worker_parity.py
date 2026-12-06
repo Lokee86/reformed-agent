@@ -5,7 +5,9 @@ scripts/upstream_webhook_sync.py returns; a case without one is a call the
 script raises on. worker-git.json: what the script returns, runs and writes
 for each Git, `gh` and drift case, as its generator records it.
 worker-state.json: the same for the upkeep issues and the global parity
-check. The Rust port in crates/hermes-upstream-sync checks the same files.
+check. worker-loop.json: the queue rows worker_loop leaves and the commands
+it runs for each case. The Rust port in crates/hermes-upstream-sync checks
+the same files.
 """
 
 from __future__ import annotations
@@ -94,6 +96,19 @@ class WorkerParityTests(unittest.TestCase):
         self.assertEqual(len(rebuilt["cases"]), len(fixture["cases"]))
         for got, want in zip(rebuilt["cases"], fixture["cases"]):
             with self.subTest(fn=want["fn"], args=want["args"]):
+                self.assertEqual(got, want)
+
+    @unittest.skipUnless(os.name == "posix", "the fake bash, gh and cargo are POSIX shell scripts")
+    def test_the_script_still_does_what_the_loop_fixture_records(self):
+        generator = _generator("gen_worker_loop")
+        inputs = json.loads((FIXTURES / "worker-loop.inputs.json").read_text(encoding="utf-8"))
+        fixture = json.loads((FIXTURES / "worker-loop.json").read_text(encoding="utf-8"))
+        rebuilt = generator.build(inputs)
+        self.assertEqual(rebuilt["bash"], fixture["bash"])
+        self.assertEqual(rebuilt["base"], fixture["base"])
+        self.assertEqual(len(rebuilt["cases"]), len(fixture["cases"]))
+        for got, want in zip(rebuilt["cases"], fixture["cases"]):
+            with self.subTest(events=want["events"]):
                 self.assertEqual(got, want)
 
 

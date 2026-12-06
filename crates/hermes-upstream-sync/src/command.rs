@@ -51,6 +51,9 @@ pub struct Tools {
     /// parity tools, which may build them first.
     pub cargo: PathBuf,
     pub cargo_timeout: Duration,
+    /// `bash`, by name from `PATH` unless a path is given; it runs
+    /// `sync-upstream.sh` and the assist hook.
+    pub bash: PathBuf,
 }
 
 impl Tools {
@@ -74,6 +77,7 @@ impl Tools {
             timeout: TIMEOUT,
             cargo: PathBuf::from("cargo"),
             cargo_timeout: CARGO_TIMEOUT,
+            bash: PathBuf::from("bash"),
         }
     }
 }
@@ -83,8 +87,9 @@ pub fn find(name: &str, path: Option<OsString>) -> Option<PathBuf> {
     which::which_in(name, path, ".").ok()
 }
 
-/// Why a step could not finish. Messages name the program and its
-/// subcommand only, never the other arguments or the environment.
+/// Why a step could not finish. Messages name the program, its first
+/// argument and a file not written, each by file name only, never the
+/// other arguments or the environment.
 #[derive(Debug)]
 pub enum WorkerError {
     /// Not started: not found, not executable, or an argument holding NUL.
@@ -117,7 +122,12 @@ impl fmt::Display for WorkerError {
             WorkerError::Wait { command, error } => {
                 write!(f, "{command}: not waited for: {error}")
             }
-            WorkerError::Write { path, error } => write!(f, "{path}: not written: {error}"),
+            WorkerError::Write { path, error } => {
+                let name = Path::new(path)
+                    .file_name()
+                    .map_or("(no file name)".into(), |name| name.to_string_lossy());
+                write!(f, "{name}: not written: {error}")
+            }
             WorkerError::DeliveryId(id) => write!(f, "delivery id {id:?} is not a safe file name"),
         }
     }
@@ -141,11 +151,66 @@ pub fn run(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<Output, WorkerError> {
+    run_with_env(program, args, cwd, timeout, &[])
+}
+
+/// [`run`] with `envs` added to the environment the child inherits.
+pub fn run_with_env(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+    envs: &[(&str, &str)],
+) -> Result<Output, WorkerError> {
+    let strict = |bytes| String::from_utf8(bytes).ok().map(|text| newlines(&text));
+    let ended = run_ended(program, args, cwd, timeout, envs, strict)?;
+    Ok(Output {
+        success: ended.success,
+        code: ended.code,
+        stdout: ended.stdout?,
+        stderr: ended.stderr?,
+    })
+}
+
+/// `text` with `\r\n` and `\r` read as `\n`, as Python's text mode reads it.
+pub fn newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// A run whose exit status is known, with each stream's text or why it
+/// could not be read or decoded (the group is then killed).
+pub struct Ended {
+    pub success: bool,
+    /// As in [`Output`].
+    pub code: i32,
+    pub stdout: Result<String, WorkerError>,
+    pub stderr: Result<String, WorkerError>,
+}
+
+/// [`run_with_env`] with each stream decoded by `decode` (`None`: not
+/// UTF-8). Once the exit status is known it is kept: output that cannot be
+/// read or decoded is an error in its stream, not in the result.
+pub fn run_ended(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+    envs: &[(&str, &str)],
+    decode: impl Fn(Vec<u8>) -> Option<String>,
+) -> Result<Ended, WorkerError> {
     let name = program.file_name().unwrap_or(program.as_os_str());
-    let command = format!("{} {}", name.to_string_lossy(), args.first().unwrap_or(&""));
+    // A path (the sync script's) is named by its file name, so no local
+    // folder reaches an error.
+    let first = args.first().map_or(String::new(), |arg| {
+        Path::new(arg)
+            .file_name()
+            .map_or_else(|| arg.to_string(), |n| n.to_string_lossy().into_owned())
+    });
+    let command = format!("{} {first}", name.to_string_lossy());
     let mut process = Command::new(program);
     process
         .args(args)
+        .envs(envs.iter().copied())
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -174,17 +239,23 @@ pub fn run(
             return Err(WorkerError::Wait { command, error });
         }
     };
-    let mut text = |bytes: Receiver<io::Result<Vec<u8>>>| match collect(&command, &bytes, deadline)
-    {
-        Some(Err(error)) => {
-            kill_tree(&mut child);
-            Err(error)
+    let mut text = |stream: Receiver<io::Result<Vec<u8>>>| {
+        let not_utf8 = || WorkerError::NotUtf8 {
+            command: command.clone(),
+        };
+        match collect(&command, &stream, deadline) {
+            Some(read) => {
+                let text = read.and_then(|bytes| decode(bytes).ok_or_else(not_utf8));
+                if text.is_err() {
+                    kill_tree(&mut child);
+                }
+                text
+            }
+            None => Err(timed_out(&mut child)),
         }
-        Some(text) => text,
-        None => Err(timed_out(&mut child)),
     };
-    let (stdout, stderr) = (text(stdout)?, text(stderr)?);
-    Ok(Output {
+    let (stdout, stderr) = (text(stdout), text(stderr));
+    Ok(Ended {
         success: status.success(),
         code: exit_code(status),
         stdout,
@@ -220,26 +291,22 @@ fn wait_until(
     }
 }
 
-/// What a [`drain`] sent, as text with `\r\n` and `\r` read as `\n`; `None`
-/// when `deadline` passed first.
+/// What a [`drain`] sent; `None` when `deadline` passed first.
 fn collect(
     command: &str,
     bytes: &Receiver<io::Result<Vec<u8>>>,
     deadline: Instant,
-) -> Option<Result<String, WorkerError>> {
+) -> Option<Result<Vec<u8>, WorkerError>> {
     let left = deadline.saturating_duration_since(Instant::now());
     let read = match bytes.recv_timeout(left) {
         Ok(read) => read,
         Err(RecvTimeoutError::Timeout) => return None,
         Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("the reader stopped")),
     };
-    let command = command.to_string();
-    Some(match read {
-        Err(error) => Err(WorkerError::Read { command, error }),
-        Ok(bytes) => String::from_utf8(bytes)
-            .map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
-            .map_err(|_| WorkerError::NotUtf8 { command }),
-    })
+    Some(read.map_err(|error| WorkerError::Read {
+        command: command.to_string(),
+        error,
+    }))
 }
 
 /// Kills `child` and, on Unix, the process group it leads, then reaps it.
@@ -292,17 +359,16 @@ mod tests {
     }
 
     #[test]
-    fn what_a_reader_sent_is_text_or_a_named_error() {
+    fn what_a_reader_sent_is_bytes_or_a_named_error() {
         let soon = Instant::now() + Duration::from_secs(5);
-        let text = |read: io::Result<Vec<u8>>| {
+        let sent = |read: io::Result<Vec<u8>>| {
             let (sender, receiver) = channel();
             sender.send(read).unwrap();
             collect("git show", &receiver, soon).unwrap()
         };
-        assert_eq!(text(Ok(b"a\r\nb\rc".to_vec())).unwrap(), "a\nb\nc");
-        let error = text(Ok(vec![0xff])).unwrap_err();
-        assert_eq!(error.to_string(), "git show: output is not UTF-8");
-        let error = text(Err(io::Error::other("broken"))).unwrap_err();
+        assert_eq!(sent(Ok(vec![0xff])).unwrap(), [0xff]);
+        assert_eq!(newlines("a\r\nb\rc"), "a\nb\nc");
+        let error = sent(Err(io::Error::other("broken"))).unwrap_err();
         assert_eq!(error.to_string(), "git show: output not read: broken");
 
         let (sender, receiver) = channel();

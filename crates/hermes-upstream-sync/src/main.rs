@@ -21,8 +21,14 @@ mod report;
 mod surface;
 #[allow(dead_code)] // the worker, which calls these, lands next
 mod upkeep;
+#[allow(dead_code)] // the `worker` subcommand, which runs it, lands next
+mod worker;
+#[cfg(all(test, unix))]
+mod worker_finish_tests;
 #[cfg(all(test, unix))]
 mod worker_git_tests;
+#[cfg(all(test, unix))]
+mod worker_loop_tests;
 #[cfg(test)]
 mod worker_parity_tests;
 #[cfg(all(test, unix))]

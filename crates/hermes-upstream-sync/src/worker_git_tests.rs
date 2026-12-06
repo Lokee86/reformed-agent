@@ -159,6 +159,7 @@ pub(crate) fn work(root: &Path, case: &Py) -> Work {
         timeout: Duration::from_secs(60),
         cargo: bin.join("cargo"),
         cargo_timeout: Duration::from_secs(60),
+        bash: bin.join("bash"),
     };
     Work { dir, tools }
 }
@@ -421,9 +422,8 @@ fn writes_stay_in_the_report_folder() {
     let not_a_folder = work.bin().join("git");
     let error = drift(&work.tools, root.path(), &not_a_folder, &spec).unwrap_err();
     assert!(matches!(error, WorkerError::Write { .. }), "{error}");
-    let path = not_a_folder.join("cli-surface-drift-d-2.json");
-    let message = format!("{}: not written: ", path.display());
-    assert!(error.to_string().starts_with(&message), "{error}");
+    let message = "cli-surface-drift-d-2.json: not written: ";
+    assert!(error.to_string().starts_with(message), "{error}");
     assert_eq!(tree(work.dir.path()), before);
 
     drift(&work.tools, root.path(), &work.reports(), &spec).unwrap();
@@ -473,6 +473,7 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
         timeout: Duration::from_secs(60),
         cargo: dir.path().join("no-such-cargo"),
         cargo_timeout: TIMEOUT,
+        bash: dir.path().join("no-such-bash"),
     };
     assert!(github::gh_issue_comment(&tools, dir.path(), 1, "b").unwrap());
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o077;
