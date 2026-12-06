@@ -160,6 +160,7 @@ pub(crate) fn work(root: &Path, case: &Py) -> Work {
         cargo: bin.join("cargo"),
         cargo_timeout: Duration::from_secs(60),
         bash: bin.join("bash"),
+        stop: Default::default(),
     };
     Work { dir, tools }
 }
@@ -474,6 +475,7 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
         cargo: dir.path().join("no-such-cargo"),
         cargo_timeout: TIMEOUT,
         bash: dir.path().join("no-such-bash"),
+        stop: Default::default(),
     };
     assert!(github::gh_issue_comment(&tools, dir.path(), 1, "b").unwrap());
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o077;
@@ -487,7 +489,14 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
 
     // Each names the program and its subcommand only.
     let secret = "secret-looking-argument";
-    let error = run(&tools.git, &["show", secret], dir.path(), tools.timeout).unwrap_err();
+    let error = run(
+        &tools.git,
+        &["show", secret],
+        dir.path(),
+        tools.timeout,
+        &tools.stop,
+    )
+    .unwrap_err();
     let message = "no-such-git show: not started: ";
     assert!(error.to_string().starts_with(message), "{error}");
     let slow = dir.path().join("slow");
@@ -498,10 +507,18 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
         &["x", secret],
         dir.path(),
         Duration::from_millis(100),
+        &tools.stop,
     )
     .unwrap_err();
     assert_eq!(error.to_string(), "slow x: killed after 0.1 s");
-    let error = run(&slow, &["x", secret, "\0"], dir.path(), tools.timeout).unwrap_err();
+    let error = run(
+        &slow,
+        &["x", secret, "\0"],
+        dir.path(),
+        tools.timeout,
+        &tools.stop,
+    )
+    .unwrap_err();
     assert!(
         error.to_string().starts_with("slow x: not started: "),
         "{error}"

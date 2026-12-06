@@ -111,6 +111,16 @@ class WorkerParityTests(unittest.TestCase):
             with self.subTest(events=want["events"]):
                 self.assertEqual(got, want)
 
+    def test_the_script_still_parses_the_worker_flags_as_the_cli_fixture_records(self):
+        generator = _generator("gen_worker_cli")
+        inputs = json.loads((FIXTURES / "worker-cli.inputs.json").read_text(encoding="utf-8"))
+        fixture = json.loads((FIXTURES / "worker-cli.json").read_text(encoding="utf-8"))
+        rebuilt = generator.build(inputs)
+        self.assertEqual(len(rebuilt["cases"]), len(fixture["cases"]))
+        for got, want in zip(rebuilt["cases"], fixture["cases"]):
+            with self.subTest(argv=want["argv"]):
+                self.assertEqual(got, want)
+
 
 if __name__ == "__main__":
     unittest.main()

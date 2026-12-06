@@ -108,7 +108,7 @@ pub fn maybe_check_global_parity_drift(
     let mut failing = Py::List(vec![]);
     for args in runs(check.max_queue_commits) {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = run(&tools.cargo, &args, root, tools.cargo_timeout)?;
+        let out = run(&tools.cargo, &args, root, tools.cargo_timeout, &tools.stop)?;
         let output = match out.stderr.as_str() {
             "" => out.stdout,
             stderr => format!("{}\n{stderr}", out.stdout),

@@ -341,6 +341,7 @@ fn the_loop_waits_for_a_row_queued_later() {
         cargo: work.tools.cargo.clone(),
         cargo_timeout: work.tools.cargo_timeout,
         bash: work.tools.bash.clone(),
+        stop: Default::default(),
     };
     let queue = SqliteQueue::open(&db).unwrap();
     let worker = std::thread::spawn(move || run_worker(&tools, &config, &queue, false));

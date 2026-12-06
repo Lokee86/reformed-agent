@@ -17,13 +17,14 @@ use crate::{log, Level};
 
 /// Runs `gh`; `None` after a warning when it timed out.
 fn run_gh(
+    tools: &Tools,
     gh: &Path,
     args: &[&str],
     repo_root: &Path,
     timeout: Duration,
     what: &str,
 ) -> Result<Option<Output>, WorkerError> {
-    match run(gh, args, repo_root, timeout) {
+    match run(gh, args, repo_root, timeout, &tools.stop) {
         Err(error @ WorkerError::TimedOut { .. }) => {
             log(Level::Warning, &format!("gh issue {what} failed: {error}"));
             Ok(None)
@@ -44,7 +45,7 @@ pub fn gh_issue_comment(
     };
     let issue = issue.to_string();
     let args = ["issue", "comment", &issue, "--body", body];
-    let Some(out) = run_gh(gh, &args, repo_root, tools.timeout, "comment")? else {
+    let Some(out) = run_gh(tools, gh, &args, repo_root, tools.timeout, "comment")? else {
         return Ok(false);
     };
     if !out.success {
@@ -76,7 +77,7 @@ pub fn gh_issue_create(
             args.extend(["--label", label]);
         }
     }
-    let Some(out) = run_gh(gh, &args, repo_root, tools.timeout, "create")? else {
+    let Some(out) = run_gh(tools, gh, &args, repo_root, tools.timeout, "create")? else {
         return Ok(None);
     };
     if !out.success {

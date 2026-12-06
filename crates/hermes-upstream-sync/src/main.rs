@@ -1,28 +1,22 @@
 //! Webhook-driven upstream sync: a GitHub webhook receiver that queues
-//! upstream push events. Port of `scripts/upstream_webhook_sync.py`; the
-//! worker follows in a later change.
+//! upstream push events, and the worker that runs a sync for each. Port of
+//! `scripts/upstream_webhook_sync.py`.
 
-#[allow(dead_code)] // the worker, which calls these, lands next
 mod command;
-#[allow(dead_code)] // the worker, which calls these, lands next
 mod drift;
 mod event;
-#[allow(dead_code)] // the worker, which calls these, lands next
 mod git;
-#[allow(dead_code)] // the worker, which calls these, lands next
 mod github;
-#[allow(dead_code)] // the worker, which calls these, lands next
 mod global_drift;
 mod listen;
 mod queue;
-#[allow(dead_code)] // the worker, which calls these, lands next
 mod report;
-#[allow(dead_code)] // the worker, which calls these, lands next
 mod surface;
-#[allow(dead_code)] // the worker, which calls these, lands next
 mod upkeep;
-#[allow(dead_code)] // the `worker` subcommand, which runs it, lands next
 mod worker;
+mod worker_cli;
+#[cfg(test)]
+mod worker_cli_tests;
 #[cfg(all(test, unix))]
 mod worker_finish_tests;
 #[cfg(all(test, unix))]
@@ -35,13 +29,15 @@ mod worker_parity_tests;
 mod worker_process_tests;
 #[cfg(all(test, unix))]
 mod worker_state_tests;
+#[cfg(all(test, unix))]
+mod worker_stop_tests;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 
 #[derive(Parser)]
 #[command(name = "hermes-upstream-sync", about = "Webhook-driven upstream sync")]
@@ -58,10 +54,12 @@ struct Cli {
 enum Command {
     /// Start the GitHub webhook receiver.
     Listen(ListenArgs),
+    /// Run the queue worker and a sync for each queued event.
+    Worker(Box<worker_cli::WorkerArgs>),
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-enum Backend {
+pub(crate) enum Backend {
     Sqlite,
 }
 
@@ -129,12 +127,23 @@ fn parse_level(name: &str) -> Level {
     }
 }
 
+/// The flags in `args`, with the defaults the environment gives.
+fn parse(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Cli, clap::Error> {
+    let mut matches = worker_cli::env_defaults(Cli::command(), env).try_get_matches_from(args)?;
+    Cli::from_arg_matches_mut(&mut matches)
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = parse(std::env::args_os(), &|name| std::env::var(name).ok())
+        .unwrap_or_else(|error| error.exit());
     LOG_LEVEL.store(parse_level(&cli.log_level) as u8, Ordering::Relaxed);
-    let result = match cli.command {
+    let result = check_backend().and_then(|()| match cli.command {
         Command::Listen(args) => listen(args),
-    };
+        Command::Worker(args) => worker_cli::run(&args),
+    });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err((code, message)) => {
@@ -144,12 +153,18 @@ fn main() -> ExitCode {
     }
 }
 
-fn listen(args: ListenArgs) -> Result<(), (u8, String)> {
+/// The script refuses any `UPSTREAM_SYNC_BACKEND` but `sqlite`, whatever
+/// the subcommand.
+fn check_backend() -> Result<(), (u8, String)> {
     if std::env::var_os("UPSTREAM_SYNC_BACKEND")
         .is_some_and(|backend| !backend.is_empty() && backend != "sqlite")
     {
         return Err((2, "UPSTREAM_SYNC_BACKEND must be sqlite".to_string()));
     }
+    Ok(())
+}
+
+fn listen(args: ListenArgs) -> Result<(), (u8, String)> {
     let config = listen::ListenConfig {
         host: args.host,
         port: args.port,

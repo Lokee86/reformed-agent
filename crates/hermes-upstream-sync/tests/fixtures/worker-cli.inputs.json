@@ -1,0 +1,19 @@
+{
+  "cases": [
+    {"argv": []},
+    {"argv": ["--repo-root", "/srv/fork", "--backend", "sqlite", "--sqlite-path", "q.db", "--poll-interval-sec", "2", "--max-attempts", "5", "--sync-timeout-sec", "30", "--strategy", "cherry-pick", "--strict-risk-gate", "--allow-risk-paths", "--conflict-label", "c", "--no-tests", "--no-redteam-gate", "--redteam-cmd", "rt", "--elite-gate", "--elite-cmd", "eg", "--elite-rollback-cmd", "rb", "--no-pr", "--draft-pr", "--pr-labels", "a, b", "--disable-parity-drift-check", "--parity-upstream-ref", "up/x", "--parity-parent-issue", "7", "--parity-labels", "p", "--no-parity-open-issues", "--disable-global-parity-check", "--global-parity-parent-issue", "8", "--global-parity-labels", "g", "--no-global-parity-open-issues", "--global-parity-max-queue-commits", "9", "--allow-python-test-surfaces", "--assist-cmd", " hook ", "--disable-summary-publish", "--summary-sink-order", "stdout", "--summary-contextlattice-url", "http://cl", "--summary-context-project", "proj", "--summary-context-topic-path", "t/p", "--summary-context-file-name", "f.md", "--summary-context-timeout-secs", "2.5", "--summary-context-api-key", "flag-key", "--summary-github-issue", "11", "--summary-local-path", "s.log", "--disable-upkeep-commit-queue", "--upkeep-commit-parent-issue", "12", "--upkeep-commit-labels", "u", "--upkeep-commit-state-path", "st.json", "--upkeep-commit-max-per-event", "13"], "env": {"UPSTREAM_SYNC_ASSIST_CMD": "ignored", "UPSTREAM_SYNC_REDTEAM_CMD": "ignored"}},
+    {"argv": [], "env": {"UPSTREAM_SYNC_REDTEAM_CMD": "env-rt", "UPSTREAM_SYNC_ELITE_CMD": "env-eg", "UPSTREAM_SYNC_ELITE_ROLLBACK_CMD": "env-rb", "UPSTREAM_SYNC_PR_LABELS": "env-l", "UPSTREAM_SYNC_SUMMARY_SINK_ORDER": "github", "AUTOMATION_SUMMARY_SINK_ORDER": "local", "CONTEXTLATTICE_ORCHESTRATOR_URL": "http://a", "MEMMCP_ORCHESTRATOR_URL": "http://b", "UPSTREAM_SYNC_SUMMARY_CONTEXT_PROJECT": "env-p", "UPSTREAM_SYNC_SUMMARY_CONTEXT_TOPIC_PATH": "env-t", "UPSTREAM_SYNC_SUMMARY_CONTEXT_FILE_NAME": "env-f", "UPSTREAM_SYNC_SUMMARY_CONTEXT_TIMEOUT_SECS": "3", "UPSTREAM_SYNC_SUMMARY_CONTEXT_API_KEY": "env-key-1", "CONTEXTLATTICE_API_KEY": "env-key-2", "UPSTREAM_SYNC_SUMMARY_GITHUB_ISSUE": "21", "UPSTREAM_SYNC_SUMMARY_LOCAL_PATH": "env.log", "UPSTREAM_SYNC_UPKEEP_COMMIT_STATE_PATH": "env-state.json", "UPSTREAM_SYNC_ASSIST_CMD": "  env-hook  "}},
+    {"argv": [], "env": {"UPSTREAM_SYNC_REDTEAM_CMD": "", "UPSTREAM_SYNC_PR_LABELS": "", "UPSTREAM_SYNC_SUMMARY_SINK_ORDER": "", "AUTOMATION_SUMMARY_SINK_ORDER": "local", "CONTEXTLATTICE_ORCHESTRATOR_URL": "", "MEMMCP_ORCHESTRATOR_URL": "http://b", "UPSTREAM_SYNC_SUMMARY_CONTEXT_API_KEY": "", "CONTEXTLATTICE_API_KEY": "env-key-2", "UPSTREAM_SYNC_SUMMARY_GITHUB_ISSUE": "", "UPSTREAM_SYNC_UPKEEP_COMMIT_STATE_PATH": "", "UPSTREAM_SYNC_ASSIST_CMD": ""}},
+    {"argv": [], "env": {"AUTOMATION_SUMMARY_SINK_ORDER": "local,stdout", "MEMMCP_ORCHESTRATOR_URL": "", "CONTEXTLATTICE_API_KEY": ""}},
+    {"argv": ["--sync-timeout-sec=-5", "--max-attempts=0", "--global-parity-max-queue-commits", "3"]},
+    {"argv": ["--strategy", "rebase"]},
+    {"argv": ["--backend", "redis"]},
+    {"argv": ["--max-attempts", "x"]},
+    {"argv": ["--no-such-flag"]},
+    {"argv": ["--no-tests=1"]},
+    {"argv": ["--poll-interval-sec", "-1"], "port": {"exit": 2}},
+    {"argv": ["--max-att", "5"], "port": {"exit": 2}},
+    {"argv": [], "env": {"UPSTREAM_SYNC_SUMMARY_CONTEXT_TIMEOUT_SECS": "soon"}, "port": {"exit": 2}},
+    {"argv": [], "env": {"UPSTREAM_SYNC_SUMMARY_GITHUB_ISSUE": "x"}, "port": {"exit": 2}}
+  ]
+}

@@ -4,6 +4,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use hermes_py::str_of;
@@ -11,6 +12,8 @@ use hermes_py::str_of;
 use crate::command::{run, WorkerError};
 use crate::git;
 use crate::worker_git_tests::{case, drift, repository, work};
+
+static NO_STOP: AtomicBool = AtomicBool::new(false);
 
 /// (e) A commit argument that begins with a dash is never read as an option
 /// by `git show`, which would write the file `--output=` names.
@@ -99,7 +102,14 @@ fn a_descendant_holding_a_pipe_cannot_outlast_the_timeout() {
         let pid_file = dir.path().join(format!("pid-{mode}"));
         let args = [pid_file.to_str().unwrap(), mode];
         let started = Instant::now();
-        let error = run(&script, &args, dir.path(), Duration::from_millis(500)).unwrap_err();
+        let error = run(
+            &script,
+            &args,
+            dir.path(),
+            Duration::from_millis(500),
+            &NO_STOP,
+        )
+        .unwrap_err();
         assert!(
             matches!(error, WorkerError::TimedOut { .. }),
             "{mode}: {error}"
@@ -142,6 +152,7 @@ fn a_wait_that_fails_is_an_error_at_once() {
         &["-c", "echo hi"],
         dir.path(),
         Duration::from_secs(20),
+        &NO_STOP,
     )
     .unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(10), "{error}");
@@ -163,7 +174,14 @@ fn a_read_error_on_one_stream_kills_the_group_holding_the_other() {
     let pid_file = dir.path().join("pid");
     let args = [pid_file.to_str().unwrap()];
     let started = Instant::now();
-    let error = run(&script, &args, dir.path(), Duration::from_secs(20)).unwrap_err();
+    let error = run(
+        &script,
+        &args,
+        dir.path(),
+        Duration::from_secs(20),
+        &NO_STOP,
+    )
+    .unwrap_err();
     assert!(matches!(error, WorkerError::NotUtf8 { .. }), "{error}");
     assert!(started.elapsed() < Duration::from_secs(5));
     let pid = fs::read_to_string(&pid_file).unwrap();

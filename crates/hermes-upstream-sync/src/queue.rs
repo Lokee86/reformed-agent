@@ -14,8 +14,20 @@ pub trait Publisher: Send + Sync {
     fn enqueue(&self, event: &SyncEvent, body_sha256: &str) -> Result<bool, String>;
 }
 
+/// A row a worker left `processing`, as recovery reads it.
+pub struct Stranded {
+    pub id: i64,
+    pub attempts: i64,
+    /// `updated_at`: when the attempt was claimed.
+    pub claimed: String,
+    /// The process group and leader start time [`SqliteQueue::record_sync`]
+    /// recorded, if any.
+    pub sync: Option<(u32, String)>,
+    /// Without its payload, which recovery does not need.
+    pub event: SyncEvent,
+}
+
 #[derive(Debug, PartialEq)]
-#[allow(dead_code)] // claimed by the worker, which lands next
 pub struct QueueItem {
     pub id: i64,
     pub attempts: i64,
@@ -50,13 +62,18 @@ CREATE TABLE IF NOT EXISTS queue_events (
 CREATE INDEX IF NOT EXISTS idx_queue_events_status_created ON queue_events(status, id);
 ";
 
-/// Added beside the script's schema: the SHA-256 of the body each delivery
-/// came with, unique where known. The script writes NULL there and reads
-/// rows by column name, so it still shares the file.
-const BODY_HASH_COLUMN: &str = "ALTER TABLE queue_events ADD COLUMN body_sha256 TEXT";
+/// Added beside the script's schema, which the script leaves NULL (it reads
+/// rows by column name, so it still shares the file): the SHA-256 of the
+/// body each delivery came with, unique where known; and the process group
+/// of the sync started for the row's current attempt with its leader's
+/// start time, so recovery can tell whether that sync still runs.
+const ADDED_COLUMNS: [(&str, &str); 3] = [
+    ("body_sha256", "TEXT"),
+    ("sync_pgid", "INTEGER"),
+    ("sync_started", "TEXT"),
+];
 const BODY_HASH_INDEX: &str = "CREATE UNIQUE INDEX IF NOT EXISTS idx_queue_events_body_sha256 ON queue_events(body_sha256) WHERE body_sha256 IS NOT NULL";
 
-#[allow(dead_code)] // the worker's side lands next
 impl SqliteQueue {
     pub fn open(path: &Path) -> Result<SqliteQueue, String> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -73,12 +90,17 @@ impl SqliteQueue {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
         tx.execute_batch(SCHEMA).map_err(db_error)?;
-        let has_hash = tx
-            .prepare("SELECT 1 FROM pragma_table_info('queue_events') WHERE name = 'body_sha256'")
-            .and_then(|mut s| s.exists([]))
-            .map_err(db_error)?;
-        if !has_hash {
-            tx.execute_batch(BODY_HASH_COLUMN).map_err(db_error)?;
+        for (name, kind) in ADDED_COLUMNS {
+            let has = tx
+                .prepare("SELECT 1 FROM pragma_table_info('queue_events') WHERE name = ?1")
+                .and_then(|mut s| s.exists([name]))
+                .map_err(db_error)?;
+            if !has {
+                tx.execute_batch(&format!(
+                    "ALTER TABLE queue_events ADD COLUMN {name} {kind}"
+                ))
+                .map_err(db_error)?;
+            }
         }
         tx.execute_batch(BODY_HASH_INDEX).map_err(db_error)?;
         tx.commit().map_err(db_error)?;
@@ -156,7 +178,8 @@ impl SqliteQueue {
             }
         };
         tx.execute(
-            "UPDATE queue_events SET status='processing', attempts=?1, updated_at=?2 WHERE id=?3",
+            "UPDATE queue_events SET status='processing', attempts=?1, updated_at=?2,
+               sync_pgid=NULL, sync_started=NULL WHERE id=?3",
             params![attempts, now, id],
         )
         .map_err(db_error)?;
@@ -168,8 +191,69 @@ impl SqliteQueue {
         }))
     }
 
-    pub fn mark_done(&self, id: i64, status: &str, note: Option<&str>) -> Result<(), String> {
+    /// Each outcome write changes a row only while it is `processing`, and
+    /// says whether it did, so a row never gets a second outcome. It also
+    /// clears the recorded sync, so a later claim by the script (which does
+    /// not clear it) never inherits this attempt's process group.
+    pub fn mark_done(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, String> {
         self.set_status(id, status, note)
+    }
+
+    /// Back to `pending` with `attempts` and `note` as its error: an
+    /// attempt the worker's own stop cut short is not counted.
+    pub fn release(&self, id: i64, attempts: i64, note: &str) -> Result<bool, String> {
+        self.write(
+            "UPDATE queue_events SET status='pending', attempts=?1, last_error=?2, updated_at=?3,
+               sync_pgid=NULL, sync_started=NULL WHERE id=?4 AND status='processing'",
+            params![attempts, note, hermes_py::utc_isoformat(), id],
+        )
+    }
+
+    /// Records the sync started for the row's current attempt: its process
+    /// group and the group leader's start time.
+    pub fn record_sync(&self, id: i64, pgid: u32, started: &str) -> Result<bool, String> {
+        self.write(
+            "UPDATE queue_events SET sync_pgid=?1, sync_started=?2 WHERE id=?3 AND status='processing'",
+            params![pgid, started, id],
+        )
+    }
+
+    /// The rows left `processing`, oldest first.
+    pub fn processing(&self) -> Result<Vec<Stranded>, String> {
+        let conn = self.connect()?;
+        let mut rows = conn
+            .prepare(
+                "SELECT id, attempts, updated_at, sync_pgid, sync_started, delivery_id, event_name,
+                        repository, ref, before_sha, after_sha, compare_url, pushed_at
+                 FROM queue_events WHERE status = 'processing' ORDER BY id ASC",
+            )
+            .map_err(db_error)?;
+        let rows = rows
+            .query_map([], |r| {
+                let [delivery_id, event_name, repository, git_ref, before_sha, after_sha, compare_url, pushed_at] =
+                    [5, 6, 7, 8, 9, 10, 11, 12].map(|i| r.get::<_, String>(i));
+                let pgid: Option<u32> = r.get(3)?;
+                let started: Option<String> = r.get(4)?;
+                Ok(Stranded {
+                    id: r.get(0)?,
+                    attempts: r.get(1)?,
+                    claimed: r.get(2)?,
+                    sync: pgid.zip(started),
+                    event: SyncEvent {
+                        delivery_id: delivery_id?,
+                        event_name: event_name?,
+                        repository: repository?,
+                        git_ref: git_ref?,
+                        before_sha: before_sha?,
+                        after_sha: after_sha?,
+                        compare_url: compare_url?,
+                        pushed_at: pushed_at?,
+                        payload: hermes_py::Py::Null,
+                    },
+                })
+            })
+            .map_err(db_error)?;
+        rows.collect::<Result<_, _>>().map_err(db_error)
     }
 
     /// Back to `pending`, or `dead` once `attempts` reaches `max_attempts`.
@@ -179,7 +263,7 @@ impl SqliteQueue {
         attempts: i64,
         max_attempts: i64,
         error: &str,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let status = if attempts >= max_attempts {
             "dead"
         } else {
@@ -188,13 +272,19 @@ impl SqliteQueue {
         self.set_status(id, status, Some(error))
     }
 
-    fn set_status(&self, id: i64, status: &str, note: Option<&str>) -> Result<(), String> {
+    fn set_status(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, String> {
+        self.write(
+            "UPDATE queue_events SET status=?1, last_error=?2, updated_at=?3,
+               sync_pgid=NULL, sync_started=NULL WHERE id=?4 AND status='processing'",
+            params![status, note, hermes_py::utc_isoformat(), id],
+        )
+    }
+
+    /// Runs one UPDATE; whether it changed a row.
+    fn write(&self, sql: &str, values: impl rusqlite::Params) -> Result<bool, String> {
         self.connect()?
-            .execute(
-                "UPDATE queue_events SET status=?1, last_error=?2, updated_at=?3 WHERE id=?4",
-                params![status, note, hermes_py::utc_isoformat(), id],
-            )
-            .map(drop)
+            .execute(sql, values)
+            .map(|changed| changed > 0)
             .map_err(db_error)
     }
 }
@@ -255,6 +345,57 @@ mod tests {
             compare_url: "https://example.test/compare".to_string(),
             pushed_at: "2026-11-20T00:00:00Z".to_string(),
             payload: hermes_py::loads(r#"{"commits": [{"message": "test delivery"}]}"#).unwrap(),
+        }
+    }
+
+    /// Each outcome write changes a row only while it is `processing`, so a
+    /// row ended once keeps that outcome; a claim clears the sync that an
+    /// earlier attempt recorded.
+    #[test]
+    fn outcome_writes_change_only_a_processing_row() {
+        let scratch = tempfile::tempdir().unwrap();
+        let queue = SqliteQueue::open(&scratch.path().join("q.db")).unwrap();
+        queue.enqueue(&push_event("d"), "h").unwrap();
+        let item = queue.claim_next().unwrap().unwrap();
+        assert!(queue.record_sync(item.id, 42, "start").unwrap());
+        let stranded = queue.processing().unwrap();
+        assert_eq!(stranded.len(), 1);
+        assert_eq!(stranded[0].sync, Some((42, "start".to_string())));
+        assert_eq!(stranded[0].event.delivery_id, "d");
+        assert!(queue.release(item.id, 1, "again").unwrap());
+        assert!(!queue.release(item.id, 1, "again").unwrap());
+        assert!(!queue.mark_done(item.id, "done", None).unwrap());
+        assert!(!queue.record_sync(item.id, 43, "later").unwrap());
+        let item = queue.claim_next().unwrap().unwrap();
+        assert_eq!(queue.processing().unwrap()[0].sync, None);
+        assert!(queue.mark_retry_or_dead(item.id, 2, 2, "x").unwrap());
+        assert!(!queue.mark_done(item.id, "done", None).unwrap());
+        assert!(queue.processing().unwrap().is_empty());
+    }
+
+    /// A row this worker released or settled, then claimed by the script
+    /// (which leaves the sync columns as they are), has no sync recorded.
+    #[test]
+    fn a_script_claim_after_an_outcome_inherits_no_sync() {
+        let scratch = tempfile::tempdir().unwrap();
+        let queue = SqliteQueue::open(&scratch.path().join("q.db")).unwrap();
+        queue.enqueue(&push_event("d"), "h").unwrap();
+        let script_claim = || {
+            queue
+                .write("UPDATE queue_events SET status='processing'", [])
+                .unwrap()
+        };
+        let settle: [&dyn Fn(i64) -> bool; 2] =
+            [&|id| queue.release(id, 1, "again").unwrap(), &|id| {
+                queue.mark_retry_or_dead(id, 1, 2, "x").unwrap()
+            }];
+        for settle in settle {
+            let item = queue.claim_next().unwrap().unwrap();
+            assert!(queue.record_sync(item.id, 42, "start").unwrap());
+            assert!(settle(item.id));
+            assert!(script_claim());
+            assert_eq!(queue.processing().unwrap()[0].sync, None);
+            assert!(queue.release(item.id, 0, "reset").unwrap());
         }
     }
 
@@ -425,5 +566,51 @@ mod tests {
         assert_eq!((status.as_str(), attempts), ("dead", 1));
         assert!(error.starts_with("queued payload 1 is not JSON"), "{error}");
         assert!(queue.claim_next().unwrap().is_none());
+    }
+
+    /// Workers sharing one queue file never claim the same row: each claim
+    /// reads and marks its row in one write transaction.
+    #[test]
+    fn two_workers_never_claim_one_row() {
+        let scratch = tempfile::tempdir().unwrap();
+        let db = scratch.path().join("queue.sqlite");
+        let queue = SqliteQueue::open(&db).unwrap();
+        for n in 0..40 {
+            assert!(queue
+                .enqueue(&push_event(&format!("d-{n}")), &n.to_string())
+                .unwrap());
+        }
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let queue = SqliteQueue::open(&db).unwrap();
+                std::thread::spawn(move || {
+                    let mut ids = vec![];
+                    while let Some(item) = queue.claim_next().unwrap() {
+                        ids.push(item.id);
+                    }
+                    ids
+                })
+            })
+            .collect();
+        let mut ids: Vec<i64> = workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=40).collect::<Vec<i64>>());
+    }
+
+    /// A released row is `pending` again with the attempts and note given.
+    #[test]
+    fn a_released_row_is_pending_with_its_attempts_restored() {
+        let scratch = tempfile::tempdir().unwrap();
+        let queue = SqliteQueue::open(&scratch.path().join("q.sqlite")).unwrap();
+        assert!(queue.enqueue(&push_event("d-1"), "d-1").unwrap());
+        let item = queue.claim_next().unwrap().unwrap();
+        queue
+            .release(item.id, item.attempts - 1, "stopped")
+            .unwrap();
+        let again = queue.claim_next().unwrap().unwrap();
+        assert_eq!((again.id, again.attempts), (item.id, 1));
     }
 }

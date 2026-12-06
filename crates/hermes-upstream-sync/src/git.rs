@@ -14,7 +14,7 @@ use crate::surface::{self, CliSurface};
 /// `run_git(..., check=False)`: whether `git` exited 0, and its stdout
 /// stripped.
 fn git(tools: &Tools, repo_root: &Path, args: &[&str]) -> Result<(bool, String), WorkerError> {
-    let out = run(&tools.git, args, repo_root, tools.timeout)?;
+    let out = run(&tools.git, args, repo_root, tools.timeout, &tools.stop)?;
     Ok((out.success, hermes_py::strip(&out.stdout).to_string()))
 }
 

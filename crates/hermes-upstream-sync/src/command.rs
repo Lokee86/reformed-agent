@@ -22,13 +22,22 @@
 //! signal that stops the worker does not reach it. Elsewhere only the child
 //! is killed and a descendant holding a pipe can still delay the read until
 //! the timeout.
+//!
+//! Once [`Tools::stop`] is set (the `worker` subcommand sets it on SIGTERM
+//! or SIGINT), a running child's group is killed once the flag is next
+//! checked (every 5 ms whilst the runner waits for the child and every 50 ms
+//! whilst it waits for the child's output) and the run ends with
+//! [`WorkerError::Stopped`]; a child that had already exited keeps its exit
+//! status.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -54,6 +63,8 @@ pub struct Tools {
     /// `bash`, by name from `PATH` unless a path is given; it runs
     /// `sync-upstream.sh` and the assist hook.
     pub bash: PathBuf,
+    /// Set when the worker must stop: every run is then killed.
+    pub stop: Arc<AtomicBool>,
 }
 
 impl Tools {
@@ -78,6 +89,7 @@ impl Tools {
             cargo: PathBuf::from("cargo"),
             cargo_timeout: CARGO_TIMEOUT,
             bash: PathBuf::from("bash"),
+            stop: Arc::default(),
         }
     }
 }
@@ -100,6 +112,8 @@ pub enum WorkerError {
     NotUtf8 { command: String },
     /// Output that could not be read to its end.
     Read { command: String, error: io::Error },
+    /// Killed, with its process group, because the worker was stopped.
+    Stopped { command: String },
     /// The wait for the child failed (for example `SIGCHLD` is ignored).
     Wait { command: String, error: io::Error },
     /// A file the worker writes could not be written.
@@ -118,6 +132,9 @@ impl fmt::Display for WorkerError {
             WorkerError::NotUtf8 { command } => write!(f, "{command}: output is not UTF-8"),
             WorkerError::Read { command, error } => {
                 write!(f, "{command}: output not read: {error}")
+            }
+            WorkerError::Stopped { command } => {
+                write!(f, "{command}: killed as the worker stopped")
             }
             WorkerError::Wait { command, error } => {
                 write!(f, "{command}: not waited for: {error}")
@@ -144,14 +161,16 @@ pub struct Output {
     pub stderr: String,
 }
 
-/// Runs `program` with `args` in `cwd`, waiting at most `timeout`.
+/// Runs `program` with `args` in `cwd`, waiting at most `timeout` and
+/// until `stop` is set.
 pub fn run(
     program: &Path,
     args: &[&str],
     cwd: &Path,
     timeout: Duration,
+    stop: &AtomicBool,
 ) -> Result<Output, WorkerError> {
-    run_with_env(program, args, cwd, timeout, &[])
+    run_with_env(program, args, cwd, timeout, &[], stop)
 }
 
 /// [`run`] with `envs` added to the environment the child inherits.
@@ -161,9 +180,10 @@ pub fn run_with_env(
     cwd: &Path,
     timeout: Duration,
     envs: &[(&str, &str)],
+    stop: &AtomicBool,
 ) -> Result<Output, WorkerError> {
     let strict = |bytes| String::from_utf8(bytes).ok().map(|text| newlines(&text));
-    let ended = run_ended(program, args, cwd, timeout, envs, strict)?;
+    let ended = run_ended(program, args, cwd, timeout, envs, stop, strict, &|_| {})?;
     Ok(Output {
         success: ended.success,
         code: ended.code,
@@ -188,15 +208,19 @@ pub struct Ended {
 }
 
 /// [`run_with_env`] with each stream decoded by `decode` (`None`: not
-/// UTF-8). Once the exit status is known it is kept: output that cannot be
-/// read or decoded is an error in its stream, not in the result.
+/// UTF-8), and `spawned` given the child's process id once it starts. Once
+/// the exit status is known it is kept: output that cannot be read or
+/// decoded is an error in its stream, not in the result.
+#[allow(clippy::too_many_arguments)] // the sync alone passes `spawned`
 pub fn run_ended(
     program: &Path,
     args: &[&str],
     cwd: &Path,
     timeout: Duration,
     envs: &[(&str, &str)],
+    stop: &AtomicBool,
     decode: impl Fn(Vec<u8>) -> Option<String>,
+    spawned: &dyn Fn(u32),
 ) -> Result<Ended, WorkerError> {
     let name = program.file_name().unwrap_or(program.as_os_str());
     // A path (the sync script's) is named by its file name, so no local
@@ -221,6 +245,7 @@ pub fn run_ended(
         command: command.clone(),
         error,
     })?;
+    spawned(child.id());
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let deadline = Instant::now() + timeout;
@@ -231,8 +256,15 @@ pub fn run_ended(
             after: timeout,
         }
     };
-    let status = match wait_until(deadline, || child.try_wait()) {
+    let status = match wait_until(deadline, stop, || child.try_wait()) {
         Ok(Some(status)) => status,
+        // The group is killed before the child is reaped, so its id cannot
+        // have been reused. A child that exited just before the kill keeps
+        // its own status.
+        Ok(None) if stop.load(Ordering::SeqCst) => match kill_tree(&mut child) {
+            Some(status) if !killed(status) => status,
+            _ => return Err(WorkerError::Stopped { command }),
+        },
         Ok(None) => return Err(timed_out(&mut child)),
         Err(error) => {
             kill_tree(&mut child);
@@ -243,7 +275,17 @@ pub fn run_ended(
         let not_utf8 = || WorkerError::NotUtf8 {
             command: command.clone(),
         };
-        match collect(&command, &stream, deadline) {
+        // Here and at the timeout below the child is already reaped, so the
+        // group id is still taken only whilst a process of the group runs
+        // (as one holding the pipe usually does); one that left the group
+        // could let the id be reused before this kill.
+        match collect(&command, &stream, deadline, stop) {
+            None if stop.load(Ordering::SeqCst) => {
+                kill_tree(&mut child);
+                Err(WorkerError::Stopped {
+                    command: command.clone(),
+                })
+            }
             Some(read) => {
                 let text = read.and_then(|bytes| decode(bytes).ok_or_else(not_utf8));
                 if text.is_err() {
@@ -274,34 +316,58 @@ fn exit_code(status: ExitStatus) -> i32 {
     status.code().unwrap_or(-1)
 }
 
-/// Polls until `poll` gives a status, `deadline` passes (`None`) or `poll`
-/// fails, which ends the wait at once rather than at the deadline.
+/// Whether `status` is the `SIGKILL` that [`kill_tree`] sends.
+#[cfg(unix)]
+fn killed(status: ExitStatus) -> bool {
+    std::os::unix::process::ExitStatusExt::signal(&status) == Some(9)
+}
+
+/// Whether `status` is the kill that [`kill_tree`] sends: on Windows any
+/// status after it is read as the kill.
+#[cfg(not(unix))]
+fn killed(_: ExitStatus) -> bool {
+    true
+}
+
+/// Polls until `poll` gives a status, `deadline` passes or `stop` is set
+/// (`None`), or `poll` fails, which ends the wait at once rather than at
+/// the deadline.
 fn wait_until(
     deadline: Instant,
+    stop: &AtomicBool,
     mut poll: impl FnMut() -> io::Result<Option<ExitStatus>>,
 ) -> io::Result<Option<ExitStatus>> {
     loop {
         if let Some(status) = poll()? {
             return Ok(Some(status));
         }
-        if Instant::now() >= deadline {
+        if stop.load(Ordering::SeqCst) || Instant::now() >= deadline {
             return Ok(None);
         }
         thread::sleep(Duration::from_millis(5));
     }
 }
 
-/// What a [`drain`] sent; `None` when `deadline` passed first.
+/// What a [`drain`] sent; `None` when `deadline` passed or `stop` was set
+/// first.
 fn collect(
     command: &str,
     bytes: &Receiver<io::Result<Vec<u8>>>,
     deadline: Instant,
+    stop: &AtomicBool,
 ) -> Option<Result<Vec<u8>, WorkerError>> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    let read = match bytes.recv_timeout(left) {
-        Ok(read) => read,
-        Err(RecvTimeoutError::Timeout) => return None,
-        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("the reader stopped")),
+    let read = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match bytes.recv_timeout(left.min(Duration::from_millis(50))) {
+            Ok(read) => break read,
+            Err(RecvTimeoutError::Timeout) if stop.load(Ordering::SeqCst) || left.is_zero() => {
+                return None
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                break Err(io::Error::other("the reader stopped"))
+            }
+        }
     };
     Some(read.map_err(|error| WorkerError::Read {
         command: command.to_string(),
@@ -309,17 +375,118 @@ fn collect(
     }))
 }
 
-/// Kills `child` and, on Unix, the process group it leads, then reaps it.
-/// The group goes by `kill`, which needs no `unsafe` or new dependency; if
-/// that cannot run, only the child is killed.
-fn kill_tree(child: &mut Child) {
+/// Kills `child` and, on Unix, the process group it leads, then reaps it
+/// and gives its status. The group goes by `kill`, which needs no `unsafe`
+/// or new dependency; if that cannot run, only the child is killed.
+fn kill_tree(child: &mut Child) -> Option<ExitStatus> {
     #[cfg(unix)]
     let _ = Command::new("kill")
         .args(["-KILL", "--"])
         .arg(format!("-{}", child.id()))
         .status();
     let _ = child.kill();
-    let _ = child.wait();
+    child.wait().ok()
+}
+
+/// How long recovery waits for a stranded sync's group after SIGTERM, and
+/// again after SIGKILL.
+pub const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Each process in group `pgid` (above 1) with its start time, read by
+/// `ps` in UTC and the C locale, so two readings of one process match.
+#[cfg(unix)]
+pub fn group(pgid: u32) -> Result<Vec<(u32, String)>, String> {
+    let out = Command::new("ps")
+        .args(["-A", "-o", "pgid=,pid=,lstart="])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .ok_or("the process list could not be read with ps")?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let group: u32 = words.next()?.parse().ok()?;
+            let pid: u32 = words.next()?.parse().ok()?;
+            (pgid > 1 && group == pgid).then(|| (pid, words.collect::<Vec<_>>().join(" ")))
+        })
+        .collect())
+}
+
+/// No process groups elsewhere: a sync's group is never recorded.
+#[cfg(not(unix))]
+pub fn group(_: u32) -> Result<Vec<(u32, String)>, String> {
+    Err("process groups are not read on this system".to_string())
+}
+
+/// The start time of `pid`, which leads its own group.
+pub fn leader_start(pid: u32) -> Result<String, String> {
+    group(pid)?
+        .into_iter()
+        .find(|(member, _)| *member == pid)
+        .map(|(_, start)| start)
+        .ok_or(format!("process {pid} is not running"))
+}
+
+/// Ends the group that `pgid` led from `started`, if it runs: SIGTERM, then
+/// SIGKILL after [`STOP_GRACE`]. A group is taken as the sync's only when
+/// its leader runs with the start time recorded, to the second, and that is
+/// checked once. Every later read asks only whether a group of that id has
+/// members, so until the SIGKILL (up to about 5 s later) another group is
+/// signalled if the sync's group ends and a new group gets the id between
+/// any 2 of those reads or between a read and a signal (between 2 reads, a
+/// 50 ms wait and one `ps` run; between a read and a signal, a log line and
+/// the launch of `kill`; none has a hard bound under load). A new leader
+/// that took the id within the recorded second also passes the check, as
+/// does one started as long after that second as the clock has since been
+/// stepped back. Each case needs process ids to come round to the same
+/// number in that time.
+/// `Ok(Some(reason))`, with nothing signalled, when the group runs but that
+/// cannot be told: a leader with another start time (a later process that
+/// took the id, or a clock stepped since the record), or members without
+/// their leader (the sync's, or a later group's once the sync's had ended).
+/// `Err` when it still runs after both signals.
+pub fn stop_group(pgid: u32, started: &str) -> Result<Option<String>, String> {
+    let members = group(pgid)?;
+    match members.iter().find(|(pid, _)| *pid == pgid) {
+        Some((_, start)) if start != started => {
+            return Ok(Some(format!(
+                "process {pgid} leads its group but started at {start}, not at {started} as recorded, so whether it is the sync cannot be told; it was left running"
+            )));
+        }
+        None if !members.is_empty() => {
+            return Ok(Some(format!(
+                "process group {pgid} runs without its leader, so whether it is the sync's cannot be told; it was left running"
+            )));
+        }
+        _ => {}
+    }
+    // Here the group was empty or its leader ran with the recorded start
+    // time. Later reads ask only whether the group has members, so they can
+    // see a later group that took the id (see above).
+    let running = || group(pgid).map(|members| !members.is_empty());
+    for signal in ["TERM", "KILL"] {
+        if !running()? {
+            return Ok(None);
+        }
+        log(
+            Level::Warning,
+            &format!("sending SIG{signal} to process group {pgid}, a sync left running"),
+        );
+        let _ = Command::new("kill")
+            .args([format!("-{signal}"), "--".into(), format!("-{pgid}")])
+            .status();
+        let until = Instant::now() + STOP_GRACE;
+        while running()? && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    (!running()?).then_some(None).ok_or(format!(
+        "process group {pgid}, a sync left running, did not end"
+    ))
 }
 
 /// Reads a pipe to its end on its own thread, so a child that fills one
@@ -364,7 +531,7 @@ mod tests {
         let sent = |read: io::Result<Vec<u8>>| {
             let (sender, receiver) = channel();
             sender.send(read).unwrap();
-            collect("git show", &receiver, soon).unwrap()
+            collect("git show", &receiver, soon, &AtomicBool::new(false)).unwrap()
         };
         assert_eq!(sent(Ok(vec![0xff])).unwrap(), [0xff]);
         assert_eq!(newlines("a\r\nb\rc"), "a\nb\nc");
@@ -372,9 +539,16 @@ mod tests {
         assert_eq!(error.to_string(), "git show: output not read: broken");
 
         let (sender, receiver) = channel();
-        assert!(collect("git show", &receiver, Instant::now()).is_none());
+        let go = AtomicBool::new(false);
+        assert!(collect("git show", &receiver, Instant::now(), &go).is_none());
+        let stopped = AtomicBool::new(true);
+        let began = Instant::now();
+        assert!(collect("git show", &receiver, soon, &stopped).is_none());
+        assert!(began.elapsed() < Duration::from_secs(2));
         drop(sender);
-        let error = collect("git show", &receiver, soon).unwrap().unwrap_err();
+        let error = collect("git show", &receiver, soon, &go)
+            .unwrap()
+            .unwrap_err();
         assert_eq!(
             error.to_string(),
             "git show: output not read: the reader stopped"
@@ -394,14 +568,38 @@ mod tests {
     fn a_wait_ends_at_the_deadline_or_at_a_failed_poll() {
         let far = Instant::now() + Duration::from_secs(60);
         let began = Instant::now();
-        let error = wait_until(far, || Err(io::Error::other("no child"))).unwrap_err();
+        let go = AtomicBool::new(false);
+        let error = wait_until(far, &go, || Err(io::Error::other("no child"))).unwrap_err();
         assert!(began.elapsed() < Duration::from_secs(30));
         let error = WorkerError::Wait {
             command: "git show".into(),
             error,
         };
         assert_eq!(error.to_string(), "git show: not waited for: no child");
-        assert!(wait_until(Instant::now(), || Ok(None)).unwrap().is_none());
+        assert!(wait_until(Instant::now(), &go, || Ok(None))
+            .unwrap()
+            .is_none());
+        let began = Instant::now();
+        assert!(wait_until(far, &AtomicBool::new(true), || Ok(None))
+            .unwrap()
+            .is_none());
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_kill_the_worker_sends_reads_as_a_stop() {
+        use std::os::unix::process::ExitStatusExt as _;
+        assert!(killed(ExitStatus::from_raw(9)));
+        assert!(!killed(ExitStatus::from_raw(15)));
+        assert!(!killed(ExitStatus::from_raw(0)));
+        let stopped = WorkerError::Stopped {
+            command: "bash sync-upstream.sh".into(),
+        };
+        assert_eq!(
+            stopped.to_string(),
+            "bash sync-upstream.sh: killed as the worker stopped"
+        );
     }
 
     #[test]
