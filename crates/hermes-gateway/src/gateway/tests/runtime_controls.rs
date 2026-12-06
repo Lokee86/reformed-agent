@@ -431,6 +431,171 @@ async fn gateway_with_recorded_replies(config: GatewayConfig) -> (Gateway, Arc<T
     (gateway, adapter)
 }
 
+/// A message in a chat of its own: a mute in another test's home must not
+/// drop the `test_incoming` messages of tests that run alongside it.
+fn in_muted_chat(text: &str) -> IncomingMessage {
+    IncomingMessage {
+        chat_id: "mute-chat".into(),
+        ..test_incoming(text)
+    }
+}
+
+#[tokio::test]
+async fn gateway_mute_drops_chat_messages_until_unmuted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = HermesHomeEnvGuard::set(tmp.path());
+    let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
+
+    // Telegram joins one user's quick texts into one message: one that starts
+    // as ordinary text is dropped whole, `/mute` inside it included.
+    for text in [
+        "/mute 2h",
+        "hello while muted",
+        "hello\n/mute",
+        "/mute nonsense",
+        "/mute",
+    ] {
+        gateway.route_message(&in_muted_chat(text)).await.unwrap();
+    }
+
+    let replies: Vec<String> = adapter
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, text)| text.clone())
+        .collect();
+    assert_eq!(
+        replies.len(),
+        3,
+        "the muted message gets no reply: {replies:?}"
+    );
+    assert!(replies[0].starts_with("🔇 Muted for 2h 0m."), "{replies:?}");
+    assert!(
+        replies[1].starts_with("Usage: `/mute [duration]`"),
+        "{replies:?}"
+    );
+    assert!(replies[2].starts_with("🔊 Unmuted"), "{replies:?}");
+    let key = gateway
+        .session_manager
+        .compose_session_key("test", "mute-chat", "user1");
+    assert!(gateway.session_manager.get_messages(&key).await.is_empty());
+}
+
+#[tokio::test]
+async fn gateway_mute_keeps_follow_ups_queued_before_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = HermesHomeEnvGuard::set(tmp.path());
+    let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+    let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+    let recorded = calls.clone();
+    gateway
+        .set_message_handler(Arc::new(move |messages| {
+            let calls = recorded.clone();
+            let entered = entered_tx.clone();
+            let release = release_rx.clone();
+            Box::pin(async move {
+                let latest = messages
+                    .iter()
+                    .rev()
+                    .find_map(|m| (m.role == MessageRole::User).then(|| m.content.clone()))
+                    .flatten()
+                    .unwrap_or_default();
+                calls.lock().unwrap().push(latest.clone());
+                let first_turn = entered.lock().unwrap().take();
+                if let Some(tx) = first_turn {
+                    let _ = tx.send(());
+                    if let Some(rx) = release.lock().await.take() {
+                        let _ = rx.await;
+                    }
+                }
+                Ok(format!("reply:{latest}"))
+            })
+        }))
+        .await;
+
+    // Both follow-ups are acknowledged whilst the first turn runs, then the
+    // chat is muted before they drain.
+    let follow_ups = async {
+        entered_rx.await.unwrap();
+        for text in ["/queue second", "third", "/mute"] {
+            gateway.route_message(&in_muted_chat(text)).await.unwrap();
+        }
+        release_tx.send(()).unwrap();
+    };
+    let first = in_muted_chat("first");
+    let (routed, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(gateway.route_message(&first), follow_ups)
+    })
+    .await
+    .unwrap();
+    routed.unwrap();
+
+    let calls = calls.lock().unwrap().join(" | ");
+    let replies = format!("{:?}", adapter.messages.lock().unwrap());
+    assert!(
+        calls.contains("second") && calls.contains("third"),
+        "{calls}"
+    );
+    assert!(replies.contains("🔇 Muted."), "{replies}");
+}
+
+#[tokio::test]
+async fn gateway_mute_silences_the_pairing_challenge_in_a_muted_dm() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = HermesHomeEnvGuard::set(tmp.path());
+    let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
+    let muted = crate::chat_mute::chat_key("test", "muted-dm");
+    crate::chat_mute::set_mute(tmp.path(), &muted, None, 0.0).unwrap();
+
+    // An unpaired sender: the open DM gets the pairing challenge, the muted
+    // DM gets nothing.
+    for chat_id in ["muted-dm", "open-dm"] {
+        let incoming = IncomingMessage {
+            chat_id: chat_id.into(),
+            user_id: "stranger".into(),
+            ..test_incoming("hello")
+        };
+        gateway.route_message(&incoming).await.unwrap();
+    }
+
+    let chats: Vec<String> = adapter
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(chat, _)| chat.clone())
+        .collect();
+    assert_eq!(chats, ["open-dm"]);
+}
+
+#[tokio::test]
+async fn gateway_mute_keeps_a_dropped_message_suppressed_after_unmute() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = HermesHomeEnvGuard::set(tmp.path());
+    let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
+    let dropped = IncomingMessage {
+        message_id: Some("m1".into()),
+        ..in_muted_chat("hello")
+    };
+
+    // The redelivery after the unmute would reach the absent message handler
+    // and fail the route.
+    for incoming in [
+        &in_muted_chat("/mute"),
+        &dropped,
+        &in_muted_chat("/mute"),
+        &dropped,
+    ] {
+        gateway.route_message(incoming).await.unwrap();
+    }
+    assert_eq!(adapter.messages.lock().unwrap().len(), 2);
+}
+
 #[tokio::test]
 async fn gateway_quick_alias_routes_to_builtin_command() {
     let mut config = GatewayConfig::default();

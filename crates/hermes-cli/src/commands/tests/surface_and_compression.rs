@@ -18,6 +18,20 @@
         assert!(results.contains(&"/start"));
     }
 
+    #[tokio::test]
+    async fn mute_command_is_registered_and_points_to_the_gateway() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+
+        assert!(SLASH_COMMANDS.iter().any(|(name, _)| *name == "/mute"));
+        handle_slash_command(&mut app, "/mute", &[])
+            .await
+            .expect("mute");
+        assert!(latest_ui_assistant_text(&app).contains("hermes gateway run"));
+    }
+
     #[test]
     fn test_pet_command_is_registered_and_completable() {
         assert!(SLASH_COMMANDS.iter().any(|(name, _)| *name == "/pet"));

@@ -352,6 +352,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/copy", "Copy latest assistant message (if supported)"),
     ("/paste", "Attach clipboard payload (if supported)"),
     ("/gquota", "Show Google quota hint (if configured)"),
+    (
+        "/mute",
+        "Silence a messaging chat until /mute again (`/mute [duration]`, gateway only)",
+    ),
     ("/sethome", "Set home channel/session marker"),
     ("/set-home", "Alias for /sethome"),
     ("/restart", "Restart current interactive session"),

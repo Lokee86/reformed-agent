@@ -46,6 +46,8 @@ pub enum GatewayCommandResult {
     ToggleVerbose(String),
     /// Toggle YOLO (auto-approve) mode.
     ToggleYolo(String),
+    /// Mute or unmute this chat (`/mute [duration]`).
+    Mute(String),
     /// Set the home/working directory.
     SetHome { path: String, reply: String },
     /// Show the current session title.
@@ -276,6 +278,12 @@ pub fn all_commands() -> Vec<CommandInfo> {
             aliases: &["/tasks"],
             description: "Show active/background task state",
             usage: "/agents",
+        },
+        CommandInfo {
+            name: "/mute",
+            aliases: &[],
+            description: "Ignore ordinary messages until expiry or /mute again",
+            usage: "/mute [duration]",
         },
         CommandInfo {
             name: "/voice",
@@ -788,6 +796,7 @@ pub fn handle_command(input: &str) -> GatewayCommandResult {
         "/agents" | "/tasks" => GatewayCommandResult::Reply(
             "🧵 Active task state is shown by /background list in this Rust gateway.".to_string(),
         ),
+        "/mute" => GatewayCommandResult::Mute(args),
         "/voice" => GatewayCommandResult::Reply(
             "🎙 Voice mode status is platform-specific; configured voice routes remain available."
                 .to_string(),
@@ -1011,6 +1020,7 @@ mod tests {
                 if text.contains("Available Commands")
                     && text.contains("`/start`")
                     && text.contains("`/version`")
+                    && text.contains("Ignore ordinary messages until expiry or /mute again")
         );
     }
 

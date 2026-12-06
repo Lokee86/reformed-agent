@@ -14,7 +14,7 @@ impl Gateway {
         let mut current = incoming.clone();
         for drain_depth in 0..32 {
             match self
-                .route_message_once_from_sender(&current, sender)
+                .route_message_once_from_sender(&current, sender, drain_depth > 0)
                 .await?
             {
                 Some(next) => {
@@ -37,6 +37,7 @@ impl Gateway {
         &self,
         incoming: &IncomingMessage,
         sender: IncomingSender,
+        replayed: bool,
     ) -> Result<Option<IncomingMessage>, GatewayError> {
         let access_policy = self.platform_access_policy(&incoming.platform).await;
         let is_slash_command = incoming.text.trim_start().starts_with('/');
@@ -113,6 +114,36 @@ impl Gateway {
             }
         }
 
+        // Recorded before the mute check, so a message dropped whilst muted is
+        // still suppressed if the platform redelivers it after the unmute.
+        if self.should_suppress_duplicate(incoming).await {
+            // Outside the macro, which evaluates fields only when logging.
+            let message_id = incoming.message_id.as_deref().unwrap_or_default();
+            debug!(
+                platform = incoming.platform,
+                chat_id = incoming.chat_id,
+                message_id,
+                "Duplicate platform message redelivery suppressed"
+            );
+            return Ok(None);
+        }
+
+        // A muted chat drops fresh ordinary messages before any reply (the DM
+        // pairing challenge included) or session work. A follow-up drained
+        // from the busy queue was already accepted.
+        let mute_key = crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id);
+        if !is_slash_command
+            && !replayed
+            && crate::chat_mute::is_muted(
+                &hermes_config::hermes_home(),
+                &mute_key,
+                crate::chat_mute::now(),
+            )
+        {
+            debug!(chat = %mute_key, "Message dropped: chat is muted");
+            return Ok(None);
+        }
+
         // 1. Check DM authorization if this is a direct message
         if incoming.is_dm {
             let dm_manager = self.dm_manager.read().await;
@@ -141,16 +172,6 @@ impl Gateway {
                     return Ok(None);
                 }
             }
-        }
-
-        if self.should_suppress_duplicate(incoming).await {
-            debug!(
-                platform = incoming.platform,
-                chat_id = incoming.chat_id,
-                message_id = incoming.message_id.as_deref().unwrap_or_default(),
-                "Duplicate platform message redelivery suppressed"
-            );
-            return Ok(None);
         }
 
         let session_key = self.session_manager.compose_session_key(

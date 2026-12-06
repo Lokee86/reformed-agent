@@ -14,6 +14,7 @@ pub mod adapter;
 pub mod agent_cache;
 pub mod background;
 pub mod channel_directory;
+pub mod chat_mute;
 pub mod commands;
 pub mod delivery;
 pub mod dm;

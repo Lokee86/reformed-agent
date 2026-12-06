@@ -266,6 +266,13 @@ async fn dispatch_slash_command(
         "/review" => review_command::handle_review_command(app, args),
         "/subgoal" => handle_subgoal_command(app, args),
         "/sethome" => handle_sethome_command(app, args),
+        "/mute" => {
+            emit_command_output(
+                app,
+                "/mute silences messaging chats served by `hermes gateway run`; send it in the chat to mute.",
+            );
+            Ok(CommandResult::Handled)
+        }
         "/evolve" => handle_ops_evolve_command(app, args).await,
         "/objective" => handle_objective_command(app, args),
         "/harness" => handle_harness_command(app, args),

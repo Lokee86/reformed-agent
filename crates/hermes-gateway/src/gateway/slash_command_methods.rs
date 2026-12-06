@@ -674,6 +674,17 @@ impl Gateway {
                     .await?;
                 Ok(true)
             }
+            GatewayCommandResult::Mute(args) => {
+                let reply = crate::chat_mute::handle_mute(
+                    &hermes_config::hermes_home(),
+                    &crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
+                    &args,
+                    crate::chat_mute::now(),
+                );
+                self.send_message(&incoming.platform, &incoming.chat_id, &reply, None)
+                    .await?;
+                Ok(true)
+            }
             // Handled in `execute_slash_command`, which may forward a retry turn.
             GatewayCommandResult::ResolveCommandApproval { .. } => Ok(false),
             GatewayCommandResult::SetHome { path, reply } => {
