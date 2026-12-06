@@ -1,32 +1,32 @@
 # Shared-Different Backlog
 
-Generated: `2026-12-01T20:57:37.932473+00:00`
+Generated: `2026-12-06T15:31:50.606057+00:00`
 
 ## Summary
 
-- Total shared-different paths: `1154`
+- Total shared-different paths: `1073`
 - Pending classification: `0`
 - Pending functional review: `0`
-- Deferred review (counted, not cleared): `22`
-- Cleared non-runtime: `302`
-- Cleared intentional divergence: `830`
+- Deferred review (counted, not cleared): `18`
+- Cleared non-runtime: `292`
+- Cleared intentional divergence: `763`
 
 ## Status Counts
 
 | Status | Count |
 | --- | ---: |
-| `cleared_intentional_divergence` | 830 |
-| `cleared_non_runtime` | 302 |
-| `deferred_review` | 22 |
+| `cleared_intentional_divergence` | 763 |
+| `cleared_non_runtime` | 292 |
+| `deferred_review` | 18 |
 
 ## Workstream Counts
 
 | Workstream | Count |
 | --- | ---: |
-| `WS3` | 127 |
-| `WS4` | 233 |
-| `WS5` | 434 |
-| `WS6` | 345 |
+| `WS3` | 99 |
+| `WS4` | 235 |
+| `WS5` | 435 |
+| `WS6` | 289 |
 | `WS8` | 15 |
 
 ## Pending Classification
@@ -46,10 +46,6 @@ Not yet shown to match in Rust; each row is counted and has a review date.
 | Path | Review date | Ledger | Reason |
 | --- | --- | --- | --- |
 | `plugins/dashboard_auth/basic/__init__.py` | 2027-02-18 | R2338 | Compared b51fbc73 with v0.23.2: upstream reworked the dashboard basic-auth provider (session revocation list, token kind and expiry checks, non-interactive mixin). Rust does not run this Python plugin, and no Rust code implements a basic-auth dashboard provider. Deferred until the dashboard auth providers are ported or dropped. |
-| `plugins/google_meet/README.md` | 2027-02-18 | R2338 | Compared b51fbc73 with v0.23.2: upstream's README now says realtime mode is speak-only and installs with `hermes meet install`. Rust does not run this Python plugin, and no Rust code implements Google Meet. Deferred with the Google Meet plugin. |
-| `plugins/google_meet/SKILL.md` | 2027-02-18 | R2338 | Compared b51fbc73 with v0.23.2: upstream's SKILL.md replaces the pip install steps with `hermes meet install`. Rust does not run this Python plugin, and no Rust code implements Google Meet. Deferred with the Google Meet plugin. |
-| `plugins/google_meet/node/client.py` | 2027-02-18 | R2338 | Compared b51fbc73 with v0.23.2: the node client now leaves byte decoding to protocol.decode. Rust does not run this Python plugin, and no Rust code implements Google Meet. Deferred with the Google Meet plugin. |
-| `plugins/google_meet/node/protocol.py` | 2027-02-18 | R2338 | Compared b51fbc73 with v0.23.2: upstream's node protocol now imports hmac for the token check and decodes bytes itself. Rust does not run this Python plugin, and no Rust code implements Google Meet. Deferred with the Google Meet plugin. |
 | `plugins/hermes-achievements/dashboard/plugin_api.py` | 2027-02-18 | R2338 | Compared b51fbc73 with v0.23.2: upstream rewrote the achievements dashboard API (460 lines added, 627 removed). Rust does not run this Python plugin, and no Rust code implements the achievements dashboard. Deferred until that plugin is ported or dropped. |
 | `plugins/model-providers/alibaba/__init__.py` | 2027-02-18 | R2338 | Compared b51fbc73 with v0.23.2: upstream added the alibaba-cn, alibaba-token-plan and alibaba-token-plan-cn profiles, the aliyun alias and DashScope's preserve-thinking extras. The Rust CLI already maps aliyun to alibaba (crates/hermes-cli/src/main/auth_providers.rs); the Rust provider tables (crates/hermes-agent/src/provider_profiles.rs, crates/hermes-core/src/providers.rs) have none of the 3 profiles or the extras. Deferred until ported. |
 | `plugins/platforms/discord/voice_mixer.py` | 2027-02-18 | R2338 | Compared b51fbc73 with v0.23.2: upstream refactored its Discord voice mixer (child names and the speech flag removed, the mixer now a discord.AudioSource, ffmpeg resolution added). This tree's Rust mixer (crates/hermes-gateway/src/voice_mixer.rs) ports the b51fbc73 design; whether the mixing behaviour changed was not established. Deferred until compared. |

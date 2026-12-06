@@ -1,8 +1,8 @@
 {
   "commits": [
     {
-      "classification_rule": "sha_override",
-      "disposition": "superseded",
+      "classification_rule": "default_pending",
+      "disposition": "pending",
       "files_sample": [
         ".coderabbit.yaml",
         ".dockerignore",
@@ -25,22 +25,22 @@
         ".github/actions/nix-setup/action.yml",
         ".github/actions/plugin-validate/action.yml"
       ],
-      "files_touched": 27866,
-      "notes": "Not carried: upstream fixes Python curses raw ESC/arrow-sequence decoding in hermes_cli/curses_ui.py, plugins_cmd_toggle.py and sessions_cmd_browse.py. Rust's terminal checklist (crates/hermes-cli/src/checklist.rs) uses crossterm::event::read(); `hermes plugins` toggle uses numbered read_line prompts, whilst `hermes sessions browse` prints a non-interactive numbered table rather than using Python curses.",
-      "owner": "rust-runtime",
+      "files_touched": 28401,
+      "notes": "",
+      "owner": "",
       "rust_only_guard": {
         "allow_python_test_surfaces": false,
         "python_test_only_commit": false,
         "rust_primary_surface_only_commit": false,
         "superseded_by_guard": false
       },
-      "sha": "a428f5344f777ccafe389c79d5b09384abef1437",
-      "subject": "fix(cli): decode raw arrows at the read, keep every other key as it was",
+      "sha": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
+      "subject": "fix(sessions): re-statement display covers JSON parts, carriers merged into it, /steer rows and exact prompt text",
       "target_ticket": 20,
       "target_ticket_name": "GPAR-01 tests+CI parity"
     }
   ],
-  "generated_at_utc": "2026-12-01T20:57:38.752547+00:00",
+  "generated_at_utc": "2026-12-06T15:31:51.667973+00:00",
   "refs": {
     "baseline_start_sha": "a428f5344f777ccafe389c79d5b09384abef1437",
     "local_ref": "HEAD",
@@ -52,7 +52,7 @@
   },
   "summary": {
     "by_disposition": {
-      "superseded": 1
+      "pending": 1
     },
     "by_target_ticket": {
       "20": 1

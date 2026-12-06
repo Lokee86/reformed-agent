@@ -227,6 +227,13 @@
     },
     {
       "classification": "intentional_divergence",
+      "owner": "yungSNAT",
+      "path": "optional-skills/payments",
+      "rationale": "Folder entry for the parity matrix, which lists this folder among those that differ most. Its rows keep the classification of the `optional-skills` entry: Optional skill catalog content is curated locally; Hermes Ultra tracks runtime parity through native skill-loader contracts instead of vendoring every upstream Python skill implementation.",
+      "ticket": 3524
+    },
+    {
+      "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "optional-skills/productivity",
       "rationale": "Optional productivity skill content is curated locally; upstream .env drift has been ported where applicable and runtime execution remains Rust-loader governed.",
@@ -375,24 +382,6 @@
       "ticket": 25
     },
     {
-      "classification": "deferred",
-      "owner": "yungSNAT",
-      "path": "plugins/google_meet/README.md",
-      "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: upstream's README now says realtime mode is speak-only and installs with `hermes meet install`. Rust does not run this Python plugin, and no Rust code implements Google Meet. Deferred with the Google Meet plugin.",
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "classification": "deferred",
-      "owner": "yungSNAT",
-      "path": "plugins/google_meet/SKILL.md",
-      "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: upstream's SKILL.md replaces the pip install steps with `hermes meet install`. Rust does not run this Python plugin, and no Rust code implements Google Meet. Deferred with the Google Meet plugin.",
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
       "classification": "policy_only",
       "owner": "sheawinkler",
       "path": "plugins/google_meet/__init__.py",
@@ -433,24 +422,6 @@
       "path": "plugins/google_meet/node/cli.py",
       "rationale": "The shared diff is behavior-equivalent tuple membership for node status and ping command dispatch.",
       "ticket": 304
-    },
-    {
-      "classification": "deferred",
-      "owner": "yungSNAT",
-      "path": "plugins/google_meet/node/client.py",
-      "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: the node client now leaves byte decoding to protocol.decode. Rust does not run this Python plugin, and no Rust code implements Google Meet. Deferred with the Google Meet plugin.",
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "classification": "deferred",
-      "owner": "yungSNAT",
-      "path": "plugins/google_meet/node/protocol.py",
-      "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: upstream's node protocol now imports hmac for the token check and decodes bytes itself. Rust does not run this Python plugin, and no Rust code implements Google Meet. Deferred with the Google Meet plugin.",
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
     },
     {
       "classification": "intentional_divergence",
@@ -1471,6 +1442,13 @@
     {
       "classification": "intentional_divergence",
       "owner": "yungSNAT",
+      "path": "skills/media",
+      "rationale": "Folder entry for the parity matrix, which lists this folder among those that differ most. Each of its differing files has its own entry: `skills/media/DESCRIPTION.md`, `skills/media/youtube-content/SKILL.md` and `skills/media/youtube-content/scripts/fetch_transcript.py`.",
+      "ticket": 3524
+    },
+    {
+      "classification": "intentional_divergence",
+      "owner": "yungSNAT",
       "path": "skills/media/DESCRIPTION.md",
       "ticket": 3524,
       "rationale": "Compared b51fbc73 with v0.23.2: upstream's media category now names YouTube only, because upstream moved its other media skills. This folder still holds gif-search, heartmula, songsee and spotify, so the earlier description is the true one here."
@@ -2039,6 +2017,13 @@
       "path": "website/docs",
       "rationale": "Documentation-site content differs by project positioning and release policy; runtime behavior is unaffected.",
       "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "website/i18n",
+      "rationale": "Folder entry for the parity matrix, which lists this folder among those that differ most. Its rows keep the classification of the `website` entry: Website top-level package, sidebar, localization, and static API files support documentation publishing and are not Rust runtime behavior unless covered by more specific functional classifications.",
+      "ticket": 3524
     },
     {
       "classification": "policy_only",

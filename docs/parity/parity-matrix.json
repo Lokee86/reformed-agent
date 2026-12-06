@@ -1,66 +1,66 @@
 {
-  "generated_at_utc": "2026-12-01T20:57:15.591490+00:00",
+  "generated_at_utc": "2026-12-06T15:31:00.577999+00:00",
   "refs": {
     "local_ref": "HEAD",
-    "local_sha": "0d9d112d1cad9f3b9c6361f77ed6e85f8028fec4",
+    "local_sha": "71ab29edcd728e60c126c43f7c91d02970bbd4aa",
     "upstream_ref": "upstream/parity-reference",
-    "upstream_sha": "a428f5344f777ccafe389c79d5b09384abef1437",
+    "upstream_sha": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
     "merge_base": null
   },
   "summary": {
     "commits_behind": 1,
-    "commits_ahead": 2174,
+    "commits_ahead": 2334,
     "upstream_patch_missing": 1,
     "upstream_patch_represented": 0,
-    "local_patch_unique": 1905,
-    "files_only_upstream": 26165,
-    "files_only_local": 2358,
-    "files_shared_identical": 547,
-    "files_shared_different": 1154,
-    "tree_files_changed": 29435,
-    "tree_insertions": 4887558,
-    "tree_deletions": 990076
+    "local_patch_unique": 2065,
+    "files_only_upstream": 26785,
+    "files_only_local": 2665,
+    "files_shared_identical": 543,
+    "files_shared_different": 1073,
+    "tree_files_changed": 30277,
+    "tree_insertions": 4963500,
+    "tree_deletions": 1081827
   },
   "top_upstream_only": [
     {
       "path": "apps/desktop",
-      "count": 5077
+      "count": 5141
     },
     {
       "path": "contributors/emails",
-      "count": 3249
+      "count": 3334
     },
     {
       "path": "tests/gateway",
-      "count": 2224
+      "count": 2244
     },
     {
       "path": "tests/hermes_cli",
-      "count": 2020
+      "count": 2086
     },
     {
       "path": "tests/agent",
-      "count": 1214
+      "count": 1314
     },
     {
       "path": "tests/tools",
-      "count": 923
+      "count": 670
     },
     {
       "path": "tests/tui_gateway",
-      "count": 425
+      "count": 434
     },
     {
       "path": "tests/persistence_sqlite",
-      "count": 389
+      "count": 394
     },
     {
       "path": "ui-tui/src",
-      "count": 323
+      "count": 331
     },
     {
       "path": "tests/e2e",
-      "count": 282
+      "count": 283
     },
     {
       "path": "tests/contracts",
@@ -68,7 +68,7 @@
     },
     {
       "path": "web/src",
-      "count": 270
+      "count": 271
     },
     {
       "path": "website/i18n",
@@ -79,32 +79,32 @@
       "count": 229
     },
     {
-      "path": "plugins/platforms",
-      "count": 217
+      "path": "tests/scripts",
+      "count": 222
     },
     {
-      "path": "tests/scripts",
-      "count": 214
+      "path": "tests/cron",
+      "count": 209
     },
     {
       "path": "tests/plugins",
-      "count": 213
+      "count": 207
     },
     {
       "path": "website/docs",
       "count": 204
     },
     {
-      "path": "tests/cron",
-      "count": 201
+      "path": "tests/pm",
+      "count": 179
     },
     {
-      "path": "tests/pm",
-      "count": 169
+      "path": "plugins/platforms",
+      "count": 175
     },
     {
       "path": "persistence/sqlite",
-      "count": 125
+      "count": 126
     },
     {
       "path": "tests/acp_adapter",
@@ -119,20 +119,28 @@
       "count": 89
     },
     {
-      "path": "apps/shared",
-      "count": 79
+      "path": "tests/install",
+      "count": 83
     },
     {
-      "path": "tests/install",
-      "count": 79
+      "path": "tests/approval",
+      "count": 82
+    },
+    {
+      "path": "apps/shared",
+      "count": 81
+    },
+    {
+      "path": "tests/terminal_backends",
+      "count": 74
     },
     {
       "path": "tests/fixtures",
-      "count": 70
+      "count": 73
     },
     {
       "path": "tests/ci",
-      "count": 66
+      "count": 67
     },
     {
       "path": "hermes_cli/subcommands",
@@ -143,12 +151,16 @@
       "count": 65
     },
     {
+      "path": "optional-skills/research",
+      "count": 61
+    },
+    {
       "path": "plugins/config_backends",
       "count": 61
     },
     {
-      "path": "optional-skills/research",
-      "count": 60
+      "path": "apps/bootstrap-installer",
+      "count": 53
     },
     {
       "path": "gateway/platforms",
@@ -159,28 +171,16 @@
       "count": 52
     },
     {
-      "path": "apps/bootstrap-installer",
-      "count": 51
-    },
-    {
       "path": ".github/workflows",
       "count": 49
     },
     {
       "path": "hermes_cli/web_routers",
+      "count": 42
+    },
+    {
+      "path": "tests/browser",
       "count": 41
-    },
-    {
-      "path": "hermes_cli/observability",
-      "count": 37
-    },
-    {
-      "path": "optional-skills/mlops",
-      "count": 35
-    },
-    {
-      "path": "evals/postmortem",
-      "count": 34
     }
   ],
   "top_shared_different": [
@@ -190,19 +190,19 @@
     },
     {
       "path": "tests/hermes_cli",
-      "count": 146
+      "count": 144
     },
     {
       "path": "ui-tui/src",
-      "count": 133
-    },
-    {
-      "path": "tests/tools",
-      "count": 93
+      "count": 134
     },
     {
       "path": "skills/creative",
       "count": 70
+    },
+    {
+      "path": "tests/tools",
+      "count": 46
     },
     {
       "path": "tests/agent",
@@ -237,10 +237,6 @@
       "count": 18
     },
     {
-      "path": "plugins/google_meet",
-      "count": 17
-    },
-    {
       "path": "plugins/web",
       "count": 17
     },
@@ -249,19 +245,11 @@
       "count": 12
     },
     {
-      "path": "tests/plugins",
-      "count": 12
-    },
-    {
       "path": "optional-skills/productivity",
       "count": 9
     },
     {
       "path": "optional-skills/security",
-      "count": 8
-    },
-    {
-      "path": "plugins/teams_pipeline",
       "count": 8
     },
     {
@@ -289,7 +277,15 @@
       "count": 6
     },
     {
+      "path": "tests/plugins",
+      "count": 6
+    },
+    {
       "path": "optional-skills/devops",
+      "count": 5
+    },
+    {
+      "path": "optional-skills/mcp",
       "count": 5
     },
     {
@@ -305,11 +301,11 @@
       "count": 5
     },
     {
-      "path": "optional-skills/health",
+      "path": "optional-skills/autonomous-ai-agents",
       "count": 4
     },
     {
-      "path": "optional-skills/mcp",
+      "path": "optional-skills/health",
       "count": 4
     },
     {
@@ -321,16 +317,8 @@
       "count": 4
     },
     {
-      "path": "plugins/memory",
-      "count": 4
-    },
-    {
       "path": "website/src",
       "count": 4
-    },
-    {
-      "path": "optional-skills/autonomous-ai-agents",
-      "count": 3
     },
     {
       "path": "plugins/kanban",
@@ -343,28 +331,44 @@
     {
       "path": "skills/autonomous-ai-agents",
       "count": 3
+    },
+    {
+      "path": "skills/media",
+      "count": 3
+    },
+    {
+      "path": "website/i18n",
+      "count": 3
+    },
+    {
+      "path": "optional-skills/payments",
+      "count": 2
     }
   ],
   "top_local_only": [
     {
       "path": "crates/hermes-cli",
-      "count": 378
+      "count": 388
     },
     {
       "path": "crates/hermes-parity-tools",
-      "count": 238
+      "count": 248
     },
     {
       "path": "crates/hermes-agent",
-      "count": 172
+      "count": 183
     },
     {
       "path": "crates/hermes-tools",
-      "count": 165
+      "count": 175
     },
     {
       "path": "crates/hermes-gateway",
-      "count": 153
+      "count": 156
+    },
+    {
+      "path": "crates/hermes-desktop-gateway",
+      "count": 151
     },
     {
       "path": "skills/creative",
@@ -375,8 +379,8 @@
       "count": 86
     },
     {
-      "path": "crates/hermes-desktop-gateway",
-      "count": 65
+      "path": "crates/hermes-config",
+      "count": 64
     },
     {
       "path": "skills/productivity",
@@ -387,12 +391,12 @@
       "count": 60
     },
     {
-      "path": "docs/parity",
-      "count": 57
+      "path": "tests/tools",
+      "count": 58
     },
     {
-      "path": "crates/hermes-config",
-      "count": 54
+      "path": "docs/parity",
+      "count": 57
     },
     {
       "path": "skills/mlops",
@@ -407,8 +411,16 @@
       "count": 41
     },
     {
+      "path": "crates/hermes-upstream-sync",
+      "count": 41
+    },
+    {
       "path": "crates/hermes-eval",
       "count": 33
+    },
+    {
+      "path": "crates/hermes-environments",
+      "count": 31
     },
     {
       "path": "third_party/rustsec-patches",
@@ -423,8 +435,8 @@
       "count": 26
     },
     {
-      "path": "crates/hermes-environments",
-      "count": 24
+      "path": "crates/reformed-desktop",
+      "count": 23
     },
     {
       "path": "crates/hermes-cron",
@@ -439,12 +451,20 @@
       "count": 19
     },
     {
+      "path": "plugins/google_meet",
+      "count": 18
+    },
+    {
       "path": "crates/hermes-source-parity-tests",
       "count": 16
     },
     {
       "path": "skills/github",
       "count": 16
+    },
+    {
+      "path": "plugins/memory",
+      "count": 15
     },
     {
       "path": "crates/hermes-http",
@@ -455,7 +475,7 @@
       "count": 13
     },
     {
-      "path": "plugins/memory",
+      "path": "ui-tui/src",
       "count": 12
     },
     {
@@ -463,90 +483,70 @@
       "count": 11
     },
     {
+      "path": "tests/plugins",
+      "count": 11
+    },
+    {
       "path": "tests/run_agent",
       "count": 11
     },
     {
-      "path": "tests/tools",
-      "count": 11
+      "path": ".github/workflows",
+      "count": 10
     },
     {
-      "path": "ui-tui/src",
-      "count": 11
+      "path": "crates/hermes-auth",
+      "count": 10
     },
     {
       "path": "tests/gateway",
       "count": 10
     },
     {
-      "path": ".github/workflows",
+      "path": "plugins/teams_pipeline",
       "count": 9
-    },
-    {
-      "path": "skills/red-teaming",
-      "count": 9
-    },
-    {
-      "path": "skills/software-development",
-      "count": 9
-    },
-    {
-      "path": ".github/assets",
-      "count": 8
-    },
-    {
-      "path": "crates/hermes-upstream-sync",
-      "count": 7
-    },
-    {
-      "path": "tests/skills",
-      "count": 7
-    },
-    {
-      "path": "docs/implementation",
-      "count": 6
     }
   ],
   "top_missing_from_local": [
     {
       "path": "apps/desktop",
-      "count": 5077
+      "count": 5141
     },
     {
       "path": "contributors/emails",
-      "count": 3249
+      "count": 3334
     },
     {
       "path": "tests/gateway",
-      "count": 2224
+      "count": 2244
     },
     {
       "path": "tests/hermes_cli",
-      "count": 2020
+      "count": 2086
     },
     {
       "path": "tests/agent",
-      "count": 1214
+      "count": 1314
     },
     {
       "path": "tests/tools",
-      "count": 923
+      "count": 670
     },
     {
       "path": "tests/tui_gateway",
-      "count": 425
+      "count": 434
     },
     {
       "path": "tests/persistence_sqlite",
-      "count": 389
+      "count": 394
     },
     {
       "path": "ui-tui/src",
-      "count": 323
+      "count": 331
     },
     {
       "path": "tests/e2e",
-      "count": 282
+      "count": 283
     },
     {
       "path": "tests/contracts",
@@ -554,7 +554,7 @@
     },
     {
       "path": "web/src",
-      "count": 270
+      "count": 271
     },
     {
       "path": "website/i18n",
@@ -565,32 +565,32 @@
       "count": 229
     },
     {
-      "path": "plugins/platforms",
-      "count": 217
+      "path": "tests/scripts",
+      "count": 222
     },
     {
-      "path": "tests/scripts",
-      "count": 214
+      "path": "tests/cron",
+      "count": 209
     },
     {
       "path": "tests/plugins",
-      "count": 213
+      "count": 207
     },
     {
       "path": "website/docs",
       "count": 204
     },
     {
-      "path": "tests/cron",
-      "count": 201
+      "path": "tests/pm",
+      "count": 179
     },
     {
-      "path": "tests/pm",
-      "count": 169
+      "path": "plugins/platforms",
+      "count": 175
     },
     {
       "path": "persistence/sqlite",
-      "count": 125
+      "count": 126
     },
     {
       "path": "tests/acp_adapter",
@@ -605,20 +605,28 @@
       "count": 89
     },
     {
-      "path": "apps/shared",
-      "count": 79
+      "path": "tests/install",
+      "count": 83
     },
     {
-      "path": "tests/install",
-      "count": 79
+      "path": "tests/approval",
+      "count": 82
+    },
+    {
+      "path": "apps/shared",
+      "count": 81
+    },
+    {
+      "path": "tests/terminal_backends",
+      "count": 74
     },
     {
       "path": "tests/fixtures",
-      "count": 70
+      "count": 73
     },
     {
       "path": "tests/ci",
-      "count": 66
+      "count": 67
     },
     {
       "path": "hermes_cli/subcommands",
@@ -629,12 +637,16 @@
       "count": 65
     },
     {
+      "path": "optional-skills/research",
+      "count": 61
+    },
+    {
       "path": "plugins/config_backends",
       "count": 61
     },
     {
-      "path": "optional-skills/research",
-      "count": 60
+      "path": "apps/bootstrap-installer",
+      "count": 53
     },
     {
       "path": "gateway/platforms",
@@ -645,50 +657,42 @@
       "count": 52
     },
     {
-      "path": "apps/bootstrap-installer",
-      "count": 51
-    },
-    {
       "path": ".github/workflows",
       "count": 49
     },
     {
       "path": "hermes_cli/web_routers",
+      "count": 42
+    },
+    {
+      "path": "tests/browser",
       "count": 41
-    },
-    {
-      "path": "hermes_cli/observability",
-      "count": 37
-    },
-    {
-      "path": "optional-skills/mlops",
-      "count": 35
-    },
-    {
-      "path": "evals/postmortem",
-      "count": 34
     }
   ],
   "top_unique_to_local": [
     {
       "path": "crates/hermes-cli",
-      "count": 378
+      "count": 388
     },
     {
       "path": "crates/hermes-parity-tools",
-      "count": 238
+      "count": 248
     },
     {
       "path": "crates/hermes-agent",
-      "count": 172
+      "count": 183
     },
     {
       "path": "crates/hermes-tools",
-      "count": 165
+      "count": 175
     },
     {
       "path": "crates/hermes-gateway",
-      "count": 153
+      "count": 156
+    },
+    {
+      "path": "crates/hermes-desktop-gateway",
+      "count": 151
     },
     {
       "path": "skills/creative",
@@ -699,8 +703,8 @@
       "count": 86
     },
     {
-      "path": "crates/hermes-desktop-gateway",
-      "count": 65
+      "path": "crates/hermes-config",
+      "count": 64
     },
     {
       "path": "skills/productivity",
@@ -711,12 +715,12 @@
       "count": 60
     },
     {
-      "path": "docs/parity",
-      "count": 57
+      "path": "tests/tools",
+      "count": 58
     },
     {
-      "path": "crates/hermes-config",
-      "count": 54
+      "path": "docs/parity",
+      "count": 57
     },
     {
       "path": "skills/mlops",
@@ -731,8 +735,16 @@
       "count": 41
     },
     {
+      "path": "crates/hermes-upstream-sync",
+      "count": 41
+    },
+    {
       "path": "crates/hermes-eval",
       "count": 33
+    },
+    {
+      "path": "crates/hermes-environments",
+      "count": 31
     },
     {
       "path": "third_party/rustsec-patches",
@@ -747,8 +759,8 @@
       "count": 26
     },
     {
-      "path": "crates/hermes-environments",
-      "count": 24
+      "path": "crates/reformed-desktop",
+      "count": 23
     },
     {
       "path": "crates/hermes-cron",
@@ -763,12 +775,20 @@
       "count": 19
     },
     {
+      "path": "plugins/google_meet",
+      "count": 18
+    },
+    {
       "path": "crates/hermes-source-parity-tests",
       "count": 16
     },
     {
       "path": "skills/github",
       "count": 16
+    },
+    {
+      "path": "plugins/memory",
+      "count": 15
     },
     {
       "path": "crates/hermes-http",
@@ -779,7 +799,7 @@
       "count": 13
     },
     {
-      "path": "plugins/memory",
+      "path": "ui-tui/src",
       "count": 12
     },
     {
@@ -787,48 +807,28 @@
       "count": 11
     },
     {
+      "path": "tests/plugins",
+      "count": 11
+    },
+    {
       "path": "tests/run_agent",
       "count": 11
     },
     {
-      "path": "tests/tools",
-      "count": 11
+      "path": ".github/workflows",
+      "count": 10
     },
     {
-      "path": "ui-tui/src",
-      "count": 11
+      "path": "crates/hermes-auth",
+      "count": 10
     },
     {
       "path": "tests/gateway",
       "count": 10
     },
     {
-      "path": ".github/workflows",
+      "path": "plugins/teams_pipeline",
       "count": 9
-    },
-    {
-      "path": "skills/red-teaming",
-      "count": 9
-    },
-    {
-      "path": "skills/software-development",
-      "count": 9
-    },
-    {
-      "path": ".github/assets",
-      "count": 8
-    },
-    {
-      "path": "crates/hermes-upstream-sync",
-      "count": 7
-    },
-    {
-      "path": "tests/skills",
-      "count": 7
-    },
-    {
-      "path": "docs/implementation",
-      "count": 6
     }
   ],
   "workstream_matrix": [
@@ -836,9 +836,9 @@
       "workstream": "WS8",
       "issue": 12,
       "name": "Compatibility and divergence policy",
-      "upstream_only": 14043,
+      "upstream_only": 14552,
       "shared_different": 15,
-      "local_only": 652,
+      "local_only": 823,
       "risk": "critical",
       "effort": "XL"
     },
@@ -846,9 +846,9 @@
       "workstream": "WS6",
       "issue": 10,
       "name": "Tests and CI parity",
-      "upstream_only": 9195,
-      "shared_different": 345,
-      "local_only": 89,
+      "upstream_only": 9450,
+      "shared_different": 289,
+      "local_only": 146,
       "risk": "critical",
       "effort": "XL"
     },
@@ -856,29 +856,29 @@
       "workstream": "WS5",
       "issue": 9,
       "name": "UX parity",
-      "upstream_only": 1155,
-      "shared_different": 434,
-      "local_only": 191,
+      "upstream_only": 1163,
+      "shared_different": 435,
+      "local_only": 197,
       "risk": "critical",
-      "effort": "XL"
-    },
-    {
-      "workstream": "WS3",
-      "issue": 7,
-      "name": "Tools and adapters parity",
-      "upstream_only": 781,
-      "shared_different": 127,
-      "local_only": 259,
-      "risk": "high",
       "effort": "XL"
     },
     {
       "workstream": "WS4",
       "issue": 8,
       "name": "Skills parity",
-      "upstream_only": 564,
-      "shared_different": 233,
+      "upstream_only": 565,
+      "shared_different": 235,
       "local_only": 440,
+      "risk": "high",
+      "effort": "XL"
+    },
+    {
+      "workstream": "WS3",
+      "issue": 7,
+      "name": "Tools and adapters parity",
+      "upstream_only": 614,
+      "shared_different": 99,
+      "local_only": 298,
       "risk": "high",
       "effort": "XL"
     },
@@ -886,9 +886,9 @@
       "workstream": "WS2",
       "issue": 6,
       "name": "Core runtime parity",
-      "upstream_only": 427,
+      "upstream_only": 441,
       "shared_different": 0,
-      "local_only": 721,
+      "local_only": 755,
       "risk": "critical",
       "effort": "XL"
     },
@@ -906,10 +906,10 @@
   "commit_mapping": {
     "upstream_patch_missing": 1,
     "upstream_patch_represented": 0,
-    "local_patch_unique": 1905,
+    "local_patch_unique": 2065,
     "local_patch_equivalent_to_upstream": 0,
     "upstream_patch_missing_sample": [
-      "a428f5344f777ccafe389c79d5b09384abef1437"
+      "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     ],
     "upstream_patch_represented_sample": [],
     "local_patch_unique_sample": [
@@ -935,8 +935,8 @@
       "a2a2a8472d7852ee6d86bf01706e12560a6704b5"
     ],
     "local_patch_equivalent_sample": [],
-    "intentional_divergence_items": 26,
-    "intentional_divergence_covered_files": 2838
+    "intentional_divergence_items": 27,
+    "intentional_divergence_covered_files": 2804
   },
   "intentional_divergence": [
     {
@@ -1010,28 +1010,28 @@
       "status": "approved",
       "workstream": "WS3",
       "summary": "Keep platform adapter parity in the Rust gateway instead of vendoring upstream Python platform-plugin trees.",
-      "matched_files": 137,
+      "matched_files": 110,
       "matched_sample": [
-        "plugins/platforms/dingtalk/__init__.py",
-        "plugins/platforms/dingtalk/adapter.py",
-        "plugins/platforms/dingtalk/gateway_env.py",
-        "plugins/platforms/dingtalk/inbound.py",
-        "plugins/platforms/dingtalk/plugin.yaml",
         "plugins/platforms/email/__init__.py",
         "plugins/platforms/email/adapter.py",
         "plugins/platforms/email/gateway_env.py",
         "plugins/platforms/email/plugin.yaml",
-        "plugins/platforms/feishu/__init__.py",
-        "plugins/platforms/feishu/adapter.py",
-        "plugins/platforms/feishu/adapter_choice_cards.py",
-        "plugins/platforms/feishu/adapter_hint.py",
-        "plugins/platforms/feishu/adapter_synthetic_events.py",
-        "plugins/platforms/feishu/cards/__init__.py",
-        "plugins/platforms/feishu/cards/authz.py",
-        "plugins/platforms/feishu/dashboard_card.py",
-        "plugins/platforms/feishu/feishu_admission_diagnostics.py",
-        "plugins/platforms/feishu/feishu_comment.py",
-        "plugins/platforms/feishu/feishu_comment_rules.py"
+        "plugins/platforms/matrix/__init__.py",
+        "plugins/platforms/matrix/adapter.py",
+        "plugins/platforms/matrix/adapter_catch_up.py",
+        "plugins/platforms/matrix/adapter_crypto.py",
+        "plugins/platforms/matrix/adapter_hint.py",
+        "plugins/platforms/matrix/adapter_html.py",
+        "plugins/platforms/matrix/adapter_sync.py",
+        "plugins/platforms/matrix/dashboard_card.py",
+        "plugins/platforms/matrix/gateway_env.py",
+        "plugins/platforms/matrix/media_download.py",
+        "plugins/platforms/matrix/plugin.yaml",
+        "plugins/platforms/matrix/send_targets.py",
+        "plugins/platforms/matrix/session_proxy.py",
+        "plugins/platforms/matrix/voice_mention.py",
+        "plugins/platforms/mattermost/__init__.py",
+        "plugins/platforms/mattermost/adapter.py"
       ]
     },
     {
@@ -1039,12 +1039,13 @@
       "status": "approved",
       "workstream": "WS3",
       "summary": "Own Chronos managed-cron behavior in the Rust cron scheduler and API server instead of vendoring the upstream Python cron plugin.",
-      "matched_files": 5,
+      "matched_files": 6,
       "matched_sample": [
         "plugins/cron_providers/__init__.py",
         "plugins/cron_providers/chronos/__init__.py",
         "plugins/cron_providers/chronos/_nas_client.py",
         "plugins/cron_providers/chronos/plugin.yaml",
+        "plugins/cron_providers/chronos/settings.py",
         "plugins/cron_providers/chronos/verify.py"
       ]
     },
@@ -1103,7 +1104,7 @@
       "status": "approved",
       "workstream": "WS5",
       "summary": "Treat Rust CLI/TUI and gateway as primary UX surface; upstream web/ui-tui trees are tracked as intentional divergence unless explicitly ported.",
-      "matched_files": 1693,
+      "matched_files": 1703,
       "matched_sample": [
         "ui-tui/.npmrc",
         "ui-tui/.prettierrc",
@@ -1132,11 +1133,8 @@
       "status": "approved",
       "workstream": "WS3",
       "summary": "Keep Honcho, Mem0, ByteRover and Hindsight memory provider behavior in Rust-native memory/provider surfaces instead of vendoring Python plugin trees.",
-      "matched_files": 9,
+      "matched_files": 6,
       "matched_sample": [
-        "plugins/memory/byterover/README.md",
-        "plugins/memory/byterover/__init__.py",
-        "plugins/memory/byterover/plugin.yaml",
         "plugins/memory/honcho/README.md",
         "plugins/memory/honcho/__init__.py",
         "plugins/memory/honcho/cli.py",
@@ -1161,22 +1159,16 @@
       "status": "temporary",
       "workstream": "WS3",
       "summary": "Deferred Microsoft Graph client and token behaviours in upstream plugins/teams_pipeline/graph_*.py are not yet ported to crates/hermes-tools/src/teams_pipeline/graph_backend.rs.",
-      "matched_files": 2,
-      "matched_sample": [
-        "plugins/teams_pipeline/graph_auth.py",
-        "plugins/teams_pipeline/graph_client.py"
-      ]
+      "matched_files": 0,
+      "matched_sample": []
     },
     {
       "id": "rust-teams-pipeline-graph-parity",
       "status": "approved",
       "workstream": "WS3",
       "summary": "Do not vendor upstream Python plugins/teams_pipeline/graph_*.py; Microsoft Graph auth and client code live in Rust crates/hermes-tools/src/teams_pipeline/graph_backend.rs.",
-      "matched_files": 2,
-      "matched_sample": [
-        "plugins/teams_pipeline/graph_auth.py",
-        "plugins/teams_pipeline/graph_client.py"
-      ]
+      "matched_files": 0,
+      "matched_sample": []
     },
     {
       "id": "rust-image-provider-plugin-parity",
@@ -1189,6 +1181,17 @@
         "plugins/image_gen/krea/plugin.yaml",
         "plugins/image_gen/openrouter/__init__.py",
         "plugins/image_gen/openrouter/plugin.yaml"
+      ]
+    },
+    {
+      "id": "rust-xai-imagine-storage-and-x-search-parity",
+      "status": "approved",
+      "workstream": "WS3",
+      "summary": "Keep xAI Imagine storage options and the X Search tool in the Rust image backend and tool registry instead of vendoring upstream's Python plugin files.",
+      "matched_files": 2,
+      "matched_sample": [
+        "plugins/image_gen/xai/storage.py",
+        "plugins/web/xai/x_search.py"
       ]
     },
     {
@@ -1254,7 +1257,7 @@
       "status": "approved",
       "workstream": "WS4",
       "summary": "Upstream moved these skills after July 2026; this tree keeps each at its earlier path.",
-      "matched_files": 147,
+      "matched_files": 148,
       "matched_sample": [
         "optional-skills/autonomous-ai-agents/opencode/SKILL.md",
         "optional-skills/creative/ascii-art/SKILL.md",
@@ -1341,7 +1344,7 @@
       "status": "temporary",
       "workstream": "WS3",
       "summary": "Upstream Python plugins and plugin files added after July 2026 are not ported.",
-      "matched_files": 216,
+      "matched_files": 200,
       "matched_sample": [
         "plugins/AGENTS.md",
         "plugins/browser/_common.py",

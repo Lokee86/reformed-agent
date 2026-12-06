@@ -20,8 +20,8 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
     "coverage_kind": "rust_test_suite_contract_or_documented_divergence",
     "rust_only_runtime": true,
-    "deferred_paths": 44,
-    "not_rechecked_paths": 126
+    "deferred_paths": 26,
+    "not_rechecked_paths": 92
   },
   "entries": [
     {
@@ -116,7 +116,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_auxiliary_client_anthropic_custom.py",
@@ -212,7 +212,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_credential_pool_routing.py",
@@ -294,7 +294,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_curator.py",
@@ -358,7 +358,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_curator_activity.py",
@@ -437,7 +437,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_curator_classification.py",
@@ -501,7 +501,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_curator_reports.py",
@@ -565,7 +565,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_direct_provider_url_detection.py",
@@ -660,7 +660,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_external_skills_dirs_cache.py",
@@ -725,7 +725,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_i18n.py",
@@ -789,7 +789,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_image_gen_registry.py",
@@ -868,7 +868,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_kimi_coding_anthropic_thinking.py",
@@ -947,7 +947,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_memory_provider.py",
@@ -1012,7 +1012,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_memory_session_switch.py",
@@ -1077,7 +1077,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_memory_user_id.py",
@@ -1142,7 +1142,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_minimax_auxiliary_url.py",
@@ -1221,7 +1221,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_model_metadata_local_ctx.py",
@@ -1286,7 +1286,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_nous_rate_guard.py",
@@ -1365,7 +1365,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_openrouter_response_cache.py",
@@ -1459,7 +1459,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_shell_hooks_consent.py",
@@ -1523,7 +1523,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_skill_commands_reload.py",
@@ -1587,7 +1587,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_subagent_stop_hook.py",
@@ -1626,7 +1626,7 @@
           "name": "think_stripper_handles_split_opening_tag"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/test_unsupported_parameter_retry.py",
@@ -1650,7 +1650,7 @@
           "name": "unsupported_temperature_retries_same_provider_without_temperature"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/transports/test_chat_completions.py",
@@ -1714,7 +1714,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/transports/test_codex_transport.py",
@@ -1778,7 +1778,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/transports/test_transport.py",
@@ -1842,7 +1842,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/agent/transports/test_types.py",
@@ -1906,7 +1906,7 @@
           "name": "test_openrouter_parse_response_with_reasoning"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/conftest.py",
@@ -1970,7 +1970,7 @@
           "name": "test_new_session_persists_startup_stub_snapshot"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/e2e/conftest.py",
@@ -2034,7 +2034,7 @@
           "name": "gateway_runtime_state_is_injected_into_agent_messages"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/e2e/test_platform_commands.py",
@@ -2115,7 +2115,7 @@
           "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/plugins/image_gen/test_openai_provider.py",
@@ -2181,7 +2181,7 @@
           "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/plugins/image_gen/test_xai_provider.py",
@@ -2247,7 +2247,7 @@
           "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/plugins/test_achievements_plugin.py",
@@ -2312,7 +2312,7 @@
           "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/plugins/test_disk_cleanup_plugin.py",
@@ -2377,267 +2377,7 @@
           "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/plugins/test_google_meet_audio.py",
-      "classification_path": "tests/plugins",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "google_meet_audio",
-        "plugins",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_plugins"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_invisible_unicode_and_eval"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_security_patterns"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_skill_dir_reports_source_trust_and_verdict"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "test_command_injection_rejected"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "force_does_not_override_dangerous_community_install"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "fresh_sync_copies_records_hashes_and_category_description"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "reset_rebaselines_or_restores_without_manifest_limbo"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "sync_updates_unmodified_and_preserves_user_modified"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skills_list"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_view"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_manage_create"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skill_utils.rs",
-          "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/plugins/test_google_meet_node.py",
-      "classification_path": "tests/plugins",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "google_meet_node",
-        "plugins",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_plugins"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_invisible_unicode_and_eval"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_security_patterns"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_skill_dir_reports_source_trust_and_verdict"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "test_command_injection_rejected"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "force_does_not_override_dangerous_community_install"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "fresh_sync_copies_records_hashes_and_category_description"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "reset_rebaselines_or_restores_without_manifest_limbo"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "sync_updates_unmodified_and_preserves_user_modified"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skills_list"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_view"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_manage_create"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skill_utils.rs",
-          "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/plugins/test_google_meet_plugin.py",
-      "classification_path": "tests/plugins",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "google_meet_plugin",
-        "plugins",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_plugins"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_invisible_unicode_and_eval"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_security_patterns"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_skill_dir_reports_source_trust_and_verdict"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "test_command_injection_rejected"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "force_does_not_override_dangerous_community_install"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "fresh_sync_copies_records_hashes_and_category_description"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "reset_rebaselines_or_restores_without_manifest_limbo"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "sync_updates_unmodified_and_preserves_user_modified"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skills_list"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_view"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_manage_create"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skill_utils.rs",
-          "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/plugins/test_google_meet_realtime.py",
-      "classification_path": "tests/plugins",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "google_meet_realtime",
-        "plugins",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_plugins"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_invisible_unicode_and_eval"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_security_patterns"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_skill_dir_reports_source_trust_and_verdict"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "test_command_injection_rejected"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "force_does_not_override_dangerous_community_install"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "fresh_sync_copies_records_hashes_and_category_description"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "reset_rebaselines_or_restores_without_manifest_limbo"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "sync_updates_unmodified_and_preserves_user_modified"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skills_list"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_view"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_manage_create"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skill_utils.rs",
-          "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/plugins/test_kanban_dashboard_plugin.py",
@@ -2703,138 +2443,7 @@
           "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/plugins/test_retaindb_plugin.py",
-      "classification_path": "tests/plugins",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "plugins",
-        "python_test_suite",
-        "retaindb_plugin",
-        "rust_contracts",
-        "tests_plugins"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_invisible_unicode_and_eval"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_security_patterns"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_skill_dir_reports_source_trust_and_verdict"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "test_command_injection_rejected"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "force_does_not_override_dangerous_community_install"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "fresh_sync_copies_records_hashes_and_category_description"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "reset_rebaselines_or_restores_without_manifest_limbo"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "sync_updates_unmodified_and_preserves_user_modified"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skills_list"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_view"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_manage_create"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skill_utils.rs",
-          "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/plugins/test_teams_pipeline_plugin.py",
-      "classification_path": "tests/plugins",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "plugins",
-        "python_test_suite",
-        "rust_contracts",
-        "teams",
-        "teams_pipeline_plugin",
-        "tests_plugins"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_invisible_unicode_and_eval"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_file_detects_security_patterns"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "scan_skill_dir_reports_source_trust_and_verdict"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "test_command_injection_rejected"
-        },
-        {
-          "file": "crates/hermes-skills/src/guard.rs",
-          "name": "force_does_not_override_dangerous_community_install"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "fresh_sync_copies_records_hashes_and_category_description"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "reset_rebaselines_or_restores_without_manifest_limbo"
-        },
-        {
-          "file": "crates/hermes-skills/src/sync.rs",
-          "name": "sync_updates_unmodified_and_preserves_user_modified"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skills_list"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_view"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skills.rs",
-          "name": "test_skill_manage_create"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/skill_utils.rs",
-          "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/run_interrupt_test.py",
@@ -2929,7 +2538,7 @@
           "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/skills/test_google_workspace_credential_files.py",
@@ -2995,7 +2604,7 @@
           "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/skills/test_memento_cards.py",
@@ -3060,7 +2669,7 @@
           "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/skills/test_telephony_skill.py",
@@ -3126,7 +2735,7 @@
           "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/skills/test_youtube_quiz.py",
@@ -3191,7 +2800,7 @@
           "name": "test_discover_skills_recurses_categories_and_skips_hidden_dependency_dirs"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/test_batch_runner_checkpoint.py",
@@ -3255,7 +2864,7 @@
           "name": "test_new_session_persists_startup_stub_snapshot"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/test_get_tool_definitions_cache_isolation.py",
@@ -3319,7 +2928,7 @@
           "name": "test_new_session_persists_startup_stub_snapshot"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/test_hermes_bootstrap.py",
@@ -3383,7 +2992,7 @@
           "name": "test_new_session_persists_startup_stub_snapshot"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/test_hermes_constants.py",
@@ -3447,7 +3056,7 @@
           "name": "test_new_session_persists_startup_stub_snapshot"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/test_hermes_home_profile_warning.py",
@@ -3526,7 +3135,7 @@
           "name": "test_new_session_persists_startup_stub_snapshot"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/test_ipv4_preference.py",
@@ -3590,72 +3199,7 @@
           "name": "test_new_session_persists_startup_stub_snapshot"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/test_model_tools_async_bridge.py",
-      "classification_path": "tests",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "model",
-        "model_tools_async_bridge",
-        "python_test_suite",
-        "rust_contracts",
-        "tests"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
-          "name": "python_suite_top_level_install_packaging_contracts_are_rust_owned"
-        },
-        {
-          "file": "crates/hermes-source-parity-tests/tests/python_test_suite_coverage_contract.rs",
-          "name": "python_test_suite_manifest_covers_all_backlog_rows_and_references_real_tests"
-        },
-        {
-          "file": "crates/hermes-agent/src/session_persistence.rs",
-          "name": "test_persist_and_load_session"
-        },
-        {
-          "file": "crates/hermes-agent/src/session_persistence.rs",
-          "name": "test_persist_replaces_messages"
-        },
-        {
-          "file": "crates/hermes-agent/src/session_persistence.rs",
-          "name": "test_save_session_log"
-        },
-        {
-          "file": "crates/hermes-agent/src/session_persistence.rs",
-          "name": "test_save_trajectory"
-        },
-        {
-          "file": "crates/hermes-agent/src/session_persistence.rs",
-          "name": "test_state_meta_roundtrip"
-        },
-        {
-          "file": "crates/hermes-agent/src/session_persistence.rs",
-          "name": "test_migrates_reasoning_content_column_for_legacy_db"
-        },
-        {
-          "file": "crates/hermes-agent/src/session_persistence.rs",
-          "name": "test_auto_maintenance_prunes_and_vacuums"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_persist_session_snapshot_writes_default_session_file"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_persist_session_snapshot_prunes_old_files_by_count_limit"
-        },
-        {
-          "file": "crates/hermes-cli/src/app.rs",
-          "name": "test_new_session_persists_startup_stub_snapshot"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/test_packaging_metadata.py",
@@ -3720,7 +3264,7 @@
           "name": "test_new_session_persists_startup_stub_snapshot"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/test_project_metadata.py",
@@ -3784,7 +3328,7 @@
           "name": "test_new_session_persists_startup_stub_snapshot"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/test_trajectory_compressor.py",
@@ -3848,7 +3392,7 @@
           "name": "test_new_session_persists_startup_stub_snapshot"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/test_trajectory_compressor_async.py",
@@ -3912,7 +3456,7 @@
           "name": "test_new_session_persists_startup_stub_snapshot"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_accretion_caps.py",
@@ -3976,103 +3520,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_ansi_strip.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "test_ansi_strip",
-        "python_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: strip_ansi is covered: terminal, background process and code execution output and the RTK filter drop every ECMA-48 escape sequence before the model sees it (cited tests). Not ported: sanitize_display_text, which upstream uses when it replays stored text in a terminal; ledger follow-up under R3634.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/ansi_strip.rs",
-          "name": "removes_every_kind_of_escape_sequence"
-        },
-        {
-          "file": "crates/hermes-tools/src/ansi_strip.rs",
-          "name": "leaves_clean_text_alone"
-        },
-        {
-          "file": "crates/hermes-tools/src/ansi_strip.rs",
-          "name": "strips_every_string_in_a_json_value"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/terminal.rs",
-          "name": "format_command_output_strips_terminal_escapes"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_browser_cdp_override.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "test_browser_cdp_override",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_browser_cdp_tool.py",
@@ -4109,37 +3557,7 @@
           "name": "browser_cdp_timeout_path_surfaces_endpoint_and_hints"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_browser_cleanup.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_browser_cleanup",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Regression tests for browser session cleanup (tools/browser_session_lifecycle.py).'; it has 18 test functions (for example test_cleanup_browser_clears_tracking_state, test_emergency_cleanup_clears_all_tracking_state, test_janitor_tears_down_under_owner_profile_scope). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "path": "tests/tools/test_browser_cloud_provider_cache.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_browser_cloud_provider_cache",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for ``browser_session_cloud.get_cloud_provider()`` caching policy.'; it has 6 test functions (for example test_cache_is_isolated_by_hermes_home, test_same_profile_registry_replacement_invalidates_cache, test_concurrent_registry_replacement_discards_stale_resolution). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_browser_hybrid_routing.py",
@@ -4176,22 +3594,7 @@
           "name": "browser_cloud_fallback_response_preserves_local_success_with_metadata"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_browser_lightpanda.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_browser_lightpanda",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for the Lightpanda engine (``browser.engine: lightpanda``) in the browser session layer.'; it has 22 test functions (for example test_config_lightpanda, test_lightpanda_local_mode_does_not_require_chromium, test_chrome_local_mode_still_requires_chromium). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_browser_ssrf_local.py",
@@ -4255,22 +3658,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_browser_supervisor_healthcheck.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_browser_supervisor_healthcheck",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Unit tests for _SupervisorRegistry cache-hit healthcheck.'; it has 2 test functions (for example test_cache_hit_returns_same_instance_when_healthy, test_missing_thread_and_loop_attrs_trigger_recreate). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_budget_config.py",
@@ -4334,7 +3722,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_clipboard.py",
@@ -4398,7 +3786,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_code_execution_modes.py",
@@ -4463,7 +3851,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_code_execution_windows_env.py",
@@ -4528,7 +3916,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_computer_use.py",
@@ -4592,7 +3980,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_credential_pool_env_fallback.py",
@@ -4656,71 +4044,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_daytona_environment.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "daytona_environment",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_debug_helpers.py",
@@ -4799,7 +4123,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_delegate_composite_toolsets.py",
@@ -4863,135 +4187,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_delegate_subagent_timeout_diagnostic.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "delegate_subagent_timeout_diagnostic",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_delegate_toolset_scope.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "delegate_toolset_scope",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_discord_tool.py",
@@ -5055,87 +4251,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_docker_environment.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "docker",
-        "docker_environment",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_docker_find.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_docker_find",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for tools.environments.docker.find_docker \u2014 Docker CLI discovery.'; it has 3 test functions (for example test_not_in_path_falls_back_to_known_locations, test_docker_preferred_over_podman, test_runtime_name_follows_resolved_cli). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_file_operations_edge_cases.py",
@@ -5200,7 +4316,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_file_staleness.py",
@@ -5220,7 +4336,7 @@
           "name": "internal_read_status_write_guard_is_status_dominated_only"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_file_state_registry.py",
@@ -5236,96 +4352,6 @@
       "ticket": 3524,
       "ledger": "R2338",
       "review_date": "2027-02-18"
-    },
-    {
-      "path": "tests/tools/test_file_sync.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "test_file_sync",
-        "file_sync",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-environments/src/file_sync.rs",
-          "name": "sync_from_remote_uses_atomic_local_write"
-        },
-        {
-          "file": "crates/hermes-environments/src/file_sync.rs",
-          "name": "atomic_write_text_replaces_existing_file_and_cleans_temp"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_file_sync_back.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "file_sync_back",
-        "file_tools",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
     },
     {
       "path": "tests/tools/test_file_tools_live.py",
@@ -5390,7 +4416,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_image_generation.py",
@@ -5454,7 +4480,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_image_generation_env.py",
@@ -5519,7 +4545,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_image_generation_plugin_dispatch.py",
@@ -5539,22 +4565,7 @@
           "name": "selected_image_provider_reads_env_and_config"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_init_session_cwd_respect.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_init_session_cwd_respect",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests that init_session() respects the configured cwd.'; it has 2 test functions (for example test_bootstrap_contains_cd_to_configured_cwd, test_bootstrap_cd_uses_shlex_quote). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_interrupt.py",
@@ -5618,7 +4629,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_kanban_tools.py",
@@ -5683,96 +4694,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_local_env_cwd_recovery.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "test_local_env_cwd_recovery",
-        "python_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Not ported: upstream's local terminal falls back to the nearest existing ancestor when its working directory is deleted. No Rust test covers a deleted working directory; the cited tests cover how Rust resolves the working directory; ledger follow-up under R3524.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/tools/file.rs",
-          "name": "resolve_tool_path_prefers_live_cwd_then_terminal_cwd"
-        },
-        {
-          "file": "crates/hermes-tools/src/tools/terminal.rs",
-          "name": "test_terminal_handler_execute"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_managed_modal_environment.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "managed_modal_environment",
-        "modal",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_managed_tool_gateway.py",
@@ -5837,911 +4759,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_cancelled_error_propagation.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "mcp",
-        "mcp_cancelled_error_propagation",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_circuit_breaker.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "test_mcp_circuit_breaker",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_dynamic_discovery.py",
-      "classification_path": "tests/tools",
-      "coverage_tags": [
-        "mcp",
-        "dynamic_discovery",
-        "tool_registry",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rust_tests": [
-        {
-          "file": "crates/hermes-mcp/src/client/tests.rs",
-          "name": "manager_registers_discovered_mcp_tools_as_callable_registry_tools"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_empty_error_message.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "mcp",
-        "mcp_empty_error_message",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_image_content.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "image",
-        "mcp",
-        "mcp_image_content",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_oauth.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "mcp",
-        "mcp_oauth",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_oauth_bidirectional.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_mcp_oauth_bidirectional",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Regression test for the ``HermesMCPOAuthProvider.async_auth_flow`` bidirectional generator bridge.'; it has 5 test functions (for example test_hermes_provider_forwards_401_triggers_refresh, test_long_lived_resource_request_does_not_block_concurrent_post, test_fabricated_dcr_registration_rejected_before_network). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "path": "tests/tools/test_mcp_oauth_cold_load_expiry.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_mcp_oauth_cold_load_expiry",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for cold-load token expiry tracking in MCP OAuth.'; it has 8 test functions (for example test_set_tokens_persists_absolute_expires_at, test_set_tokens_without_expires_in_omits_expires_at, test_get_tokens_uses_expires_at_for_remaining_ttl). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "path": "tests/tools/test_mcp_oauth_metadata.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_mcp_oauth_metadata",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for OAuth server metadata persistence across process restarts.'; it has 4 test functions (for example test_save_and_load_roundtrip, test_remove_deletes_meta_file, test_initialize_restores_metadata_from_disk). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "path": "tests/tools/test_mcp_probe.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "mcp",
-        "mcp_probe",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_reconnect_signal.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_mcp_reconnect_signal",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for the MCPServerTask reconnect signal.'; it has 1 test functions (for example test_wait_for_lifecycle_event_shutdown_wins_when_both_set). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "path": "tests/tools/test_mcp_sse_transport.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_mcp_sse_transport",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Regression tests for SSE transport in ``MCPServerTask._run_http``.'; it has 2 test functions (for example test_sse_read_timeout_is_300s_not_tool_timeout, test_sse_client_receives_oauth_auth_when_configured). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "path": "tests/tools/test_mcp_stability.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "mcp",
-        "mcp_stability",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_structured_content.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "mcp",
-        "mcp_structured_content",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_tool.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "mcp",
-        "mcp_tool",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_tool_401_handling.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_mcp_tool_401_handling",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for MCP tool-handler auth-failure detection.'; it has 3 test functions (for example test_is_auth_error_detects_oauth_flow_error, test_call_tool_handler_returns_needs_reauth_on_unrecoverable_401, test_call_tool_handler_non_auth_error_still_generic). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "path": "tests/tools/test_mcp_tool_issue_948.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "mcp",
-        "mcp_tool_issue_948",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_tool_session_expired.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "mcp",
-        "mcp_tool_session_expired",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_mcp_utility_capability_gating.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "mcp",
-        "mcp_utility_capability_gating",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_memory_tool_schema.py",
@@ -6805,72 +4823,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_modal_bulk_upload.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "modal",
-        "modal_bulk_upload",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_modal_sandbox_fixes.py",
@@ -6935,22 +4888,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_modal_snapshot_isolation.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_modal_snapshot_isolation",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: it has 6 test functions (for example test_modal_environment_migrates_legacy_snapshot_key_and_uses_snapshot_id, test_resolve_modal_image_uses_snapshot_ids_and_registry_images, test_persistent_cleanup_snapshots_without_expiry). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_notify_on_complete.py",
@@ -7014,71 +4952,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_osv_check.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "test_osv_check",
-        "python_test_suite",
-        "rust_contracts",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_parse_env_var.py",
@@ -7157,7 +5031,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_read_loop_detection.py",
@@ -7221,7 +5095,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_shared_container_task_id.py",
@@ -7285,166 +5159,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_slash_confirm.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_slash_confirm",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for tools/slash_confirm.py \u2014 the generic slash-command confirmation primitive.'; it has 8 test functions (for example test_register_stores_entry, test_get_pending_returns_copy_not_reference, test_resolve_runs_handler_and_pops_entry). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "path": "tests/tools/test_ssh_bulk_upload.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "python_test_suite",
-        "rust_contracts",
-        "ssh",
-        "ssh_bulk_upload",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_ssh_environment.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_ssh_environment",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for the SSH remote execution environment backend.'; it has 25 test functions (for example test_base_flags, test_controlmaster_gated_off_on_windows, test_user_host_suffix). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "path": "tests/tools/test_sync_back_backends.py",
-      "classification_path": "tests/tools",
-      "status": "not_rechecked_since_upstream_changed",
-      "coverage_kind": "rust_contract_or_documented_divergence",
-      "coverage_tags": [
-        "python_test_suite",
-        "rust_contracts",
-        "sync_back_backends",
-        "tests_tools"
-      ],
-      "rationale": "Not rechecked at v0.23.2: upstream changed this file after the Rust tests below were cited, so they are not counted as covering it. Reason given when they were cited: Upstream Python test intent is covered by the listed Rust unit, integration, or contract tests for the equivalent Rust-first runtime surface; the Python file remains reference-only and is not vendored into runtime.",
-      "rust_tests": [
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_register_and_dispatch"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_not_found"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "test_dispatch_async_blocked_by_policy"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "dispatch_simulation_mode_attaches_policy_metadata"
-        },
-        {
-          "file": "crates/hermes-tools/src/registry.rs",
-          "name": "policy_counters_track_dispatch_outcomes"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_default_toolsets_registered"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_web_toolset"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset.rs",
-          "name": "test_resolve_all"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_builtin_distributions_count"
-        },
-        {
-          "file": "crates/hermes-tools/src/toolset_distributions.rs",
-          "name": "test_validate_all_builtins"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "code_execution_contract_requires_explicit_rust_runtime_language"
-        },
-        {
-          "file": "crates/hermes-tools/tests/upstream_core_tool_contracts.rs",
-          "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
-        }
-      ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_terminal_exit_semantics.py",
@@ -7538,22 +5253,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_terminal_timeout_output.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_terminal_timeout_output",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Verify that terminal command timeouts preserve partial output.'; it has 1 test functions (for example test_timeout_includes_partial_output). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_terminal_tool.py",
@@ -7617,7 +5317,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_terminal_tool_pty_fallback.py",
@@ -7629,21 +5329,6 @@
         "repin_v0_23_2"
       ],
       "rationale": "This tree's copy differs from upstream's v0.23.2 test: it has 2 test functions (for example test_command_requires_pipe_stdin_detects_gh_with_token, test_terminal_background_keeps_pty_for_regular_interactive_commands). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
-    },
-    {
-      "path": "tests/tools/test_threaded_process_handle.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_threaded_process_handle",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Tests for _ThreadedProcessHandle \u2014 the adapter for SDK backends.'; it has 6 test functions (for example test_successful_execution, test_poll_returns_none_while_running, test_cancel_fn_called_on_kill). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
       "rust_tests": [],
       "ticket": 3524,
       "ledger": "R2338",
@@ -7711,7 +5396,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_tool_backend_helpers.py",
@@ -7775,7 +5460,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_tts_gemini.py",
@@ -7839,7 +5524,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_tts_mistral.py",
@@ -7863,22 +5548,7 @@
           "name": "tts_provider_resolution_treats_null_and_missing_as_default"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
-    },
-    {
-      "path": "tests/tools/test_vercel_sandbox_environment.py",
-      "classification_path": "tests/tools",
-      "status": "deferred_not_covered",
-      "coverage_kind": "none",
-      "coverage_tags": [
-        "test_vercel_sandbox_environment",
-        "repin_v0_23_2"
-      ],
-      "rationale": "This tree's copy differs from upstream's v0.23.2 test: upstream describes it as 'Unit tests for the Vercel Sandbox terminal backend.'; it has 18 test functions (for example test_default_cwd_tracks_remote_workspace_root, test_tilde_cwd_resolves_against_remote_home, test_pending_sandbox_timeout_raises_descriptive_error). No Rust test known to exercise these cases is cited. Deferred until mapped to a Rust test or ported.",
-      "rust_tests": [],
-      "ticket": 3524,
-      "ledger": "R2338",
-      "review_date": "2027-02-18"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_watch_patterns.py",
@@ -7942,7 +5612,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_windows_native_support.py",
@@ -8006,7 +5676,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tools/test_zombie_process_cleanup.py",
@@ -8070,7 +5740,7 @@
           "name": "registry_contract_lists_dispatches_and_wraps_errors_as_json"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tui_gateway/test_entry_sys_path.py",
@@ -8136,7 +5806,7 @@
           "name": "contract_reconnect_watcher_restarts_offline_primary_adapter"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tui_gateway/test_goal_command.py",
@@ -8202,7 +5872,7 @@
           "name": "contract_reconnect_watcher_restarts_offline_primary_adapter"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tui_gateway/test_make_agent_provider.py",
@@ -8266,7 +5936,7 @@
           "name": "contract_reconnect_watcher_restarts_offline_primary_adapter"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tui_gateway/test_protocol.py",
@@ -8332,7 +6002,7 @@
           "name": "contract_reconnect_watcher_restarts_offline_primary_adapter"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/tui_gateway/test_review_summary_callback.py",
@@ -8398,7 +6068,7 @@
           "name": "contract_reconnect_watcher_restarts_offline_primary_adapter"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "tests/website/test_generate_skill_docs.py",

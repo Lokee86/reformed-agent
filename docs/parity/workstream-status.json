@@ -1,12 +1,12 @@
 {
-  "generated_at_utc": "2026-12-02T06:06:00+11:00",
-  "head_sha": "0d9d112d1cad9f3b9c6361f77ed6e85f8028fec4",
+  "generated_at_utc": "2026-12-07T02:30:53+11:00",
+  "head_sha": "71ab29edcd728e60c126c43f7c91d02970bbd4aa",
   "states": {
     "complete": 2,
     "in_progress": 5
   },
   "upstream_ref": "upstream/parity-reference",
-  "upstream_sha": "a428f5344f777ccafe389c79d5b09384abef1437",
+  "upstream_sha": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
   "workstreams": [
     {
       "evidence": [
@@ -25,10 +25,10 @@
         "send_message tool wired to live gateway backend in gateway runtime.",
         "clarify tool wired to channel backend in gateway and stdio backend in CLI runtimes.",
         "cronjob tool wired to live scheduler backend.",
-        "9 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
+        "5 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
       ],
       "metrics": {
-        "rows_not_shown_matching": 9,
+        "rows_not_shown_matching": 5,
         "runtime_wiring_functions": 4
       },
       "state": "in_progress",
@@ -43,7 +43,7 @@
       "metrics": {
         "divergence_documented": false,
         "local_skill_files": 1003,
-        "upstream_skill_files": 1127
+        "upstream_skill_files": 1128
       },
       "state": "in_progress",
       "title": "Skills parity",
@@ -53,12 +53,12 @@
       "evidence": [
         "Rust CLI/TUI runtime validated through e2e_cli and gateway e2e smoke tests.",
         "Web/UI upstream trees classified as intentional divergence in Rust-first mode.",
-        "157 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
+        "158 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
       ],
       "metrics": {
         "divergence_documented": true,
-        "e2e_cli_tests": 22,
-        "rows_not_shown_matching": 157
+        "e2e_cli_tests": 23,
+        "rows_not_shown_matching": 158
       },
       "state": "in_progress",
       "title": "UX parity",
@@ -67,12 +67,12 @@
     {
       "evidence": [
         "CI workflow enforces format, clippy gate, placeholder gate, workspace tests, parity fixture tests.",
-        "328 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
+        "275 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests)."
       ],
       "metrics": {
         "ci_jobs": 0,
         "parity_gate_present": true,
-        "rows_not_shown_matching": 328
+        "rows_not_shown_matching": 275
       },
       "state": "in_progress",
       "title": "Tests and CI parity",
@@ -97,7 +97,7 @@
         "Intentional divergences are codified in docs/parity/intentional-divergence.json."
       ],
       "metrics": {
-        "divergence_items": 26,
+        "divergence_items": 27,
         "policy_exists": true
       },
       "state": "complete",

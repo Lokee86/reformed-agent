@@ -1,14 +1,14 @@
 # Parity Dashboard
 
-_Generated from source artifacts: `2026-12-01T20:57:39.247310+00:00`_
+_Generated from source artifacts: `2026-12-06T15:31:52.308142+00:00`_
 
 ## Snapshot
 
-- Upstream target: `upstream/parity-reference` @ `a428f5344f777ccafe389c79d5b09384abef1437`
-- Workstream snapshot generated: `2026-12-02T06:06:00+11:00`
-- Parity matrix generated: `2026-12-01T20:57:15.591490+00:00`
-- Queue snapshot generated: `2026-12-01T20:57:38.752547+00:00`
-- Proof snapshot generated: `2026-12-01T20:57:39.247310+00:00`
+- Upstream target: `upstream/parity-reference` @ `a6d60eda2aa6d0bf59189a79647ca8e35600a141`
+- Workstream snapshot generated: `2026-12-07T02:30:53+11:00`
+- Parity matrix generated: `2026-12-06T15:31:00.577999+00:00`
+- Queue snapshot generated: `2026-12-06T15:31:51.667973+00:00`
+- Proof snapshot generated: `2026-12-06T15:31:52.308142+00:00`
 
 ## Gate Status
 
@@ -18,7 +18,7 @@ _Generated from source artifacts: `2026-12-01T20:57:39.247310+00:00`_
 - SOTA harness matrix: **PASS**
 - Behavioral similarity diff: **PASS**
 - Deep problem-solving diff: **PASS**
-- Release gate failures: min_test_coverage_tracked_behavior_ratio (actual=0.0653, limit=1.0); max_shared_diff_deferred_rows (actual=22.0, limit=0); max_test_coverage_not_rechecked_rows (actual=332.0, limit=0)
+- Release gate failures: min_test_coverage_tracked_behavior_ratio (actual=0.0708, limit=1.0); max_shared_diff_deferred_rows (actual=18.0, limit=0); max_test_coverage_not_rechecked_rows (actual=299.0, limit=0); max_queue_pending_commits (actual=1.0, limit=0)
 - CI gate failures: none
 - CI gate warnings: none
 
@@ -26,9 +26,9 @@ _Generated from source artifacts: `2026-12-01T20:57:39.247310+00:00`_
 
 | Metric | Value |
 | --- | ---: |
-| Tracked behavior rows | 505 |
-| Covered behavior rows | 33 |
-| Tracked behavior coverage ratio | 0.0653 |
+| Tracked behavior rows | 452 |
+| Covered behavior rows | 32 |
+| Tracked behavior coverage ratio | 0.0708 |
 | Missing Rust test refs | 0 |
 | Critical gaps | 0 |
 
@@ -74,23 +74,23 @@ _Generated from source artifacts: `2026-12-01T20:57:39.247310+00:00`_
 | Metric | Value |
 | --- | ---: |
 | Total commits in queue | 1 |
-| Pending | 0 |
+| Pending | 1 |
 | Ported | 0 |
-| Superseded | 1 |
+| Superseded | 0 |
 
 ## Tree/Patch Drift
 
 | Metric | Value |
 | --- | ---: |
 | commits_behind | 1 |
-| commits_ahead | 2174 |
+| commits_ahead | 2334 |
 | upstream_patch_missing | 1 |
 | upstream_patch_represented | 0 |
-| local_patch_unique | 1905 |
-| files_only_upstream | 26165 |
-| files_only_local | 2358 |
-| files_shared_identical | 547 |
-| files_shared_different | 1154 |
+| local_patch_unique | 2065 |
+| files_only_upstream | 26785 |
+| files_only_local | 2665 |
+| files_shared_identical | 543 |
+| files_shared_different | 1073 |
 
 ## Workstream States
 

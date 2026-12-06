@@ -1,6 +1,6 @@
 # Global Parity Proof
 
-Generated: `2026-12-01T20:57:39.247310+00:00`
+Generated: `2026-12-06T15:31:52.308142+00:00`
 
 ## Gate Status
 
@@ -15,15 +15,15 @@ Generated: `2026-12-01T20:57:39.247310+00:00`
 | --- | ---: |
 | `max_commits_behind` | 1.0 |
 | `max_upstream_patch_missing` | 1.0 |
-| `max_files_only_upstream` | 26165.0 |
+| `max_files_only_upstream` | 26785.0 |
 | `max_unowned_divergences` | 0.0 |
 | `max_divergence_review_overdue` | 0.0 |
 | `min_test_intent_mapping_ratio` | 1.0 |
-| `min_test_coverage_tracked_behavior_ratio` | 0.0653 |
+| `min_test_coverage_tracked_behavior_ratio` | 0.0708 |
 | `max_test_coverage_audit_critical_gaps` | 0.0 |
 | `max_test_coverage_unaccounted_rows` | 0.0 |
-| `max_shared_diff_deferred_rows` | 22.0 |
-| `max_test_coverage_not_rechecked_rows` | 332.0 |
+| `max_shared_diff_deferred_rows` | 18.0 |
+| `max_test_coverage_not_rechecked_rows` | 299.0 |
 | `max_deferred_review_overdue` | 0.0 |
 | `max_test_coverage_missing_rust_refs` | 0.0 |
 | `min_sota_harness_domain_coverage_ratio` | 1.0 |
@@ -42,7 +42,7 @@ Generated: `2026-12-01T20:57:39.247310+00:00`
 | `max_deep_problem_solving_gaps` | 0.0 |
 | `max_deep_problem_solving_unverified_cases` | 0.0 |
 | `max_deep_problem_solving_missing_rust_refs` | 0.0 |
-| `max_queue_pending_commits` | 0.0 |
+| `max_queue_pending_commits` | 1.0 |
 
 ## GPAR Ticket Completion
 
@@ -63,7 +63,7 @@ Generated: `2026-12-01T20:57:39.247310+00:00`
 ## Test Coverage Audit
 
 - Audit gate: **PASS**
-- Tracked behavior coverage ratio: `0.0653`
+- Tracked behavior coverage ratio: `0.0708`
 - Critical gaps: `0`
 - Missing Rust test refs: `0`
 

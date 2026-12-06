@@ -1,7 +1,7 @@
 # Workstream Status
 
-- Local HEAD: `0d9d112d1cad9f3b9c6361f77ed6e85f8028fec4`
-- Upstream: `upstream/parity-reference` (`a428f5344f777ccafe389c79d5b09384abef1437`)
+- Local HEAD: `71ab29edcd728e60c126c43f7c91d02970bbd4aa`
+- Upstream: `upstream/parity-reference` (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`)
 
 | Workstream | Title | State |
 | --- | --- | --- |
@@ -26,30 +26,30 @@
 - send_message tool wired to live gateway backend in gateway runtime.
 - clarify tool wired to channel backend in gateway and stdio backend in CLI runtimes.
 - cronjob tool wired to live scheduler backend.
-- 9 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"rows_not_shown_matching": 9, "runtime_wiring_functions": 4}`
+- 5 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"rows_not_shown_matching": 5, "runtime_wiring_functions": 4}`
 
 ## WS4 — Skills parity
 
 - State: **in_progress**
 - Upstream skills catalogs audited against local tree.
 - Intentional divergence documented for skills and optional-skills vendoring.
-- Metrics: `{"divergence_documented": false, "local_skill_files": 1003, "upstream_skill_files": 1127}`
+- Metrics: `{"divergence_documented": false, "local_skill_files": 1003, "upstream_skill_files": 1128}`
 
 ## WS5 — UX parity
 
 - State: **in_progress**
 - Rust CLI/TUI runtime validated through e2e_cli and gateway e2e smoke tests.
 - Web/UI upstream trees classified as intentional divergence in Rust-first mode.
-- 157 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"divergence_documented": true, "e2e_cli_tests": 22, "rows_not_shown_matching": 157}`
+- 158 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"divergence_documented": true, "e2e_cli_tests": 23, "rows_not_shown_matching": 158}`
 
 ## WS6 — Tests and CI parity
 
 - State: **in_progress**
 - CI workflow enforces format, clippy gate, placeholder gate, workspace tests, parity fixture tests.
-- 328 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
-- Metrics: `{"ci_jobs": 0, "parity_gate_present": true, "rows_not_shown_matching": 328}`
+- 275 rows are deferred or not rechecked, so not yet shown to match in Rust (docs/parity/shared-diff-backlog.md and the coverage manifests).
+- Metrics: `{"ci_jobs": 0, "parity_gate_present": true, "rows_not_shown_matching": 275}`
 
 ## WS7 — Security/secrets/store/webhook parity
 
@@ -64,5 +64,5 @@
 - State: **complete**
 - Compatibility policy defines rust-native default, bounded FFI fallback, and divergence governance.
 - Intentional divergences are codified in docs/parity/intentional-divergence.json.
-- Metrics: `{"divergence_items": 26, "policy_exists": true}`
+- Metrics: `{"divergence_items": 27, "policy_exists": true}`
 

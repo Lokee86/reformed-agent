@@ -3,24 +3,24 @@
 This fork includes automation to keep `main` close to upstream while preserving
 fork-specific history.
 
-## Subsystem refresh for v0.23.5
+## Subsystem refresh for v0.23.6
 
 Refresh one subsystem per pull request against the commit in the
 [upstream reference](parity/upstream-reference.txt). Start by comparing the
 upstream behaviour and its tests with the shipped Rust path. Preserve any
 fork-specific behaviour in the same path with a regression test.
 
-The v0.23.5 baseline at `a428f534` has 22 deferred shared-file classifications.
-The 3 coverage manifests have 140 deferred rows and 332 older coverage claims
+The v0.23.6 baseline at `a6d60eda` has 18 deferred shared-file classifications.
+The 3 coverage manifests have 121 deferred rows and 299 older coverage claims
 whose upstream file changed. These are counts of report rows. A behaviour may
 appear in several reports.
 
 | Subsystem | Evidence for the next refresh |
 | --- | --- |
 | Gateway, sessions and providers | Read the deferred gateway tests and plugin entries in the [shared-file backlog](parity/shared-diff-backlog.md). Check trust boundaries first. Exercise credentials, session transitions and requests with local stubs where the upstream test requires a service. |
-| Core runtime and tools | Start with the 44 deferred and 126 older rows in the [Python suite manifest](parity/python-test-suite-coverage.json). Map each applicable upstream case to a Rust runtime test. |
-| CLI | Start with the 35 deferred and 110 older rows in the [CLI manifest](parity/hermes-cli-test-coverage.json). Exercise the installed command or its parser where upstream asserts its exit status, arguments or output. |
-| TUI and desktop | Start with the 61 deferred and 96 older rows in the [TUI manifest](parity/ui-tui-source-coverage.json). Run the client fixture against the corresponding Rust gateway for changes to the connection or session contract. |
+| Core runtime and tools | Start with the 26 deferred and 92 older rows in the [Python suite manifest](parity/python-test-suite-coverage.json). Map each applicable upstream case to a Rust runtime test. |
+| CLI | Start with the 33 deferred and 111 older rows in the [CLI manifest](parity/hermes-cli-test-coverage.json). Exercise the installed command or its parser where upstream asserts its exit status, arguments or output. |
+| TUI and desktop | Start with the 62 deferred and 96 older rows in the [TUI manifest](parity/ui-tui-source-coverage.json). Run the client fixture against the corresponding Rust gateway for changes to the connection or session contract. |
 | Bundled plugins and skills | Compare the upstream interface and the shipped bundle. Use the [intentional divergence registry](parity/intentional-divergence.json) for a deliberate difference and record where the shipped behaviour is checked. |
 
 Update each reviewed manifest row with the matching Rust test or an explanation

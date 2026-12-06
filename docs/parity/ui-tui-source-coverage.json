@@ -9,7 +9,7 @@
     "guard_test": "crates/hermes-source-parity-tests/tests/ui_tui_source_coverage_contract.rs",
     "rust_primary_tui": "crates/hermes-cli/src/tui.rs",
     "rust_only_runtime": true,
-    "deferred_paths": 61,
+    "deferred_paths": 62,
     "not_rechecked_paths": 96
   },
   "entries": [
@@ -64,7 +64,7 @@
           "name": "test_status_message_style_critical_for_error"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/eslint.config.mjs",
@@ -170,7 +170,7 @@
           "name": "test_status_message_style_critical_for_error"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/index.d.ts",
@@ -232,7 +232,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/package.json",
@@ -295,7 +295,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/entry-exports.ts",
@@ -357,7 +357,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/colorize.test.ts",
@@ -412,7 +412,7 @@
         }
       ],
       "classification_path": "ui-tui/packages",
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/colorize.ts",
@@ -589,7 +589,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/components/Link.tsx",
@@ -714,7 +714,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/components/Text.test.ts",
@@ -745,7 +745,7 @@
         }
       ],
       "classification_path": "ui-tui/packages",
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/components/Text.tsx",
@@ -906,7 +906,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/hit-test.ts",
@@ -1045,7 +1045,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/log-update.test.ts",
@@ -1107,7 +1107,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/log-update.ts",
@@ -1169,7 +1169,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/output.ts",
@@ -1247,7 +1247,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/parse-keypress.ts",
@@ -1310,7 +1310,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/reconciler.ts",
@@ -1402,7 +1402,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/root.ts",
@@ -1663,7 +1663,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/termio/osc.ts",
@@ -1726,7 +1726,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/termio/parser.ts",
@@ -1803,7 +1803,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/packages/hermes-ink/src/ink/termio/types.ts",
@@ -1958,7 +1958,7 @@
           "name": "test_transcript_placeholder_shows_when_empty"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/clipboard.test.ts",
@@ -1995,7 +1995,7 @@
           "name": "promoted_paste_command_uses_test_clipboard_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/createGatewayEventHandler.test.ts",
@@ -2048,7 +2048,7 @@
           "name": "test_prompt_slash_command"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/createSlashHandler.test.ts",
@@ -2109,7 +2109,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/details.test.ts",
@@ -2313,7 +2313,7 @@
           "name": "test_prompt_slash_command"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/markdown.test.ts",
@@ -2370,7 +2370,7 @@
           "name": "test_split_markdown_long_code_block_keeps_balanced_fences"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/mathUnicode.test.ts",
@@ -2401,7 +2401,7 @@
         }
       ],
       "classification_path": "ui-tui/src",
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/messages.test.ts",
@@ -2461,7 +2461,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/platform.test.ts",
@@ -2492,7 +2492,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/reasoning.test.ts",
@@ -2612,7 +2612,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/streamingMarkdown.test.ts",
@@ -2690,7 +2690,7 @@
         }
       ],
       "classification_path": "ui-tui/src",
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/terminalModes.test.ts",
@@ -2720,7 +2720,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/terminalParity.test.ts",
@@ -2755,7 +2755,7 @@
           "name": "test_insert_newline_at_cursor_updates_input_and_cursor"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/text.test.ts",
@@ -2783,7 +2783,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/textInputLineNav.test.ts",
@@ -2859,7 +2859,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/textInputRightClick.test.ts",
@@ -2935,7 +2935,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/theme.test.ts",
@@ -2990,7 +2990,7 @@
         }
       ],
       "classification_path": "ui-tui/src",
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/turnStore.test.ts",
@@ -3096,7 +3096,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/useInputHandlers.test.ts",
@@ -3157,7 +3157,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/useQueue.test.ts",
@@ -3225,7 +3225,7 @@
           "name": "test_prompt_slash_command"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/useVirtualHistoryHeights.test.ts",
@@ -3295,7 +3295,7 @@
         }
       ],
       "classification_path": "ui-tui/src",
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/virtualHeights.test.ts",
@@ -3348,7 +3348,7 @@
           "name": "test_transcript_wrap_width_caps_at_80"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/virtualHistoryOffsetCache.test.ts",
@@ -3401,7 +3401,7 @@
           "name": "test_transcript_wrap_width_caps_at_80"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/__tests__/wheelAccel.test.ts",
@@ -3484,7 +3484,7 @@
           "name": "test_prompt_slash_command"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/createSlashHandler.ts",
@@ -3545,7 +3545,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/delegationStore.ts",
@@ -3603,7 +3603,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/overlayStore.ts",
@@ -3664,7 +3664,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/scroll.ts",
@@ -3755,7 +3755,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/slash/commands/debug.ts",
@@ -3831,7 +3831,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/slash/commands/session.ts",
@@ -3892,7 +3892,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/slash/commands/setup.ts",
@@ -3969,7 +3969,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/slash/types.ts",
@@ -4045,7 +4045,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/turnController.ts",
@@ -4090,7 +4090,7 @@
           "name": "test_stream_chunk_has_progress_for_extra_only_events"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/uiStore.ts",
@@ -4151,7 +4151,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/useComposerState.ts",
@@ -4212,7 +4212,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/useConfigSync.ts",
@@ -4273,7 +4273,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/useInputHandlers.ts",
@@ -4334,7 +4334,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/useMainApp.ts",
@@ -4395,7 +4395,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/useSessionLifecycle.ts",
@@ -4448,7 +4448,7 @@
           "name": "test_prompt_slash_command"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/app/useSubmission.ts",
@@ -4478,7 +4478,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/banner.ts",
@@ -4591,7 +4591,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/appChrome.tsx",
@@ -4652,7 +4652,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/appLayout.tsx",
@@ -4713,7 +4713,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/appOverlays.tsx",
@@ -4774,7 +4774,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/branding.tsx",
@@ -4827,7 +4827,7 @@
           "name": "test_activity_ring_buffer_caps_size"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/helpHint.tsx",
@@ -4880,7 +4880,7 @@
           "name": "test_activity_ring_buffer_caps_size"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/markdown.tsx",
@@ -4937,7 +4937,7 @@
           "name": "test_split_markdown_long_code_block_keeps_balanced_fences"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/maskedPrompt.tsx",
@@ -5009,7 +5009,7 @@
           "name": "test_split_markdown_long_code_block_keeps_balanced_fences"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/modelPicker.tsx",
@@ -5070,7 +5070,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/prompts.tsx",
@@ -5131,7 +5131,7 @@
           "name": "app_reset_session_invokes_session_lifecycle_hooks"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/queuedMessages.tsx",
@@ -5191,7 +5191,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/streamingMarkdown.tsx",
@@ -5248,7 +5248,7 @@
           "name": "test_split_markdown_long_code_block_keeps_balanced_fences"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/textInput.tsx",
@@ -5309,7 +5309,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/thinking.tsx",
@@ -5371,7 +5371,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/components/todoPanel.tsx",
@@ -5439,7 +5439,7 @@
           "name": "test_activity_ring_buffer_caps_size"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/config/limits.ts",
@@ -5492,7 +5492,7 @@
           "name": "test_activity_ring_buffer_caps_size"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/config/timing.ts",
@@ -5531,7 +5531,7 @@
           "name": "test_stream_lane_budget_throughput_profile_expands"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/content/faces.ts",
@@ -5622,7 +5622,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/content/placeholders.ts",
@@ -5664,6 +5664,21 @@
         "repin_v0_23_2"
       ],
       "rationale": "This tree's copy differs from upstream's v0.23.2 TypeScript/Ink TUI file. Reformed's TUI is the Rust Ratatui one, and no Rust test known to exercise this file's behaviour is cited. Deferred until mapped to a Rust test or ported.",
+      "rust_tests": [],
+      "ticket": 3524,
+      "ledger": "R2338",
+      "review_date": "2027-02-18"
+    },
+    {
+      "path": "ui-tui/src/domain/details.ts",
+      "classification_path": "ui-tui/src",
+      "status": "deferred_not_covered",
+      "coverage_kind": "none",
+      "coverage_tags": [
+        "rust_primary_tui",
+        "repin_v0_23_6"
+      ],
+      "rationale": "This tree's copy differs from upstream's v0.23.6 TypeScript/Ink TUI file, whose comments now name `/verbose details` where this copy names `/details`. Reformed's TUI is the Rust Ratatui one, and no Rust test known to exercise this file's behaviour is cited. Deferred until mapped to a Rust test or ported.",
       "rust_tests": [],
       "ticket": 3524,
       "ledger": "R2338",
@@ -5712,7 +5727,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/domain/usage.ts",
@@ -5780,7 +5795,7 @@
           "name": "test_status_message_style_critical_for_error"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/gatewayClient.ts",
@@ -5833,7 +5848,7 @@
           "name": "test_prompt_slash_command"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/hooks/useCompletion.ts",
@@ -5896,7 +5911,7 @@
         }
       ],
       "classification_path": "ui-tui/src",
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/hooks/useInputHistory.ts",
@@ -5979,7 +5994,7 @@
           "name": "test_transcript_wrap_width_caps_at_80"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/lib/clipboard.ts",
@@ -6016,7 +6031,7 @@
           "name": "promoted_paste_command_uses_test_clipboard_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/lib/editor.test.ts",
@@ -6131,7 +6146,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/lib/forceTruecolor.ts",
@@ -6282,7 +6297,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/lib/liveProgress.test.ts",
@@ -6445,7 +6460,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/lib/platform.ts",
@@ -6476,7 +6491,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/lib/reasoning.ts",
@@ -6573,7 +6588,7 @@
           "name": "test_prompt_slash_command"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/lib/subagentTree.ts",
@@ -6636,7 +6651,7 @@
         }
       ],
       "classification_path": "ui-tui/src",
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/lib/syntax.ts",
@@ -6682,7 +6697,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/lib/terminalParity.ts",
@@ -6742,7 +6757,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/lib/text.ts",
@@ -6799,7 +6814,7 @@
           "name": "test_split_markdown_long_code_block_keeps_balanced_fences"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/lib/todo.test.ts",
@@ -6897,7 +6912,7 @@
           "name": "test_transcript_wrap_width_caps_at_80"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/theme.ts",
@@ -6952,7 +6967,7 @@
         }
       ],
       "classification_path": "ui-tui/src",
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/types.ts",
@@ -6980,7 +6995,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/src/types/hermes-ink.d.ts",
@@ -7041,7 +7056,7 @@
           "name": "test_jump_to_oldest_sets_unbounded_offset"
         }
       ],
-      "not_rechecked_at_pin": "a428f5344f777ccafe389c79d5b09384abef1437"
+      "not_rechecked_at_pin": "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
     },
     {
       "path": "ui-tui/tsconfig.build.json",

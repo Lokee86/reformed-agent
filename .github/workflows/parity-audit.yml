@@ -57,7 +57,7 @@ jobs:
         run: |
           cargo run --locked -q -p hermes-parity-tools -- generate-release-readiness-summary --repo-root .
           cat .sync-reports/release-readiness-summary.md >> "$GITHUB_STEP_SUMMARY"
-          printf '\n[Upstream refresh plan](%s/%s/blob/%s/docs/upstream-sync.md#subsystem-refresh-for-v0235)\n' \
+          printf '\n[Upstream refresh plan](%s/%s/blob/%s/docs/upstream-sync.md#subsystem-refresh-for-v0236)\n' \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Report fork carry contracts
         shell: bash

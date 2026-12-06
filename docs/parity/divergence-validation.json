@@ -1,6 +1,6 @@
 {
   "divergence_file": "docs/parity/intentional-divergence.json",
-  "generated_at_utc": "2026-12-01T20:57:17.004794+00:00",
+  "generated_at_utc": "2026-12-06T15:31:02.137162+00:00",
   "items": [
     {
       "errors": [],
@@ -92,28 +92,28 @@
       "errors": [],
       "id": "rust-gateway-platform-plugin-parity",
       "last_reviewed": "2026-11-24",
-      "matched_files": 137,
+      "matched_files": 110,
       "matched_sample": [
-        "plugins/platforms/dingtalk/__init__.py",
-        "plugins/platforms/dingtalk/adapter.py",
-        "plugins/platforms/dingtalk/gateway_env.py",
-        "plugins/platforms/dingtalk/inbound.py",
-        "plugins/platforms/dingtalk/plugin.yaml",
         "plugins/platforms/email/__init__.py",
         "plugins/platforms/email/adapter.py",
         "plugins/platforms/email/gateway_env.py",
         "plugins/platforms/email/plugin.yaml",
-        "plugins/platforms/feishu/__init__.py",
-        "plugins/platforms/feishu/adapter.py",
-        "plugins/platforms/feishu/adapter_choice_cards.py",
-        "plugins/platforms/feishu/adapter_hint.py",
-        "plugins/platforms/feishu/adapter_synthetic_events.py",
-        "plugins/platforms/feishu/cards/__init__.py",
-        "plugins/platforms/feishu/cards/authz.py",
-        "plugins/platforms/feishu/dashboard_card.py",
-        "plugins/platforms/feishu/feishu_admission_diagnostics.py",
-        "plugins/platforms/feishu/feishu_comment.py",
-        "plugins/platforms/feishu/feishu_comment_rules.py"
+        "plugins/platforms/matrix/__init__.py",
+        "plugins/platforms/matrix/adapter.py",
+        "plugins/platforms/matrix/adapter_catch_up.py",
+        "plugins/platforms/matrix/adapter_crypto.py",
+        "plugins/platforms/matrix/adapter_hint.py",
+        "plugins/platforms/matrix/adapter_html.py",
+        "plugins/platforms/matrix/adapter_sync.py",
+        "plugins/platforms/matrix/dashboard_card.py",
+        "plugins/platforms/matrix/gateway_env.py",
+        "plugins/platforms/matrix/media_download.py",
+        "plugins/platforms/matrix/plugin.yaml",
+        "plugins/platforms/matrix/send_targets.py",
+        "plugins/platforms/matrix/session_proxy.py",
+        "plugins/platforms/matrix/voice_mention.py",
+        "plugins/platforms/mattermost/__init__.py",
+        "plugins/platforms/mattermost/adapter.py"
       ],
       "overdue": false,
       "owner": "yungSNAT",
@@ -126,12 +126,13 @@
       "errors": [],
       "id": "rust-chronos-managed-cron-provider",
       "last_reviewed": "2026-11-10",
-      "matched_files": 5,
+      "matched_files": 6,
       "matched_sample": [
         "plugins/cron_providers/__init__.py",
         "plugins/cron_providers/chronos/__init__.py",
         "plugins/cron_providers/chronos/_nas_client.py",
         "plugins/cron_providers/chronos/plugin.yaml",
+        "plugins/cron_providers/chronos/settings.py",
         "plugins/cron_providers/chronos/verify.py"
       ],
       "overdue": false,
@@ -217,7 +218,7 @@
       "errors": [],
       "id": "rust-cli-tui-primary-ux-surface",
       "last_reviewed": "2026-11-10",
-      "matched_files": 1843,
+      "matched_files": 1852,
       "matched_sample": [
         "ui-tui/.gitignore",
         "ui-tui/.npmrc",
@@ -251,11 +252,8 @@
       "errors": [],
       "id": "rust-memory-provider-plugin-parity",
       "last_reviewed": "2026-11-23",
-      "matched_files": 9,
+      "matched_files": 6,
       "matched_sample": [
-        "plugins/memory/byterover/README.md",
-        "plugins/memory/byterover/__init__.py",
-        "plugins/memory/byterover/plugin.yaml",
         "plugins/memory/honcho/README.md",
         "plugins/memory/honcho/__init__.py",
         "plugins/memory/honcho/cli.py",
@@ -290,33 +288,31 @@
       "errors": [],
       "id": "rust-teams-pipeline-graph-behavior-follow-up",
       "last_reviewed": "2026-12-01",
-      "matched_files": 2,
-      "matched_sample": [
-        "plugins/teams_pipeline/graph_auth.py",
-        "plugins/teams_pipeline/graph_client.py"
-      ],
+      "matched_files": 0,
+      "matched_sample": [],
       "overdue": false,
       "owner": "yungSNAT",
       "review_date": "2027-03-01",
       "status": "temporary",
       "ticket": 3524,
-      "warnings": []
+      "warnings": [
+        "no paths currently matched in local/upstream trees"
+      ]
     },
     {
       "errors": [],
       "id": "rust-teams-pipeline-graph-parity",
       "last_reviewed": "2026-12-01",
-      "matched_files": 2,
-      "matched_sample": [
-        "plugins/teams_pipeline/graph_auth.py",
-        "plugins/teams_pipeline/graph_client.py"
-      ],
+      "matched_files": 0,
+      "matched_sample": [],
       "overdue": false,
       "owner": "yungSNAT",
       "review_date": "2027-03-01",
       "status": "approved",
       "ticket": 25,
-      "warnings": []
+      "warnings": [
+        "no paths currently matched in local/upstream trees"
+      ]
     },
     {
       "errors": [],
@@ -334,6 +330,22 @@
       "review_date": "2027-02-10",
       "status": "approved",
       "ticket": 700,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "id": "rust-xai-imagine-storage-and-x-search-parity",
+      "last_reviewed": "2026-12-06",
+      "matched_files": 2,
+      "matched_sample": [
+        "plugins/image_gen/xai/storage.py",
+        "plugins/web/xai/x_search.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-06",
+      "status": "approved",
+      "ticket": 3524,
       "warnings": []
     },
     {
@@ -423,7 +435,7 @@
       "errors": [],
       "id": "skills-kept-at-earlier-paths",
       "last_reviewed": "2026-11-18",
-      "matched_files": 147,
+      "matched_files": 148,
       "matched_sample": [
         "optional-skills/autonomous-ai-agents/opencode/SKILL.md",
         "optional-skills/creative/ascii-art/SKILL.md",
@@ -525,7 +537,7 @@
       "errors": [],
       "id": "python-plugins-not-ported",
       "last_reviewed": "2026-12-01",
-      "matched_files": 221,
+      "matched_files": 205,
       "matched_sample": [
         "plugins/AGENTS.md",
         "plugins/browser/_common.py",
@@ -592,11 +604,11 @@
   ],
   "summary": {
     "errors": 0,
-    "items": 26,
-    "local_paths": 4059,
+    "items": 27,
+    "local_paths": 4281,
     "review_overdue": 0,
     "unowned": 0,
-    "upstream_paths": 27866,
-    "warnings": 1
+    "upstream_paths": 28401,
+    "warnings": 3
   }
 }

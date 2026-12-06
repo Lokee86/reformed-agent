@@ -1,6 +1,6 @@
 # Upstream Missing Patch Queue
 
-Generated: `2026-12-01T20:57:38.752547+00:00`
+Generated: `2026-12-06T15:31:51.667973+00:00`
 
 - Range: `HEAD..upstream/parity-reference`; total commits tracked: `1`.
 
@@ -10,10 +10,10 @@ Generated: `2026-12-01T20:57:38.752547+00:00`
 
 | Disposition | Commit Count |
 | --- | ---: |
-| superseded | 1 |
+| pending | 1 |
 
 ## First 100 Pending Commits
 
 | SHA | Ticket | Subject |
 | --- | ---: | --- |
-| _(none)_ | - | - |
+| `a6d60eda2aa6` | #20 | fix(sessions): re-statement display covers JSON parts, carriers merged into it, /steer rows and exact prompt text |
