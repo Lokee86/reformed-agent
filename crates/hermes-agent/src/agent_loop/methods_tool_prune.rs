@@ -115,6 +115,8 @@ impl AgentLoop {
                 extra_body: target.extra_body.clone(),
                 usage: usage.clone(),
                 sent_at,
+                provider_name: target.provider_name.clone(),
+                oauth: self.oauth_refresher(),
             },
         );
     }

@@ -1757,6 +1757,7 @@
     include!("tests/oauth_unauthorized_refresh.rs");
     include!("tests/prompt_cache_prefix.rs");
     include!("tests/prompt_cache_lifecycle.rs");
+    include!("tests/prompt_cache_keep_alive_auth.rs");
 
     #[test]
     fn quiet_mode_suppresses_status_callback() {

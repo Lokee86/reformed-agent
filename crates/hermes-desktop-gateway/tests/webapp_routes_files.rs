@@ -14,9 +14,10 @@ use webapp_support::*;
 
 /// Every route in the group (all answer GET only), with the path under `work_tree`'s base that
 /// it serves to an admitted caller.
-const ROUTES: [(&str, &str); 4] = [
+const ROUTES: [(&str, &str); 5] = [
     ("/api/fs/list", ""),
     ("/api/fs/read-data-url", "proj/a.txt"),
+    ("/api/fs/stat", "proj/a.txt"),
     ("/api/git/status", "proj"),
     ("/api/git/review/rev-parse", "proj"),
 ];
@@ -221,6 +222,15 @@ async fn assert_hermes_home_refused(who: &str, home: &Path, origin: &str, token:
     )
     .await;
     assert_eq!(home_reply.status(), 403, "{who} reads the Hermes home");
+    let stat = send_as(
+        who,
+        home,
+        origin,
+        token,
+        &at("/api/fs/stat", &home.join("notes.txt")),
+    )
+    .await;
+    assert_eq!(stat.status(), 403, "{who} stats the Hermes home");
     let home_body = home_reply.text().await.unwrap();
     assert!(
         !home_body.contains("hermes-home-marker"),
@@ -323,6 +333,17 @@ async fn fs_routes_answer_missing_path_and_matching_etag() {
     assert_eq!(first.status(), 200);
     let tag = first.headers()["etag"].to_str().unwrap().to_owned();
     assert!(tag.starts_with("W/\""), "expected weak ETag, got {tag}");
+    let stat = at("/api/fs/stat", &base.join("proj/a.txt"));
+    let stat = browser_get(&origin, &token, &stat, None).await;
+    assert_eq!(stat.status(), 200);
+    assert_eq!(stat.headers()["cache-control"], "no-store");
+    let stat: Value = stat.json().await.unwrap();
+    assert_eq!(stat["size"], 4, "{stat}");
+    assert_eq!(
+        tag,
+        format!("W/\"{}\"", stat["stamp"].as_str().unwrap()),
+        "fs/stat and the ETag share one validator"
+    );
     let header_val = format!("{tag}, \"other\"");
     let again = browser_get(&origin, &token, &file, Some(("If-None-Match", &header_val))).await;
     assert_eq!(again.status(), 304, "a file unchanged since its ETag");

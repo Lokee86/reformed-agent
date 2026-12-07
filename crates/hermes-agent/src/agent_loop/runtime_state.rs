@@ -141,7 +141,7 @@ fn maybe_nous_401_diagnostic(
 /// A 401: the credential was refused, which a refreshed OAuth token can fix.
 /// Read from the status the providers write after `API error `, so another
 /// status whose body mentions 401 or 'unauthorized' is left out.
-fn is_unauthorized_error(err: &str) -> bool {
+pub(crate) fn is_unauthorized_error(err: &str) -> bool {
     const PREFIX: &str = "API error ";
     err.find(PREFIX)
         .is_some_and(|at| err[at + PREFIX.len()..].starts_with("401 "))

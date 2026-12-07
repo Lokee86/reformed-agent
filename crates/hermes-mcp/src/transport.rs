@@ -676,6 +676,8 @@ impl McpTransport for StdioTransport {
         enforce_message_size(body.len(), max_message_bytes)?;
         trace!("Sending MCP message: {} bytes", body.len());
 
+        // A failed write or flush leaves the frame without its final byte, so the server cannot
+        // have read the request; the client may then resend it.
         if !self.standard_framing {
             let header = format!("Content-Length: {}\r\n\r\n", body.len());
             stdin
@@ -1209,8 +1211,9 @@ pub struct HttpSseTransport {
     session_id: Option<String>,
     /// Protocol version agreed with the server.
     protocol_version: Option<&'static str>,
-    /// Read timeout used for SSE and POST responses.
-    sse_read_timeout: Duration,
+    /// Read timeout for SSE and POST responses; never below the tool call
+    /// timeout, so a long call is not cut off by its own HTTP request.
+    pub(crate) sse_read_timeout: Duration,
     /// Connect timeout used for initial SSE handshake.
     connect_timeout: Duration,
     /// The largest message a reply or event may hold.
@@ -1242,7 +1245,8 @@ impl HttpSseTransport {
             legacy_events: SseResponseFinder::default(),
             session_id: None,
             protocol_version: None,
-            sse_read_timeout: mcp_sse_read_timeout(),
+            sse_read_timeout: mcp_sse_read_timeout()
+                .max(crate::client::mcp_call_timeout_duration()),
             connect_timeout: mcp_sse_connect_timeout(),
             max_message_bytes: max_message_bytes_from_env(),
         }
@@ -1852,6 +1856,30 @@ pub(super) mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         panic!("stdio MCP child {pid} still running after its transport was dropped");
+    }
+
+    // The child reads part of a frame larger than any pipe buffer, then exits: the send fails
+    // after bytes were written, and what was written stops short of the closing newline.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stdio_send_failing_after_a_partial_write_leaves_the_frame_unfinished() {
+        let dir = tempfile::tempdir().unwrap();
+        let received = dir.path().join("received");
+        let args = [
+            format!("of={}", received.display()),
+            "bs=1000".to_string(),
+            "count=70".to_string(),
+        ];
+        let mut transport =
+            StdioTransport::new("dd", &args, &HashMap::new(), false).with_standard_framing();
+        transport.start().await.unwrap();
+
+        let frame = serde_json::json!({ "pad": "x".repeat(200_000) });
+        assert!(transport.send(frame).await.is_err());
+
+        let bytes = std::fs::read(&received).unwrap();
+        assert!(!bytes.is_empty());
+        assert!(!bytes.contains(&b'\n'));
     }
 
     #[test]

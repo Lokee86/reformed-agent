@@ -401,13 +401,20 @@ fn default_install_preserves_existing_upstream_hermes_command() {
 }
 
 impl InstallerFixture {
-    /// Puts a fake `cosign` on PATH that logs its arguments and exits `status`.
+    /// Puts a fake `cosign` on PATH that logs its arguments and exits `status`, and
+    /// reports a version that has the signature fix.
     fn fake_cosign(&self, status: i32) -> PathBuf {
+        self.fake_cosign_reporting(status, "echo 'GitVersion:    v3.1.6'")
+    }
+
+    /// As `fake_cosign`, with `cosign version` running `version_body` and logging nothing.
+    fn fake_cosign_reporting(&self, status: i32, version_body: &str) -> PathBuf {
         let log = self.root.join("cosign-args.log");
         write_executable(
             &self.tools_dir.join("cosign"),
             &format!(
-                "#!/usr/bin/env sh\nprintf '%s\\n' \"$@\" >> '{}'\nexit {status}\n",
+                "#!/usr/bin/env sh\nif [ \"$1\" = version ]; then {version_body}; exit 0; fi\n\
+                 printf '%s\\n' \"$@\" >> '{}'\nexit {status}\n",
                 log.display()
             ),
         )
@@ -768,6 +775,49 @@ fn signature_that_cosign_rejects_is_refused() {
     let output = fixture.run(&[]);
 
     assert_refused(&fixture, &output, "is not signed by");
+}
+
+/// Releases of cosign before 3.1.3 (2.6.5 on the 2 line) accept a legacy bundle holding a
+/// bare public key and ignore the pinned identity (GHSA-fx35-mq7g-6g98).
+#[test]
+fn cosign_without_the_signature_fix_is_refused_before_it_verifies() {
+    for (label, version_body) in [
+        ("3-1-2", "echo 'GitVersion:    v3.1.2'"),
+        ("3-0-0", "echo 'GitVersion:    v3.0.0'"),
+        ("2-6-4", "echo 'GitVersion:    v2.6.4'"),
+        ("1-13", "echo 'GitVersion:    v1.13.6'"),
+        ("rc", "echo 'GitVersion:    v3.1.3-rc.1'"),
+        ("devel", "echo 'GitVersion:    devel'"),
+        ("silent", "exit 0"),
+    ] {
+        let fixture = InstallerFixture::new(&format!("cosign-old-{label}"));
+        let log = fixture.fake_cosign_reporting(0, version_body);
+
+        let output = fixture.run(&[]);
+
+        assert_refused(&fixture, &output, "Update cosign and retry");
+        assert!(!log.exists(), "{label}: cosign verified");
+    }
+}
+
+#[test]
+fn cosign_with_the_signature_fix_verifies() {
+    for (label, version_body) in [
+        ("3-1-3", "echo 'GitVersion:    v3.1.3'"),
+        ("3-1-10", "echo 'GitVersion:    v3.1.10'"),
+        ("4-0-0", "echo 'GitVersion:    v4.0.0'"),
+        ("2-6-5", "echo 'GitVersion:    2.6.5'"),
+        ("2-10-0", "echo 'GitVersion:    v2.10.0'"),
+    ] {
+        let fixture = InstallerFixture::new(&format!("cosign-new-{label}"));
+        let log = fixture.fake_cosign_reporting(0, version_body);
+
+        let output = fixture.run(&[]);
+
+        let text = output_text(&output);
+        assert!(output.status.success(), "{label}: {text}");
+        assert!(log.exists(), "{label}: cosign did not verify");
+    }
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Host folders, file bytes and repository state for the Webapp's file picker, attachments and
-//! coding rail: `/api/fs/list`, `/api/fs/read-data-url`, `/api/git/status` and
+//! coding rail: `/api/fs/list`, `/api/fs/read-data-url`, `/api/fs/stat`, `/api/git/status` and
 //! `/api/git/review/rev-parse`.
 //!
 //! Upstream at the pin: `hermes_cli/web_routers/files.py` and `web_routers/git.py` with
@@ -98,7 +98,7 @@ mod roots_case;
 mod roots_refused;
 
 use fs::{
-    etag, list_entries, mime_type, open_resolved, read_capped, verify_dir_containment,
+    etag, list_entries, mime_type, open_resolved, read_capped, stamp, verify_dir_containment,
     verify_opened_containment, Opened, DATA_URL_MAX_BYTES,
 };
 use git::{open_repo_dir, repo_dir, repo_status, rev_parse_ref, valid_ref};
@@ -111,7 +111,8 @@ static GIT_SEMAPHORE: Semaphore = Semaphore::const_new(8);
 /// Each handler gets `served` from the route, not from the request; the requested path reaches
 /// the file system only through [`resolve`].
 pub fn router(served: &Served) -> Router {
-    let (list, read, status, rev) = (
+    let (list, read, stat, status, rev) = (
+        served.clone(),
         served.clone(),
         served.clone(),
         served.clone(),
@@ -134,6 +135,14 @@ pub fn router(served: &Served) -> Router {
                       headers: HeaderMap,
                       q: Query<HashMap<String, String>>| {
                     read_data_url(read.clone(), ctx, ext, headers, q)
+                },
+            ),
+        )
+        .route(
+            "/api/fs/stat",
+            get(
+                move |ctx: Ctx, ext: Extensions, q: Query<HashMap<String, String>>| {
+                    fs_stat(stat.clone(), ctx, ext, q)
                 },
             ),
         )
@@ -327,6 +336,34 @@ async fn read_data_url(
         }
         Err(err) => err.into_response(),
     }
+}
+
+/// `fs/stat`'s answer for a checked path: what a preview needs to see the file change, without
+/// reading its bytes. Opened and checked as `read-data-url` opens and checks a file.
+pub(crate) fn file_stat(resolved: &Resolved) -> Result<Value, ApiError> {
+    let opened = open_resolved(resolved)?;
+    let Opened::File(_, st) = &opened else {
+        return Err(Refusal::NotAFile.into());
+    };
+    verify_opened_containment(&opened, resolved)?;
+    Ok(json!({
+        "mtimeMs": st.st_mtime as f64 * 1e3 + st.st_mtime_nsec as f64 / 1e6,
+        "path": resolved.path.to_string_lossy(),
+        "size": st.st_size,
+        "stamp": stamp(&resolved.path, st),
+    }))
+}
+
+async fn fs_stat(
+    served: Served,
+    ctx: Ctx,
+    ext: Extensions,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let (roots, home) = admit(&served, &ctx, &ext, &q)?;
+    let raw = path_param(&q)?;
+    let body = blocking(move || file_stat(&resolve(&raw, &roots, home.as_deref())?)).await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }
 
 async fn git_status(

@@ -6,10 +6,18 @@ license = { workspace = true }
 repository = { workspace = true }
 description = "Reformed Agent Desktop: the desktop window for Reformed Agent"
 publish = false
+default-run = "reformed-desktop"
 
 [[bin]]
 name = "reformed-desktop"
 path = "src/main.rs"
+
+# A stand-in engine for the supervisor's tests (see tests/engine.rs); a binary so that every
+# way of running the tests, coverage runs included, builds it.
+[[bin]]
+name = "engine-fixture"
+path = "tests/support/engine_fixture.rs"
+test = false
 
 [dependencies]
 clap = { workspace = true }
@@ -21,6 +29,7 @@ clap = { workspace = true }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "wgpu", "x11"] }
 fontdb = "0.24"
 futures = { workspace = true }
+getrandom = "0.4"
 hermes-config = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -36,6 +45,10 @@ zeroize = "1"
 # Only to force the X11 back end; the version eframe already locks.
 [target.'cfg(target_os = "linux")'.dependencies]
 winit = { version = "0.30.13", default-features = false, features = ["x11"] }
+
+# The kill-on-close job object around the engine.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # The real gateway, in the process, for tests/gateway.rs; its scripted model needs axum.

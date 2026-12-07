@@ -261,7 +261,7 @@ validate_config() {
 }
 
 echo "Preparing launchd files and env template..."
-bash "${INSTALL_SCRIPT}" \
+UPSTREAM_SYNC_AUTO_GENERATE_SECRET="${AUTO_SECRET}" bash "${INSTALL_SCRIPT}" \
   --repo-root "${REPO_ROOT}" \
   --label-prefix "${LABEL_PREFIX}" \
   --agents-dir "${AGENTS_DIR}" \
@@ -320,7 +320,7 @@ fi
 if [[ "${LOAD_SERVICES}" == "1" ]]; then
   echo
   echo "Loading launchd services..."
-  bash "${INSTALL_SCRIPT}" \
+  UPSTREAM_SYNC_AUTO_GENERATE_SECRET="${AUTO_SECRET}" bash "${INSTALL_SCRIPT}" \
     --repo-root "${REPO_ROOT}" \
     --label-prefix "${LABEL_PREFIX}" \
     --agents-dir "${AGENTS_DIR}" \

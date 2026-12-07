@@ -31,4 +31,6 @@ pub mod settings;
 #[cfg(unix)]
 mod serve;
 #[cfg(unix)]
+mod socket_batch;
+#[cfg(unix)]
 pub use serve::*;

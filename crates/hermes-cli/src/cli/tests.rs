@@ -327,9 +327,23 @@ fn cli_parse_doctor_with_flags() {
 fn cli_parse_update_with_check_flag() {
     let cli = Cli::try_parse_from(vec!["hermes", "update", "--check"]).unwrap();
     match cli.command {
-        Some(CliCommand::Update(UpdateArgs { check })) => assert!(check),
+        Some(CliCommand::Update(UpdateArgs { check, apply })) => assert!(check && !apply),
         _ => panic!("Expected Update command with --check"),
     }
+}
+
+#[test]
+fn cli_parse_update_apply_and_refuse_it_with_check() {
+    let cli = Cli::try_parse_from(vec!["hermes", "update", "--apply"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(CliCommand::Update(UpdateArgs {
+            check: false,
+            apply: true
+        }))
+    ));
+    let error = Cli::try_parse_from(vec!["hermes", "update", "--check", "--apply"]).unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
 }
 
 #[test]

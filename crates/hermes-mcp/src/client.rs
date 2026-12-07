@@ -576,7 +576,7 @@ struct ResourcesListResponse {
     pub resources: Vec<ResourceInfo>,
 }
 
-fn mcp_call_timeout_duration() -> Duration {
+pub(crate) fn mcp_call_timeout_duration() -> Duration {
     let secs = std::env::var("HERMES_MCP_CALL_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())

@@ -186,7 +186,21 @@ impl McpClient {
     /// content items are joined into a single string value; other content
     /// types are returned as raw JSON.
     pub async fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, McpError> {
-        self.recover_modern_stdio().await?;
+        self.call_tool_tracking_send(name, arguments)
+            .await
+            .map_err(|(err, _)| err)
+    }
+
+    /// `call_tool`, but a failure also says whether the request may have
+    /// reached the server, so a caller resends only a call that cannot have run.
+    async fn call_tool_tracking_send(
+        &mut self,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value, (McpError, bool)> {
+        self.recover_modern_stdio()
+            .await
+            .map_err(|err| (err, false))?;
         let params = serde_json::json!({
             "name": name,
             "arguments": arguments,
@@ -195,18 +209,22 @@ impl McpClient {
         let timeout = mcp_call_timeout_duration();
         let started = Instant::now();
         let result = if self.uses_modern_protocol() {
-            self.send_modern_request("tools/call", params, timeout).await?
+            self.send_modern_request("tools/call", params, timeout)
+                .await
+                .map_err(|err| (err, true))?
         } else {
-            match tokio::time::timeout(timeout, self.send_legacy_request("tools/call", params)).await
-            {
+            match tokio::time::timeout(timeout, self.send_legacy_tool_call(params)).await {
                 Ok(res) => res?,
                 Err(_) => {
                     let elapsed = started.elapsed().as_secs_f64();
-                    return Err(McpError::ConnectionError(format!(
-                        "MCP call timed out after {:.1}s (configured timeout: {:.1}s)",
-                        elapsed,
-                        timeout.as_secs_f64()
-                    )));
+                    return Err((
+                        McpError::ConnectionError(format!(
+                            "MCP call timed out after {:.1}s (configured timeout: {:.1}s)",
+                            elapsed,
+                            timeout.as_secs_f64()
+                        )),
+                        true,
+                    ));
                 }
             }
         };
@@ -217,7 +235,7 @@ impl McpClient {
             .unwrap_or(false)
         {
             let message = extract_mcp_error_message(&result);
-            return Err(Self::classify_protocol_error(-1, &message));
+            return Err((Self::classify_protocol_error(-1, &message), true));
         }
 
         if let Some(content) = result.get("content").and_then(|c| c.as_array()) {
@@ -915,6 +933,23 @@ impl McpClient {
 
     async fn send_legacy_request(&mut self, method: &str, params: Value) -> Result<Value, McpError> {
         let id = self.send_wire_request(method, params).await?;
+        self.receive_legacy_response(id).await
+    }
+
+    /// A legacy `tools/call`. A failed write to a stdio server cannot have
+    /// reached it; a failed HTTP POST may have, as the server can act on a
+    /// request whose reply is lost.
+    async fn send_legacy_tool_call(&mut self, params: Value) -> Result<Value, (McpError, bool)> {
+        let id = self
+            .send_wire_request("tools/call", params)
+            .await
+            .map_err(|err| (err, !self.config.is_stdio()))?;
+        self.receive_legacy_response(id)
+            .await
+            .map_err(|err| (err, true))
+    }
+
+    async fn receive_legacy_response(&mut self, id: u64) -> Result<Value, McpError> {
         loop {
             let response = self.transport_mut()?.receive().await?;
             if Self::response_matches_id(&response, id) {

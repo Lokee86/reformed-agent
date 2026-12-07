@@ -109,12 +109,14 @@
         std::env::set_var("HERMES_QWEN_OAUTH_TOKEN_URL", "https://env.example.com/tok");
         std::env::set_var("HERMES_QWEN_OAUTH_CLIENT_ID", "env-client");
 
-        let (token_url, client_id) = agent.oauth_refresh_config("qwen-oauth").unwrap();
+        let (token_url, client_id) =
+            agent.oauth_refresher().oauth_refresh_config("qwen-oauth").unwrap();
         assert_eq!(token_url, "https://cfg.example.com/token");
         assert_eq!(client_id, "cfg-client");
 
         // Unknown-provider path still resolves when config centre supplies both.
-        let (token_url, client_id) = agent.oauth_refresh_config("custom-oauth").unwrap();
+        let (token_url, client_id) =
+            agent.oauth_refresher().oauth_refresh_config("custom-oauth").unwrap();
         assert_eq!(token_url, "https://cfg.example.com/custom-token");
         assert_eq!(client_id, "custom-client");
 
@@ -227,7 +229,8 @@
             Arc::new(ToolRegistry::new()),
             Arc::new(DummyProvider),
         );
-        let (token_url, client_id) = agent.oauth_refresh_config("anthropic").unwrap();
+        let (token_url, client_id) =
+            agent.oauth_refresher().oauth_refresh_config("anthropic").unwrap();
         assert_eq!(token_url, "https://console.anthropic.com/v1/oauth/token");
         assert_eq!(client_id, "9d1c250a-e61b-44d9-88ed-5944d1962f5e");
     }
@@ -244,7 +247,8 @@
             Arc::new(ToolRegistry::new()),
             Arc::new(DummyProvider),
         );
-        let (token_url, client_id) = agent.oauth_refresh_config("openai").unwrap();
+        let (token_url, client_id) =
+            agent.oauth_refresher().oauth_refresh_config("openai").unwrap();
         assert_eq!(token_url, "https://auth.openai.com/oauth/token");
         assert_eq!(client_id, "app_EMoamEEZ73f0CkXaXp7hrann");
     }
@@ -261,7 +265,8 @@
             Arc::new(ToolRegistry::new()),
             Arc::new(DummyProvider),
         );
-        let (token_url, client_id) = agent.oauth_refresh_config("nous").unwrap();
+        let (token_url, client_id) =
+            agent.oauth_refresher().oauth_refresh_config("nous").unwrap();
         assert_eq!(token_url, "https://portal.nousresearch.com/api/oauth/token");
         assert_eq!(client_id, "hermes-cli");
     }
