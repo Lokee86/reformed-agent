@@ -71,10 +71,28 @@ against its signature from this repository's release workflow for that tag. Rele
 v0.22.0 are signed with cosign 3: verify them with cosign 3.0 or later, and use each
 archive's own `<archive>.sigstore.json` bundle with `cosign verify-blob --bundle`. Set
 `HERMES_REQUIRE_SIGNATURE=true` to refuse any install that cannot be verified that way.
+`install.sh` refuses a cosign older than 3.1.3 (2.6.5 on the 2 line), which can accept a
+forged signature bundle.
 Both installers and the default Cargo build expose `reformed`. Until the first
 release with the new names, the installers and the Homebrew commands above
 install the v0.22.0 binary under the name `reformed`; it keeps v0.22.0's home
 `~/.hermes-agent-ultra` and welcome screen. For a source-built compatibility wrapper, select the `legacy-cli` feature and the `hermes` target explicitly.
+
+To update an installed binary in place on Linux or macOS, run `reformed update --apply`.
+It installs only releases of `yungSNAT/reformed-agent` signed by that repository's release
+workflow; nothing at run time can name another repository, and it refuses to run whilst
+`HERMES_UPDATE_REPO` is set. It needs cosign 3.1.3 or later (2.6.5 or later on the 2 line;
+earlier releases can accept a forged signature bundle) in a `PATH` folder, and refuses an
+older or unidentifiable one. It prints the cosign it uses; the check is only as sound as that
+program. It verifies the signature on `SHA256SUMS` (the release's `SHA256SUMS.sigstore.json`
+bundle) and the archive's checksum against that file, as `install.sh` does. It does not check
+the per-archive bundles or the build provenance attestations below. It runs the new binary's
+`--version` before the swap, swaps the binary atomically and keeps the old one as
+`reformed.previous`. It refuses prereleases, downgrades, major version changes
+(whilst the version is 0.x, every 0.x release counts as the same major version), a second
+update running at the same time, Homebrew, Nix, cargo and system-package installs, and
+Windows; use the installers or the package manager for those. `reformed update` alone
+only reports whether a newer release exists, and names the repository it checked.
 
 Each release archive also carries a build provenance attestation. To confirm that this
 repository's release workflow built a downloaded archive, run the command below with that

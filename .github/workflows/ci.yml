@@ -388,6 +388,10 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_upstream_webhook_launchd.py -v
       - name: Write guard tests
         run: cargo test --locked -p hermes-tools --lib credential_guard
+      # One thread: these tests write scripts and run them, and a fork from a parallel
+      # test in the same process can make an exec fail with 'Text file busy'.
+      - name: Update tests
+        run: cargo test --locked -p hermes-cli --lib update::tests -- --test-threads=1
       - name: Reply recovery tests with line coverage
         if: ${{ !cancelled() }}
         run: >-

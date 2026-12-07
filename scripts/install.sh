@@ -286,6 +286,18 @@ regex_escape() {
   printf '%s' "$1" | sed 's/[][\.*^$(){}+?|]/\\&/g'
 }
 
+# Succeeds only for cosign 3.1.3 or later, or 2.6.5 or later on the 2 line. Earlier
+# releases accept a legacy bundle holding a bare public key and ignore the pinned
+# identity, and the bundle is downloaded.
+cosign_has_signature_fix() {
+  local version major minor patch
+  version="$(cosign version 2>/dev/null | sed -n 's/^GitVersion:[[:space:]]*v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)[[:space:]]*$/\1/p' | head -n 1)" || return 1
+  [[ -n "${version}" ]] || return 1
+  IFS=. read -r major minor patch <<<"${version}"
+  (( 10#${major} > 3 || (10#${major} == 3 && (10#${minor} > 1 || (10#${minor} == 1 && 10#${patch} >= 3))) \
+    || (10#${major} == 2 && (10#${minor} > 6 || (10#${minor} == 6 && 10#${patch} >= 5))) ))
+}
+
 # Checks the downloaded archive against the release's SHA256SUMS, and that file
 # against its cosign signature, before anything is extracted.
 verify_release_asset() {
@@ -293,6 +305,8 @@ verify_release_asset() {
   curl -fsSL "$(release_url SHA256SUMS)" -o "${sums}" \
     || refuse_install "could not download SHA256SUMS for ${asset}."
   if command -v cosign >/dev/null 2>&1; then
+    cosign_has_signature_fix \
+      || refuse_install "cosign is older than 3.1.3 (2.6.5 on the 2 line) or its version could not be read; those releases can accept a forged signature (GHSA-fx35-mq7g-6g98). Update cosign and retry."
     [[ "${VERSION}" != "latest" ]] \
       || refuse_install "could not resolve the latest release tag, so its signature cannot be checked; pass a version."
     curl -fsSL "$(release_url SHA256SUMS.sigstore.json)" -o "${sums}.sigstore.json" \

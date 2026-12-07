@@ -1271,9 +1271,13 @@ fn build_doctor_support_bundle(cli: &Cli, snapshot_path: &Path) -> Result<PathBu
 }
 
 /// Handle `reformed update`.
-async fn run_update(_check: bool) -> Result<(), AgentError> {
+async fn run_update(apply: bool) -> Result<(), AgentError> {
     println!("Reformed Agent v{}", env!("CARGO_PKG_VERSION"));
-    println!("{}", hermes_cli::update::check_for_updates().await?);
+    if apply {
+        println!("{}", hermes_cli::update::apply_update().await?);
+    } else {
+        println!("{}", hermes_cli::update::check_for_updates().await?);
+    }
     Ok(())
 }
 
