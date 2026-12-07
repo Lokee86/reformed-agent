@@ -131,7 +131,11 @@ fn queued_events_are_bounded_in_bytes_and_each_still_gets_through() {
     assert!(reply.poll().is_none());
     let mut seqs = Vec::new();
     while seqs.len() < 10 {
-        let Event::Gateway(event) = next(&mut events) else {
+        let Event::Gateway {
+            notification: event,
+            ..
+        } = next(&mut events)
+        else {
             panic!("expected a gateway event");
         };
         seqs.push(event.seq.unwrap());

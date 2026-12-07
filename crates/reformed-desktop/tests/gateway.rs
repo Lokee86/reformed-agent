@@ -108,7 +108,11 @@ fn a_turn_streams_its_events_in_order_and_closing_stops_the_gateway() {
     let mut seqs = Vec::new();
     let mut said = String::new();
     loop {
-        let Event::Gateway(event) = next(&mut events) else {
+        let Event::Gateway {
+            run: 1,
+            notification: event,
+        } = next(&mut events)
+        else {
             panic!("the connection ended mid-turn");
         };
         assert_eq!(
@@ -146,7 +150,7 @@ fn a_turn_streams_its_events_in_order_and_closing_stops_the_gateway() {
     // Events after the turn's last (the session's info) may still arrive before the end.
     let ended = loop {
         match next(&mut events) {
-            Event::Gateway(_) => continue,
+            Event::Gateway { .. } => continue,
             other => break other,
         }
     };

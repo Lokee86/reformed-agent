@@ -56,7 +56,11 @@ fn events_arrive_in_order_and_before_the_reply_that_followed_them() {
         Ok("done".to_owned())
     );
     for seq in 1..=3 {
-        let Event::Gateway(event) = next(&mut events) else {
+        let Event::Gateway {
+            run: 1,
+            notification: event,
+        } = next(&mut events)
+        else {
             panic!("expected a gateway event");
         };
         assert_eq!(event.kind, "message.delta");
@@ -173,7 +177,7 @@ fn a_ping_is_answered_and_not_delivered() {
         answer(client.request::<String>("ping", Value::Null)),
         Ok("done".to_owned())
     );
-    assert!(matches!(next(&mut events), Event::Gateway(_)));
+    assert!(matches!(next(&mut events), Event::Gateway { run: 1, .. }));
     fake.log.wait_for("pong");
 }
 
@@ -439,7 +443,11 @@ fn a_full_queue_stops_the_reading_and_loses_nothing() {
     let start = Instant::now();
     let answer = loop {
         while let Some(event) = events.poll() {
-            let Event::Gateway(event) = event else {
+            let Event::Gateway {
+                notification: event,
+                ..
+            } = event
+            else {
                 panic!("expected a gateway event");
             };
             seqs.push(event.seq.unwrap());
@@ -451,7 +459,11 @@ fn a_full_queue_stops_the_reading_and_loses_nothing() {
         std::thread::sleep(Duration::from_millis(1));
     };
     assert_eq!(answer, Ok("done".to_owned()));
-    while let Some(Event::Gateway(event)) = events.poll() {
+    while let Some(Event::Gateway {
+        notification: event,
+        ..
+    }) = events.poll()
+    {
         seqs.push(event.seq.unwrap());
     }
     assert_eq!(seqs, (1..=100).collect::<Vec<u64>>());

@@ -50,3 +50,50 @@ fn the_window_is_titled_and_sized_and_linux_forces_x11() {
         cfg!(target_os = "linux")
     );
 }
+
+#[test]
+fn build_skips_bridge_for_first_frame_smoke_and_renders_status_strip_otherwise() {
+    use egui_kittest::kittest::Queryable;
+
+    let home = tempfile::tempdir().unwrap();
+    let home_smoke = home.path().to_owned();
+    let mut smoke = Harness::builder()
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| DesktopApp::build(&cc.egui_ctx, None, &home_smoke, true));
+    smoke.step();
+    assert!(closes_on_this_frame(&smoke));
+
+    let home_live = home.path().to_owned();
+    let mut live = Harness::builder()
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| DesktopApp::build(&cc.egui_ctx, None, &home_live, false));
+    live.step();
+    assert!(!closes_on_this_frame(&live));
+
+    // Verify build_from with a live config deterministically invokes the repaint wake callback
+    // and renders the Engine: Stopped status strip once the missing binary fails.
+    let mut cfg = reformed_desktop::engine::Config::new(
+        std::path::PathBuf::from("/nonexistent/reformed-bin"),
+        home.path().to_owned(),
+    );
+    cfg.ready_deadline = std::time::Duration::from_secs(2);
+    let cfg = std::cell::RefCell::new(Some(Ok(cfg)));
+    let mut active = Harness::builder()
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| {
+            DesktopApp::build_from(&cc.egui_ctx, None, cfg.borrow_mut().take(), false)
+        });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        active.step();
+        if active.query_by_label_contains("Engine: Stopped").is_some() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Engine: Stopped status strip never rendered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!closes_on_this_frame(&active));
+}

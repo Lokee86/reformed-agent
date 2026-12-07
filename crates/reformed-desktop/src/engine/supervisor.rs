@@ -158,6 +158,15 @@ impl Supervisor {
     pub fn connection_lost(&self, run: u64) {
         let _ = self.events.send(Event::Lost(run));
     }
+
+    /// Returns a lightweight, non-owning callback that forwards `connection_lost(run)` to this
+    /// supervisor without extending its lifetime.
+    pub fn lost_notifier(&self) -> Arc<dyn Fn(u64) + Send + Sync> {
+        let events = self.events.clone();
+        Arc::new(move |run| {
+            let _ = events.send(Event::Lost(run));
+        })
+    }
 }
 
 impl Drop for Supervisor {

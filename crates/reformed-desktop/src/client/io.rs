@@ -114,7 +114,7 @@ pub(super) async fn run(
             Err(error) => out.event(Event::Disconnected { run, error }, 0).await,
             Ok((socket, version)) => {
                 out.event(Event::Connected { run, version }, 0).await;
-                let (error, again) = session(socket, &mut commands, &out, &options).await;
+                let (error, again) = session(run, socket, &mut commands, &out, &options).await;
                 out.event(Event::Disconnected { run, error }, 0).await;
                 next = again;
             }
@@ -125,6 +125,7 @@ pub(super) async fn run(
 /// Serves one open connection. Returns why it ended and the connection to make next, if a
 /// new `connect` ended it.
 async fn session(
+    run: u64,
     socket: Socket,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     out: &Out,
@@ -132,7 +133,16 @@ async fn session(
 ) -> (Error, Option<Target>) {
     let (mut sink, mut stream) = socket.split();
     let mut pending: HashMap<u64, Settle> = HashMap::new();
-    let served = serve(&mut sink, &mut stream, &mut pending, commands, out, options).await;
+    let served = serve(
+        run,
+        &mut sink,
+        &mut stream,
+        &mut pending,
+        commands,
+        out,
+        options,
+    )
+    .await;
     let (end, again) = match served {
         Ok(again) => (Error::Closed, again),
         Err(err) => (err, None),
@@ -152,6 +162,7 @@ async fn session(
 /// Runs until the connection ends: `Ok` for a close or a new `connect` the caller asked for
 /// (with its target), `Err` for the connection's own end.
 async fn serve(
+    run: u64,
     sink: &mut SplitSink<Socket, Message>,
     stream: &mut SplitStream<Socket>,
     pending: &mut HashMap<u64, Settle>,
@@ -184,7 +195,7 @@ async fn serve(
                 Some(Command::Connect(addr, token, run)) => return Ok(Some((addr, token, run))),
                 Some(Command::Close) | None => return Ok(None),
             },
-            frame = stream.next() => incoming(frame, pending, out).await?,
+            frame = stream.next() => incoming(run, frame, pending, out).await?,
         }
     }
 }
@@ -204,6 +215,7 @@ async fn write(
 
 /// Handles one frame from the gateway; an error ends the connection.
 async fn incoming(
+    run: u64,
     frame: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
     pending: &mut HashMap<u64, Settle>,
     out: &Out,
@@ -222,7 +234,10 @@ async fn incoming(
                 out.settle(reply, result);
             }
         }
-        Frame::Event(event) => out.event(Event::Gateway(event), text.len()).await,
+        Frame::Event(notification) => {
+            out.event(Event::Gateway { run, notification }, text.len())
+                .await
+        }
     }
     Ok(())
 }

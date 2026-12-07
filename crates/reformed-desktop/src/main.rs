@@ -25,7 +25,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let _lock = match instance::acquire(&hermes_config::hermes_home()) {
+    let home = hermes_config::hermes_home();
+    let _lock = match instance::acquire(&home) {
         Ok(lock) => lock,
         Err(err) => {
             eprintln!("{err}");
@@ -40,8 +41,10 @@ fn main() -> ExitCode {
         ui::TITLE,
         app::native_options(),
         Box::new(move |creation| {
-            Ok(Box::new(DesktopApp::new(
-                ui::setup(&creation.egui_ctx, fonts),
+            Ok(Box::new(DesktopApp::build(
+                &creation.egui_ctx,
+                fonts,
+                &home,
                 cli.exit_after_first_frame,
             )))
         }),

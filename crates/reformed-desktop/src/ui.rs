@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, Event, FontDefinitions, Key, Theme, ThemePreference, Ui};
 
-use crate::{fonts, palette};
+use crate::{bridge, fonts, palette};
 
 pub const TITLE: &str = "Reformed Agent Desktop";
 /// Shown on the About screen once 'semper' is typed there.
@@ -24,6 +24,8 @@ pub struct AppState {
     /// No system font was found.
     pub font_notice: bool,
     pub motto_shown: bool,
+    /// Optional read-only engine status strip supplied by the bridge.
+    pub engine_status: Option<bridge::Status>,
     /// The screen changed; its first button takes keyboard focus.
     focus_pending: bool,
     typed: String,
@@ -70,6 +72,9 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 
 fn home(ui: &mut Ui, state: &mut AppState) {
     ui.heading(TITLE);
+    if let Some(status) = &state.engine_status {
+        ui.label(format!("Engine: {} ({})", status.label(), status.detail()));
+    }
     ui.label("Chat arrives in a later version. For now you can choose the colour theme and read about the app.");
     let (name, next) = match state.theme {
         ThemePreference::System => ("Match system", ThemePreference::Light),

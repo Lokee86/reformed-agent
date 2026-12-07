@@ -2,6 +2,7 @@
 //! links no engine crate; later steps talk to the agent over its local gateway.
 
 pub mod app;
+pub mod bridge;
 pub mod client;
 pub mod engine;
 pub mod fonts;
