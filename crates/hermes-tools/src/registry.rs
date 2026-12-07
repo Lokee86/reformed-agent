@@ -525,7 +525,15 @@ impl ToolRegistry {
     pub fn list_toolsets(&self) -> Vec<String> {
         let inner = self.inner.lock().unwrap();
         let mut sets: Vec<String> = inner.tools.values().map(|e| e.toolset.clone()).collect();
-        sets.extend(inner.toolset_aliases.keys().cloned());
+        // 'all' and '*' mean every toolset in selection, so an MCP server with
+        // either name is listed only by its canonical 'mcp-<name>' toolset.
+        sets.extend(
+            inner
+                .toolset_aliases
+                .keys()
+                .filter(|a| !matches!(a.as_str(), "all" | "*"))
+                .cloned(),
+        );
         sets.sort();
         sets.dedup();
         sets
@@ -916,6 +924,32 @@ mod tests {
         let toolsets = registry.list_toolsets();
         assert!(toolsets.contains(&"dynserver".to_string()));
         assert!(toolsets.contains(&"mcp-dynserver".to_string()));
+    }
+
+    #[test]
+    fn list_toolsets_omits_wildcard_aliases() {
+        let registry = ToolRegistry::new();
+        let schema = tool_schema("mcp_all_ping", "MCP ping", JsonSchema::new("object"));
+        registry.register(
+            "mcp_all_ping",
+            "mcp-all",
+            schema,
+            Arc::new(EchoHandler),
+            Arc::new(|| true),
+            vec![],
+            false,
+            "MCP ping",
+            "x",
+            None,
+        );
+        registry.register_toolset_alias("all", "mcp-all");
+        registry.register_toolset_alias("*", "mcp-all");
+        registry.register_toolset_alias("docs", "mcp-docs");
+        let toolsets = registry.list_toolsets();
+        assert!(toolsets.contains(&"mcp-all".to_string()));
+        assert!(toolsets.contains(&"docs".to_string()));
+        assert!(!toolsets.contains(&"all".to_string()));
+        assert!(!toolsets.contains(&"*".to_string()));
     }
 
     #[test]
