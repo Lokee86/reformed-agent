@@ -111,7 +111,7 @@ mod unix {
         )
         .expect("webhooks.json");
 
-        let mut child = SysCommand::new(cargo_bin("hermes"))
+        let mut child = SysCommand::new(cargo_bin("reformed"))
             .env("HERMES_HOME", home)
             .env("HERMES_CRON_TICK_SECS", "1")
             .env_remove("OPENAI_API_KEY")

@@ -57,7 +57,7 @@ pub async fn login_anthropic_oauth(
     }
 
     let client = reqwest::Client::builder()
-        .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout))
         .build()
         .map_err(|e| AgentError::Io(format!("build Anthropic OAuth client: {}", e)))?;
@@ -288,7 +288,7 @@ pub async fn login_nous_device_code(
         15.0
     };
     let client = reqwest::Client::builder()
-        .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout_secs))
         .build()
         .map_err(|e| AgentError::Io(format!("build oauth client: {}", e)))?;
@@ -503,7 +503,7 @@ pub async fn login_openai_codex_device_code(
         15.0
     };
     let client = reqwest::Client::builder()
-        .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout_secs))
         .build()
         .map_err(|e| AgentError::Io(format!("build oauth client: {}", e)))?;

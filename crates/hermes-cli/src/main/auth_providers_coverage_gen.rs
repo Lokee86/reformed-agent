@@ -324,7 +324,7 @@ fn qqbot_url_helpers() {
             .unwrap()
             .to_str()
             .unwrap(),
-        "HermesAgentUltra/qqbot-onboard"
+        "ReformedAgent/qqbot-onboard"
     );
     assert_eq!(
         qqbot_join_https_url(" host.com/ ", "/a/b"),

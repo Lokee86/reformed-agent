@@ -17,7 +17,7 @@ llm_providers:
 "#,
     )
     .expect("write config");
-    let mut cmd = Command::cargo_bin("hermes").expect("binary exists");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
     cmd.env("HERMES_HOME", dir.path());
     cmd.arg("model");
     cmd.assert().success();
@@ -41,7 +41,7 @@ llm_providers:
     )
     .expect("write config");
 
-    let mut cmd = Command::cargo_bin("hermes").expect("binary exists");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
     cmd.env("HERMES_HOME", dir.path());
     cmd.arg("model");
     let out = cmd.assert().success().get_output().stdout.clone();
@@ -58,14 +58,14 @@ llm_providers:
 
 #[test]
 fn e2e_cli_gateway_status_command_runs() {
-    let mut cmd = Command::cargo_bin("hermes").expect("binary exists");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
     cmd.args(["gateway", "status"]);
     cmd.assert().success();
 }
 
 #[test]
 fn e2e_cli_tools_list_shows_registered_tools() {
-    let mut cmd = Command::cargo_bin("hermes").expect("binary exists");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
     cmd.args(["tools", "list"]);
     let out = cmd.assert().success().get_output().stdout.clone();
     let text = std::str::from_utf8(&out).expect("utf8");
@@ -82,7 +82,7 @@ fn e2e_cli_tools_list_shows_registered_tools() {
 #[test]
 fn e2e_cli_config_set_persists_model_to_yaml() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut cmd = Command::cargo_bin("hermes").expect("binary exists");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
     cmd.env("HERMES_HOME", dir.path());
     cmd.args(["config", "set", "model", "openai:gpt-4o-mini"]);
     cmd.assert().success();
@@ -100,12 +100,12 @@ fn e2e_cli_config_set_persists_model_to_yaml() {
 fn e2e_cli_config_set_dotted_llm_and_get_masks_key() {
     let dir = tempfile::tempdir().expect("tempdir");
     let home = dir.path();
-    let mut set = Command::cargo_bin("hermes").expect("binary exists");
+    let mut set = Command::cargo_bin("reformed").expect("binary exists");
     set.env("HERMES_HOME", home);
     set.args(["config", "set", "llm.openai.api_key", "sk-testkey123456"]);
     set.assert().success();
 
-    let mut get = Command::cargo_bin("hermes").expect("binary exists");
+    let mut get = Command::cargo_bin("reformed").expect("binary exists");
     get.env("HERMES_HOME", home);
     get.args(["config", "get", "llm.openai.api_key"]);
     let out = get.assert().success().get_output().stdout.clone();
@@ -130,7 +130,7 @@ fn e2e_cli_expands_tilde_in_hermes_home() {
 
     // The home is named by the variable, then by a quoted --config-dir.
     for by_flag in [false, true] {
-        let mut get = Command::cargo_bin("hermes-agent-ultra").expect("binary exists");
+        let mut get = Command::cargo_bin("reformed").expect("binary exists");
         get.current_dir(cwd.path());
         get.env("HOME", user_home.path());
         if by_flag {
@@ -161,7 +161,7 @@ fn e2e_cli_config_check_reports_unknown_platform_toolsets() {
         if let Some(json) = mcp_servers_json {
             fs::write(dir.path().join("mcp_servers.json"), json).expect("write mcp config");
         }
-        let mut cmd = Command::cargo_bin("hermes-agent-ultra").expect("binary exists");
+        let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
         cmd.env("HERMES_HOME", dir.path());
         cmd.args(["config", "check"]);
         let out = cmd.assert().success().get_output().stdout.clone();
@@ -224,22 +224,22 @@ fn e2e_cli_model_switch_warns_on_stale_auxiliary_provider() {
     let dir = tempfile::tempdir().expect("tempdir");
     let home = dir.path();
 
-    let mut set_compression_provider = Command::cargo_bin("hermes").expect("binary exists");
+    let mut set_compression_provider = Command::cargo_bin("reformed").expect("binary exists");
     set_compression_provider.env("HERMES_HOME", home);
     set_compression_provider.args(["config", "set", "auxiliary.compression.provider", "nous"]);
     set_compression_provider.assert().success();
 
-    let mut set_compression_model = Command::cargo_bin("hermes").expect("binary exists");
+    let mut set_compression_model = Command::cargo_bin("reformed").expect("binary exists");
     set_compression_model.env("HERMES_HOME", home);
     set_compression_model.args(["config", "set", "auxiliary.compression.model", "hermes-4"]);
     set_compression_model.assert().success();
 
-    let mut set_vision_auto = Command::cargo_bin("hermes").expect("binary exists");
+    let mut set_vision_auto = Command::cargo_bin("reformed").expect("binary exists");
     set_vision_auto.env("HERMES_HOME", home);
     set_vision_auto.args(["config", "set", "auxiliary.vision.provider", "auto"]);
     set_vision_auto.assert().success();
 
-    let mut switch = Command::cargo_bin("hermes").expect("binary exists");
+    let mut switch = Command::cargo_bin("reformed").expect("binary exists");
     switch.env("HERMES_HOME", home);
     switch.args(["model", "openrouter:anthropic/claude-opus-4.8"]);
     let out = switch.assert().success().get_output().stdout.clone();
@@ -265,17 +265,17 @@ fn e2e_cli_profile_list_and_current_show_custom_alias() {
     let dir = tempfile::tempdir().expect("tempdir");
     let home = dir.path();
 
-    let mut create = Command::cargo_bin("hermes").expect("binary exists");
+    let mut create = Command::cargo_bin("reformed").expect("binary exists");
     create.env("HERMES_HOME", home);
     create.args(["profile", "create", "steve", "--no-alias"]);
     create.assert().success();
 
-    let mut alias = Command::cargo_bin("hermes").expect("binary exists");
+    let mut alias = Command::cargo_bin("reformed").expect("binary exists");
     alias.env("HERMES_HOME", home);
     alias.args(["profile", "alias", "steve", "--name", "qiaobusi"]);
     alias.assert().success();
 
-    let mut list = Command::cargo_bin("hermes").expect("binary exists");
+    let mut list = Command::cargo_bin("reformed").expect("binary exists");
     list.env("HERMES_HOME", home);
     list.args(["profile", "list"]);
     let list_out = list.assert().success().get_output().stdout.clone();
@@ -285,12 +285,12 @@ fn e2e_cli_profile_list_and_current_show_custom_alias() {
         "expected custom alias in profile list, got: {list_text:?}"
     );
 
-    let mut use_alias = Command::cargo_bin("hermes").expect("binary exists");
+    let mut use_alias = Command::cargo_bin("reformed").expect("binary exists");
     use_alias.env("HERMES_HOME", home);
     use_alias.args(["profile", "use", "qiaobusi"]);
     use_alias.assert().success();
 
-    let mut current = Command::cargo_bin("hermes").expect("binary exists");
+    let mut current = Command::cargo_bin("reformed").expect("binary exists");
     current.env("HERMES_HOME", home);
     current.arg("profile");
     let current_out = current.assert().success().get_output().stdout.clone();
@@ -308,7 +308,7 @@ fn e2e_cli_profile_list_and_current_show_custom_alias() {
 #[test]
 fn e2e_cli_sessions_optimize_runs_against_isolated_home() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut cmd = Command::cargo_bin("hermes").expect("binary exists");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
     cmd.env("HERMES_HOME", dir.path());
     cmd.args(["sessions", "optimize"]);
     let out = cmd.assert().success().get_output().stdout.clone();
@@ -333,7 +333,7 @@ fn e2e_cli_sessions_without_action_lists_when_piped() {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::create_dir(dir.path().join("sessions")).expect("sessions dir");
     fs::write(dir.path().join("sessions").join("demo.json"), "{}").expect("write session");
-    let mut cmd = Command::cargo_bin("hermes").expect("binary exists");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
     cmd.env("HERMES_HOME", dir.path());
     cmd.arg("sessions");
     let out = cmd.assert().success().get_output().stdout.clone();
@@ -347,7 +347,7 @@ fn e2e_cli_sessions_without_action_lists_when_piped() {
 #[test]
 fn e2e_cli_interactive_without_tty_reports_actionable_diagnostic() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut cmd = Command::cargo_bin("hermes").expect("binary exists");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
     cmd.env("HERMES_HOME", dir.path());
     cmd.env_remove("HERMES_ALLOW_PARALLEL_INTERACTIVE");
     let assert = cmd.assert().failure();
@@ -357,11 +357,11 @@ fn e2e_cli_interactive_without_tty_reports_actionable_diagnostic() {
         "expected TTY diagnostic in stderr, got: {stderr:?}"
     );
     assert!(
-        stderr.contains("hermes-ultra chat --query"),
+        stderr.contains("reformed chat --query"),
         "expected non-interactive prompt guidance in stderr, got: {stderr:?}"
     );
     assert!(
-        stderr.contains("hermes-ultra doctor --deep --snapshot --bundle"),
+        stderr.contains("reformed doctor --deep --snapshot --bundle"),
         "expected doctor bundle guidance in stderr, got: {stderr:?}"
     );
 }
@@ -382,7 +382,7 @@ llm_providers:
 "#,
     )
     .expect("write config");
-    let mut cmd = Command::cargo_bin("hermes").expect("binary exists");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
     cmd.env("HERMES_HOME", dir.path());
     cmd.args(["resume", "latest", "-z", "reply with 1"]);
     let assert = cmd.assert().failure();
@@ -406,7 +406,7 @@ fn e2e_cli_systems_status_and_reports_are_json() {
         vec!["systems", "handoff", "template", "--json"],
         vec!["systems", "provenance", "--json"],
     ] {
-        let mut cmd = Command::cargo_bin("hermes-agent-ultra").expect("binary exists");
+        let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
         cmd.env("HERMES_HOME", dir.path());
         cmd.args(args);
         let out = cmd.assert().success().get_output().stdout.clone();
@@ -440,7 +440,7 @@ fn e2e_cli_agent_card_serves_one_request_and_exits() {
 
     let home = tempfile::tempdir().expect("isolated Hermes home");
     let mut child = Server(
-        std::process::Command::new(assert_cmd::cargo::cargo_bin!("hermes-agent-ultra"))
+        std::process::Command::new(assert_cmd::cargo::cargo_bin!("reformed"))
             .args([
                 "systems",
                 "agent-card",
@@ -527,7 +527,7 @@ fn e2e_cli_systems_replay_reports_existing_trace() {
     )
     .expect("write replay");
 
-    let mut show = Command::cargo_bin("hermes-agent-ultra").expect("binary exists");
+    let mut show = Command::cargo_bin("reformed").expect("binary exists");
     show.env("HERMES_HOME", dir.path());
     show.args(["systems", "replay", "--json"]);
     let out = show.assert().success().get_output().stdout.clone();
@@ -545,10 +545,10 @@ fn e2e_cli_runs_with_one_mib_main_thread_stack() {
     let output = std::process::Command::new("sh")
         .arg("-c")
         .arg("ulimit -s 1024 && exec \"$0\" version")
-        .arg(env!("CARGO_BIN_EXE_hermes-agent-ultra"))
+        .arg(env!("CARGO_BIN_EXE_reformed"))
         .env("HERMES_HOME", dir.path())
         .output()
-        .expect("run hermes-agent-ultra");
+        .expect("run reformed");
     assert!(
         output.status.success(),
         "status: {:?}\nstderr: {}",
@@ -640,7 +640,7 @@ fn oneshot_command(
     env: &[(&str, &str)],
     args: &[&str],
 ) -> std::process::Command {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hermes"));
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_reformed"));
     command
         .current_dir(home)
         .env("HERMES_HOME", home)
@@ -867,7 +867,7 @@ async fn e2e_cli_memory_setup_previews_and_saves_self_hosted_configuration() {
         }
     });
     let setup = |args: &[&str]| {
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hermes-agent-ultra"));
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_reformed"));
         child
             .env_clear()
             .env("HOME", home)
@@ -1210,7 +1210,7 @@ fn e2e_cli_bad_run_limit_values_are_usage_errors() {
         "--max-turns=-1",
         "--max-cost=1e-400",
     ] {
-        let assert = Command::cargo_bin("hermes")
+        let assert = Command::cargo_bin("reformed")
             .expect("hermes binary")
             .env("HERMES_HOME", dir.path())
             .args(["-z", "where did the heron nest", bad])
@@ -1245,7 +1245,7 @@ fn e2e_cli_chat_without_a_query_exits_0() {
         "model: local-test:deterministic\nllm_providers:\n  local-test:\n    base_url: http://127.0.0.1:9\n    api_key: test-key\n    discover_models: false\n    models:\n      deterministic: {}\n",
     )
     .expect("write config");
-    let assert = Command::cargo_bin("hermes")
+    let assert = Command::cargo_bin("reformed")
         .expect("hermes binary")
         .current_dir(dir.path())
         .env("HERMES_HOME", dir.path())
@@ -1268,7 +1268,7 @@ fn e2e_cli_run_limit_flags_refuse_a_run_without_a_query() {
         // Runs before the one-shot branch, so `-z` does not make it a query run.
         &["-z", "x", "session-eval", "--max-turns", "2"],
     ] {
-        let assert = Command::cargo_bin("hermes")
+        let assert = Command::cargo_bin("reformed")
             .expect("hermes binary")
             .env("HERMES_HOME", dir.path())
             .args(args)
@@ -1292,7 +1292,7 @@ fn e2e_cli_run_limit_flags_refuse_a_slash_command() {
         &["-z", "/init", "--max-turns", "2"][..],
         &["chat", "--query", "/help", "--max-cost", "1"],
     ] {
-        let assert = Command::cargo_bin("hermes")
+        let assert = Command::cargo_bin("reformed")
             .expect("hermes binary")
             .current_dir(dir.path())
             .env("HERMES_HOME", dir.path())
@@ -1312,7 +1312,7 @@ fn e2e_cli_run_limit_flags_refuse_a_slash_command() {
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
     }
     // `chat --query -` reads the query from standard input before the slash check.
-    let assert = Command::cargo_bin("hermes")
+    let assert = Command::cargo_bin("reformed")
         .expect("hermes binary")
         .current_dir(dir.path())
         .env("HERMES_HOME", dir.path())
@@ -1336,7 +1336,7 @@ fn e2e_cli_query_file_dispatches_and_reports_input_errors() {
     let prompt = dir.path().join("my prompt.txt");
     fs::write(&prompt, b"\xef\xbb\xbf/help\r\n").unwrap();
     let command = || {
-        let mut cmd = Command::cargo_bin("hermes").expect("hermes binary");
+        let mut cmd = Command::cargo_bin("reformed").expect("reformed binary");
         cmd.current_dir(dir.path())
             .env("HERMES_HOME", dir.path())
             .arg("chat");

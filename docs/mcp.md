@@ -1,21 +1,21 @@
 # MCP Runtime
 
-Hermes Agent Ultra supports MCP in both directions:
+Reformed Agent supports MCP in both directions:
 
-- MCP client mode: connect Hermes Ultra to external MCP servers and expose their tools to the runtime.
-- MCP server mode: run `hermes-ultra mcp serve` so another MCP client can call Hermes Ultra tools over stdio.
+- MCP client mode: connect Reformed Agent to external MCP servers and expose their tools to the runtime.
+- MCP server mode: run `reformed mcp serve` so another MCP client can call Reformed Agent tools over stdio.
 
-The implementation is Rust-native in `crates/hermes-mcp` and is surfaced through `hermes-ultra mcp ...` commands.
+The implementation is Rust-native in `crates/hermes-mcp` and is surfaced through `reformed mcp ...` commands.
 
 ## Client Configuration
 
 Add MCP servers with the CLI:
 
 ```bash
-hermes-ultra mcp add filesystem --command npx --parallel-tools
-hermes-ultra mcp add remote-api --url https://example.com/mcp
-hermes-ultra mcp list
-hermes-ultra mcp test remote-api
+reformed mcp add filesystem --command npx --parallel-tools
+reformed mcp add remote-api --url https://example.com/mcp
+reformed mcp list
+reformed mcp test remote-api
 ```
 
 The CLI keeps `mcp_servers.json` and `config.yaml` synchronized under the Hermes home directory.
@@ -54,7 +54,7 @@ message per line, as the MCP specification's stdio transport frames it, then the
 initialize handshake. Set `stdio_mode: standard_stdio` to also discover support
 for MCP 2026-07-28 first; if discovery is unsupported or the server stays silent,
 Hermes tries initialize on the same process. Set `stdio_mode: legacy_framed` for
-a server that only reads Content-Length headers, such as `hermes-ultra mcp serve`
+a server that only reads Content-Length headers, such as `reformed mcp serve`
 (also run as `hermes mcp serve`) built before 24 November 2026. Until then the
 default was `legacy_framed`, so an entry for such a server now needs that line.
 
@@ -63,7 +63,7 @@ with an error naming the `stdio_mode` to set. A server that stays silent instead
 fails at the connect timeout, and that error names the setting too. Blank lines
 between messages are skipped.
 
-`hermes-ultra mcp serve` answers either framing: it judges the client's framing
+`reformed mcp serve` answers either framing: it judges the client's framing
 from its first message and replies in kind.
 
 ```yaml
@@ -137,7 +137,7 @@ Parallel discovery gives each configured server an independent connection future
 
 ## Sampling
 
-MCP servers can ask the Hermes Ultra client to run an LLM request with `sampling/createMessage`. Configure policy in Rust with `SamplingConfig` and a callback:
+MCP servers can ask the Reformed Agent client to run an LLM request with `sampling/createMessage`. Configure policy in Rust with `SamplingConfig` and a callback:
 
 ```rust
 use std::sync::Arc;
@@ -146,7 +146,7 @@ use hermes_mcp::{LlmCallback, McpClient, McpServerConfig, SamplingConfig};
 
 let callback: LlmCallback = Arc::new(|request| {
     Box::pin(async move {
-        // Route `request` to the selected Hermes Ultra model backend.
+        // Route `request` to the selected Reformed Agent model backend.
         Ok(serde_json::json!({
             "choices": [{
                 "message": {
@@ -177,10 +177,10 @@ Use `SamplingConfig { enabled: false, .. }` for untrusted servers.
 
 ## Server Mode
 
-Run Hermes Ultra as an MCP stdio server:
+Run Reformed Agent as an MCP stdio server:
 
 ```bash
-hermes-ultra mcp serve
+reformed mcp serve
 ```
 
 Example MCP client config:
@@ -188,24 +188,24 @@ Example MCP client config:
 ```json
 {
   "mcpServers": {
-    "hermes-ultra": {
-      "command": "hermes-ultra",
+    "reformed-agent": {
+      "command": "reformed",
       "args": ["mcp", "serve"]
     }
   }
 }
 ```
 
-The server exposes Hermes Ultra tool definitions through MCP `tools/list` and runs tool calls through the same Rust tool registry used by the agent runtime.
+The server exposes Reformed Agent tool definitions through MCP `tools/list` and runs tool calls through the same Rust tool registry used by the agent runtime.
 
 ## Sentrux Profile
 
-Hermes Ultra includes a convenience profile for the Sentrux MCP backend:
+Reformed Agent includes a convenience profile for the Sentrux MCP backend:
 
 ```bash
-hermes-ultra mcp sentrux
-hermes-ultra mcp sentrux-status
-hermes-ultra mcp sentrux-remove
+reformed mcp sentrux
+reformed mcp sentrux-status
+reformed mcp sentrux-remove
 ```
 
 This configures the Sentrux MCP command in both JSON and YAML config surfaces and marks it as safe for parallel tool calls.

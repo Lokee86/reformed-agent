@@ -232,3 +232,28 @@ fn registered_tool_schema_returns_an_independent_copy() {
     assert_eq!(fresh.description, expected.description);
     assert_eq!(fresh.parameters, expected.parameters);
 }
+
+#[tokio::test]
+async fn legacy_tool_call_reports_unsent_only_for_a_failed_stdio_write() {
+    let broken = || VecDeque::from([SendStep::Fail(McpError::ConnectionError("broken".into()))]);
+    let stdio = || McpServerConfig::stdio("unused-coverage-fixture", Vec::new());
+    for (config, sends, may_have_run) in [
+        (stdio(), broken(), false),
+        // The server may have acted on a POST whose reply was lost.
+        (McpServerConfig::http("http://127.0.0.1:9/mcp"), broken(), true),
+        // Written, then no reply.
+        (stdio(), VecDeque::new(), true),
+    ] {
+        let (mut client, log) = attached(ScriptedTransport {
+            sends,
+            ..ScriptedTransport::default()
+        });
+        client.config = config;
+        let (_, sent) = client
+            .call_tool_tracking_send("echo", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(sent, may_have_run);
+        assert_eq!(log.lock().unwrap().sent.len(), 1);
+    }
+}

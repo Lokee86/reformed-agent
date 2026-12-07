@@ -4,6 +4,16 @@ struct LockedOAuthStore {
     _process_lock: tokio::sync::MutexGuard<'static, ()>,
 }
 
+/// What the OAuth store refreshes read from a loop, held apart from it so a
+/// prompt-cache keep-alive, which outlives its loop, renews a credential
+/// under the same locks and back-off.
+#[derive(Clone)]
+pub(crate) struct OAuthRefresher {
+    pub(crate) tokens_path: PathBuf,
+    pub(crate) runtime_providers: HashMap<String, RuntimeProviderConfig>,
+    pub(crate) oauth_refresh_backoff: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
 impl AgentLoop {
     fn extract_provider_and_model<'a>(&self, model: &'a str) -> (String, &'a str) {
         Self::provider_and_model(self.config.provider.as_deref(), model)
@@ -273,11 +283,38 @@ impl AgentLoop {
         Some(cred.access_token.clone())
     }
 
+    fn oauth_refresher(&self) -> OAuthRefresher {
+        OAuthRefresher {
+            tokens_path: self.auth_tokens_path(),
+            runtime_providers: self.config.runtime_providers.clone(),
+            oauth_refresh_backoff: self.oauth_refresh_backoff.clone(),
+        }
+    }
+
+    async fn refresh_oauth_store_tokens_if_needed(&self) {
+        self.oauth_refresher()
+            .refresh_oauth_store_tokens_if_needed()
+            .await;
+    }
+
+    async fn refresh_oauth_store_after_unauthorized(
+        &self,
+        provider_name: &str,
+        provider: &dyn LlmProvider,
+        sent: Option<&str>,
+    ) -> bool {
+        self.oauth_refresher()
+            .refresh_oauth_store_after_unauthorized(provider_name, provider, sent)
+            .await
+    }
+}
+
+impl OAuthRefresher {
     async fn refresh_oauth_store_tokens_if_needed(&self) {
         let Some(store) = self.lock_oauth_store().await else {
             return;
         };
-        Self::store_unsaved_oauth_credentials(&store).await;
+        AgentLoop::store_unsaved_oauth_credentials(&store).await;
         // Keep this list explicit so behavior is deterministic and parity-scoped.
         self.refresh_single_oauth_store_token_if_needed(&store, "openai")
             .await;
@@ -299,7 +336,7 @@ impl AgentLoop {
         if !self.can_attempt_oauth_refresh(provider_key) {
             return;
         }
-        let Some(entries) = Self::read_oauth_store(&store.path).await else {
+        let Some(entries) = AgentLoop::read_oauth_store(&store.path).await else {
             return;
         };
         let Some(current) = entries.get(provider_key) else {
@@ -319,7 +356,7 @@ impl AgentLoop {
     /// refresh token once, stores the result and makes `provider` send the
     /// new token; when another caller has done so for `provider` since the
     /// request went out, only replays. Returns whether to send it again.
-    async fn refresh_oauth_store_after_unauthorized(
+    pub(crate) async fn refresh_oauth_store_after_unauthorized(
         &self,
         provider_name: &str,
         provider: &dyn LlmProvider,
@@ -328,13 +365,13 @@ impl AgentLoop {
         let Some(sent) = sent.filter(|key| !key.trim().is_empty()) else {
             return false;
         };
-        let Some(provider_key) = Self::oauth_store_provider_key(provider_name) else {
+        let Some(provider_key) = AgentLoop::oauth_store_provider_key(provider_name) else {
             return false;
         };
         let Some(store) = self.lock_oauth_store().await else {
             return false;
         };
-        let Some(entries) = Self::read_oauth_store(&store.path).await else {
+        let Some(entries) = AgentLoop::read_oauth_store(&store.path).await else {
             return false;
         };
         let Some(current) = entries.get(provider_key) else {
@@ -367,7 +404,7 @@ impl AgentLoop {
     /// another process could be spending the same refresh token.
     async fn lock_oauth_store(&self) -> Option<LockedOAuthStore> {
         let process_lock = OAUTH_STORE_LOCK.lock().await;
-        let path = tokio::fs::canonicalize(self.auth_tokens_path()).await.ok()?;
+        let path = tokio::fs::canonicalize(&self.tokens_path).await.ok()?;
         let mut lock_path = path.as_os_str().to_os_string();
         lock_path.push(".lock");
         let locked = tokio::task::spawn_blocking(move || {
@@ -395,7 +432,9 @@ impl AgentLoop {
             }
         }
     }
+}
 
+impl AgentLoop {
     /// `tokens.json` as it is now, with any credential exchanged but not
     /// written in place of its entry.
     async fn read_oauth_store(path: &Path) -> Option<HashMap<String, OAuthStoreCredential>> {
@@ -483,7 +522,9 @@ impl AgentLoop {
             ),
         }
     }
+}
 
+impl OAuthRefresher {
     /// Exchanges `current`'s refresh token, stores the new credential and
     /// returns its access token. A credential that cannot be written stays
     /// in memory, used in place of its entry, until a later write succeeds.
@@ -537,21 +578,19 @@ impl AgentLoop {
             }
         }
         self.mark_oauth_refresh_success(provider_key);
-        Self::store_unsaved_oauth_credentials(store).await;
+        AgentLoop::store_unsaved_oauth_credentials(store).await;
         Some(access_token)
     }
 
     fn oauth_refresh_config(&self, provider_key: &str) -> Option<(String, String)> {
         // Preferred source: unified provider config centre (runtime_providers).
         let cfg_token_url = self
-            .config
             .runtime_providers
             .get(provider_key)
             .and_then(|c| c.oauth_token_url.as_deref())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         let cfg_client_id = self
-            .config
             .runtime_providers
             .get(provider_key)
             .and_then(|c| c.oauth_client_id.as_deref())
@@ -686,7 +725,9 @@ impl AgentLoop {
             guard.remove(provider_key);
         }
     }
+}
 
+impl AgentLoop {
     fn auth_tokens_path(&self) -> PathBuf {
         let hermes_home = crate::context::resolve_hermes_home(self.config.hermes_home.as_deref());
         hermes_home.join("auth").join("tokens.json")

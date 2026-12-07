@@ -41,10 +41,10 @@ fn own_process_is_alive() {
 fn parse_pid_snapshot_line_rejects_empty_and_commandless() {
     assert!(parse_pid_snapshot_line("   ").is_none());
     assert!(parse_pid_snapshot_line("1 ??").is_none());
-    let snap = parse_pid_snapshot_line(" 1 ?? hermes-ultra chat ").expect("snapshot");
+    let snap = parse_pid_snapshot_line(" 1 ?? reformed chat ").expect("snapshot");
     assert_eq!(snap.ppid, 1);
     assert_eq!(snap.tty, "??");
-    assert_eq!(snap.command, "hermes-ultra chat");
+    assert_eq!(snap.command, "reformed chat");
 }
 
 #[cfg(unix)]

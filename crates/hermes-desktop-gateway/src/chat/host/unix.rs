@@ -118,16 +118,16 @@ fn hardline(command: &str) -> Option<String> {
     }
 }
 
-/// `cli.exec {argv, timeout?}`: the `hermes` CLI beside this executable, with no shell, for
+/// `cli.exec {argv, timeout?}`: the `reformed` CLI beside this executable, with no shell, for
 /// the exact argument sequences [`allowed`] lists; anything else is answered as blocked.
 pub(super) async fn cli_exec(req: Request) -> Result<Value, RpcError> {
-    // Locates the sibling `hermes` binary beside the gateway; not an access decision.
+    // Locates the sibling `reformed` binary beside the gateway; not an access decision.
     // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::current_exe().ok();
     cli_exec_beside(req, exe.as_deref().and_then(Path::parent)).await
 }
 
-/// [`cli_exec`] with `bin` as the folder that holds `hermes`.
+/// [`cli_exec`] with `bin` as the folder that holds `reformed`.
 async fn cli_exec_beside(req: Request, bin: Option<&Path>) -> Result<Value, RpcError> {
     let argv = argv(&req.params)?;
     let timeout = match req.params.get("timeout") {
@@ -145,9 +145,9 @@ async fn cli_exec_beside(req: Request, bin: Option<&Path>) -> Result<Value, RpcE
         return Ok(json!({"blocked": true, "hint": BLOCKED_HINT, "code": -1, "output": ""}));
     }
     let program = bin
-        .map(|dir| dir.join("hermes"))
+        .map(|dir| dir.join("reformed"))
         .filter(|path| path.is_file())
-        .ok_or((CLI_FAILED, "hermes CLI not found".into()))?;
+        .ok_or((CLI_FAILED, "reformed CLI not found".into()))?;
     let slot = Slot::take(req.conn.id)?;
     run_cli(
         &program,
@@ -160,7 +160,7 @@ async fn cli_exec_beside(req: Request, bin: Option<&Path>) -> Result<Value, RpcE
 }
 
 const BLOCKED_HINT: &str =
-    "this command does not run from the desktop here; run `hermes` in a terminal";
+    "this command does not run from the desktop here; run `reformed` in a terminal";
 
 /// `argv`: 1 to 64 strings, each 1 to 4,096 bytes with no NUL.
 fn argv(params: &Map<String, Value>) -> Result<Vec<String>, RpcError> {

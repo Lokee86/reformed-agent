@@ -13,7 +13,7 @@ For in-chat slash commands, see [Slash Commands Reference](./slash-commands.md).
 ## Global entrypoint
 
 ```bash
-hermes [global-options] <command> [subcommand/options]
+reformed [global-options] <command> [subcommand/options]
 ```
 
 ### Global options
@@ -21,7 +21,7 @@ hermes [global-options] <command> [subcommand/options]
 | Option | Description |
 |--------|-------------|
 | `--version`, `-V` | Show version and exit. |
-| `--profile <name>`, `-p <name>` | Select which Hermes profile to use for this invocation. Overrides the sticky default set by `hermes profile use`. |
+| `--profile <name>`, `-p <name>` | Select which Hermes profile to use for this invocation. Overrides the sticky default set by `reformed profile use`. |
 | `--resume <session>`, `-r <session>` | Resume a previous session by ID or title. |
 | `--continue [name]`, `-c [name]` | Resume the most recent session, or the most recent session matching a title. |
 | `--worktree`, `-w` | Start in an isolated git worktree for parallel-agent workflows. |
@@ -36,51 +36,51 @@ hermes [global-options] <command> [subcommand/options]
 
 | Command | Purpose |
 |---------|---------|
-| `hermes chat` | Interactive or one-shot chat with the agent. |
-| `hermes model` | Interactively choose the default provider and model. |
+| `reformed chat` | Interactive or one-shot chat with the agent. |
+| `reformed model` | Interactively choose the default provider and model. |
 | `hermes fallback` | Manage fallback providers tried when the primary model errors. |
-| `hermes gateway` | Run or manage the messaging gateway service. |
-| `hermes setup` | Interactive setup wizard for all or part of the configuration. |
-| `hermes whatsapp` | Configure and pair the WhatsApp bridge. |
+| `reformed gateway` | Run or manage the messaging gateway service. |
+| `reformed setup` | Interactive setup wizard for all or part of the configuration. |
+| `reformed whatsapp` | Configure and pair the WhatsApp bridge. |
 | `hermes slack` | Slack helpers (currently: generate the app manifest with every command as a native slash). |
-| `hermes auth` | Manage credentials — add, list, remove, reset, set strategy. Handles OAuth flows for Codex/Nous/Anthropic. |
-| `hermes login` / `logout` | **Deprecated** — use `hermes auth` instead. |
-| `hermes status` | Show agent, auth, and platform status. |
-| `hermes cron` | Inspect and tick the cron scheduler. |
-| `hermes kanban` | Multi-profile collaboration board (tasks, links, dispatcher). |
-| `hermes webhook` | Manage dynamic webhook subscriptions for event-driven activation. |
+| `reformed auth` | Manage credentials — add, list, remove, reset, set strategy. Handles OAuth flows for Codex/Nous/Anthropic. |
+| `reformed login` / `logout` | **Deprecated** — use `reformed auth` instead. |
+| `reformed status` | Show agent, auth, and platform status. |
+| `reformed cron` | Inspect and tick the cron scheduler. |
+| `reformed kanban` | Multi-profile collaboration board (tasks, links, dispatcher). |
+| `reformed webhook` | Manage dynamic webhook subscriptions for event-driven activation. |
 | `hermes hooks` | Inspect, approve, or remove shell-script hooks declared in `config.yaml`. |
-| `hermes doctor` | Diagnose config and dependency issues. |
-| `hermes dump` | Copy-pasteable setup summary for support/debugging. |
-| `hermes debug` | Debug tools — upload logs and system info for support. |
-| `hermes backup` | Back up Hermes home directory to a zip file. |
+| `reformed doctor` | Diagnose config and dependency issues. |
+| `reformed dump` | Copy-pasteable setup summary for support/debugging. |
+| `reformed debug` | Debug tools — upload logs and system info for support. |
+| `reformed backup` | Back up Hermes home directory to a zip file. |
 | `hermes checkpoints` | Inspect / prune / clear `~/.hermes/checkpoints/` (the shadow store used by `/rollback`). Run with no args for a status overview. |
-| `hermes import` | Restore a Hermes backup from a zip file. |
-| `hermes logs` | View, tail, and filter agent/gateway/error log files. |
-| `hermes config` | Show, edit, migrate, and query configuration files. |
-| `hermes pairing` | Approve or revoke messaging pairing codes. |
-| `hermes skills` | Browse, install, publish, audit, and configure skills. |
+| `reformed import` | Restore a Hermes backup from a zip file. |
+| `reformed logs` | View, tail, and filter agent/gateway/error log files. |
+| `reformed config` | Show, edit, migrate, and query configuration files. |
+| `reformed pairing` | Approve or revoke messaging pairing codes. |
+| `reformed skills` | Browse, install, publish, audit, and configure skills. |
 | `hermes curator` | Background skill maintenance — status, run, pause, pin. See [Curator](../user-guide/features/curator.md). |
-| `hermes memory` | Configure external memory provider. Plugin-specific subcommands (e.g. `hermes honcho`) register automatically when their provider is active. |
-| `hermes acp` | Run Hermes as an ACP server for editor integration. |
-| `hermes mcp` | Manage MCP server configurations and run Hermes as an MCP server. |
-| `hermes plugins` | Manage Hermes Agent plugins (install, enable, disable, remove). |
-| `hermes tools` | Configure enabled tools per platform. |
-| `hermes computer-use` | Install or check the cua-driver backend (macOS Computer Use). |
-| `hermes sessions` | Browse, export, prune, rename, and delete sessions. |
-| `hermes insights` | Show token/cost/activity analytics. |
-| `hermes claw` | OpenClaw migration helpers. |
-| `hermes dashboard` | Launch the web dashboard for managing config, API keys, and sessions. |
-| `hermes profile` | Manage profiles — multiple isolated Hermes instances. |
-| `hermes completion` | Print shell completion scripts (bash/zsh/fish). |
-| `hermes version` | Show version information. |
-| `hermes update` | Pull latest code and reinstall dependencies. `--check` prints commit diff without pulling; `--backup` takes a pre-pull `HERMES_HOME` snapshot. |
-| `hermes uninstall` | Remove Hermes from the system. |
+| `reformed memory` | Configure external memory provider. Plugin-specific subcommands (e.g. `hermes honcho`) register automatically when their provider is active. |
+| `reformed acp` | Run Hermes as an ACP server for editor integration. |
+| `reformed mcp` | Manage MCP server configurations and run Hermes as an MCP server. |
+| `reformed plugins` | Manage Hermes Agent plugins (install, enable, disable, remove). |
+| `reformed tools` | Configure enabled tools per platform. |
+| `reformed computer-use` | Install or check the cua-driver backend (macOS Computer Use). |
+| `reformed sessions` | Browse, export, prune, rename, and delete sessions. |
+| `reformed insights` | Show token/cost/activity analytics. |
+| `reformed claw` | OpenClaw migration helpers. |
+| `reformed dashboard` | Launch the web dashboard for managing config, API keys, and sessions. |
+| `reformed profile` | Manage profiles — multiple isolated Hermes instances. |
+| `reformed completion` | Print shell completion scripts (bash/zsh/fish). |
+| `reformed version` | Show version information. |
+| `reformed update` | Pull latest code and reinstall dependencies. `--check` prints commit diff without pulling; `--backup` takes a pre-pull `HERMES_HOME` snapshot. |
+| `reformed uninstall` | Remove Hermes from the system. |
 
-## `hermes chat`
+## `reformed chat`
 
 ```bash
-hermes chat [options]
+reformed chat [options]
 ```
 
 Common options:
@@ -104,30 +104,30 @@ Common options:
 | `--ignore-user-config` | Ignore `~/.hermes/config.yaml` and use built-in defaults. Credentials in `.env` are still loaded. Useful for isolated CI runs, reproducible bug reports, and third-party integrations. |
 | `--ignore-rules` | Skip auto-injection of `AGENTS.md`, `SOUL.md`, `.cursorrules`, persistent memory, and preloaded skills. Combine with `--ignore-user-config` for a fully isolated run. |
 | `--source <tag>` | Session source tag for filtering (default: `cli`). Use `tool` for third-party integrations that should not appear in user session lists. |
-| `--max-turns <N>` | With `-q`, stop after N model turns and exit 3 (otherwise `max_turns` in config, default 250); see `hermes -z` below. |
+| `--max-turns <N>` | With `-q`, stop after N model turns and exit 3 (otherwise `max_turns` in config, default 250); see `reformed -z` below. |
 
 Examples:
 
 ```bash
-hermes
-hermes chat -q "Summarize the latest PRs"
-hermes chat --provider openrouter --model anthropic/claude-sonnet-4.6
-hermes chat --toolsets web,terminal,skills
-hermes chat --quiet -q "Return only JSON"
-hermes chat --worktree -q "Review this repo and open a PR"
-hermes chat --ignore-user-config --ignore-rules -q "Repro without my personal setup"
+reformed
+reformed chat -q "Summarize the latest PRs"
+reformed chat --provider openrouter --model anthropic/claude-sonnet-4.6
+reformed chat --toolsets web,terminal,skills
+reformed chat --quiet -q "Return only JSON"
+reformed chat --worktree -q "Review this repo and open a PR"
+reformed chat --ignore-user-config --ignore-rules -q "Repro without my personal setup"
 ```
 
-### `hermes -z <prompt>` — scripted one-shot
+### `reformed -z <prompt>` — scripted one-shot
 
-For programmatic callers (shell scripts, CI, cron, parent processes piping in a prompt), `hermes -z` is the purest one-shot entry point: **single prompt in, final response text out, nothing else on stdout or stderr.** No banner, no spinner, no tool previews, no `Session:` line — just the agent's final reply as plain text.
+For programmatic callers (shell scripts, CI, cron, parent processes piping in a prompt), `reformed -z` is the purest one-shot entry point: **single prompt in, final response text out, nothing else on stdout or stderr.** No banner, no spinner, no tool previews, no `Session:` line — just the agent's final reply as plain text.
 
 ```bash
-hermes -z "What's the capital of France?"
+reformed -z "What's the capital of France?"
 # → Paris.
 
 # Parent scripts can cleanly capture the response:
-answer=$(hermes -z "summarize this" < /path/to/file.txt)
+answer=$(reformed -z "summarize this" < /path/to/file.txt)
 ```
 
 Per-run overrides (no mutation to `~/.hermes/config.yaml`):
@@ -140,21 +140,21 @@ Per-run overrides (no mutation to `~/.hermes/config.yaml`):
 | `--max-cost <USD>` | none | Stop once the estimated spend reaches USD; overrides `agent.max_session_cost_usd` (0: no cap) |
 
 ```bash
-hermes -z "…" --provider openrouter --model openai/gpt-5.5
+reformed -z "…" --provider openrouter --model openai/gpt-5.5
 # or:
-HERMES_INFERENCE_MODEL=anthropic/claude-sonnet-4.6 hermes -z "…"
+HERMES_INFERENCE_MODEL=anthropic/claude-sonnet-4.6 reformed -z "…"
 ```
 
-When `--max-turns` or `--max-cost` stops the run, the reply so far is still printed, one stderr line names the limit and the exit code is 3. Otherwise `-z` exits 0 when the run ends (a limit set only in config included; a cost stop prints the guard's note on stderr), 1 on an error and 2 on a usage error such as `--max-cost NaN`. `--max-cost` needs priced replies: when the run's estimated spend stays $0 (no usage or price reported, or a $0 price), the cap could not stop it, so the reply is printed, stderr says the cap was not enforced and the exit code is 1, even when `--max-turns` also stopped the run (an interrupted run excepted). The cost cap is an estimate from each reply's reported usage and the model's listed price. It is checked after each reply, so spend can pass it by up to one reply; the reply that crosses it is kept and its text, if any, is printed, and the exit code is 3 even when that reply was the complete final answer (stdout then holds the whole answer). A reply with no usage or no listed price counts as $0, so a run that moves to such a model part way can pass the cap. At 80% of the cap the run switches to the first fallback model (`fallback_model`, `fallback_models` or `HERMES_FALLBACK_MODELS`), or to `openai:gpt-4o-mini` on OpenAI when none is set. A `--max-turns` stop asks the model for a summary in one more request, which the cost cap does not count. The summary request after a tool-loop guard stop (tool calls failing turn after turn) is not counted either; it cannot follow a cost stop, so spend still passes the cap by at most one reply. A query run the flags accept starts no sub-agent: `delegate_task` returns a pending request and spends nothing. Either flag also turns off, for that run, the end-of-run memory and skill review and the running of cron jobs (due jobs and the `cronjob` tool's `run`, which is refused), as each runs its own loop, which the limits would not count. A slash command (such as `/init` or a skill command) and a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` run in the app runtime, which can start one. Requests a tool makes itself (`vision_analyze`, `video_analyze`, `browser_vision`, `image_generate`, `video_generate`, `text_to_speech`, `tts_premium`, `web_search`, `web_extract`, `web_crawl`, `session_search` summaries and `mixture_of_agents`) are not counted by either flag. Both flags also apply to `hermes chat -q`; a command run without a query, a slash command and a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` refuse them with exit 1.
+When `--max-turns` or `--max-cost` stops the run, the reply so far is still printed, one stderr line names the limit and the exit code is 3. Otherwise `-z` exits 0 when the run ends (a limit set only in config included; a cost stop prints the guard's note on stderr), 1 on an error and 2 on a usage error such as `--max-cost NaN`. `--max-cost` needs priced replies: when the run's estimated spend stays $0 (no usage or price reported, or a $0 price), the cap could not stop it, so the reply is printed, stderr says the cap was not enforced and the exit code is 1, even when `--max-turns` also stopped the run (an interrupted run excepted). The cost cap is an estimate from each reply's reported usage and the model's listed price. It is checked after each reply, so spend can pass it by up to one reply; the reply that crosses it is kept and its text, if any, is printed, and the exit code is 3 even when that reply was the complete final answer (stdout then holds the whole answer). A reply with no usage or no listed price counts as $0, so a run that moves to such a model part way can pass the cap. At 80% of the cap the run switches to the first fallback model (`fallback_model`, `fallback_models` or `HERMES_FALLBACK_MODELS`), or to `openai:gpt-4o-mini` on OpenAI when none is set. A `--max-turns` stop asks the model for a summary in one more request, which the cost cap does not count. The summary request after a tool-loop guard stop (tool calls failing turn after turn) is not counted either; it cannot follow a cost stop, so spend still passes the cap by at most one reply. A query run the flags accept starts no sub-agent: `delegate_task` returns a pending request and spends nothing. Either flag also turns off, for that run, the end-of-run memory and skill review and the running of cron jobs (due jobs and the `cronjob` tool's `run`, which is refused), as each runs its own loop, which the limits would not count. A slash command (such as `/init` or a skill command) and a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` run in the app runtime, which can start one. Requests a tool makes itself (`vision_analyze`, `video_analyze`, `browser_vision`, `image_generate`, `video_generate`, `text_to_speech`, `tts_premium`, `web_search`, `web_extract`, `web_crawl`, `session_search` summaries and `mixture_of_agents`) are not counted by either flag. Both flags also apply to `reformed chat -q`; a command run without a query, a slash command and a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` refuse them with exit 1.
 
-Same agent, same tools, same skills — just strips every interactive / cosmetic layer. If you need tool output in the transcript too, use `hermes chat -q` instead; `-z` is explicitly for "I only want the final answer".
+Same agent, same tools, same skills — just strips every interactive / cosmetic layer. If you need tool output in the transcript too, use `reformed chat -q` instead; `-z` is explicitly for "I only want the final answer".
 
-## `hermes model`
+## `reformed model`
 
 Interactive provider + model selector. **This is the command for adding new providers, setting up API keys, and running OAuth flows.** Run it from your terminal — not from inside an active Hermes chat session.
 
 ```bash
-hermes model
+reformed model
 ```
 
 Use this when you want to:
@@ -165,12 +165,12 @@ Use this when you want to:
 - configure a custom/self-hosted endpoint
 - save the new default into config
 
-:::warning hermes model vs /model — know the difference
-**`hermes model`** (run from your terminal, outside any Hermes session) is the **full provider setup wizard**. It can add new providers, run OAuth flows, prompt for API keys, and configure endpoints.
+:::warning reformed model vs /model — know the difference
+**`reformed model`** (run from your terminal, outside any Hermes session) is the **full provider setup wizard**. It can add new providers, run OAuth flows, prompt for API keys, and configure endpoints.
 
 **`/model`** (typed inside an active Hermes chat session) can only **switch between providers and models you've already set up**. It cannot add new providers, run OAuth, or prompt for API keys.
 
-**If you need to add a new provider:** Exit your Hermes session first (`Ctrl+C` or `/quit`), then run `hermes model` from your terminal prompt.
+**If you need to add a new provider:** Exit your Hermes session first (`Ctrl+C` or `/quit`), then run `reformed model` from your terminal prompt.
 :::
 
 ### `/model` slash command (mid-session)
@@ -194,15 +194,15 @@ By default, `/model` changes apply **to the current session only**. Add `--globa
 ```
 
 :::info What if I only see OpenRouter models?
-If you've only configured OpenRouter, `/model` will only show OpenRouter models. To add another provider (Anthropic, DeepSeek, Copilot, etc.), exit your session and run `hermes model` from the terminal.
+If you've only configured OpenRouter, `/model` will only show OpenRouter models. To add another provider (Anthropic, DeepSeek, Copilot, etc.), exit your session and run `reformed model` from the terminal.
 :::
 
 Provider and base URL changes are persisted to `config.yaml` automatically. When switching away from a custom endpoint, the stale base URL is cleared to prevent it leaking into other providers.
 
-## `hermes gateway`
+## `reformed gateway`
 
 ```bash
-hermes gateway <subcommand>
+reformed gateway <subcommand>
 ```
 
 Subcommands:
@@ -222,16 +222,16 @@ Options:
 
 | Option | Description |
 |--------|-------------|
-| `--all` | On `start` / `restart` / `stop`: act on **every profile's** gateway, not just the active `HERMES_HOME`. Useful if you run multiple profiles side-by-side and want to restart them all after `hermes update`. |
+| `--all` | On `start` / `restart` / `stop`: act on **every profile's** gateway, not just the active `HERMES_HOME`. Useful if you run multiple profiles side-by-side and want to restart them all after `reformed update`. |
 
 :::tip WSL users
-Use `hermes gateway run` instead of `hermes gateway start` — WSL's systemd support is unreliable. Wrap it in tmux for persistence: `tmux new -s hermes 'hermes gateway run'`. See [WSL FAQ](/docs/reference/faq#wsl-gateway-keeps-disconnecting-or-hermes-gateway-start-fails) for details.
+Use `reformed gateway run` instead of `reformed gateway start` — WSL's systemd support is unreliable. Wrap it in tmux for persistence: `tmux new -s hermes 'hermes gateway run'`. See [WSL FAQ](/docs/reference/faq#wsl-gateway-keeps-disconnecting-or-hermes-gateway-start-fails) for details.
 :::
 
-## `hermes setup`
+## `reformed setup`
 
 ```bash
-hermes setup [model|tts|terminal|gateway|tools|agent] [--non-interactive] [--reset] [--quick] [--reconfigure]
+reformed setup [model|tts|terminal|gateway|tools|agent] [--non-interactive] [--reset] [--quick] [--reconfigure]
 ```
 
 **First run:** launches the first-time wizard.
@@ -255,12 +255,12 @@ Options:
 | `--quick` | On returning-user runs: only prompt for items that are missing or unset. Skip items you already have configured. |
 | `--non-interactive` | Use defaults / environment values without prompts. |
 | `--reset` | Reset configuration to defaults before setup. |
-| `--reconfigure` | Backwards-compat alias — bare `hermes setup` on an existing install now does this by default. |
+| `--reconfigure` | Backwards-compat alias — bare `reformed setup` on an existing install now does this by default. |
 
-## `hermes whatsapp`
+## `reformed whatsapp`
 
 ```bash
-hermes whatsapp
+reformed whatsapp
 ```
 
 Runs the WhatsApp pairing/setup flow, including mode selection and QR-code pairing.
@@ -288,39 +288,39 @@ reinstall if scopes or slash commands changed.
 | `--description DESC` | default blurb | Bot description shown in the Slack app directory. |
 | `--slashes-only` | off | Emit only `features.slash_commands` for merging into a manually-maintained manifest. |
 
-Run `hermes slack manifest --write` again after `hermes update` to pick
+Run `hermes slack manifest --write` again after `reformed update` to pick
 up any new commands.
 
 
-## `hermes login` / `hermes logout` *(Deprecated)*
+## `reformed login` / `reformed logout` *(Deprecated)*
 
 :::caution
-`hermes login` has been removed. Use `hermes auth` to manage OAuth credentials, `hermes model` to select a provider, or `hermes setup` for full interactive setup.
+`reformed login` has been removed. Use `reformed auth` to manage OAuth credentials, `reformed model` to select a provider, or `reformed setup` for full interactive setup.
 :::
 
-## `hermes auth`
+## `reformed auth`
 
 Manage credential pools for same-provider key rotation. See [Credential Pools](/docs/user-guide/features/credential-pools) for full documentation.
 
 ```bash
-hermes auth                                              # Interactive wizard
-hermes auth list                                         # Show all pools
-hermes auth list openrouter                              # Show specific provider
-hermes auth add openrouter --api-key sk-or-v1-xxx        # Add API key
-hermes auth add anthropic --type oauth                   # Add OAuth credential
-hermes auth remove openrouter 2                          # Remove by index
-hermes auth reset openrouter                             # Clear cooldowns
-hermes auth status anthropic                             # Show auth status for a provider
-hermes auth logout anthropic                             # Log out and clear stored auth state
-hermes auth spotify                                      # Authenticate Hermes with Spotify via PKCE
+reformed auth                                              # Interactive wizard
+reformed auth list                                         # Show all pools
+reformed auth list openrouter                              # Show specific provider
+reformed auth add openrouter --api-key sk-or-v1-xxx        # Add API key
+reformed auth add anthropic --type oauth                   # Add OAuth credential
+reformed auth remove openrouter 2                          # Remove by index
+reformed auth reset openrouter                             # Clear cooldowns
+reformed auth status anthropic                             # Show auth status for a provider
+reformed auth logout anthropic                             # Log out and clear stored auth state
+reformed auth spotify                                      # Authenticate Hermes with Spotify via PKCE
 ```
 
 Subcommands: `add`, `list`, `remove`, `reset`, `status`, `logout`, `spotify`. When called with no subcommand, launches the interactive management wizard.
 
-## `hermes status`
+## `reformed status`
 
 ```bash
-hermes status [--all] [--deep]
+reformed status [--all] [--deep]
 ```
 
 | Option | Description |
@@ -328,10 +328,10 @@ hermes status [--all] [--deep]
 | `--all` | Show all details in a shareable redacted format. |
 | `--deep` | Run deeper checks that may take longer. |
 
-## `hermes cron`
+## `reformed cron`
 
 ```bash
-hermes cron <list|create|edit|pause|resume|run|remove|status|tick>
+reformed cron <list|create|edit|pause|resume|run|remove|status|tick>
 ```
 
 | Subcommand | Description |
@@ -346,10 +346,10 @@ hermes cron <list|create|edit|pause|resume|run|remove|status|tick>
 | `status` | Check whether the cron scheduler is running. |
 | `tick` | Run due jobs once and exit. |
 
-## `hermes kanban`
+## `reformed kanban`
 
 ```bash
-hermes kanban [--board <slug>] <action> [options]
+reformed kanban [--board <slug>] <action> [options]
 ```
 
 Multi-profile, multi-project collaboration board. Each install can host many boards (one per project, repo, or domain); each board is a standalone queue with its own SQLite DB and dispatcher scope. New installs start with one board called `default`, whose DB is `~/.hermes/kanban.db` for back-compat; additional boards live at `~/.hermes/kanban/boards/<slug>/kanban.db`. The gateway-embedded dispatcher sweeps every board per tick.
@@ -358,9 +358,9 @@ Multi-profile, multi-project collaboration board. Each install can host many boa
 
 | Flag | Purpose |
 |------|---------|
-| `--board <slug>` | Operate on a specific board. Defaults to the current board (set via `hermes kanban boards switch`, the `HERMES_KANBAN_BOARD` env var, or `default`). |
+| `--board <slug>` | Operate on a specific board. Defaults to the current board (set via `reformed kanban boards switch`, the `HERMES_KANBAN_BOARD` env var, or `default`). |
 
-**This is the human / scripting surface.** Agent workers spawned by the dispatcher drive the board through a dedicated `kanban_*` [toolset](/docs/user-guide/features/kanban#how-workers-interact-with-the-board) (`kanban_show`, `kanban_complete`, `kanban_block`, `kanban_create`, `kanban_link`, `kanban_comment`, `kanban_heartbeat`) instead of shelling to `hermes kanban`. Workers have `HERMES_KANBAN_BOARD` pinned in their env so they physically cannot see other boards.
+**This is the human / scripting surface.** Agent workers spawned by the dispatcher drive the board through a dedicated `kanban_*` [toolset](/docs/user-guide/features/kanban#how-workers-interact-with-the-board) (`kanban_show`, `kanban_complete`, `kanban_block`, `kanban_create`, `kanban_link`, `kanban_comment`, `kanban_heartbeat`) instead of shelling to `reformed kanban`. Workers have `HERMES_KANBAN_BOARD` pinned in their env so they physically cannot see other boards.
 
 | Action | Purpose |
 |--------|---------|
@@ -393,16 +393,16 @@ Examples:
 
 ```bash
 # Create a second board and put a task on it without switching away.
-hermes kanban boards create atm10-server --name "ATM10 Server" --icon 🎮
-hermes kanban --board atm10-server create "Restart server" --assignee ops
+reformed kanban boards create atm10-server --name "ATM10 Server" --icon 🎮
+reformed kanban --board atm10-server create "Restart server" --assignee ops
 
 # Switch the active board for subsequent calls.
-hermes kanban boards switch atm10-server
-hermes kanban list                  # shows atm10-server tasks
+reformed kanban boards switch atm10-server
+reformed kanban list                  # shows atm10-server tasks
 
 # Archive a board (recoverable) or hard-delete it.
-hermes kanban boards rm atm10-server
-hermes kanban boards rm atm10-server --delete
+reformed kanban boards rm atm10-server
+reformed kanban boards rm atm10-server --delete
 ```
 
 Board resolution order (highest precedence first): `--board <slug>` flag → `HERMES_KANBAN_BOARD` env var → `~/.hermes/kanban/current` file → `default`.
@@ -411,10 +411,10 @@ All actions are also available as a slash command in the gateway (`/kanban …`)
 
 For the full design — comparison with Cline Kanban / Paperclip / NanoClaw / Gemini Enterprise, eight collaboration patterns, four user stories, concurrency correctness proof — see `docs/hermes-kanban-v1-spec.pdf` in the repository or the [Kanban user guide](/docs/user-guide/features/kanban).
 
-## `hermes webhook`
+## `reformed webhook`
 
 ```bash
-hermes webhook <subscribe|list|remove|test>
+reformed webhook <subscribe|list|remove|test>
 ```
 
 Manage dynamic webhook subscriptions for event-driven agent activation. Requires the webhook platform to be enabled in config — if not configured, prints setup instructions.
@@ -426,10 +426,10 @@ Manage dynamic webhook subscriptions for event-driven agent activation. Requires
 | `remove` / `rm` | Delete a dynamic subscription. Static routes from config.yaml are not affected. |
 | `test` | Send a test POST to verify a subscription is working. |
 
-### `hermes webhook subscribe`
+### `reformed webhook subscribe`
 
 ```bash
-hermes webhook subscribe <name> [options]
+reformed webhook subscribe <name> [options]
 ```
 
 | Option | Description |
@@ -445,20 +445,20 @@ hermes webhook subscribe <name> [options]
 
 Subscriptions persist to `~/.hermes/webhook_subscriptions.json` and are hot-reloaded by the webhook adapter without a gateway restart.
 
-## `hermes doctor`
+## `reformed doctor`
 
 ```bash
-hermes doctor [--fix]
+reformed doctor [--fix]
 ```
 
 | Option | Description |
 |--------|-------------|
 | `--fix` | Attempt automatic repairs where possible. |
 
-## `hermes dump`
+## `reformed dump`
 
 ```bash
-hermes dump [--show-keys]
+reformed dump [--show-keys]
 ```
 
 Outputs a compact, plain-text summary of your entire Hermes setup. Designed to be copy-pasted into Discord, GitHub issues, or Telegram when asking for support — no ANSI colors, no special formatting, just data.
@@ -485,7 +485,7 @@ Outputs a compact, plain-text summary of your entire Hermes setup. Designed to b
 ### Example output
 
 ```
---- hermes dump ---
+--- reformed dump ---
 version:          0.8.0 (2026.4.8) [af4abd2f]
 os:               Linux 6.14.0-37-generic x86_64
 python:           3.11.14
@@ -528,13 +528,13 @@ config_overrides:
 - Quick sanity check when something isn't working
 
 :::tip
-`hermes dump` is specifically designed for sharing. For interactive diagnostics, use `hermes doctor`. For a visual overview, use `hermes status`.
+`reformed dump` is specifically designed for sharing. For interactive diagnostics, use `reformed doctor`. For a visual overview, use `reformed status`.
 :::
 
-## `hermes debug`
+## `reformed debug`
 
 ```bash
-hermes debug share [options]
+reformed debug share [options]
 ```
 
 Upload a debug report (system info + recent logs) to a paste service and get a shareable URL. Useful for quick support requests — includes everything a helper needs to diagnose your issue.
@@ -552,16 +552,16 @@ Paste services tried in order: paste.rs, dpaste.com.
 ### Examples
 
 ```bash
-hermes debug share              # Upload debug report, print URL
-hermes debug share --lines 500  # Include more log lines
-hermes debug share --expire 30  # Keep paste for 30 days
-hermes debug share --local      # Print report to terminal (no upload)
+reformed debug share              # Upload debug report, print URL
+reformed debug share --lines 500  # Include more log lines
+reformed debug share --expire 30  # Keep paste for 30 days
+reformed debug share --local      # Print report to terminal (no upload)
 ```
 
-## `hermes backup`
+## `reformed backup`
 
 ```bash
-hermes backup [options]
+reformed backup [options]
 ```
 
 Create a zip archive of your Hermes configuration, skills, sessions, and data. The backup excludes the hermes-agent codebase itself.
@@ -583,10 +583,10 @@ The backup uses SQLite's `backup()` API for safe copying, so it works correctly 
 ### Examples
 
 ```bash
-hermes backup                           # Full backup to ~/hermes-backup-*.zip
-hermes backup -o /tmp/hermes.zip        # Full backup to specific path
-hermes backup --quick                   # Quick state-only snapshot
-hermes backup --quick --label "pre-upgrade"  # Quick snapshot with label
+reformed backup                           # Full backup to ~/hermes-backup-*.zip
+reformed backup -o /tmp/hermes.zip        # Full backup to specific path
+reformed backup --quick                   # Quick state-only snapshot
+reformed backup --quick --label "pre-upgrade"  # Quick snapshot with label
 ```
 
 ## `hermes checkpoints`
@@ -627,10 +627,10 @@ hermes checkpoints clear -f                         # wipe everything
 
 See [Checkpoints and `/rollback`](../user-guide/checkpoints-and-rollback.md) for the full architecture and the in-session commands.
 
-## `hermes import`
+## `reformed import`
 
 ```bash
-hermes import <zipfile> [options]
+reformed import <zipfile> [options]
 ```
 
 Restore a previously created Hermes backup into your Hermes home directory. All files in the archive overwrite existing files in your Hermes home; `--force` only skips the confirmation prompt that fires when the target already has a Hermes installation.
@@ -645,14 +645,14 @@ Stop the gateway before importing to avoid conflicts with running processes.
 
 ### Examples
 ```bash
-hermes import ~/hermes-backup-20260423.zip           # Prompts before overwriting existing config
-hermes import ~/hermes-backup-20260423.zip --force   # Overwrite without prompting
+reformed import ~/hermes-backup-20260423.zip           # Prompts before overwriting existing config
+reformed import ~/hermes-backup-20260423.zip --force   # Overwrite without prompting
 ```
 
-## `hermes logs`
+## `reformed logs`
 
 ```bash
-hermes logs [log_name] [options]
+reformed logs [log_name] [options]
 ```
 
 View, tail, and filter Hermes log files. All logs are stored in `~/.hermes/logs/` (or `<profile>/logs/` for non-default profiles).
@@ -681,25 +681,25 @@ View, tail, and filter Hermes log files. All logs are stored in `~/.hermes/logs/
 
 ```bash
 # View the last 50 lines of agent.log (default)
-hermes logs
+reformed logs
 
 # Follow agent.log in real time
-hermes logs -f
+reformed logs -f
 
 # View the last 100 lines of gateway.log
-hermes logs gateway -n 100
+reformed logs gateway -n 100
 
 # Show only warnings and errors from the last hour
-hermes logs --level WARNING --since 1h
+reformed logs --level WARNING --since 1h
 
 # Filter by a specific session
-hermes logs --session abc123
+reformed logs --session abc123
 
 # Follow errors.log, starting from 30 minutes ago
-hermes logs errors --since 30m -f
+reformed logs errors --since 30m -f
 
 # List all log files with their sizes
-hermes logs list
+reformed logs list
 ```
 
 ### Filtering
@@ -708,19 +708,19 @@ Filters can be combined. When multiple filters are active, a log line must pass 
 
 ```bash
 # WARNING+ lines from the last 2 hours containing session "tg-12345"
-hermes logs --level WARNING --since 2h --session tg-12345
+reformed logs --level WARNING --since 2h --session tg-12345
 ```
 
 Lines without a parseable timestamp are included when `--since` is active (they may be continuation lines from a multi-line log entry). Lines without a detectable level are included when `--level` is active.
 
 ### Log rotation
 
-Hermes uses Python's `RotatingFileHandler`. Old logs are rotated automatically — look for `agent.log.1`, `agent.log.2`, etc. The `hermes logs list` subcommand shows all log files including rotated ones.
+Hermes uses Python's `RotatingFileHandler`. Old logs are rotated automatically — look for `agent.log.1`, `agent.log.2`, etc. The `reformed logs list` subcommand shows all log files including rotated ones.
 
-## `hermes config`
+## `reformed config`
 
 ```bash
-hermes config <subcommand>
+reformed config <subcommand>
 ```
 
 Subcommands:
@@ -735,10 +735,10 @@ Subcommands:
 | `check` | Check for missing or stale config. |
 | `migrate` | Add newly introduced options interactively. |
 
-## `hermes pairing`
+## `reformed pairing`
 
 ```bash
-hermes pairing <list|approve|revoke|clear-pending>
+reformed pairing <list|approve|revoke|clear-pending>
 ```
 
 | Subcommand | Description |
@@ -748,10 +748,10 @@ hermes pairing <list|approve|revoke|clear-pending>
 | `revoke <platform> <user-id>` | Revoke a user's access. |
 | `clear-pending` | Clear pending pairing codes. |
 
-## `hermes skills`
+## `reformed skills`
 
 ```bash
-hermes skills <subcommand>
+reformed skills <subcommand>
 ```
 
 Subcommands:
@@ -776,21 +776,21 @@ Subcommands:
 Common examples:
 
 ```bash
-hermes skills browse
-hermes skills browse --source official
-hermes skills search react --source skills-sh
-hermes skills search https://mintlify.com/docs --source well-known
-hermes skills inspect official/security/1password
-hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
-hermes skills install official/migration/openclaw-migration
-hermes skills install skills-sh/anthropics/skills/pdf --force
-hermes skills install https://sharethis.chat/SKILL.md                     # Direct URL (single-file SKILL.md)
-hermes skills install https://example.com/SKILL.md --name my-skill        # Override name when frontmatter has none
-hermes skills check
-hermes skills update
-hermes skills config
-hermes skills reset google-workspace
-hermes skills reset google-workspace --restore --yes
+reformed skills browse
+reformed skills browse --source official
+reformed skills search react --source skills-sh
+reformed skills search https://mintlify.com/docs --source well-known
+reformed skills inspect official/security/1password
+reformed skills inspect skills-sh/vercel-labs/json-render/json-render-react
+reformed skills install official/migration/openclaw-migration
+reformed skills install skills-sh/anthropics/skills/pdf --force
+reformed skills install https://sharethis.chat/SKILL.md                     # Direct URL (single-file SKILL.md)
+reformed skills install https://example.com/SKILL.md --name my-skill        # Override name when frontmatter has none
+reformed skills check
+reformed skills update
+reformed skills config
+reformed skills reset google-workspace
+reformed skills reset google-workspace --restore --yes
 ```
 
 Notes:
@@ -828,7 +828,7 @@ The curator is an auxiliary-model background task that periodically reviews agen
 | `prune` | Manually prune skills the curator would normally clean up |
 | `list-archived` | List archived skills (recoverable via `restore`) |
 
-On a fresh install the first scheduled pass is deferred by one full `interval_hours` (7 days by default) — the gateway will not curate immediately on the first tick after `hermes update`. Use `hermes curator run --dry-run` to preview before that happens.
+On a fresh install the first scheduled pass is deferred by one full `interval_hours` (7 days by default) — the gateway will not curate immediately on the first tick after `reformed update`. Use `hermes curator run --dry-run` to preview before that happens.
 
 See [Curator](../user-guide/features/curator.md) for behavior and config.
 
@@ -843,7 +843,7 @@ Manage the fallback provider chain. Fallback providers are tried in order when t
 | Subcommand | Description |
 |------------|-------------|
 | `list` (alias: `ls`) | Show the current fallback chain (default when no subcommand) |
-| `add` | Pick a provider + model (same picker as `hermes model`) and append to the chain |
+| `add` | Pick a provider + model (same picker as `reformed model`) and append to the chain |
 | `remove` (alias: `rm`) | Pick an entry to delete from the chain |
 | `clear` | Remove all fallback entries |
 
@@ -866,10 +866,10 @@ Inspect shell-script hooks declared in `~/.hermes/config.yaml`, test them agains
 
 See [Hooks](../user-guide/features/hooks.md) for event signatures and payload shapes.
 
-## `hermes memory`
+## `reformed memory`
 
 ```bash
-hermes memory <subcommand>
+reformed memory <subcommand>
 ```
 
 Set up and manage external memory provider plugins. Available providers: honcho, openviking, mem0, hindsight, holographic, retaindb, byterover, supermemory. Only one external provider can be active at a time. Built-in memory (MEMORY.md/USER.md) is always active.
@@ -886,15 +886,15 @@ Subcommands:
 When an external memory provider is active, it may register its own top-level `hermes <provider>` command for provider-specific management (e.g. `hermes honcho` when Honcho is active). Inactive providers do not expose their subcommands. Run `hermes --help` to see what's currently wired in.
 :::
 
-## `hermes acp`
+## `reformed acp`
 
 ```bash
-hermes acp
+reformed acp
 ```
 
 Starts Hermes as an ACP (Agent Client Protocol) stdio server for editor integration.
 
-`hermes acp start` does the same, and `hermes acp status` reports the ACP setup instead of serving. Logs go to stderr, so stdout carries only protocol messages.
+`reformed acp start` does the same, and `reformed acp status` reports the ACP setup instead of serving. Logs go to stderr, so stdout carries only protocol messages.
 
 Related entrypoints:
 
@@ -911,10 +911,10 @@ pip install -e '.[acp]'
 
 See [ACP Editor Integration](../user-guide/features/acp.md) and [ACP Internals](../developer-guide/acp-internals.md).
 
-## `hermes mcp`
+## `reformed mcp`
 
 ```bash
-hermes mcp <subcommand>
+reformed mcp <subcommand>
 ```
 
 Manage MCP (Model Context Protocol) server configurations and run Hermes as an MCP server.
@@ -931,13 +931,13 @@ Manage MCP (Model Context Protocol) server configurations and run Hermes as an M
 
 See [MCP Config Reference](./mcp-config-reference.md), [Use MCP with Hermes](../guides/use-mcp-with-hermes.md), and [MCP Server Mode](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server).
 
-## `hermes plugins`
+## `reformed plugins`
 
 ```bash
-hermes plugins [subcommand]
+reformed plugins [subcommand]
 ```
 
-Unified plugin management — general plugins, memory providers, and context engines in one place. Running `hermes plugins` with no subcommand opens a composite interactive screen with two sections:
+Unified plugin management — general plugins, memory providers, and context engines in one place. Running `reformed plugins` with no subcommand opens a composite interactive screen with two sections:
 
 - **General Plugins** — multi-select checkboxes to enable/disable installed plugins
 - **Provider Plugins** — single-select configuration for Memory Provider and Context Engine. Press ENTER on a category to open a radio picker.
@@ -962,10 +962,10 @@ General plugin disabled list is stored in `config.yaml` under `plugins.disabled`
 
 See [Plugins](../user-guide/features/plugins.md) and [Build a Hermes Plugin](../guides/build-a-hermes-plugin.md).
 
-## `hermes tools`
+## `reformed tools`
 
 ```bash
-hermes tools [--summary]
+reformed tools [--summary]
 ```
 
 | Option | Description |
@@ -974,10 +974,10 @@ hermes tools [--summary]
 
 Without `--summary`, this launches the interactive per-platform tool configuration UI.
 
-## `hermes computer-use`
+## `reformed computer-use`
 
 ```bash
-hermes computer-use <subcommand>
+reformed computer-use <subcommand>
 ```
 
 Subcommands:
@@ -987,20 +987,20 @@ Subcommands:
 | `install` | Run the upstream cua-driver installer (macOS only). |
 | `status` | Print whether `cua-driver` is on `$PATH`. |
 
-`hermes computer-use install` is the stable entry point for installing the
+`reformed computer-use install` is the stable entry point for installing the
 [cua-driver](https://github.com/trycua/cua) binary used by the
 `computer_use` toolset. It runs the same upstream installer that
-`hermes tools` invokes when you first enable Computer Use, so it's safe
+`reformed tools` invokes when you first enable Computer Use, so it's safe
 to use for re-running the install if the toolset toggle didn't trigger
 it (for example, on returning-user setups).
 
-## `hermes sessions`
+## `reformed sessions`
 
 ```bash
-hermes sessions [subcommand]
+reformed sessions [subcommand]
 ```
 
-With no subcommand, `hermes sessions` runs `browse` when stdin and stdout are both terminals, else `list`.
+With no subcommand, `reformed sessions` runs `browse` when stdin and stdout are both terminals, else `list`.
 
 Subcommands:
 
@@ -1014,10 +1014,10 @@ Subcommands:
 | `stats` | Show session-store statistics. |
 | `rename <session-id> <title>` | Set or change a session title. |
 
-## `hermes insights`
+## `reformed insights`
 
 ```bash
-hermes insights [--days N] [--source platform]
+reformed insights [--days N] [--source platform]
 ```
 
 | Option | Description |
@@ -1025,10 +1025,10 @@ hermes insights [--days N] [--source platform]
 | `--days <n>` | Analyze the last `n` days (default: 30). |
 | `--source <platform>` | Filter by source such as `cli`, `telegram`, or `discord`. |
 
-## `hermes claw`
+## `reformed claw`
 
 ```bash
-hermes claw migrate [options]
+reformed claw migrate [options]
 ```
 
 Migrate your OpenClaw setup to Hermes. Reads from `~/.openclaw` (or a custom path) and writes to `~/.hermes`. Automatically detects legacy directory names (`~/.clawdbot`, `~/.moltbot`) and config filenames (`clawdbot.json`, `moltbot.json`).
@@ -1039,7 +1039,7 @@ Migrate your OpenClaw setup to Hermes. Reads from `~/.openclaw` (or a custom pat
 | `--preset <name>` | Migration preset: `full` (all compatible settings) or `user-data` (excludes infrastructure config). Neither preset imports secrets — pass `--migrate-secrets` explicitly. |
 | `--overwrite` | Overwrite existing Hermes files on conflicts (default: refuse to apply when the plan has conflicts). |
 | `--migrate-secrets` | Include API keys in migration. Required even under `--preset full`. |
-| `--no-backup` | Skip the pre-migration zip snapshot of `~/.hermes/` (by default a single restore-point archive is written to `~/.hermes/backups/pre-migration-*.zip` before apply; restorable with `hermes import`). |
+| `--no-backup` | Skip the pre-migration zip snapshot of `~/.hermes/` (by default a single restore-point archive is written to `~/.hermes/backups/pre-migration-*.zip` before apply; restorable with `reformed import`). |
 | `--source <path>` | Custom OpenClaw directory (default: `~/.openclaw`). |
 | `--workspace-target <path>` | Target directory for workspace instructions (AGENTS.md). |
 | `--skill-conflict <mode>` | Handle skill name collisions: `skip` (default), `overwrite`, or `rename`. |
@@ -1061,28 +1061,28 @@ For the complete config key mapping, SecretRef handling details, and post-migrat
 
 ```bash
 # Preview what would be migrated
-hermes claw migrate --dry-run
+reformed claw migrate --dry-run
 
 # Full migration (all compatible settings, no secrets)
-hermes claw migrate --preset full
+reformed claw migrate --preset full
 
 # Full migration including API keys
-hermes claw migrate --preset full --migrate-secrets
+reformed claw migrate --preset full --migrate-secrets
 
 # Migrate user data only (no secrets), overwrite conflicts
-hermes claw migrate --preset user-data --overwrite
+reformed claw migrate --preset user-data --overwrite
 
 # Migrate from a custom OpenClaw path
-hermes claw migrate --source /home/user/old-openclaw
+reformed claw migrate --source /home/user/old-openclaw
 ```
 
-## `hermes dashboard`
+## `reformed dashboard`
 
 ```bash
-hermes dashboard [options]
+reformed dashboard [options]
 ```
 
-Launch the web dashboard-compatible local HTTP UI/API helper for managing configuration, API keys, and monitoring sessions. Hermes Agent Ultra ships this as part of the Rust runtime; do not install the app with Python extras. See [Web Dashboard](/docs/user-guide/features/web-dashboard) for full documentation.
+Launch the web dashboard-compatible local HTTP UI/API helper for managing configuration, API keys, and monitoring sessions. Reformed Agent ships this as part of the Rust runtime; do not install the app with Python extras. See [Web Dashboard](/docs/user-guide/features/web-dashboard) for full documentation.
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -1092,16 +1092,16 @@ Launch the web dashboard-compatible local HTTP UI/API helper for managing config
 
 ```bash
 # Default — opens browser to http://127.0.0.1:9119
-hermes dashboard
+reformed dashboard
 
 # Custom port, no browser
-hermes dashboard --port 8080 --no-open
+reformed dashboard --port 8080 --no-open
 ```
 
-## `hermes profile`
+## `reformed profile`
 
 ```bash
-hermes profile <subcommand>
+reformed profile <subcommand>
 ```
 
 Manage profiles — multiple isolated Hermes instances, each with its own config, sessions, skills, and home directory.
@@ -1124,21 +1124,21 @@ Manage profiles — multiple isolated Hermes instances, each with its own config
 Examples:
 
 ```bash
-hermes profile list
-hermes profile create work --clone
-hermes profile use work
-hermes profile alias work --name h-work
-hermes profile export work -o work-backup.tar.gz
-hermes profile import work-backup.tar.gz --name restored
-hermes profile install github.com/user/my-distro --alias
-hermes profile update work
-hermes -p work chat -q "Hello from work profile"
+reformed profile list
+reformed profile create work --clone
+reformed profile use work
+reformed profile alias work --name h-work
+reformed profile export work -o work-backup.tar.gz
+reformed profile import work-backup.tar.gz --name restored
+reformed profile install github.com/user/my-distro --alias
+reformed profile update work
+reformed -p work chat -q "Hello from work profile"
 ```
 
-## `hermes completion`
+## `reformed completion`
 
 ```bash
-hermes completion [bash|zsh|fish]
+reformed completion [bash|zsh|fish]
 ```
 
 Print a shell completion script to stdout. Source the output in your shell profile for tab-completion of Hermes commands, subcommands, and profile names.
@@ -1147,19 +1147,19 @@ Examples:
 
 ```bash
 # Bash
-hermes completion bash >> ~/.bashrc
+reformed completion bash >> ~/.bashrc
 
 # Zsh
-hermes completion zsh >> ~/.zshrc
+reformed completion zsh >> ~/.zshrc
 
 # Fish
-hermes completion fish > ~/.config/fish/completions/hermes.fish
+reformed completion fish > ~/.config/fish/completions/reformed.fish
 ```
 
-## `hermes update`
+## `reformed update`
 
 ```bash
-hermes update [--check] [--backup] [--restart-gateway]
+reformed update [--check] [--backup] [--restart-gateway]
 ```
 
 Pulls the latest `hermes-agent` code and reinstalls dependencies in your venv, then re-runs the post-install hooks (MCP servers, skills sync, completion install). Safe to run on a live install.
@@ -1172,7 +1172,7 @@ Pulls the latest `hermes-agent` code and reinstalls dependencies in your venv, t
 
 Additional behavior:
 
-- **Pairing data snapshot.** Even when `--backup` is off, `hermes update` takes a lightweight snapshot of `~/.hermes/pairing/` and the Feishu comment rules before `git pull`. You can roll it back with `hermes backup restore --state pre-update` if a pull rewrites a file you were editing.
+- **Pairing data snapshot.** Even when `--backup` is off, `reformed update` takes a lightweight snapshot of `~/.hermes/pairing/` and the Feishu comment rules before `git pull`. You can roll it back with `reformed backup restore --state pre-update` if a pull rewrites a file you were editing.
 - **Legacy `hermes.service` warning.** If Hermes detects a pre-rename `hermes.service` systemd unit (instead of the current `hermes-gateway.service`), it prints a one-time migration hint so you can avoid flap-loop issues.
 - **Exit codes.** `0` on success, `1` on pull/install/post-install errors, `2` on unexpected working-tree changes that block `git pull`.
 
@@ -1180,9 +1180,9 @@ Additional behavior:
 
 | Command | Description |
 |---------|-------------|
-| `hermes version` | Print version information. |
-| `hermes update` | Pull latest changes and reinstall dependencies. |
-| `hermes uninstall [--full] [--yes]` | Remove Hermes, optionally deleting all config/data. |
+| `reformed version` | Print version information. |
+| `reformed update` | Pull latest changes and reinstall dependencies. |
+| `reformed uninstall [--full] [--yes]` | Remove Hermes, optionally deleting all config/data. |
 
 ## See also
 

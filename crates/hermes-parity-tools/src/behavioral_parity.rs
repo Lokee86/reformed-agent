@@ -1,4 +1,4 @@
-//! Behavior-level parity contract for Hermes Ultra command + TUI surfaces.
+//! Behavior-level parity contract for Reformed Agent command + TUI surfaces.
 //! Port of `scripts/run-behavioral-parity-suite.py`.
 
 use std::path::{Path, PathBuf};

@@ -313,7 +313,7 @@ mod tests {
         let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
         let _home = EnvGuard::set("HERMES_HOME", tmp.path());
-        let _ultra_home = EnvGuard::remove("HERMES_AGENT_ULTRA_HOME");
+        let _ultra_home = EnvGuard::remove("REFORMED_AGENT_HOME");
         let _api_key = EnvGuard::remove("HINDSIGHT_API_KEY");
         let _api_url = EnvGuard::remove("HINDSIGHT_API_URL");
         let _mode = EnvGuard::remove("HINDSIGHT_MODE");

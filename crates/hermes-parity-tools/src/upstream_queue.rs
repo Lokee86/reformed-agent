@@ -9,13 +9,17 @@ use std::path::Path;
 use std::process::Command;
 
 use clap::Args;
+use regex::Regex;
 
 use crate::decimal_limit::{self, DecimalLimit};
 use crate::git::{ensure_remote, fetch_remote_branch, git, git_text, python_lines, python_words};
 use crate::py::{self, Py};
 use crate::report_io::{resolve_argument, write_reports};
-use classification::{classify_ticket, python_test_only, rust_primary_surface_only, ticket_name};
-use state::{shown_path, Disposition, Overrides, Prior};
+use classification::{
+    classify_ticket, python_test_only, rust_primary_surface_only, ticket_name,
+    unshipped_surface_only,
+};
+use state::{read_cursor, shown_path, write_cursor, Disposition, Overrides, Prior};
 
 #[derive(Args, Debug)]
 pub struct UpstreamQueueArgs {
@@ -55,6 +59,13 @@ pub struct UpstreamQueueArgs {
     /// JSON with SHA and subject pattern disposition overrides.
     #[arg(long, default_value = "docs/parity/queue-overrides.json")]
     overrides: String,
+    /// JSON naming the last settled upstream commit; the queue lists only commits
+    /// that are not its ancestors. An empty value disables the cursor.
+    #[arg(long, default_value = "docs/parity/upstream-cursor.json")]
+    cursor: String,
+    /// Move the cursor over the leading commits that need no review.
+    #[arg(long)]
+    advance_cursor: bool,
 }
 
 #[derive(Default)]
@@ -105,6 +116,22 @@ fn equivalent_patches(root: &Path, local: &str, upstream: &str) -> Result<HashSe
         .collect())
 }
 
+/// A line reading `upstream <full sha>` in a local commit message records a port of that
+/// upstream commit. A passing mention inside a sentence does not, and neither does a
+/// message written elsewhere: only the local ref's own first-parent line is read, less
+/// anything upstream can reach, so history merged in from another branch never counts.
+fn cited_shas(root: &Path, local: &str, upstream: &str) -> Result<HashSet<String>, String> {
+    let ours = format!("{upstream}..{local}");
+    let log = ["log", "--first-parent", &ours, "--format=%B"];
+    let messages = git_text(root, &log, false)?;
+    let citation = Regex::new(r"(?im)^[ \t]*(?:[-*][ \t]+)?upstream[ \t]+([0-9a-f]{40})[ \t\r]*$")
+        .expect("valid citation pattern");
+    Ok(citation
+        .captures_iter(&messages)
+        .map(|citation| citation[1].to_ascii_lowercase())
+        .collect())
+}
+
 fn blob(root: &Path, reference: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
     let object = format!("{reference}:{path}");
     let output = Command::new("git")
@@ -122,6 +149,7 @@ struct Queue<'a> {
     prior: &'a Prior,
     overrides: &'a Overrides,
     patch_equivalent: &'a HashSet<String>,
+    cited: &'a HashSet<String>,
     allow_python_tests: bool,
 }
 
@@ -135,6 +163,7 @@ struct Row {
     python_only: bool,
     guarded: bool,
     rust_primary: bool,
+    needs_review: bool,
 }
 
 impl Row {
@@ -159,6 +188,7 @@ impl Row {
                 ]),
             ),
             ("classification_rule", self.rule.into()),
+            ("needs_review", self.needs_review.into()),
         ])
     }
 }
@@ -188,7 +218,8 @@ impl Queue<'_> {
         } else {
             "default_pending"
         };
-        if let Some(value) = self.overrides.sha(&commit.sha) {
+        let overridden = self.overrides.sha(&commit.sha);
+        if let Some(value) = overridden {
             rule = "sha_override";
             disposition.apply_override(value);
         }
@@ -196,13 +227,25 @@ impl Queue<'_> {
         let python_only = python_test_only(&files);
         let guarded = python_only && !self.allow_python_tests;
         let rust_primary = rust_primary_surface_only(&files);
+        let unshipped = unshipped_surface_only(&files);
+        let equivalent = self.patch_equivalent.contains(&commit.sha);
+        // A SHA override outranks a citation, and one that leaves the commit pending
+        // reopens it, so a reverted port can be put back in the queue.
+        let decided = overridden.is_some() && disposition.status != "pending";
+        let cited = overridden.is_none() && self.cited.contains(&commit.sha);
         if disposition.status == "pending" {
             // Preserve the existing precedence and release policy during the compatibility port.
-            let decision = if self.patch_equivalent.contains(&commit.sha) {
+            let decision = if equivalent {
                 Some((
                     "ported",
                     format!("patch-equivalent commit already present on {}", self.local),
                     "patch_equivalent_cherry",
+                ))
+            } else if cited {
+                Some((
+                    "ported",
+                    format!("cited as upstream in a commit message on {}", self.local),
+                    "upstream_citation",
                 ))
             } else if guarded {
                 Some((
@@ -213,6 +256,12 @@ impl Queue<'_> {
                 ))
             } else if rust_primary {
                 Some(("superseded", "rust-primary parity policy: upstream Python runtime surface commit is covered by Rust-native architecture and tracked via Rust gates".to_owned(), "rust_primary_surface_guard"))
+            } else if unshipped {
+                Some((
+                    "superseded",
+                    "unshipped surface: upstream desktop app, plugin catalogue or contributor record commit has nothing to port".to_owned(),
+                    "unshipped_surface_guard",
+                ))
             } else if self.mirrored(&files)? {
                 Some((
                     "mirrored",
@@ -233,6 +282,10 @@ impl Queue<'_> {
                 rule = applied_rule;
             }
         }
+        // Only a decision, or a rule about the files a commit touches, settles it. The
+        // runtime guard, a subject pattern (upstream writes the subject), a mirrored-file
+        // match and a status carried from an earlier report all leave it to be looked at.
+        let needs_review = !(decided || cited || equivalent || guarded || unshipped);
         let ticket = classify_ticket(&files);
         Ok(Row {
             sha: commit.sha,
@@ -244,6 +297,7 @@ impl Queue<'_> {
             python_only,
             guarded,
             rust_primary,
+            needs_review,
         })
     }
 }
@@ -251,13 +305,16 @@ impl Queue<'_> {
 struct Counts<'a> {
     tickets: BTreeMap<usize, usize>,
     dispositions: BTreeMap<&'a str, usize>,
+    needs_review: usize,
 }
 
 impl<'a> Counts<'a> {
     fn summarise(rows: &'a [Row]) -> Self {
         let mut tickets = BTreeMap::new();
         let mut dispositions = BTreeMap::new();
+        let mut needs_review = 0;
         for row in rows {
+            needs_review += usize::from(row.needs_review);
             *tickets.entry(row.ticket).or_default() += 1;
             *dispositions
                 .entry(row.disposition.status.as_str())
@@ -266,14 +323,16 @@ impl<'a> Counts<'a> {
         Self {
             tickets,
             dispositions,
+            needs_review,
         }
     }
 }
 
 fn markdown(generated: &str, range: &str, rows: &[Row], counts: &Counts<'_>) -> String {
     let total = rows.len();
+    let review = counts.needs_review;
     let mut output = format!(
-        "# Upstream Missing Patch Queue\n\nGenerated: `{generated}`\n\n- Range: `{range}`; total commits tracked: `{total}`.\n\n| Ticket | Label | Commit Count |\n| ---: | --- | ---: |\n"
+        "# Upstream Missing Patch Queue\n\nGenerated: `{generated}`\n\n- Range: `{range}`; total commits tracked: `{total}`.\n- Commits needing review: `{review}`.\n\n| Ticket | Label | Commit Count |\n| ---: | --- | ---: |\n"
     );
     for (ticket, count) in &counts.tickets {
         writeln!(output, "| #{ticket} | {} | {count} |", ticket_name(*ticket)).unwrap();
@@ -316,23 +375,48 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
         .filter(|reference| !reference.is_empty())
         .unwrap_or(local);
     let prior = Prior::load(&root, prior_ref, &out_json)?;
+    let cursor_path = if args.cursor.is_empty() {
+        None
+    } else {
+        Some(resolve_argument(&py::join(&root, &args.cursor))?)
+    };
+    let cursor = cursor_path
+        .as_deref()
+        .map(read_cursor)
+        .transpose()?
+        .flatten();
+    if args.advance_cursor && cursor.is_none() {
+        return Err("--advance-cursor needs an existing cursor file".to_owned());
+    }
+    let is_ancestor = |older: &str, newer: &str| {
+        git(&root, &["merge-base", "--is-ancestor", older, newer]).map(|output| output.ok)
+    };
 
     let range = format!("{local}..{upstream}");
-    let log = git_text(
-        &root,
-        &[
-            "log",
-            "--reverse",
-            "--no-merges",
-            "--name-only",
-            "--format=__H__%H%x09%s",
-            &range,
-        ],
-        false,
-    )?;
+    let mut log_args = vec![
+        "log",
+        "--reverse",
+        "--no-merges",
+        "--name-only",
+        "--format=__H__%H%x09%s",
+        &range,
+    ];
+    let settled;
+    if let Some(sha) = cursor.as_deref() {
+        // Upstream history is not linear, so the cursor cuts by ancestry, never by list
+        // position: every commit it cannot reach stays listed, parents before children.
+        if !is_ancestor(sha, &upstream)? && !is_ancestor(&upstream, sha)? {
+            return Err(format!(
+                "cursor {sha} is neither an ancestor nor a descendant of {upstream}"
+            ));
+        }
+        settled = format!("^{sha}");
+        log_args.extend(["--topo-order", &settled]);
+    }
+    let log = git_text(&root, &log_args, false)?;
     let commits = commits_from_log(&log);
     let mut baseline = "";
-    if !args.no_prior_baseline {
+    if cursor.is_none() && !args.no_prior_baseline {
         let merge_base = git(&root, &["merge-base", local, &upstream])?;
         if !merge_base.ok || py::strip(&merge_base.stdout).is_empty() {
             baseline = &prior.first_sha;
@@ -348,6 +432,7 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
         args.max_commits.count
     };
     let patch_equivalent = equivalent_patches(&root, local, &upstream)?;
+    let cited = cited_shas(&root, local, &upstream)?;
     let overrides = Overrides::load(&overrides_path);
     let queue = Queue {
         root: &root,
@@ -356,6 +441,7 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
         prior: &prior,
         overrides: &overrides,
         patch_equivalent: &patch_equivalent,
+        cited: &cited,
         allow_python_tests: args.allow_python_test_surfaces,
     };
     let rows: Vec<_> = commits
@@ -374,6 +460,7 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
         ("prior_source", prior.source.as_str().into()),
         ("baseline_start_sha", baseline.into()),
         ("skipped_before_baseline", skip.into()),
+        ("cursor_sha", cursor.as_deref().unwrap_or_default().into()),
     ]);
     let summary = Py::dict([
         ("total_commits", rows.len().into()),
@@ -397,6 +484,7 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
         ),
         ("overrides_path", shown_path(&overrides_path, &root).into()),
         ("patch_equivalent_count", patch_equivalent.len().into()),
+        ("needs_review", counts.needs_review.into()),
     ]);
     let report = Py::dict([
         ("generated_at_utc", generated.as_str().into()),
@@ -418,6 +506,18 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
         py::dumps(&report, Some(2), true) + "\n",
         markdown(&generated, &range, &rows, &counts),
     )?;
+    if let (true, Some(path), Some(old)) = (args.advance_cursor, &cursor_path, &cursor) {
+        let leading: Vec<_> = rows.iter().take_while(|row| !row.needs_review).collect();
+        for row in leading.into_iter().rev() {
+            // Parents are listed before children, so a settled row that descends from the
+            // old cursor has only settled commits behind it.
+            if is_ancestor(old, &row.sha)? {
+                write_cursor(path, &row.sha)?;
+                println!("upstream cursor: {old} -> {}", row.sha);
+                break;
+            }
+        }
+    }
     Ok(0)
 }
 

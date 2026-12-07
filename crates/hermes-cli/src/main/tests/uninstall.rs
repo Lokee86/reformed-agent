@@ -2,14 +2,14 @@
     fn with_clean_home(body: impl FnOnce(&std::path::Path)) {
         let _guard = env_lock();
         let saved: Vec<(&str, Option<std::ffi::OsString>)> =
-            ["HOME", "HERMES_HOME", "HERMES_AGENT_ULTRA_HOME"]
+            ["HOME", "HERMES_HOME", "REFORMED_AGENT_HOME"]
                 .into_iter()
                 .map(|key| (key, std::env::var_os(key)))
                 .collect();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HOME", tmp.path());
         std::env::remove_var("HERMES_HOME");
-        std::env::remove_var("HERMES_AGENT_ULTRA_HOME");
+        std::env::remove_var("REFORMED_AGENT_HOME");
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(tmp.path())));
         for (key, value) in saved {
             match value {
@@ -65,7 +65,7 @@
     #[test]
     fn uninstall_without_yes_names_the_home_and_removes_nothing() {
         with_clean_home(|user_home| {
-            let home = user_home.join(".hermes-agent-ultra");
+            let home = user_home.join(".reformed-agent");
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("config.yaml"), "model: own\n").unwrap();
 
@@ -83,7 +83,7 @@
     #[test]
     fn uninstall_yes_names_the_home_it_removes() {
         with_clean_home(|user_home| {
-            let home = user_home.join(".hermes-agent-ultra");
+            let home = user_home.join(".reformed-agent");
             std::fs::create_dir_all(&home).unwrap();
 
             let message = uninstall_home(&home, true).expect("uninstall");
@@ -110,14 +110,14 @@
     fn uninstall_yes_refuses_the_user_home_and_folders_that_hold_it() {
         let outer = tempfile::tempdir().expect("tempdir");
         let user_home = outer.path().join("users").join("me");
-        std::fs::create_dir_all(user_home.join(".hermes-agent-ultra")).unwrap();
+        std::fs::create_dir_all(user_home.join(".reformed-agent")).unwrap();
         std::fs::write(user_home.join("notes.txt"), "keep").unwrap();
         let _guard = env_lock();
         let saved = std::env::var_os("HOME");
         std::env::set_var("HOME", &user_home);
         let refused: Vec<bool> = [
             user_home.clone(),
-            user_home.join(".hermes-agent-ultra").join(".."),
+            user_home.join(".reformed-agent").join(".."),
             outer.path().join("users"),
             outer.path().to_path_buf(),
         ]
@@ -179,7 +179,7 @@
         with_clean_home(|user_home| {
             let upstream = make_upstream_home(user_home);
             let before = tree_snapshot(&upstream);
-            std::os::unix::fs::symlink(&upstream, user_home.join(".hermes-agent-ultra")).unwrap();
+            std::os::unix::fs::symlink(&upstream, user_home.join(".reformed-agent")).unwrap();
 
             let refused =
                 [false, true].map(|yes| uninstall_home(&hermes_config::hermes_home(), yes).is_err());

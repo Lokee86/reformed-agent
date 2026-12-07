@@ -837,7 +837,7 @@ fn content_write_body_uses_user_scoped_create_uri() {
         api_key: String::new(),
         account: "acct".to_string(),
         user: "she/a".to_string(),
-        agent: "hermes ultra".to_string(),
+        agent: "reformed-agent".to_string(),
         session_id: "session".to_string(),
         turn_count: 0,
     };

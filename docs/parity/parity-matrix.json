@@ -1,25 +1,25 @@
 {
-  "generated_at_utc": "2026-12-06T19:02:34.155279+00:00",
+  "generated_at_utc": "2026-12-06T20:53:02.881574+00:00",
   "refs": {
     "local_ref": "HEAD",
-    "local_sha": "410063fb900828a6e237e7938e86e8dcc686b90a",
+    "local_sha": "6308a77b0a25b66bbc9a7bc09708a339d3dc190c",
     "upstream_ref": "upstream/parity-reference",
     "upstream_sha": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
     "merge_base": null
   },
   "summary": {
     "commits_behind": 1,
-    "commits_ahead": 2334,
+    "commits_ahead": 2379,
     "upstream_patch_missing": 1,
     "upstream_patch_represented": 0,
-    "local_patch_unique": 2065,
+    "local_patch_unique": 2098,
     "files_only_upstream": 26785,
-    "files_only_local": 2665,
-    "files_shared_identical": 543,
-    "files_shared_different": 1073,
-    "tree_files_changed": 30277,
-    "tree_insertions": 4963500,
-    "tree_deletions": 1080559
+    "files_only_local": 2671,
+    "files_shared_identical": 542,
+    "files_shared_different": 1074,
+    "tree_files_changed": 30284,
+    "tree_insertions": 4963810,
+    "tree_deletions": 1083055
   },
   "top_upstream_only": [
     {
@@ -194,7 +194,7 @@
     },
     {
       "path": "ui-tui/src",
-      "count": 134
+      "count": 135
     },
     {
       "path": "skills/creative",
@@ -348,7 +348,7 @@
   "top_local_only": [
     {
       "path": "crates/hermes-cli",
-      "count": 388
+      "count": 390
     },
     {
       "path": "crates/hermes-parity-tools",
@@ -380,7 +380,7 @@
     },
     {
       "path": "crates/hermes-config",
-      "count": 64
+      "count": 65
     },
     {
       "path": "skills/productivity",
@@ -416,7 +416,7 @@
     },
     {
       "path": "crates/hermes-eval",
-      "count": 33
+      "count": 34
     },
     {
       "path": "crates/hermes-environments",
@@ -463,12 +463,12 @@
       "count": 16
     },
     {
-      "path": "plugins/memory",
+      "path": "crates/hermes-http",
       "count": 15
     },
     {
-      "path": "crates/hermes-http",
-      "count": 14
+      "path": "plugins/memory",
+      "count": 15
     },
     {
       "path": "crates/hermes-skills",
@@ -476,7 +476,7 @@
     },
     {
       "path": "ui-tui/src",
-      "count": 12
+      "count": 13
     },
     {
       "path": "optional-skills/creative",
@@ -672,7 +672,7 @@
   "top_unique_to_local": [
     {
       "path": "crates/hermes-cli",
-      "count": 388
+      "count": 390
     },
     {
       "path": "crates/hermes-parity-tools",
@@ -704,7 +704,7 @@
     },
     {
       "path": "crates/hermes-config",
-      "count": 64
+      "count": 65
     },
     {
       "path": "skills/productivity",
@@ -740,7 +740,7 @@
     },
     {
       "path": "crates/hermes-eval",
-      "count": 33
+      "count": 34
     },
     {
       "path": "crates/hermes-environments",
@@ -787,12 +787,12 @@
       "count": 16
     },
     {
-      "path": "plugins/memory",
+      "path": "crates/hermes-http",
       "count": 15
     },
     {
-      "path": "crates/hermes-http",
-      "count": 14
+      "path": "plugins/memory",
+      "count": 15
     },
     {
       "path": "crates/hermes-skills",
@@ -800,7 +800,7 @@
     },
     {
       "path": "ui-tui/src",
-      "count": 12
+      "count": 13
     },
     {
       "path": "optional-skills/creative",
@@ -838,7 +838,7 @@
       "name": "Compatibility and divergence policy",
       "upstream_only": 14552,
       "shared_different": 15,
-      "local_only": 823,
+      "local_only": 824,
       "risk": "critical",
       "effort": "XL"
     },
@@ -848,7 +848,7 @@
       "name": "Tests and CI parity",
       "upstream_only": 9450,
       "shared_different": 289,
-      "local_only": 146,
+      "local_only": 147,
       "risk": "critical",
       "effort": "XL"
     },
@@ -857,8 +857,8 @@
       "issue": 9,
       "name": "UX parity",
       "upstream_only": 1163,
-      "shared_different": 435,
-      "local_only": 197,
+      "shared_different": 436,
+      "local_only": 198,
       "risk": "critical",
       "effort": "XL"
     },
@@ -888,7 +888,7 @@
       "name": "Core runtime parity",
       "upstream_only": 441,
       "shared_different": 0,
-      "local_only": 755,
+      "local_only": 758,
       "risk": "critical",
       "effort": "XL"
     },
@@ -906,7 +906,7 @@
   "commit_mapping": {
     "upstream_patch_missing": 1,
     "upstream_patch_represented": 0,
-    "local_patch_unique": 2065,
+    "local_patch_unique": 2098,
     "local_patch_equivalent_to_upstream": 0,
     "upstream_patch_missing_sample": [
       "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
@@ -936,7 +936,7 @@
     ],
     "local_patch_equivalent_sample": [],
     "intentional_divergence_items": 27,
-    "intentional_divergence_covered_files": 2804
+    "intentional_divergence_covered_files": 2806
   },
   "intentional_divergence": [
     {
@@ -1104,7 +1104,7 @@
       "status": "approved",
       "workstream": "WS5",
       "summary": "Treat Rust CLI/TUI and gateway as primary UX surface; upstream web/ui-tui trees are tracked as intentional divergence unless explicitly ported.",
-      "matched_files": 1703,
+      "matched_files": 1705,
       "matched_sample": [
         "ui-tui/.npmrc",
         "ui-tui/.prettierrc",

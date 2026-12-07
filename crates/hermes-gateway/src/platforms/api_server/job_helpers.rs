@@ -226,6 +226,11 @@ fn cron_error_to_http(error: CronError) -> (HttpStatus, serde_json::Value) {
             HTTP_CONFLICT,
             api_error(format!("Job already exists: {id}"), "conflict_error", 409),
         ),
+        // A finished job's state refuses the action; the server is not at fault.
+        CronError::JobCompleted(id) => (
+            HTTP_CONFLICT,
+            api_error(format!("Job has already completed: {id}"), "conflict_error", 409),
+        ),
         other => (
             HTTP_BAD_GATEWAY,
             api_error(other.to_string(), "internal_error", 502),

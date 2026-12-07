@@ -474,14 +474,14 @@ fn export_and_import_map_to_profile_arguments() {
 #[test]
 fn export_and_import_run_the_profile_commands() {
     let _guard = crate::test_env_lock::lock();
-    let previous = std::env::var_os("HERMES_ULTRA_BIN");
-    std::env::set_var("HERMES_ULTRA_BIN", "echo");
+    let previous = std::env::var_os("REFORMED_AGENT_BIN");
+    std::env::set_var("REFORMED_AGENT_BIN", "echo");
     let ran = run_profile(profile_argv("export", &["work", "-o", "out.yaml"]).unwrap());
-    std::env::set_var("HERMES_ULTRA_BIN", "/nonexistent/hermes");
+    std::env::set_var("REFORMED_AGENT_BIN", "/nonexistent/reformed");
     let failed = run_profile(profile_argv("import", &["a.yaml"]).unwrap());
     match previous {
-        Some(value) => std::env::set_var("HERMES_ULTRA_BIN", value),
-        None => std::env::remove_var("HERMES_ULTRA_BIN"),
+        Some(value) => std::env::set_var("REFORMED_AGENT_BIN", value),
+        None => std::env::remove_var("REFORMED_AGENT_BIN"),
     }
     assert_eq!(ran, "profile export work --output out.yaml");
     assert!(

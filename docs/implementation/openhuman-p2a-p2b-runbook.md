@@ -21,7 +21,7 @@ Commands:
 
 Behavior:
 
-- Feedback writes to `~/.hermes-agent-ultra/triage/learning.json`.
+- Feedback writes to `~/.reformed-agent/triage/learning.json`.
 - Evaluation now applies bounded learned severity bias (`-3..+3`) by source and prior feedback notes.
 - Supported outcomes: `critical|confirmed|useful|neutral|false-positive|drop`.
 
@@ -49,7 +49,7 @@ Commands:
 Behavior:
 
 - Repair returns a concrete remediation plan for auth, oauth runtime gate, memory probe, and follow-up checks.
-- Snapshot writes consolidated control-plane JSON to `~/.hermes-agent-ultra/logs/integrations-snapshot-<session>-<ts>.json`.
+- Snapshot writes consolidated control-plane JSON to `~/.reformed-agent/logs/integrations-snapshot-<session>-<ts>.json`.
 
 ### 4) Boot profile thresholds
 
@@ -78,7 +78,7 @@ Commands:
 
 Behavior:
 
-- Events append to `~/.hermes-agent-ultra/walkthrough/events.jsonl`.
+- Events append to `~/.reformed-agent/walkthrough/events.jsonl`.
 - Insights summarize starts by mode, step completion/drop-off signal, and resume hint.
 
 ### 2) Compression rules recommend + autotune
@@ -99,7 +99,7 @@ Behavior:
 Env / files:
 
 - `HERMES_OAUTH_GATE_MANIFEST_PATH=<path>` (explicit override)
-- fallback: `~/.hermes-agent-ultra/oauth-gate-manifest.json`
+- fallback: `~/.reformed-agent/oauth-gate-manifest.json`
 - fallback default: built-in manifest values
 
 Behavior:

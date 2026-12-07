@@ -1,6 +1,6 @@
 # OpenHuman P0/P1 Surfaces Runbook
 
-This runbook covers the P0/P1 surfaces added for Hermes Agent Ultra.
+This runbook covers the P0/P1 surfaces added for Reformed Agent.
 
 Follow-on tranche docs:
 
@@ -34,7 +34,7 @@ What it does:
 - `/onboard` (alias)
 
 What it does:
-- Persists onboarding progress in `~/.hermes-agent-ultra/walkthrough/state.json`.
+- Persists onboarding progress in `~/.reformed-agent/walkthrough/state.json`.
 - Enables deterministic first-run and re-onboarding flows.
 
 ### 4) Layered Compression Rules
@@ -78,7 +78,7 @@ What it does:
 - `/subconscious clear`
 
 What it does:
-- Persists asynchronous background candidate tasks at `~/.hermes-agent-ultra/subconscious/queue.json`.
+- Persists asynchronous background candidate tasks at `~/.reformed-agent/subconscious/queue.json`.
 - Applies risk/approval policy before execution.
 
 ### 4) OAuth Runtime Gate

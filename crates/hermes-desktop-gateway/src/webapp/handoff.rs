@@ -62,6 +62,33 @@ impl Tickets {
         (current() == generation).then(|| Self::insert(&mut issued, kind, generation))
     }
 
+    /// [`Tickets::mint_current`] for `count` tickets under one lock: all of them, or none when the
+    /// store cannot hold them all, so a refused batch leaves no unanswered ticket behind.
+    pub fn mint_current_many(
+        &self,
+        kind: Kind,
+        generation: u64,
+        count: usize,
+        current: impl FnOnce() -> u64,
+    ) -> Option<Result<Vec<String>, &'static str>> {
+        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        (current() == generation).then(|| {
+            let mut minted = Vec::with_capacity(count);
+            for _ in 0..count {
+                match Self::insert(&mut issued, kind, generation) {
+                    Ok(ticket) => minted.push(ticket),
+                    Err(e) => {
+                        for ticket in &minted {
+                            issued.remove(ticket);
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            Ok(minted)
+        })
+    }
+
     fn insert(
         issued: &mut HashMap<String, Entry>,
         kind: Kind,
@@ -221,7 +248,7 @@ const params = new URLSearchParams(location.hash.slice(1));
 history.replaceState(null, '', location.pathname);
 const ticket = params.get('ticket') || '';
 const show = message => { document.getElementById('status').textContent = message; };
-const fail = () => show('This launch link was already used or has expired. Run hermes webapp again for a new one.');
+const fail = () => show('This launch link was already used or has expired. Run reformed webapp again for a new one.');
 if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
   fail();
 } else {
@@ -233,7 +260,7 @@ if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
       sessionStorage.setItem(`hermes.webapp.session.v1:${JSON.stringify([location.origin, basePath])}`, token);
     } catch {
       show('This browser does not let the Webapp keep its sign-in in this tab. Allow site data for this '
-        + 'address, then run hermes webapp again.');
+        + 'address, then run reformed webapp again.');
       return;
     }
     const target = new URL(`${basePath}/`, location.origin);
@@ -343,6 +370,28 @@ mod tests {
             tickets.mint(Kind::Socket, 2).is_ok(),
             "socket tickets have their own cap"
         );
+    }
+
+    /// A batch mints every ticket it asks for or none: one the store cannot hold rolls back those
+    /// already minted. Each is spent once, and a stale generation mints nothing.
+    #[test]
+    fn a_batch_mints_all_its_tickets_or_none() {
+        let tickets = Tickets::default();
+        for _ in 0..MAX_SOCKET - 4 {
+            tickets.mint(Kind::Socket, 1).unwrap();
+        }
+        let refused = tickets.mint_current_many(Kind::Socket, 1, 5, || 1);
+        assert!(matches!(refused, Some(Err(_))), "past the cap");
+        let batch = tickets
+            .mint_current_many(Kind::Socket, 1, 4, || 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(batch.len(), 4, "the refused batch left nothing behind");
+        for ticket in &batch {
+            assert_eq!(tickets.take_socket(ticket), Some(1));
+            assert_eq!(tickets.take_socket(ticket), None);
+        }
+        assert_eq!(tickets.mint_current_many(Kind::Socket, 1, 1, || 2), None);
     }
 
     /// The generation check and the rotation each run inside the tickets lock, so a sign-out

@@ -1,6 +1,6 @@
 # Session Lifecycle
 
-Hermes Ultra owns session lifecycle in the Rust runtime. This document maps the upstream gateway session concepts to the Rust surfaces that are live in this repository.
+Reformed Agent owns session lifecycle in the Rust runtime. This document maps the upstream gateway session concepts to the Rust surfaces that are live in this repository.
 
 ## Runtime Owners
 
@@ -35,4 +35,4 @@ The lifecycle contract is covered by Rust tests, including:
 
 ## Divergence From Upstream Python Docs
 
-Upstream documents the Python gateway implementation (`gateway/session.py`, `gateway/run.py`). Hermes Ultra intentionally does not vendor that Python session stack. The equivalent behavior is first-class Rust runtime behavior, with parity guarded by source-parity contracts and the tests listed above.
+Upstream documents the Python gateway implementation (`gateway/session.py`, `gateway/run.py`). Reformed Agent intentionally does not vendor that Python session stack. The equivalent behavior is first-class Rust runtime behavior, with parity guarded by source-parity contracts and the tests listed above.

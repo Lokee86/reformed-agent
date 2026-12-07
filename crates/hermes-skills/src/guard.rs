@@ -1108,7 +1108,7 @@ mod tests {
 
     #[test]
     fn test_relaxed_mode_allows_tmp_cleanup_rm() {
-        let skill = make_skill("ok", "# Skill\n1. rm -rf /tmp/hermes-ultra-cache");
+        let skill = make_skill("ok", "# Skill\n1. rm -rf /tmp/reformed-agent-cache");
         assert!(SkillGuard::with_mode(SkillGuardMode::Relaxed)
             .validate_skill(&skill)
             .is_ok());

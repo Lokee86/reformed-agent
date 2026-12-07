@@ -58,6 +58,8 @@ const CONTENT_HEAD: usize = 4_000;
 const CONTENT_TAIL: usize = 1_500;
 const TOOL_ARGS_MAX: usize = 1_500;
 const TOOL_ARGS_HEAD: usize = 1_200;
+/// Longest sample of the user's own words quoted as the language reference.
+const LANGUAGE_REFERENCE_CHARS: usize = 400;
 
 static SUMMARY_SECRET_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     vec![
@@ -427,6 +429,30 @@ Write only the summary body. Do not include any preamble or prefix."
         }
     }
 
+    /// The language rule again, ending the request with the user's latest
+    /// message as its reference. The rule alone loses to the English previous
+    /// summary and section template the model reads last. Empty when the turns
+    /// hold no user message of their own (handoff summaries are not the user).
+    fn language_anchor(turns: &[Message]) -> String {
+        turns
+            .iter()
+            .rev()
+            .filter(|m| m.role == MessageRole::User && !is_summary_handoff_message(m))
+            .filter_map(|m| m.content.as_deref())
+            .map(str::trim)
+            .find(|text| !text.is_empty())
+            .map(|text| {
+                let sample: String = redact_sensitive_summary_text(text)
+                    .chars()
+                    .take(LANGUAGE_REFERENCE_CHARS)
+                    .collect();
+                format!(
+                    "\n\nWrite the summary in the language of the user's own messages (not assistant replies, earlier summaries or tool output); do not translate or switch to English. The user's latest message, for its language only:\n{sample}"
+                )
+            })
+            .unwrap_or_default()
+    }
+
     /// Generate a structured summary of the supplied turns using the
     /// auxiliary client.
     ///
@@ -448,7 +474,8 @@ Write only the summary body. Do not include any preamble or prefix."
 
         let budget = self.compute_summary_budget(turns);
         let block = self.serialize_for_summary(turns);
-        let prompt = self.build_summary_prompt(&block, budget);
+        let mut prompt = self.build_summary_prompt(&block, budget);
+        prompt.push_str(&Self::language_anchor(turns));
 
         let mut retry_on_main_pending =
             self.config.summary_model_override.is_some() && !self.summary_model_fallen_back;

@@ -51,7 +51,7 @@ const SCRIPT_CALLS: [&str; 30] = [
     "cargo run --locked -q -p hermes-parity-tools -- generate-test-coverage-audit --check",
     "cargo run --locked -q -p hermes-parity-tools -- generate-adapter-matrix",
     "cargo run --locked -q -p hermes-parity-tools -- generate-shared-diff-backlog --local-ref HEAD --no-fetch --upstream-branch parity-reference",
-    "cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch",
+    "cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch --cursor=",
     "cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof",
     "cargo run --locked -q -p hermes-parity-tools -- generate-release-readiness-summary --check",
     "cargo fmt --all --check",

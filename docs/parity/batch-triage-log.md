@@ -1187,7 +1187,7 @@
   - `3ccda2aa059f` (`fix(mcp): seed protocol header before HTTP initialize`)
     - Ported in Rust by seeding `MCP-Protocol-Version: 2025-03-26` in HTTP MCP transports.
   - `379b2273d955` (`fix(mcp): route stdio subprocess stderr to log file, not user TTY`)
-    - Ported in Rust by draining child stdio MCP stderr into `~/.hermes-agent-ultra/logs/mcp-stderr.log`.
+    - Ported in Rust by draining child stdio MCP stderr into `~/.reformed-agent/logs/mcp-stderr.log`.
     - Added background stderr drain task lifecycle handling in `StdioTransport`.
 - Remaining new commits dispositioned:
   - `7c59e1a87114` (TS `ui-tui` overlay fix): `superseded` (architecture-different Rust TUI stack).

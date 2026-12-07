@@ -2,7 +2,7 @@
 
 Status: Rust runtime contract for NAS-mediated managed cron.
 
-Chronos lets a hosted Hermes Ultra gateway scale to zero while scheduled jobs
+Chronos lets a hosted Reformed Agent gateway scale to zero while scheduled jobs
 remain armed. The Rust runtime computes each job's next `fire_at`, asks Nous
 Account Service (NAS) to arm exactly one one-shot for that time, and accepts an
 authenticated NAS callback at `/api/cron/fire`.

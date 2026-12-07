@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${REPO_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
-ENV_FILE="${UPSTREAM_SYNC_ENV_FILE:-$HOME/.hermes-agent-ultra/upstream-webhook-sync.env}"
+ENV_FILE="${UPSTREAM_SYNC_ENV_FILE:-$HOME/.reformed-agent/upstream-webhook-sync.env}"
 
 if [[ -f "${ENV_FILE}" ]]; then
   set -a

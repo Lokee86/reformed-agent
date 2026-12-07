@@ -1,18 +1,18 @@
 exit=Some(0)
 --- stdout
-Installed: <ROOT>/home/agents/com.hermes_agent_ultra.nightly_elite_gate.plist
-Label: com.hermes_agent_ultra.nightly_elite_gate
+Installed: <ROOT>/home/agents/com.reformed_agent.nightly_elite_gate.plist
+Label: com.reformed_agent.nightly_elite_gate
 Schedule: daily at 03:30 local time
 Service not loaded (--no-load).
 --- stderr
 --- calls
---- file home/agents/com.hermes_agent_ultra.nightly_elite_gate.plist
+--- file home/agents/com.reformed_agent.nightly_elite_gate.plist
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.hermes_agent_ultra.nightly_elite_gate</string>
+  <string>com.reformed_agent.nightly_elite_gate</string>
   <PROGRAM>
   <key>WorkingDirectory</key>
   <string><ROOT>/repo</string>

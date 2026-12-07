@@ -6,7 +6,7 @@ pub const BUILTIN_SKINS: &[(&str, &str)] = &[
     (DEFAULT_SKIN, "Reformation palette on pure black"),
     (
         "ultra-sunburst",
-        "Futuristic 8-bit yellow/red profile for Hermes Ultra",
+        "Futuristic 8-bit yellow/red profile for Reformed Agent",
     ),
     (
         "ultra-cyberpunk",

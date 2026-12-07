@@ -29,7 +29,7 @@
         handle_slash_command(&mut app, "/mute", &[])
             .await
             .expect("mute");
-        assert!(latest_ui_assistant_text(&app).contains("hermes gateway run"));
+        assert!(latest_ui_assistant_text(&app).contains("reformed gateway run"));
     }
 
     #[test]
@@ -852,7 +852,7 @@
             assert!(recommendation.lines().any(|row| row == line), "{recommendation}");
         }
         assert!(!home.join("compression/user-rules.json").exists());
-        assert!(!home.join(".hermes-ultra/compression-rules.json").exists());
+        assert!(!home.join(".reformed-agent/compression-rules.json").exists());
     }
 
     #[tokio::test]
@@ -899,7 +899,7 @@
         assert_eq!(std::fs::read(&file).unwrap(), saved);
 
         std::fs::create_dir(home.join(".git")).unwrap();
-        let project_dir = home.join(".hermes-ultra");
+        let project_dir = home.join(".reformed-agent");
         std::fs::write(&project_dir, b"existing file").unwrap();
         let result = handle_slash_command(
             &mut app,
@@ -908,7 +908,7 @@
         )
         .await;
         assert!(matches!(result, Err(AgentError::Io(message))
-            if message.starts_with("Failed to create ") && message.contains(".hermes-ultra")));
+            if message.starts_with("Failed to create ") && message.contains(".reformed-agent")));
         assert_eq!(std::fs::read(&project_dir).unwrap(), b"existing file");
         assert_eq!(std::fs::read(&file).unwrap(), saved);
     }

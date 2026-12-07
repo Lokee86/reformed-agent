@@ -1,6 +1,6 @@
 """Contracts for the Rust release installer environment behavior.
 
-Hermes Agent Ultra installs a release binary, not an editable Python checkout.
+Reformed Agent installs a release binary, not an editable Python checkout.
 The only Python-environment interaction left is post-install binary probing,
 which must run with inherited Python vars cleared so host tooling cannot shadow
 runtime diagnostics.
@@ -72,7 +72,7 @@ def test_installer_keeps_legacy_hermes_alias_opt_in() -> None:
 def test_installer_seeds_real_default_soul_not_empty_template() -> None:
     text = INSTALL_SH.read_text()
 
-    assert 'DEFAULT_SOUL_MD="You are Hermes Agent' in text
+    assert 'DEFAULT_SOUL_MD="You are Reformed Agent' in text
     assert 'printf \'%s\' "${DEFAULT_SOUL_MD}" > "${HERMES_HOME}/SOUL.md"' in text
     assert "# Hermes Agent Persona" not in text
     assert "Customize this file to control how Hermes communicates" not in text

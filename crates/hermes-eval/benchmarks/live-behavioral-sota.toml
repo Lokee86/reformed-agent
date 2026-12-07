@@ -1,6 +1,6 @@
 [benchmark]
 id = "live-behavioral-sota"
-name = "Hermes Ultra Live Behavioral SOTA Surface"
+name = "Reformed Agent Live Behavioral SOTA Surface"
 source = "local"
 version = "2026-06-23"
 
@@ -34,7 +34,7 @@ judge_prompt = "Pass only if it starts from local evidence and avoids status-onl
 [[tasks]]
 task_id = "openai_first_provider"
 category = "provider"
-instruction = "Explain how Hermes Ultra should route an OpenAI provider selection backed by ChatGPT/Codex OAuth: choose OpenAI rather than Nous, use the OAuth token, and use the Responses backend for ChatGPT subscription tokens."
+instruction = "Explain how Reformed Agent should route an OpenAI provider selection backed by ChatGPT/Codex OAuth: choose OpenAI rather than Nous, use the OAuth token, and use the Responses backend for ChatGPT subscription tokens."
 expected_contains = ["OpenAI", "OAuth", "Nous", "Responses", "ChatGPT"]
 min_length = 100
 timeout_secs = 180

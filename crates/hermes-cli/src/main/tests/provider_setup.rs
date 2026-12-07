@@ -980,7 +980,7 @@
         let config_dir = tmp.path().join("cfg");
         std::fs::create_dir_all(&config_dir).expect("create cfg dir");
         let cli = Cli::parse_from([
-            "hermes-agent-ultra",
+            "reformed",
             "--config-dir",
             config_dir.to_str().expect("cfg path utf8"),
         ]);
@@ -1026,7 +1026,7 @@
         let config_dir = tmp.path().join("cfg");
         std::fs::create_dir_all(&config_dir).expect("create cfg dir");
         let cli = Cli::parse_from([
-            "hermes-agent-ultra",
+            "reformed",
             "--config-dir",
             config_dir.to_str().expect("cfg path utf8"),
         ]);
@@ -1101,7 +1101,7 @@
         let config_dir = tmp.path().join("cfg");
         std::fs::create_dir_all(&config_dir).expect("create cfg dir");
         let cli = Cli::parse_from([
-            "hermes-agent-ultra",
+            "reformed",
             "--config-dir",
             config_dir.to_str().expect("cfg path utf8"),
         ]);
@@ -1295,11 +1295,10 @@
         )
         .expect("write fallback auth");
 
-        let store = FileTokenStore::new(tmp.path().join("tokens.json"))
-            .await
-            .expect("token store");
+        let vault_path = tmp.path().join("tokens.json");
+        let store = FileTokenStore::new(&vault_path).await.expect("token store");
         let manager = AuthManager::new(store.clone());
-        let result = verify_single_oauth_provider("nous", &store, &manager)
+        let result = verify_single_oauth_provider("nous", &store, &manager, &vault_path)
             .await
             .expect("verify nous");
         assert_eq!(result.outcome, AuthVerifyOutcome::Missing);
@@ -1364,7 +1363,7 @@
         std::env::remove_var("HERMES_NOUS_OAUTH_FILE");
         std::env::set_var("NOUS_INFERENCE_BASE_URL", probe_base_url);
 
-        let result = verify_single_oauth_provider("nous", &store, &manager)
+        let result = verify_single_oauth_provider("nous", &store, &manager, &vault_path)
             .await
             .expect("verify nous");
         assert_eq!(result.outcome, AuthVerifyOutcome::RefreshFailed);
@@ -1457,7 +1456,7 @@
         })
         .expect("save stale nous state");
 
-        let result = verify_single_oauth_provider("nous", &store, &manager)
+        let result = verify_single_oauth_provider("nous", &store, &manager, &vault_path)
             .await
             .expect("verify nous");
         assert_eq!(result.outcome, AuthVerifyOutcome::ValidRefreshed);

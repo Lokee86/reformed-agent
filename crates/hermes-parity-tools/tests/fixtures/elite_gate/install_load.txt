@@ -34,7 +34,7 @@ launchctl bootstrap gui/<UID> <ROOT>/home/Library/LaunchAgents/org.example.night
     <key>AUTOMATION_SUMMARY_GITHUB_ISSUE</key>
     <string>0</string>
     <key>AUTOMATION_SUMMARY_LOCAL_PATH</key>
-    <string><ROOT>/home/.hermes-agent-ultra/logs/elite-gate/nightly-elite-gate-fallback.log</string>
+    <string><ROOT>/home/.reformed-agent/logs/elite-gate/nightly-elite-gate-fallback.log</string>
   </dict>
   <key>StartCalendarInterval</key>
   <dict>
@@ -44,8 +44,8 @@ launchctl bootstrap gui/<UID> <ROOT>/home/Library/LaunchAgents/org.example.night
     <integer>5</integer>
   </dict>
   <key>StandardOutPath</key>
-  <string><ROOT>/home/.hermes-agent-ultra/logs/elite-gate-launchd.out.log</string>
+  <string><ROOT>/home/.reformed-agent/logs/elite-gate-launchd.out.log</string>
   <key>StandardErrorPath</key>
-  <string><ROOT>/home/.hermes-agent-ultra/logs/elite-gate-launchd.err.log</string>
+  <string><ROOT>/home/.reformed-agent/logs/elite-gate-launchd.err.log</string>
 </dict>
 </plist>

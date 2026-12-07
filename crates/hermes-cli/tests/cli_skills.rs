@@ -8,7 +8,7 @@ use std::{fs, path::Path, time::Duration};
 fn skills(home: &Path, args: &[&str]) -> Command {
     let managed = home.join("managed");
     fs::create_dir_all(&managed).expect("create empty managed config directory");
-    let mut cmd = Command::new(cargo_bin!("hermes"));
+    let mut cmd = Command::new(cargo_bin!("reformed"));
     cmd.env_clear()
         .current_dir(home)
         .env("HOME", home)

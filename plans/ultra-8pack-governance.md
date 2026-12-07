@@ -1,4 +1,4 @@
-# Hermes Ultra 8-Pack Governance Plan
+# Reformed Agent 8-Pack Governance Plan
 
 Date: 2026-05-10
 Branch: `feat/ultra-8pack-governance`

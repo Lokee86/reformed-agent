@@ -1,12 +1,14 @@
 #[test]
 fn replay_accepts_empty_domain_sources_but_rejects_non_iterable_values() {
     for source in ["{}", r#"{"domains":"abc"}"#, r#"{"domains":{"id":"x"}}"#] {
-        let report = replay(&Py::Null, &Py::Null, &Py::Null, &json(source)).unwrap();
+        let report = replay(&Py::Null, &Py::Null, &Py::Null, &json(source), "existing project").unwrap();
         assert_json(&report, &["replay_evidence_groups"], "[]");
         assert_json(&report, &["latest_gate_state", "queue_pending"], "0");
+        assert_json(&report, &["contextlattice_checkpoint_template", "project"], r#""existing project""#);
+        assert!(text(report.get("contextlattice_checkpoint_template").unwrap(), "command", "").contains("-p 'existing project'"));
     }
     assert_eq!(
-        replay(&Py::Null, &Py::Null, &Py::Null, &json(r#"{"domains":42}"#),)
+        replay(&Py::Null, &Py::Null, &Py::Null, &json(r#"{"domains":42}"#), "reformed-agent")
             .err()
             .as_deref(),
         Some("SOTA harness domains must be iterable")
@@ -163,6 +165,7 @@ fn exercise_report_modes(root: &Path, head: &str) {
     let run_at = |check| {
         run(HarnessHardeningArgs {
             repo_root: root.to_str().expect("UTF-8 fixture path").into(),
+            checkpoint_project: "reformed-agent".into(),
             check,
         })
     };

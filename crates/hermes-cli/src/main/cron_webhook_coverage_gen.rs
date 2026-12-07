@@ -118,7 +118,7 @@ mod cron_webhook {
         }
 
         fn cli_for_state(state: &Path) -> Cli {
-            let mut cli = <Cli as clap::Parser>::try_parse_from(["hermes-agent-ultra"]).unwrap();
+            let mut cli = <Cli as clap::Parser>::try_parse_from(["reformed"]).unwrap();
             cli.config_dir = Some(state.to_str().unwrap().into());
             assert!(hermes_state_root(&cli).starts_with(state));
             cli

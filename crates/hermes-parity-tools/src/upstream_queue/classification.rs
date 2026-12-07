@@ -103,6 +103,16 @@ const RUST_PRIMARY_NEUTRAL_PREFIXES: &[&str] = &[
     "VISION.md",
 ];
 
+/// Upstream trees with nothing to port: the desktop app and its installer
+/// (`rust-no-nous-billing-or-desktop-app` in `intentional-divergence.json`),
+/// plugin catalogue entries and contributor attribution records.
+const UNSHIPPED_SURFACE_PREFIXES: &[&str] = &[
+    "apps/desktop/",
+    "apps/bootstrap-installer/",
+    "plugin-catalog/",
+    "contributors/",
+];
+
 pub(super) fn ticket_name(ticket: usize) -> &'static str {
     match ticket {
         20 => "GPAR-01 tests+CI parity",
@@ -159,6 +169,13 @@ pub(super) fn rust_primary_surface_only(files: &[String]) -> bool {
         })
 }
 
+pub(super) fn unshipped_surface_only(files: &[String]) -> bool {
+    !files.is_empty()
+        && files
+            .iter()
+            .all(|path| matches_any(path, UNSHIPPED_SURFACE_PREFIXES))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,6 +209,29 @@ mod tests {
             ".github/workflows/test.yml"
         ])));
         assert!(!rust_primary_surface_only(&files(&["src/a.rs"])));
+    }
+
+    #[test]
+    fn recognises_each_unshipped_surface() {
+        for prefix in UNSHIPPED_SURFACE_PREFIXES {
+            assert!(unshipped_surface_only(&[format!("{prefix}entry")]));
+        }
+        assert!(unshipped_surface_only(&files(&[
+            "apps/desktop/src/main.ts",
+            " ./plugin-catalog/a.yaml "
+        ])));
+    }
+
+    #[test]
+    fn a_commit_that_leaves_the_unshipped_surfaces_stays_actionable() {
+        assert!(!unshipped_surface_only(&files(&[
+            "apps/desktop/src/main.ts",
+            "gateway/run.py"
+        ])));
+        // Only the listed apps are unshipped, not every tree under `apps/`.
+        assert!(!unshipped_surface_only(&files(&["apps/mobile/a.ts"])));
+        assert!(!unshipped_surface_only(&files(&["plugin-catalog.md"])));
+        assert!(!unshipped_surface_only(&[]));
     }
 
     #[test]

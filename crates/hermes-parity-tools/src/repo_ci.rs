@@ -180,6 +180,8 @@ fn steps(upstream_ref: &str) -> Vec<Argv> {
             "--upstream-branch",
             BRANCH,
             "--no-fetch",
+            // The cursor tracks live upstream, which a shallow fetch of the pin lacks.
+            "--cursor=",
         ]),
         tool(&["generate-global-parity-proof"]),
         tool(&["generate-release-readiness-summary", "--check"]),

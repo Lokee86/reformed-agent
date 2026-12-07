@@ -3,7 +3,7 @@
 Status: upstream Python RCA retained as an Ultra diagnostic reference.
 
 Upstream Hermes added a guard for corrupted Python CA bundle state after update
-or dependency refresh. Hermes Ultra's Rust runtime uses native Rust TLS stacks
+or dependency refresh. Reformed Agent's Rust runtime uses native Rust TLS stacks
 (`rustls`/webpki roots on supported HTTP clients), so normal provider, gateway,
 and web requests do not depend on Python `certifi`.
 

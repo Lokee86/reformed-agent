@@ -70,7 +70,7 @@ fake cargo note
 - summary_kind: `nightly_elite_gate`
 - repo: `<ROOT>/repo`
 - head_sha: `<SHA>`
-- metadata: `{"agent_id": "hermes_ultra_nightly", "checks": ["cargo test -p hermes-cli", "crates/hermes-parity-tools (run-deterministic-replay-suite)", "crates/hermes-parity-tools (run-security-release-gate-v2)", "crates/hermes-parity-tools (run-performance-autopilot)", "crates/hermes-parity-tools (run-upstream-surface-coverage-gate)", "crates/hermes-parity-tools (audit-background-queue)"], "exit_code": 0, "failed_step": "write_summary", "log_path": "<ROOT>/home/logs/nightly-elite-gate-<STAMP>.log", "summary_path": "<ROOT>/home/logs/nightly-elite-gate-latest.json"}`
+- metadata: `{"agent_id": "reformed_agent_nightly", "checks": ["cargo test -p hermes-cli", "crates/hermes-parity-tools (run-deterministic-replay-suite)", "crates/hermes-parity-tools (run-security-release-gate-v2)", "crates/hermes-parity-tools (run-performance-autopilot)", "crates/hermes-parity-tools (run-upstream-surface-coverage-gate)", "crates/hermes-parity-tools (audit-background-queue)"], "exit_code": 0, "failed_step": "write_summary", "log_path": "<ROOT>/home/logs/nightly-elite-gate-<STAMP>.log", "summary_path": "<ROOT>/home/logs/nightly-elite-gate-latest.json"}`
 
 Nightly elite gate completed.
 

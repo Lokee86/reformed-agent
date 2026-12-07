@@ -128,7 +128,7 @@ async fn gateway_auth_lifecycle_uses_the_isolated_profile() {
         return;
     }
     use clap::Parser;
-    let cli = Cli::try_parse_from(["hermes-ultra"]).unwrap();
+    let cli = Cli::try_parse_from(["reformed"]).unwrap();
     let root = std::env::current_dir().unwrap();
     assert_eq!(
         hermes_state_root(&cli).canonicalize().unwrap(),
@@ -240,7 +240,7 @@ async fn gateway_auth_prompts_save_only_the_requested_platform_settings() {
         return;
     }
     use clap::Parser;
-    let cli = Cli::try_parse_from(["hermes-ultra"]).unwrap();
+    let cli = Cli::try_parse_from(["reformed"]).unwrap();
     let root = std::env::current_dir().unwrap();
     assert_eq!(
         hermes_state_root(&cli).canonicalize().unwrap(),

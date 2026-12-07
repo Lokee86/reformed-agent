@@ -430,7 +430,8 @@ const ENV_WRITE_DENYLIST: &[&str] = &[
     "EDITOR", "VISUAL", "PAGER", "MANPAGER", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_SHELL",
     "GIT_SSH", "GIT_ASKPASS", "SSH_ASKPASS", "SUDO_ASKPASS", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
     "GIT_PAGER", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "GIT_DIR",
-    "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "VIMINIT", "EXINIT", "HERMES_HOME",
+    "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "VIMINIT", "EXINIT", "HERMES_HOME", "REFORMED_AGENT_HOME",
+    "HERMES_AGENT_ULTRA_HOME",
     "HERMES_PROFILE", "HERMES_CONFIG", "HERMES_ENV", "HERMES_CONFIG_PATH", "HERMES_ENV_PATH",
     "HERMES_OPTIONAL_MCPS", "HERMES_YOLO_MODE", "HERMES_ACCEPT_HOOKS", "HERMES_REDACT_SECRETS",
     "HERMES_INTERACTIVE", "HERMES_EXEC_ASK", "HERMES_GATEWAY_SESSION", "HERMES_CRON_SESSION",
@@ -439,7 +440,7 @@ const ENV_WRITE_DENYLIST: &[&str] = &[
     // Upstream's launch denylist (`env_writer_launch_denylist`): what a launch runs. Upstream
     // builds it from its provider registry; here the `copilot-acp` route, the `hermes`
     // wrapper and the tool, cron, SLO, doctor and Matrix commands read fixed names.
-    "HERMES_COPILOT_ACP_COMMAND", "COPILOT_CLI_PATH", "HERMES_COPILOT_ACP_ARGS", "HERMES_ULTRA_BIN",
+    "HERMES_COPILOT_ACP_COMMAND", "COPILOT_CLI_PATH", "HERMES_COPILOT_ACP_ARGS", "REFORMED_AGENT_BIN",
     "HERMES_CUA_DRIVER_CMD", "PIPER_BINARY", "SINGULARITY_BINARY", "HERMES_CRON_SCRIPT_SHELL",
     "HERMES_CRON_PYTHON", "PYTHON", "HERMES_SLO_CHECK_CMD", "HERMES_SLO_ROLLBACK_CMD",
     "HERMES_ELITE_GATE_CMD", "HERMES_MATRIX_DECRYPT_FFI_COMMAND", "HERMES_MATRIX_DECRYPT_FFI_ARGS",
@@ -468,6 +469,7 @@ pub fn env_name_writable(key: &str) -> bool {
 fn env_name_writable_on(key: &str, ignores_case: bool) -> bool {
     let policy = env_name_key_on(key, ignores_case);
     is_env_name(key)
+        && !(policy.starts_with("HERMES_") && policy.ends_with("_BIN"))
         && !ENV_WRITE_DENY_PREFIXES.iter().any(|p| policy.starts_with(p))
         && !ENV_WRITE_DENYLIST.contains(&policy.as_str())
         && !startup_only_on(key, ignores_case)

@@ -11,7 +11,7 @@ fn encode_nous_test_jwt(claims: Value) -> String {
     )
 }
 
-fn nous_test_jwt(seconds: i64, scope: Value) -> String {
+pub(super) fn nous_test_jwt(seconds: i64, scope: Value) -> String {
     encode_nous_test_jwt(serde_json::json!({
         "exp": jiff::Timestamp::now().as_second() + seconds,
         "scope": scope,
@@ -1321,7 +1321,7 @@ fn read_provider_auth_state_falls_back_to_global_store_when_primary_missing_prov
         primary_store.to_string_lossy().to_string(),
     );
 
-    let fallback_store = tmp.path().join(".hermes-agent-ultra").join("auth.json");
+    let fallback_store = tmp.path().join(".reformed-agent").join("auth.json");
     std::fs::create_dir_all(
         fallback_store
             .parent()

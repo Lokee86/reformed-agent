@@ -36,11 +36,11 @@ Pick the row that matches your goal:
 
 | Goal | Do this first | Then do this |
 |---|---|---|
-| I just want Hermes working on my machine | `hermes-ultra setup` | Run a real chat and verify it responds |
-| I already know my provider | `hermes-ultra model` | Save the config, then start chatting |
-| I want a bot or always-on setup | `hermes-ultra gateway setup` after CLI works | Connect Telegram, Discord, Slack, or another platform |
-| I want a local or self-hosted model | `hermes-ultra model` → custom endpoint | Verify the endpoint, model name, and context length |
-| I want multi-provider fallback | `hermes-ultra model` first | Add routing and fallback only after the base chat works |
+| I just want Hermes working on my machine | `reformed setup` | Run a real chat and verify it responds |
+| I already know my provider | `reformed model` | Save the config, then start chatting |
+| I want a bot or always-on setup | `reformed gateway setup` after CLI works | Connect Telegram, Discord, Slack, or another platform |
+| I want a local or self-hosted model | `reformed model` → custom endpoint | Verify the endpoint, model name, and context length |
+| I want multi-provider fallback | `reformed model` first | Add routing and fallback only after the base chat works |
 
 **Rule of thumb:** if Hermes cannot complete a normal chat, do not add more features yet. Get one clean conversation working first, then layer on gateway, cron, skills, voice, or routing.
 
@@ -53,7 +53,7 @@ source. With Git and a Rust toolchain installed, run:
 
 ```bash
 # Linux / macOS / WSL2 / Android (Termux)
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
 ```
 
 :::tip Android / Termux
@@ -74,26 +74,26 @@ For detailed installation options, prerequisites, and troubleshooting, see the [
 
 ## 2. Choose a Provider
 
-The single most important setup step. Use `hermes-ultra model` to walk through the choice interactively:
+The single most important setup step. Use `reformed model` to walk through the choice interactively:
 
 ```bash
-hermes-ultra model
+reformed model
 ```
 
 Good defaults:
 
 | Provider | What it is | How to set up |
 |----------|-----------|---------------|
-| **Nous Portal** | Subscription-based, zero-config | OAuth login via `hermes-ultra model` |
-| **OpenAI Codex** | ChatGPT OAuth, uses Codex models | Device code auth via `hermes-ultra model` |
-| **Anthropic** | Claude models directly — Max plan + extra usage credits (OAuth), or API key for pay-per-token | `hermes-ultra model` → OAuth login (requires Max + extra credits), or an Anthropic API key |
+| **Nous Portal** | Subscription-based, zero-config | OAuth login via `reformed model` |
+| **OpenAI Codex** | ChatGPT OAuth, uses Codex models | Device code auth via `reformed model` |
+| **Anthropic** | Claude models directly — Max plan + extra usage credits (OAuth), or API key for pay-per-token | `reformed model` → OAuth login (requires Max + extra credits), or an Anthropic API key |
 | **OpenRouter** | Multi-provider routing across many models | Enter your API key |
 | **Z.AI** | GLM / Zhipu-hosted models | Set `GLM_API_KEY` / `ZAI_API_KEY` |
 | **Kimi / Moonshot** | Moonshot-hosted coding and chat models | Set `KIMI_API_KEY` (or the Kimi-Coding-specific `KIMI_CODING_API_KEY`) |
 | **Kimi / Moonshot China** | China-region Moonshot endpoint | Set `KIMI_CN_API_KEY` |
 | **Arcee AI** | Trinity models | Set `ARCEEAI_API_KEY` |
 | **GMI Cloud** | Multi-model direct API | Set `GMI_API_KEY` |
-| **MiniMax (OAuth)** | MiniMax-M2.7 via browser OAuth — no API key needed | `hermes-ultra model` → MiniMax (OAuth) |
+| **MiniMax (OAuth)** | MiniMax-M2.7 via browser OAuth — no API key needed | `reformed model` → MiniMax (OAuth) |
 | **MiniMax** | International MiniMax endpoint | Set `MINIMAX_API_KEY` |
 | **MiniMax China** | China-region MiniMax endpoint | Set `MINIMAX_CN_API_KEY` |
 | **Alibaba Cloud** | Qwen models via DashScope | Set `DASHSCOPE_API_KEY` |
@@ -104,8 +104,8 @@ Good defaults:
 | **OpenCode Go** | $10/month subscription for open models | Set `OPENCODE_GO_API_KEY` |
 | **DeepSeek** | Direct DeepSeek API access | Set `DEEPSEEK_API_KEY` |
 | **NVIDIA NIM** | Nemotron models via build.nvidia.com or local NIM | Set `NVIDIA_API_KEY` (optional: `NVIDIA_BASE_URL`) |
-| **GitHub Copilot** | GitHub Copilot subscription (GPT-5.x, Claude, Gemini, etc.) | OAuth via `hermes-ultra model`, or `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` |
-| **GitHub Copilot ACP** | Copilot ACP agent backend (spawns local `copilot` CLI) | `hermes-ultra model` (requires `copilot` CLI + `copilot login`) |
+| **GitHub Copilot** | GitHub Copilot subscription (GPT-5.x, Claude, Gemini, etc.) | OAuth via `reformed model`, or `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` |
+| **GitHub Copilot ACP** | Copilot ACP agent backend (spawns local `copilot` CLI) | `reformed model` (requires `copilot` CLI + `copilot login`) |
 | **Vercel AI Gateway** | Vercel AI Gateway routing | Set `AI_GATEWAY_API_KEY` |
 | **Custom Endpoint** | VLLM, SGLang, Ollama, or any OpenAI-compatible API | Set base URL + API key |
 
@@ -116,7 +116,7 @@ Hermes Agent requires a model with at least **64,000 tokens** of context. Models
 :::
 
 :::tip
-You can switch providers at any time with `hermes-ultra model` — no lock-in. For a full list of all supported providers and setup details, see [AI Providers](../integrations/providers.md).
+You can switch providers at any time with `reformed model` — no lock-in. For a full list of all supported providers and setup details, see [AI Providers](../integrations/providers.md).
 :::
 
 ### How settings are stored
@@ -129,9 +129,9 @@ Hermes separates secrets from normal config:
 The easiest way to set values correctly is through the CLI:
 
 ```bash
-hermes-ultra config set model anthropic/claude-opus-4.6
-hermes-ultra config set terminal.backend docker
-hermes-ultra config set OPENROUTER_API_KEY sk-or-...
+reformed config set model anthropic/claude-opus-4.6
+reformed config set terminal.backend docker
+reformed config set OPENROUTER_API_KEY sk-or-...
 ```
 
 The right value goes to the right file automatically.
@@ -139,8 +139,8 @@ The right value goes to the right file automatically.
 ## 3. Run Your First Chat
 
 ```bash
-hermes-ultra        # classic CLI
-hermes-ultra --tui  # modern TUI (recommended)
+reformed        # classic CLI
+reformed --tui  # modern TUI (recommended)
 ```
 
 You'll see a welcome banner with your model, available tools, and skills. Use a prompt that's specific and easy to verify:
@@ -177,8 +177,8 @@ If that works, you're past the hardest part.
 Before moving on, make sure resume works:
 
 ```bash
-hermes-ultra --continue    # Resume the most recent session
-hermes-ultra -c            # Short form
+reformed --continue    # Resume the most recent session
+reformed -c            # Short form
 ```
 
 That should bring you back to the session you just had. If it doesn't, check whether you're in the same profile and whether the session actually saved. This matters later when you're juggling multiple setups or machines.
@@ -220,15 +220,15 @@ Only after the base chat works. Pick what you need:
 ### Bot or shared assistant
 
 ```bash
-hermes-ultra gateway setup    # Interactive platform configuration
+reformed gateway setup    # Interactive platform configuration
 ```
 
 Connect [Telegram](/docs/user-guide/messaging/telegram), [Discord](/docs/user-guide/messaging/discord), [Slack](/docs/user-guide/messaging/slack), [WhatsApp](/docs/user-guide/messaging/whatsapp), [Signal](/docs/user-guide/messaging/signal), [Email](/docs/user-guide/messaging/email), or [Home Assistant](/docs/user-guide/messaging/homeassistant), or [Microsoft Teams](/docs/user-guide/messaging/teams).
 
 ### Automation and tools
 
-- `hermes-ultra tools` — tune tool access per platform
-- `hermes-ultra skills` — browse and install reusable workflows
+- `reformed tools` — tune tool access per platform
+- `reformed skills` — browse and install reusable workflows
 - Cron — only after your bot or CLI setup is stable
 
 ### Sandboxed terminal
@@ -236,21 +236,21 @@ Connect [Telegram](/docs/user-guide/messaging/telegram), [Discord](/docs/user-gu
 For safety, run the agent in a Docker container or on a remote server:
 
 ```bash
-hermes-ultra config set terminal.backend docker    # Docker isolation
-hermes-ultra config set terminal.backend ssh       # Remote server
+reformed config set terminal.backend docker    # Docker isolation
+reformed config set terminal.backend ssh       # Remote server
 ```
 
 ### Voice mode
 
 Voice and TTS tools ship with the Rust runtime. Configure the provider you want,
-then run `hermes-ultra doctor` if audio dependencies are missing. In the CLI:
+then run `reformed doctor` if audio dependencies are missing. In the CLI:
 `/voice on`. Press `Ctrl+B` to record. See [Voice Mode](../user-guide/features/voice-mode.md).
 
 ### Skills
 
 ```bash
-hermes-ultra skills search kubernetes
-hermes-ultra skills install openai/skills/k8s
+reformed skills search kubernetes
+reformed skills install openai/skills/k8s
 ```
 
 Or use `/skills` inside a chat session.
@@ -269,10 +269,10 @@ mcp_servers:
 
 ### Editor integration (ACP)
 
-ACP support ships with Hermes Agent Ultra. Run:
+ACP support ships with Reformed Agent. Run:
 
 ```bash
-hermes-ultra acp
+reformed acp
 ```
 
 See [ACP Editor Integration](../user-guide/features/acp.md).
@@ -285,23 +285,23 @@ These are the problems that waste the most time:
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Hermes opens but gives empty or broken replies | Provider auth or model selection is wrong | Run `hermes-ultra model` again and confirm provider, model, and auth |
+| Hermes opens but gives empty or broken replies | Provider auth or model selection is wrong | Run `reformed model` again and confirm provider, model, and auth |
 | Custom endpoint "works" but returns garbage | Wrong base URL, model name, or not actually OpenAI-compatible | Verify the endpoint in a separate client first |
-| Gateway starts but nobody can message it | Bot token, allowlist, or platform setup is incomplete | Re-run `hermes-ultra gateway setup` and check `hermes-ultra gateway status` |
-| `hermes-ultra --continue` can't find old session | Switched profiles or session never saved | Check `hermes-ultra sessions list` and confirm you're in the right profile |
+| Gateway starts but nobody can message it | Bot token, allowlist, or platform setup is incomplete | Re-run `reformed gateway setup` and check `reformed gateway status` |
+| `reformed --continue` can't find old session | Switched profiles or session never saved | Check `reformed sessions list` and confirm you're in the right profile |
 | Model unavailable or odd fallback behavior | Provider routing or fallback settings are too aggressive | Keep routing off until the base provider is stable |
-| `hermes-ultra doctor` flags config problems | Config values are missing or stale | Fix the config, retest a plain chat before adding features |
+| `reformed doctor` flags config problems | Config values are missing or stale | Fix the config, retest a plain chat before adding features |
 
 ## Recovery Toolkit
 
 When something feels off, use this order:
 
-1. `hermes-ultra doctor`
-2. `hermes-ultra model`
-3. `hermes-ultra setup`
-4. `hermes-ultra sessions list`
-5. `hermes-ultra --continue`
-6. `hermes-ultra gateway status`
+1. `reformed doctor`
+2. `reformed model`
+3. `reformed setup`
+4. `reformed sessions list`
+5. `reformed --continue`
+6. `reformed gateway status`
 
 That sequence gets you from "broken vibes" back to a known state fast.
 
@@ -311,14 +311,14 @@ That sequence gets you from "broken vibes" back to a known state fast.
 
 | Command | Description |
 |---------|-------------|
-| `hermes-ultra` | Start chatting |
-| `hermes-ultra model` | Choose your LLM provider and model |
-| `hermes-ultra tools` | Configure which tools are enabled per platform |
-| `hermes-ultra setup` | Full setup wizard (configures everything at once) |
-| `hermes-ultra doctor` | Diagnose issues |
-| `hermes-ultra update` | Update to latest version |
-| `hermes-ultra gateway` | Start the messaging gateway |
-| `hermes-ultra --continue` | Resume last session |
+| `reformed` | Start chatting |
+| `reformed model` | Choose your LLM provider and model |
+| `reformed tools` | Configure which tools are enabled per platform |
+| `reformed setup` | Full setup wizard (configures everything at once) |
+| `reformed doctor` | Diagnose issues |
+| `reformed update` | Update to latest version |
+| `reformed gateway` | Start the messaging gateway |
+| `reformed --continue` | Resume last session |
 
 ## Next Steps
 

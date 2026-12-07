@@ -236,7 +236,7 @@ async fn fetch_github_skill_entries(
         let raw_url = format!("{raw_base}/{}/{}/{encoded_path}", source.repo, source.branch);
         let bytes = match client
             .get(&raw_url)
-            .header("User-Agent", "hermes-agent-ultra")
+            .header("User-Agent", "reformed-agent")
             .timeout(std::time::Duration::from_secs(25))
             .send()
             .await
@@ -292,7 +292,7 @@ async fn fetch_lobehub_skill_files(
     let resp = client
         .get(&url)
         .header("Accept", "application/json,text/plain,*/*")
-        .header("User-Agent", "Mozilla/5.0 hermes-agent-ultra")
+        .header("User-Agent", "Mozilla/5.0 reformed-agent")
         .timeout(std::time::Duration::from_secs(25))
         .send()
         .await
@@ -416,7 +416,7 @@ async fn fetch_clawhub_skill_files(
     let detail = client
         .get(&detail_url)
         .header("Accept", "application/json")
-        .header("User-Agent", "Mozilla/5.0 hermes-agent-ultra")
+        .header("User-Agent", "Mozilla/5.0 reformed-agent")
         .timeout(std::time::Duration::from_secs(25))
         .send()
         .await
@@ -458,7 +458,7 @@ async fn fetch_clawhub_skill_files(
         let resp = client
             .get(&download_url)
             .header("Accept", "*/*")
-            .header("User-Agent", "Mozilla/5.0 hermes-agent-ultra")
+            .header("User-Agent", "Mozilla/5.0 reformed-agent")
             .timeout(std::time::Duration::from_secs(40))
             .send()
             .await

@@ -7,6 +7,12 @@
 //! and sensible defaults.
 
 pub mod config;
+
+/// Project selected for agent and Kanban checkpoints, independent of plugin memory.
+pub fn contextlattice_checkpoint_project() -> String {
+    std::env::var("HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT")
+        .unwrap_or_else(|_| "reformed-agent".to_string())
+}
 pub mod file_identity;
 pub mod file_safety;
 pub mod loader;
@@ -63,9 +69,9 @@ pub use managed_node::{
 pub use merge::{deep_merge, merge_configs};
 pub use owner_only::create_dir_owner_only;
 pub use paths::{
-    check_implicit_home, cli_config_path, config_path, cron_dir, env_path, gateway_json_path,
-    gateway_pid_path, gateway_pid_path_in, hermes_home, memory_path, normalize_hermes_home_env,
-    sessions_dir, skills_dir, state_dir, upstream_home_notice, user_home_dir, user_path,
+    cli_config_path, config_path, cron_dir, env_path, gateway_json_path, gateway_pid_path,
+    gateway_pid_path_in, hermes_home, memory_path, normalize_hermes_home_env, select_home_at_start,
+    sessions_dir, skills_dir, state_dir, user_home_dir, user_path,
 };
 pub use platform::{PlatformConfig, UnauthorizedDmBehavior};
 pub use session::{DailyReset, IdleReset, SessionConfig, SessionResetPolicy, SessionType};

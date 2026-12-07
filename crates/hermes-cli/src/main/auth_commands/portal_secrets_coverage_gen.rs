@@ -18,7 +18,7 @@ fn cli_in(dir: &Path) -> Option<Cli> {
         "--hermes-home",
         "--data-dir",
     ] {
-        if let Ok(cli) = Cli::try_parse_from(["hermes-ultra", flag, d.as_str()]) {
+        if let Ok(cli) = Cli::try_parse_from(["reformed", flag, d.as_str()]) {
             if secret_vault_path_for_cli(&cli).starts_with(dir)
                 && auth_pool_path_for_cli(&cli).starts_with(dir)
                 && hermes_state_root(&cli).starts_with(dir)

@@ -143,12 +143,12 @@ fn python_test_suite_manifest_covers_all_backlog_rows_and_references_real_tests(
 #[test]
 fn python_suite_top_level_install_packaging_contracts_are_rust_owned() {
     let install = read_text("scripts/install.sh");
-    assert!(install.contains("CANONICAL_BIN_NAME=\"${CANONICAL_BIN_NAME:-hermes-agent-ultra}\""));
-    assert!(install.contains("PRIMARY_BIN_NAME=\"${PRIMARY_BIN_NAME:-hermes-ultra}\""));
+    assert!(install.contains("CANONICAL_BIN_NAME=\"${CANONICAL_BIN_NAME:-reformed}\""));
+    assert!(install.contains("PRIMARY_BIN_NAME=\"${PRIMARY_BIN_NAME:-${CANONICAL_BIN_NAME}}\""));
     assert!(install.contains("INSTALL_LEGACY_ALIAS=\"${INSTALL_LEGACY_ALIAS:-false}\""));
     assert!(install.contains("-u PYTHONHOME"));
     assert!(install.contains("-u PYTHONPATH"));
-    assert!(install.contains("cargo build --release -p hermes-cli --bin \"${CANONICAL_BIN_NAME}\""));
+    assert!(install.contains("cargo install --locked --path crates/hermes-cli --bin reformed --no-track --root \"$stage\""));
     let legacy_gate = install
         .find("truthy_env \"${INSTALL_LEGACY_ALIAS}\"")
         .expect("legacy alias gate");
@@ -158,28 +158,27 @@ fn python_suite_top_level_install_packaging_contracts_are_rust_owned() {
     assert!(legacy_gate < legacy_link);
 
     let readme = read_text("README.md");
-    assert!(readme.contains("--bin hermes-agent-ultra --bin hermes-ultra"));
+    assert!(readme.contains("--bin reformed"));
     assert!(!readme.contains("--bin hermes\n"));
-    assert!(readme.contains("hermes-ultra setup"));
+    assert!(readme.contains("reformed setup"));
 
     let cli_toml = read_text("crates/hermes-cli/Cargo.toml");
-    assert!(cli_toml.contains("name = \"hermes-ultra\""));
-    assert!(cli_toml.contains("name = \"hermes-agent-ultra\""));
+    assert!(cli_toml.contains("default-run = \"reformed\""));
+    assert!(cli_toml.contains("name = \"reformed\""));
 
-    let formula = read_text("packaging/homebrew/hermes-agent.rb");
+    let formula = read_text("scripts/generate-homebrew-formula.sh");
     for asset in [
-        "hermes-macos-aarch64.tar.gz",
-        "hermes-macos-x86_64.tar.gz",
-        "hermes-linux-aarch64.tar.gz",
-        "hermes-linux-x86_64.tar.gz",
+        "reformed-agent-macos-aarch64.tar.gz",
+        "reformed-agent-macos-x86_64.tar.gz",
+        "reformed-agent-linux-aarch64.tar.gz",
+        "reformed-agent-linux-x86_64.tar.gz",
     ] {
         assert!(
             formula.contains(asset),
             "Homebrew formula missing asset {asset}"
         );
     }
-    assert!(formula.contains("bin.install \"hermes\" => \"hermes-agent-ultra\""));
-    assert!(formula.contains("bin.install_symlink \"hermes-agent-ultra\" => \"hermes-ultra\""));
+    assert!(formula.contains("bin.install \"reformed\""));
 }
 
 #[test]

@@ -52,7 +52,7 @@ jobs:
           cargo run --locked -q -p hermes-parity-tools -- generate-test-coverage-audit --check
           cargo run --locked -q -p hermes-parity-tools -- generate-adapter-matrix
           cargo run --locked -q -p hermes-parity-tools -- generate-shared-diff-backlog --local-ref HEAD --no-fetch --upstream-branch parity-reference
-          cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch
+          cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch --cursor=
           cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof
       # Scans the tracked tree. Every run except one on the default branch reads the allow list
       # from the default branch, so an entry and the file it allows cannot land together and
@@ -88,6 +88,7 @@ jobs:
       - name: Tests
         run: |
           cargo nextest run --locked --workspace --no-fail-fast
+          cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
         run: cargo run --locked -q -p hermes-parity-tools -- check-fork-carry
@@ -118,11 +119,11 @@ jobs:
         run: python3 -m unittest tests/skills/test_gitnexus_proxy.py
       - name: Skill and plugin script hardening
         run: python3 -m unittest tests/test_shipped_script_hardening.py
-      - name: Google Workspace credentials are written owner-only
+      - name: Google Workspace credentials are written owner-only and the Google helpers find the home
         run: |
           python3 -m venv "${RUNNER_TEMP:?}/gws"
           "${RUNNER_TEMP}/gws/bin/pip" install --quiet --disable-pip-version-check pytest==9.2.0
-          "${RUNNER_TEMP}/gws/bin/python" -m pytest --noconftest -p no:cacheprovider -q tests/skills/test_google_workspace_setup_permissions.py
+          "${RUNNER_TEMP}/gws/bin/python" -m pytest --noconftest -p no:cacheprovider -q tests/skills/test_google_workspace_setup_permissions.py tests/test_hermes_home_helpers.py
       - name: Skill setup scripts install pinned, hash-checked packages
         run: python3 -m unittest tests/skills/test_pinned_skill_installs.py
       # The cloud tests skip without COMFY_CLOUD_API_KEY.
@@ -182,6 +183,9 @@ jobs:
         env:
           # The desktop app's first-frame tests fail, not skip, without a display.
           REFORMED_TEST_REQUIRE_DISPLAY: '1'
+          # The desktop supervisor's real-engine test fails, not skips, when the workspace
+          # build has not made the reformed binary.
+          REFORMED_TEST_REQUIRE_ENGINE: '1'
         run: |
           xvfb-run -a cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
             2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
@@ -387,6 +391,10 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_upstream_webhook_launchd.py -v
       - name: Write guard tests
         run: cargo test --locked -p hermes-tools --lib credential_guard
+      # One thread: these tests write scripts and run them, and a fork from a parallel
+      # test in the same process can make an exec fail with 'Text file busy'.
+      - name: Update tests
+        run: cargo test --locked -p hermes-cli --lib update::tests -- --test-threads=1
       - name: Reply recovery tests with line coverage
         if: ${{ !cancelled() }}
         run: >-
@@ -507,7 +515,7 @@ jobs:
       - name: Release binary size
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
         run: |
-          cargo build --locked --release -p reformed-desktop
+          cargo build --locked --release -p reformed-desktop --bin reformed-desktop
           size=$(stat -c %s target/release/reformed-desktop)
           echo "reformed-desktop release binary: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
 

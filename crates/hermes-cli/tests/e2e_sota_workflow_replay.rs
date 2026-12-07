@@ -124,7 +124,7 @@ fn sota_workflow_replay_executes_cli_journey_snapshots() {
 
     for workflow in suite.workflows {
         for step in workflow.steps {
-            let mut cmd = Command::cargo_bin("hermes-agent-ultra").expect("binary exists");
+            let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
             cmd.env("HERMES_HOME", home.path());
             if step.id == "interactive_without_tty" {
                 cmd.env_remove("HERMES_ALLOW_PARALLEL_INTERACTIVE");

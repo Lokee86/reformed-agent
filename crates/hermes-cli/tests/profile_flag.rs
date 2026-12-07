@@ -5,7 +5,7 @@
 use assert_cmd::Command;
 
 fn hermes(home: &std::path::Path) -> Command {
-    let mut command = Command::cargo_bin("hermes").unwrap();
+    let mut command = Command::cargo_bin("reformed").unwrap();
     command.env("HERMES_HOME", home);
     command
 }

@@ -6,7 +6,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_homebrew_formula_release_urls_match_formula_version():
-    formula = (REPO_ROOT / "packaging/homebrew/hermes-agent.rb").read_text(
+    formula = (REPO_ROOT / "packaging/homebrew/reformed-agent.rb").read_text(
         encoding="utf-8"
     )
     version_match = re.search(r'version "([^"]+)"', formula)
@@ -20,7 +20,7 @@ def test_homebrew_formula_release_urls_match_formula_version():
 
 
 def test_homebrew_formula_has_platform_specific_checksummed_assets():
-    formula = (REPO_ROOT / "packaging/homebrew/hermes-agent.rb").read_text(
+    formula = (REPO_ROOT / "packaging/homebrew/reformed-agent.rb").read_text(
         encoding="utf-8"
     )
 
@@ -37,10 +37,9 @@ def test_homebrew_formula_has_platform_specific_checksummed_assets():
 
 
 def test_homebrew_formula_does_not_clobber_upstream_hermes_command():
-    formula = (REPO_ROOT / "packaging/homebrew/hermes-agent.rb").read_text(
+    formula = (REPO_ROOT / "packaging/homebrew/reformed-agent.rb").read_text(
         encoding="utf-8"
     )
 
-    assert 'bin.install "hermes" => "hermes-agent-ultra"' in formula
-    assert 'bin.install_symlink "hermes-agent-ultra" => "hermes-ultra"' in formula
+    assert 'bin.install "hermes" => "reformed"' in formula
     assert '=> "hermes"' not in formula

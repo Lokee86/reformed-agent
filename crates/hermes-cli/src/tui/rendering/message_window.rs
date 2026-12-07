@@ -26,6 +26,23 @@ fn render_messages(
         height: inner.height,
     };
     let transcript = app.transcript_messages();
+    if transcript.is_empty() && !state.processing && state.stream_buffer.is_empty() {
+        if let Some((art, cross_width, cross_height)) =
+            crate::banner::reformed_cross_for(inner.width, inner.height)
+        {
+            frame.render_widget(base_block.title(" Conversation "), area);
+            frame.render_widget(
+                Paragraph::new(art).style(Style::default().fg(colors.status_bar_strong)),
+                Rect::new(
+                    inner.x + (inner.width - cross_width) / 2,
+                    inner.y + (inner.height - cross_height) / 2,
+                    cross_width,
+                    cross_height,
+                ),
+            );
+            return;
+        }
+    }
     let viewport_rows = usize::from(inner.height.max(1));
     let fingerprint = transcript_fingerprint(&transcript, state, wrap_width);
     let message_fingerprints = transcript_message_fingerprints(&transcript);

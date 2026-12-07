@@ -129,7 +129,7 @@ async fn refresh_qwen_cli_tokens(
         20.0
     };
     let client = reqwest::Client::builder()
-        .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout))
         .build()
         .map_err(|e| AgentError::Io(format!("build qwen oauth client: {}", e)))?;

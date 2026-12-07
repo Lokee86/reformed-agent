@@ -985,7 +985,7 @@ fn qqbot_api_headers() -> reqwest::header::HeaderMap {
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     headers.insert(
         USER_AGENT,
-        HeaderValue::from_static("HermesAgentUltra/qqbot-onboard"),
+        HeaderValue::from_static("ReformedAgent/qqbot-onboard"),
     );
     headers
 }

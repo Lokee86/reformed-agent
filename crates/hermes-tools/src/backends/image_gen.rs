@@ -895,7 +895,7 @@ impl XaiImageGenConfig {
         let cfg = resolve_xai_image_config();
         if cfg.api_key.as_deref().is_none_or(str::is_empty) {
             return Err(ToolError::ExecutionFailed(
-                "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY.".into(),
+                "No xAI credentials found. Sign in via `reformed auth add xai-oauth` or set XAI_API_KEY.".into(),
             ));
         }
         Ok(cfg)

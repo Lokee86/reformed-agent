@@ -9,6 +9,7 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
             "openai/gpt-5.4",
             "nvidia/nemotron-3.5-lightning:free",
             "tencent/hy3-preview",
+            "amazon/ergo-1.0",
         ],
     ),
     (MOA_PROVIDER, &[MOA_DEFAULT_PRESET]),
@@ -38,8 +39,8 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
             "nousresearch/hermes-3-llama-3.1-405b",
             "nousresearch/hermes-4-405b",
             "nousresearch/hermes-4-70b",
-            "xiaomi/mimo-v2.5-pro",
             "tencent/hy3-preview",
+            "amazon/ergo-1.0",
             "anthropic/claude-sonnet-4.5",
         ],
     ),
@@ -259,8 +260,8 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
     ("tencent-tokenhub", &["hy3-preview"]),
     ("upstage", &["solar-pro3"]),
     ("zai", &["glm-5.2", "glm-5.1", "glm-5.0", "glm-4.5-flash"]),
-    ("minimax", &["MiniMax-M3", "MiniMax-M2.7"]),
-    ("minimax-cn", &["MiniMax-M3", "MiniMax-M2.7"]),
+    ("minimax", &["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M2.7"]),
+    ("minimax-cn", &["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M2.7"]),
     (
         "gemini",
         &[

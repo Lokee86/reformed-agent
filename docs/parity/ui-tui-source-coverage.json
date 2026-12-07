@@ -1,6 +1,6 @@
 {
   "summary": {
-    "covered_paths": 22,
+    "covered_paths": 23,
     "required_backlog_classification_paths": [
       "ui-tui",
       "ui-tui/packages",
@@ -40,7 +40,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -94,7 +94,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -146,7 +146,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -200,7 +200,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -263,7 +263,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -325,7 +325,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -496,7 +496,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -557,7 +557,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -620,7 +620,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -682,7 +682,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -874,7 +874,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -937,7 +937,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1013,7 +1013,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1075,7 +1075,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1137,7 +1137,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1215,7 +1215,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1278,7 +1278,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1370,7 +1370,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1432,7 +1432,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1569,7 +1569,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1631,7 +1631,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1694,7 +1694,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1771,7 +1771,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1864,7 +1864,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -1926,7 +1926,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -2093,11 +2093,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -2596,11 +2596,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -2673,11 +2673,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -3080,11 +3080,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -3529,11 +3529,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -3648,11 +3648,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -3739,11 +3739,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -3815,11 +3815,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -3876,11 +3876,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -3953,11 +3953,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -4029,11 +4029,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -4135,11 +4135,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -4257,11 +4257,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -4379,11 +4379,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -4575,11 +4575,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -4758,11 +4758,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -5054,11 +5054,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -5115,11 +5115,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -5771,7 +5771,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -5894,11 +5894,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -6083,6 +6083,31 @@
         {
           "file": "crates/hermes-cli/src/commands/command_tests.rs",
           "name": "prompt_command_empty_editor_buffer_cancels_seed"
+        }
+      ]
+    },
+    {
+      "path": "ui-tui/src/lib/externalCli.ts",
+      "classification_path": "ui-tui/src",
+      "status": "covered_by_rust_primary_tui_contracts",
+      "coverage_kind": "rust_primary_tui_or_documented_divergence",
+      "coverage_tags": [
+        "rust_primary_tui",
+        "library_surface"
+      ],
+      "rationale": "The upstream TypeScript/Ink TUI row is superseded by the Rust Ratatui CLI/TUI runtime; the cited Rust tests cover primary `reformed` binary identity, legacy wrapper forwarding, and profile startup guard behavior without requiring a JS runtime path.",
+      "rust_tests": [
+        {
+          "file": "crates/hermes-cli/src/cli/tests.rs",
+          "name": "version_identifies_reformed_agent"
+        },
+        {
+          "file": "crates/hermes-cli/tests/gateway_lifecycle.rs",
+          "name": "an_empty_default_requires_a_profile_before_starting_but_help_is_available"
+        },
+        {
+          "file": "crates/hermes-cli/tests/legacy_wrapper.rs",
+          "name": "legacy_wrapper_skips_itself_and_forwards_exact_arguments_to_sibling"
         }
       ]
     },
@@ -6634,11 +6659,11 @@
           "name": "quick_alias_rewrites_to_builtin_and_passes_args"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_status"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_resume_latest_default"
         },
         {
@@ -7086,7 +7111,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {
@@ -7139,7 +7164,7 @@
           "name": "test_default_mouse_enabled_respects_env_override"
         },
         {
-          "file": "crates/hermes-cli/src/cli.rs",
+          "file": "crates/hermes-cli/src/cli/tests.rs",
           "name": "cli_parse_default"
         },
         {

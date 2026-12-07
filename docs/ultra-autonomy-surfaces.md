@@ -1,6 +1,6 @@
 # Ultra Autonomy Surfaces
 
-Hermes Ultra closes the Mercury-style autonomy gaps as Rust-native runtime surfaces.
+Reformed Agent closes the Mercury-style autonomy gaps as Rust-native runtime surfaces.
 The implementation is intentionally additive: existing agent loop, gateway, dashboard,
 ContextLattice, approval, and tool registry paths remain authoritative.
 
@@ -15,7 +15,7 @@ ContextLattice, approval, and tool registry paths remain authoritative.
 | 5 | approval hardline tests | Guards shell substitution/chaining laundering such as `echo $(rm -rf /)`. |
 | 6 | `ultra_autonomy action=memory_lifecycle` | ContextLattice-first hot/warm/archive memory projection over Hermes memory providers. |
 | 7 | `ultra_autonomy action=memory_resolve` | Memory reinforcement, conflict supersession, and provenance notes. |
-| 8 | `hermes-ultra up` | One-command always-on service contract using existing gateway service management. |
+| 8 | `reformed up` | One-command always-on service contract using existing gateway service management. |
 | 9 | `ultra_autonomy action=channel_surface` | CLI/dashboard/gateway/Telegram skill, status, and permission surface map. |
 | 10 | `ultra_autonomy action=objective_bridge` | Materialize durable objectives into dependency-tracked board cards with verification gates. |
 | 11 | `ultra_autonomy action=outcome_rehearsal` | Deterministically score plan, tool use, verification, checkpoint, and recovery evidence before promotion. |
@@ -44,11 +44,11 @@ while external memory providers enrich recall without replacing provenance-backe
 Targeted checks:
 
 ```bash
-CARGO_TARGET_DIR=/Volumes/wd_black/hermes-agent-ultra/target CARGO_INCREMENTAL=0 cargo test -p hermes-tools ultra_autonomy --lib
-CARGO_TARGET_DIR=/Volumes/wd_black/hermes-agent-ultra/target CARGO_INCREMENTAL=0 cargo test -p hermes-tools ultra_autonomy_evals --lib
-CARGO_TARGET_DIR=/Volumes/wd_black/hermes-agent-ultra/target CARGO_INCREMENTAL=0 cargo test -p hermes-tools test_shell_substitution_and_chain_laundering_are_guarded --lib
-CARGO_TARGET_DIR=/Volumes/wd_black/hermes-agent-ultra/target CARGO_INCREMENTAL=0 cargo test -p hermes-tools harness_cockpit --lib
-CARGO_TARGET_DIR=/Volumes/wd_black/hermes-agent-ultra/target CARGO_INCREMENTAL=0 cargo test -p hermes-tools builtin_registry_registers_core_tool_surfaces_for_parity --lib
-CARGO_TARGET_DIR=/Volumes/wd_black/hermes-agent-ultra/target CARGO_INCREMENTAL=0 cargo test -p hermes-http rpc_harness_autonomy_exposes_dashboard_surface --lib
-CARGO_TARGET_DIR=/Volumes/wd_black/hermes-agent-ultra/target CARGO_INCREMENTAL=0 cargo test -p hermes-cli cli_parse_up_command --lib
+CARGO_INCREMENTAL=0 cargo test -p hermes-tools ultra_autonomy --lib
+CARGO_INCREMENTAL=0 cargo test -p hermes-tools ultra_autonomy_evals --lib
+CARGO_INCREMENTAL=0 cargo test -p hermes-tools test_shell_substitution_and_chain_laundering_are_guarded --lib
+CARGO_INCREMENTAL=0 cargo test -p hermes-tools harness_cockpit --lib
+CARGO_INCREMENTAL=0 cargo test -p hermes-tools builtin_registry_registers_core_tool_surfaces_for_parity --lib
+CARGO_INCREMENTAL=0 cargo test -p hermes-http rpc_harness_autonomy_exposes_dashboard_surface --lib
+CARGO_INCREMENTAL=0 cargo test -p hermes-cli cli_parse_up_command --lib
 ```

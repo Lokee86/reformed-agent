@@ -54,7 +54,7 @@ fn compression_user_rules_path() -> PathBuf {
 
 fn compression_project_rules_path() -> Option<PathBuf> {
     hermes_tools::repo::detect_repo_root_from_cwd()
-        .map(|root| root.join(".hermes-ultra").join("compression-rules.json"))
+        .map(|root| root.join(".reformed-agent").join("compression-rules.json"))
 }
 
 fn load_compression_plane(path: &Path) -> Option<CompressionRulePlaneConfig> {

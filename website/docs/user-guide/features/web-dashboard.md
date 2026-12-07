@@ -39,10 +39,10 @@ hermes dashboard --no-open
 
 ## Prerequisites
 
-Hermes Agent Ultra ships the dashboard-compatible local HTTP UI/API helper as
-part of the Rust runtime. Use `hermes-ultra dashboard`; do not install Python
+Reformed Agent ships the dashboard-compatible local HTTP UI/API helper as
+part of the Rust runtime. Use `reformed dashboard`; do not install Python
 extras for the app. If local frontend or terminal helpers are missing,
-`hermes-ultra doctor` reports the concrete dependency to fix.
+`reformed doctor` reports the concrete dependency to fix.
 
 ## Pages
 
@@ -59,12 +59,12 @@ The status page auto-refreshes every 5 seconds.
 
 ### Chat
 
-The **Chat** tab embeds the full Hermes TUI (the same interface you get from `hermes-ultra --tui`) directly in the browser. Everything you can do in the terminal TUI — slash commands, model picker, tool-call cards, markdown streaming, clarify/sudo/approval prompts, skin theming — works identically here, because the dashboard is running the real TUI binary and rendering its ANSI output through [xterm.js](https://xtermjs.org/) with its WebGL renderer for pixel-perfect cell layout.
+The **Chat** tab embeds the full Hermes TUI (the same interface you get from `reformed --tui`) directly in the browser. Everything you can do in the terminal TUI — slash commands, model picker, tool-call cards, markdown streaming, clarify/sudo/approval prompts, skin theming — works identically here, because the dashboard is running the real TUI binary and rendering its ANSI output through [xterm.js](https://xtermjs.org/) with its WebGL renderer for pixel-perfect cell layout.
 
 **How it works:**
 
 - `/api/pty` opens a WebSocket authenticated with the dashboard's session token
-- The server spawns `hermes-ultra --tui` behind a POSIX pseudo-terminal
+- The server spawns `reformed --tui` behind a POSIX pseudo-terminal
 - Keystrokes travel to the PTY; ANSI output streams back to the browser
 - xterm.js's WebGL renderer paints each cell to an integer-pixel grid; mouse tracking (SGR 1006), wide characters (Unicode 11), and box-drawing glyphs all render natively
 - Resizing the browser window resizes the TUI via the `@xterm/addon-fit` addon

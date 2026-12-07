@@ -1,7 +1,7 @@
 # ELITE-07..20 Closure Proof
 
 ## Scope
-- Repository: `sheawinkler/hermes-agent-ultra`
+- Repository: Shea Winkler's original Rust port
 - Issues: `#92` .. `#105`
 - Workstream objective: complete ELITE-07 through ELITE-20 with full implementation and reproducible validation.
 
@@ -81,7 +81,7 @@ cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate --repo-root 
 ```bash
 hermes route-learning --json
 hermes rotate-provenance-key --json
-hermes verify-provenance ~/.hermes-agent-ultra/snapshots/doctor-*.json --strict --json
+hermes verify-provenance ~/.reformed-agent/snapshots/doctor-*.json --strict --json
 hermes elite-check --strict --json
 bash scripts/sync-upstream.sh --elite-gate
 ```

@@ -18,17 +18,15 @@ The self-improving AI agent built by [Nous Research](https://nousresearch.com). 
 
 ## Install
 
-This fork has published no release yet, so installing means building from
-source with Git and a Rust toolchain.
+Install a published binary from the [installation guide](/docs/getting-started/installation), or build from source with Git and a Rust toolchain.
 
 **Linux / macOS / WSL2**
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
 ```
 
-**Windows** — use WSL2, then run the Linux command above. Ultra does not ship
-the upstream Python PowerShell installer.
+**Windows** supports the [native PowerShell installer](/docs/user-guide/windows-native) and the Linux command above under WSL2.
 
 **Android (Termux)** — run `scripts/install.sh` from a checkout; the installer auto-detects Termux. See the [Termux guide](/docs/getting-started/termux).
 
@@ -42,7 +40,7 @@ It's not a coding copilot tethered to an IDE or a chatbot wrapper around a singl
 
 | | |
 |---|---|
-| 🚀 **[Installation](/docs/getting-started/installation)** | Install in 60 seconds on Linux, macOS, WSL2, or Termux |
+| 🚀 **[Installation](/docs/getting-started/installation)** | Install in 60 seconds on Linux, macOS, Windows, WSL2 or Termux |
 | 📖 **[Quickstart Tutorial](/docs/getting-started/quickstart)** | Your first conversation and key features to try |
 | 🗺️ **[Learning Path](/docs/getting-started/learning-path)** | Find the right docs for your experience level |
 | ⚙️ **[Configuration](/docs/user-guide/configuration)** | Config file, providers, models, and options |

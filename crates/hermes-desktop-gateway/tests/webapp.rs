@@ -1,4 +1,4 @@
-//! The Webapp on the local runtime's listener, as upstream Hermes v0.23.2's `hermes webapp` and
+//! The Webapp on the local runtime's listener, as upstream Hermes v0.23.2's `reformed webapp` and
 //! browser use it: `webapp-launch` on the control socket gives a one-use link; the launch page
 //! posts its ticket to `/webapp/window-session` for the browser credential; the page mints one
 //! socket ticket a dial at `/api/webapp/socket-ticket` and opens `/api/ws` with it; REST calls carry

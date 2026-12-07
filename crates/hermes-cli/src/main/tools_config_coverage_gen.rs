@@ -183,7 +183,7 @@ fn tools_invalid_actions_do_not_modify_config() {
         assert_line(
             &stdout,
             &format!(
-                "coverage command result: config: tools {action}: usage `hermes tools {action} <name>`"
+                "coverage command result: config: tools {action}: usage `reformed tools {action} <name>`"
             ),
         );
         assert_eq!(fs::read(&path).unwrap(), original);
@@ -230,15 +230,15 @@ fn config_reports_usage_errors_and_unknown_names() {
     for (request, diagnostic) in [
         (
             &["config", "get"][..],
-            "Missing key. Usage: hermes config get <key>",
+            "Missing key. Usage: reformed config get <key>",
         ),
         (
             &["config", "set"][..],
-            "Missing key. Usage: hermes config set <key> <value>",
+            "Missing key. Usage: reformed config set <key> <value>",
         ),
         (
             &["config", "set", "model"][..],
-            "Missing value. Usage: hermes config set <key> <value>",
+            "Missing value. Usage: reformed config set <key> <value>",
         ),
     ] {
         assert_line(

@@ -222,7 +222,7 @@ const URL_EDGE_WHITESPACE: &[char] = &[' ', '\t', '\n', '\r', '\x0b', '\x0c'];
 /// `floor` keeps only what can move the host itself (controls, no `//`, `\` in
 /// the authority): userinfo and an unparseable port (templated `{port}` or
 /// `%d` literals) leave the host as written.
-fn authority_ambiguity(url: &str, floor: bool) -> Option<&'static str> {
+pub(crate) fn authority_ambiguity(url: &str, floor: bool) -> Option<&'static str> {
     // Split the way `urlsplit` does: it drops leading C0 controls and space,
     // and tab, CR and LF anywhere, before reading the scheme and authority. It
     // keeps a trailing space, so `http://example.com ` has whitespace in its
@@ -393,10 +393,10 @@ fn check_url_fetch_allowed(url: &str) -> Result<(), ToolError> {
     check_website_blocklist(url)
 }
 
-/// Refuses a host on `security.website_blocklist`. Fails closed when the
-/// blocklist cannot be read.
+/// Refuses a URL violating `security.website_policy`, `security.website_blocklist`
+/// or `security.website_allowlist`. Fails closed when the policy cannot be read.
 pub(crate) fn check_website_blocklist(url: &str) -> Result<(), ToolError> {
-    match crate::website_policy::check_website_access(url, None) {
+    match crate::website_policy::check_website_policy(url, None) {
         Ok(None) => Ok(()),
         Ok(Some(block)) => Err(ToolError::ExecutionFailed(format!(
             "Blocked: '{}' matches website blocklist rule '{}'",
@@ -416,13 +416,18 @@ impl ToolHandler for UrlSafetyHandler {
             return Err(ToolError::InvalidParams("Missing 'url'".into()));
         }
 
-        let safe = is_safe_url(url);
-        let reason = if safe {
-            "ok"
-        } else if is_always_blocked_url(url) {
-            "always_blocked"
+        let (safe, reason) = if !is_safe_url(url) {
+            let reason = if is_always_blocked_url(url) {
+                "always_blocked"
+            } else {
+                "blocked_or_invalid"
+            };
+            (false, reason)
         } else {
-            "blocked_or_invalid"
+            match check_website_blocklist(url) {
+                Ok(()) => (true, "ok"),
+                Err(_) => (false, "blocked_by_website_policy"),
+            }
         };
         Ok(json!({"url":url,"safe":safe,"reason":reason}).to_string())
     }
@@ -1004,5 +1009,39 @@ mod tests {
 
         let missing = handler.execute(json!({})).await;
         assert!(matches!(missing, Err(ToolError::InvalidParams(_))));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn url_safety_handler_enforces_website_access_policy() {
+        let _lock = hermes_config::managed_gateway::test_lock::lock();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("config.yaml"),
+            "security:\n  website_policy:\n    require_https: true\n  website_allowlist:\n    enabled: true\n    domains:\n      - 1.1.1.1\n",
+        )
+        .unwrap();
+        let _home = EnvVarGuard::set("HERMES_HOME", tmp.path().to_str().unwrap());
+        let handler = UrlSafetyHandler;
+
+        let allowed: Value = serde_json::from_str(
+            &handler
+                .execute(json!({"url": "https://1.1.1.1/ok"}))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(allowed["safe"], true);
+        assert_eq!(allowed["reason"], "ok");
+
+        let http_blocked: Value = serde_json::from_str(
+            &handler
+                .execute(json!({"url": "http://1.1.1.1/no"}))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(http_blocked["safe"], false);
+        assert_eq!(http_blocked["reason"], "blocked_by_website_policy");
     }
 }

@@ -1,4 +1,4 @@
-class HermesAgentUltra < Formula
+class ReformedAgent < Formula
   desc "Reformed Agent autonomous AI agent"
   homepage "https://github.com/yungSNAT/reformed-agent"
   version "0.22.0"
@@ -25,11 +25,10 @@ class HermesAgentUltra < Formula
   end
 
   def install
-    bin.install "hermes" => "hermes-agent-ultra"
-    bin.install_symlink "hermes-agent-ultra" => "hermes-ultra"
+    bin.install "hermes" => "reformed"
   end
 
   test do
-    system "#{bin}/hermes-agent-ultra", "--version"
+    system "#{bin}/reformed", "--version"
   end
 end

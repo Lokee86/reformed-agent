@@ -166,6 +166,7 @@ include!("main/entrypoint.rs");
 include!("main/interactive_resume.rs");
 include!("main/tools_config.rs");
 include!("main/gateway_service.rs");
+include!("main/gateway_launchd.rs");
 include!("main/gateway_command.rs");
 include!("main/gateway_access.rs");
 include!("main/gateway_adapters.rs");

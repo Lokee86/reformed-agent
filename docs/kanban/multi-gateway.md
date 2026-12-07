@@ -1,6 +1,6 @@
 # Multi-Gateway Kanban Dispatch
 
-Hermes Ultra can run multiple gateway processes on one machine, usually one per profile. Only one process should own Kanban dispatch/notifier responsibilities.
+Reformed Agent can run multiple gateway processes on one machine, usually one per profile. Only one process should own Kanban dispatch/notifier responsibilities.
 
 ## Dispatch Owner
 

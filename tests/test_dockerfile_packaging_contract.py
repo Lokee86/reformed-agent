@@ -15,10 +15,10 @@ def test_docker_image_carries_license_metadata_and_files() -> None:
     text = DOCKERFILE.read_text()
 
     assert 'org.opencontainers.image.licenses="MIT"' in text
-    assert "COPY --link LICENSE NOTICE /usr/share/doc/hermes-agent-ultra/" in text
+    assert "COPY --link LICENSE NOTICE /usr/share/doc/reformed-agent/" in text
     assert (
-        "chmod 0644 /usr/share/doc/hermes-agent-ultra/LICENSE "
-        "/usr/share/doc/hermes-agent-ultra/NOTICE"
+        "chmod 0644 /usr/share/doc/reformed-agent/LICENSE "
+        "/usr/share/doc/reformed-agent/NOTICE"
     ) in text
     assert "chmod -R" not in text
 
@@ -52,7 +52,7 @@ def test_docker_image_keeps_code_immutable_and_state_on_data_volume() -> None:
 
     assert (
         "COPY --link --from=builder --chmod=0755 "
-        "/app/target/release/hermes /usr/local/bin/hermes"
+        "/app/target/release/reformed /usr/local/bin/reformed"
     ) in text
     assert "ENV HERMES_HOME=/data" in text
     assert 'VOLUME ["/data"]' in text
@@ -64,28 +64,35 @@ def test_docker_image_keeps_code_immutable_and_state_on_data_volume() -> None:
 def test_docker_image_ships_the_binary_the_launcher_runs() -> None:
     text = DOCKERFILE.read_text()
 
-    # `hermes` only launches `hermes-agent-ultra` from its own directory.
-    assert "--bin hermes --bin hermes-agent-ultra" in text
+    assert "-p hermes-cli --bin reformed" in text
+    assert 'CMD ["reformed"]' in text
+    assert " /usr/local/bin/hermes " not in text
     assert (
         "COPY --link --from=builder --chmod=0755 "
-        "/app/target/release/hermes-agent-ultra /usr/local/bin/hermes-agent-ultra"
+        "/app/target/release/reformed /usr/local/bin/reformed"
     ) in text
 
 
 def test_docker_image_builds_with_the_pinned_toolchain() -> None:
     channel = re.search(
-        r'^channel = "([^"]+)"$', (REPO_ROOT / "rust-toolchain.toml").read_text(), re.M
+        r'^channel = "([^"]+)"$',
+        (REPO_ROOT / "rust-toolchain.toml").read_text(),
+        re.MULTILINE,
     )
     assert channel is not None
 
     # One compiler for local builds, CI and the image.
-    assert f"FROM rust:{channel.group(1)}-bookworm AS builder" in DOCKERFILE.read_text()
+    assert re.search(
+        rf"^FROM rust:{re.escape(channel.group(1))}-bookworm@sha256:[0-9a-f]{{64}} AS builder$",
+        DOCKERFILE.read_text(),
+        re.MULTILINE,
+    )
 
 
-def test_docker_docs_match_ultra_image_and_data_volume() -> None:
+def test_docker_docs_match_image_and_data_volume() -> None:
     text = DOCKER_DOC.read_text()
 
-    assert "hermes-agent-ultra" in text
+    assert "reformed-agent" in text
     assert "nousresearch/hermes-agent" not in text
     assert "/opt/data" not in text
     assert "HERMES_DASHBOARD=1" not in text

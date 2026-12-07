@@ -3,7 +3,7 @@ use clap::Parser;
 
 #[test]
 fn version_identifies_reformed_agent() {
-    for alias in ["hermes", "hermes-ultra", "hermes-agent-ultra"] {
+    for alias in ["hermes", "reformed"] {
         let version = Cli::try_parse_from([alias, "--version"]).unwrap_err();
         assert_eq!(version.kind(), clap::error::ErrorKind::DisplayVersion);
         assert_eq!(
@@ -327,9 +327,23 @@ fn cli_parse_doctor_with_flags() {
 fn cli_parse_update_with_check_flag() {
     let cli = Cli::try_parse_from(vec!["hermes", "update", "--check"]).unwrap();
     match cli.command {
-        Some(CliCommand::Update(UpdateArgs { check })) => assert!(check),
+        Some(CliCommand::Update(UpdateArgs { check, apply })) => assert!(check && !apply),
         _ => panic!("Expected Update command with --check"),
     }
+}
+
+#[test]
+fn cli_parse_update_apply_and_refuse_it_with_check() {
+    let cli = Cli::try_parse_from(vec!["hermes", "update", "--apply"]).unwrap();
+    assert!(matches!(
+        cli.command,
+        Some(CliCommand::Update(UpdateArgs {
+            check: false,
+            apply: true
+        }))
+    ));
+    let error = Cli::try_parse_from(vec!["hermes", "update", "--check", "--apply"]).unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
 }
 
 #[test]
@@ -718,12 +732,7 @@ fn cli_parse_billing_trailing_args() {
 #[test]
 fn cli_parse_secrets_set() {
     let cli = Cli::try_parse_from(vec![
-        "hermes-agent-ultra",
-        "secrets",
-        "set",
-        "openai",
-        "--value",
-        "sk-test",
+        "reformed", "secrets", "set", "openai", "--value", "sk-test",
     ])
     .unwrap();
     match cli.command {

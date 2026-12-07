@@ -143,7 +143,7 @@ fn app_session_registers_configured_server_tools(home: &Path) {
 /// server writes on start-up is checked.
 fn oneshot_session_starts_configured_servers(home: &Path, marker: &Path) {
     let _ = std::fs::remove_file(marker);
-    let _ = assert_cmd::Command::cargo_bin("hermes")
+    let _ = assert_cmd::Command::cargo_bin("reformed")
         .expect("hermes binary")
         .env("HERMES_HOME", home)
         .args(["-z", "reply with 1"])

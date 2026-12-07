@@ -389,7 +389,7 @@ fn wait_for_gemini_oauth_callback(
 async fn fetch_gemini_user_email(access_token: &str, timeout_seconds: f64) -> Option<String> {
     let timeout = default_http_timeout_seconds(timeout_seconds, 15.0);
     let client = reqwest::Client::builder()
-        .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout))
         .build()
         .ok()?;
@@ -441,7 +441,7 @@ async fn refresh_gemini_cli_state(
 
     let timeout = default_http_timeout_seconds(timeout_seconds, 20.0);
     let client = reqwest::Client::builder()
-        .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout))
         .build()
         .map_err(|e| AgentError::Io(format!("build Google OAuth client: {}", e)))?;
@@ -681,7 +681,7 @@ pub async fn login_google_gemini_cli_oauth(
         };
 
     let client = reqwest::Client::builder()
-        .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout))
         .build()
         .map_err(|e| AgentError::Io(format!("build Google OAuth client: {}", e)))?;

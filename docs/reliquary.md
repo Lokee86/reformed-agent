@@ -5,7 +5,7 @@ An enrolled profile uses native Reliquary for chat capture and Memory Context. R
 ## First use
 
 Reliquary is excluded from standard builds. For an explicit local build,
-use `cargo build --locked -p hermes-cli --bin hermes-agent-ultra --features reliquary`.
+use `cargo build --locked -p hermes-cli --bin reformed --features reliquary`.
 An installed build still needs per-profile enrollment before using native memory.
 
 This draft uses a temporary Git revision, not a registry release. It is not
@@ -14,8 +14,8 @@ ready to merge until the all-features source and license checks pass.
 Run these commands in the Reformed profile you want to enroll.
 
 ~~~sh
-hermes-ultra memory setup reliquary
-hermes-ultra memory status
+reformed memory setup reliquary
+reformed memory status
 ~~~
 
 Enrollment creates `reliquary/general.rel` and `reliquary/active.phy` under the profile. To enroll an existing pair, add `--rel PATH --phy PATH`. Use both flags with `--dry-run` to see the registration location without opening the owners. Existing owners retain their IDs and file lifecycle.

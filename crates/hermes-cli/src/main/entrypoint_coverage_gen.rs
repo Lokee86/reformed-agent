@@ -63,7 +63,7 @@ fn test_probe(full_name: &str, mode: &str, root: &std::path::Path) -> std::proce
 }
 
 fn standalone_cli() -> Option<std::path::PathBuf> {
-    if let Some(path) = option_env!("CARGO_BIN_EXE_hermes-agent-ultra") {
+    if let Some(path) = option_env!("CARGO_BIN_EXE_reformed") {
         return Some(path.into());
     }
 
@@ -74,7 +74,7 @@ fn standalone_cli() -> Option<std::path::PathBuf> {
         return None;
     }
     let binary = deps.parent()?.join(format!(
-        "hermes-agent-ultra{}",
+        "reformed{}",
         std::env::consts::EXE_SUFFIX
     ));
     binary.is_file().then_some(binary)
@@ -82,7 +82,7 @@ fn standalone_cli() -> Option<std::path::PathBuf> {
 
 fn parse_command(args: &[&str]) -> CliCommand {
     <Cli as clap::Parser>::try_parse_from(
-        std::iter::once("hermes-agent-ultra").chain(args.iter().copied()),
+        std::iter::once("reformed").chain(args.iter().copied()),
     )
     .expect("valid CLI arguments")
     .effective_command()

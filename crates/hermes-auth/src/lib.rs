@@ -156,7 +156,7 @@ fn register_secrets(cache: &TokenCache) {
 }
 
 /// An exclusive lock on `<resolved store>.lock`, released when the file drops.
-async fn lock_store_file(path: &Path) -> Result<std::fs::File, AgentError> {
+pub async fn lock_store_file(path: &Path) -> Result<std::fs::File, AgentError> {
     let target = tokio::fs::canonicalize(path)
         .await
         .unwrap_or_else(|_| path.to_path_buf());

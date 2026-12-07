@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Rust container entrypoint helper for Hermes Agent Ultra (home setup and privilege drop)"
+description = "Rust container entrypoint helper for Reformed Agent (home setup and privilege drop)"
 publish = false
 
 [[bin]]

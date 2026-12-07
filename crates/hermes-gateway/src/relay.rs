@@ -1,6 +1,6 @@
 //! Relay connector protocol contracts.
 //!
-//! Hermes Ultra does not register the upstream experimental relay connector as a
+//! Reformed Agent does not register the upstream experimental relay connector as a
 //! default platform adapter, but the gateway crate owns the stable wire
 //! contracts we need to preserve when/if a transport is enabled.
 

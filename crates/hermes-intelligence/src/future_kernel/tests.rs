@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn contextlattice_memory_cycle_escalates_zero_hit_retrieval() {
         let request = ContextLatticeMemoryRequest {
-            project: "hermes-agent-ultra".to_string(),
+            project: "reformed-agent".to_string(),
             topic_path: "intelligence/context-memory-safety".to_string(),
             query: "context firewall".to_string(),
             mode: "balanced".to_string(),

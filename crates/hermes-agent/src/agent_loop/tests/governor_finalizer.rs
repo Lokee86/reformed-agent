@@ -923,7 +923,7 @@ fn test_google_workspace_finalizer_accepts_setup_probe_blocker() {
             id: "call_setup".to_string(),
             function: hermes_core::FunctionCall {
                 name: "terminal".to_string(),
-                arguments: r#"{"command":"python3.12 /Users/me/.hermes-agent-ultra/skills/productivity/google-workspace/scripts/setup.py --check"}"#.to_string(),
+                arguments: r#"{"command":"python3.12 /Users/me/.reformed-agent/skills/productivity/google-workspace/scripts/setup.py --check"}"#.to_string(),
             },
             extra_content: None,
         }],
@@ -931,12 +931,12 @@ fn test_google_workspace_finalizer_accepts_setup_probe_blocker() {
     msgs.push(Message::tool_result_with_name(
         "call_setup",
         "terminal",
-        r#"{"result":"NOT_AUTHENTICATED: No token at /Users/me/.hermes-agent-ultra/google_token.json"}"#,
+        r#"{"result":"NOT_AUTHENTICATED: No token at /Users/me/.reformed-agent/google_token.json"}"#,
     ));
 
     assert!(!finalizer_google_workspace_requires_retry(
         &msgs,
-        "GOOGLE_WORKSPACE_USED: no\ncmd=python3.12 /Users/me/.hermes-agent-ultra/skills/productivity/google-workspace/scripts/setup.py --check\nerror=NOT_AUTHENTICATED: No token at /Users/me/.hermes-agent-ultra/google_token.json",
+        "GOOGLE_WORKSPACE_USED: no\ncmd=python3.12 /Users/me/.reformed-agent/skills/productivity/google-workspace/scripts/setup.py --check\nerror=NOT_AUTHENTICATED: No token at /Users/me/.reformed-agent/google_token.json",
         0
     ));
 }
@@ -952,7 +952,7 @@ fn test_google_workspace_finalizer_retries_success_after_auth_blocker() {
             id: "call_setup".to_string(),
             function: hermes_core::FunctionCall {
                 name: "terminal".to_string(),
-                arguments: r#"{"command":"env HERMES_HOME=/Users/me/.hermes-agent-ultra python3.12 /Users/me/.hermes-agent-ultra/skills/productivity/google-workspace/scripts/setup.py --check"}"#.to_string(),
+                arguments: r#"{"command":"env HERMES_HOME=/Users/me/.reformed-agent python3.12 /Users/me/.reformed-agent/skills/productivity/google-workspace/scripts/setup.py --check"}"#.to_string(),
             },
             extra_content: None,
         }],
@@ -960,7 +960,7 @@ fn test_google_workspace_finalizer_retries_success_after_auth_blocker() {
     msgs.push(Message::tool_result_with_name(
         "call_setup",
         "terminal",
-        r#"{"result":"NOT_AUTHENTICATED: No token at /Users/me/.hermes-agent-ultra/google_token.json"}"#,
+        r#"{"result":"NOT_AUTHENTICATED: No token at /Users/me/.reformed-agent/google_token.json"}"#,
     ));
 
     assert!(finalizer_google_workspace_requires_retry(
@@ -978,7 +978,7 @@ fn test_google_workspace_auth_blocker_guard_blocks_setup_mutation() {
     msgs.push(Message::tool_result_with_name(
         "call_setup",
         "terminal",
-        r#"{"result":"NOT_AUTHENTICATED: No token at /Users/me/.hermes-agent-ultra/google_token.json"}"#,
+        r#"{"result":"NOT_AUTHENTICATED: No token at /Users/me/.reformed-agent/google_token.json"}"#,
     ));
     let calls = vec![hermes_core::ToolCall {
         id: "write_fake".to_string(),
@@ -994,7 +994,7 @@ fn test_google_workspace_auth_blocker_guard_blocks_setup_mutation() {
         id: "auth_url".to_string(),
         function: hermes_core::FunctionCall {
             name: "terminal".to_string(),
-            arguments: r#"{"command":"env HERMES_HOME=/Users/me/.hermes-agent-ultra python3 /Users/me/.hermes-agent-ultra/skills/productivity/google-workspace/scripts/setup.py --auth-url --services email"}"#.to_string(),
+            arguments: r#"{"command":"env HERMES_HOME=/Users/me/.reformed-agent python3 /Users/me/.reformed-agent/skills/productivity/google-workspace/scripts/setup.py --auth-url --services email"}"#.to_string(),
         },
         extra_content: None,
     }];

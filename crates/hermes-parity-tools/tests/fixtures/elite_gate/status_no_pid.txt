@@ -1,25 +1,25 @@
 exit=Some(0)
 --- stdout
-[loaded] com.hermes_agent_ultra.nightly_elite_gate
+[loaded] com.reformed_agent.nightly_elite_gate
 
-=== <ROOT>/home/.hermes-agent-ultra/logs/elite-gate-launchd.out.log ===
+=== <ROOT>/home/.reformed-agent/logs/elite-gate-launchd.out.log ===
 
-=== <ROOT>/home/.hermes-agent-ultra/logs/elite-gate-launchd.err.log ===
+=== <ROOT>/home/.reformed-agent/logs/elite-gate-launchd.err.log ===
 
-=== <ROOT>/home/.hermes-agent-ultra/logs/elite-gate/nightly-elite-gate-latest.json ===
+=== <ROOT>/home/.reformed-agent/logs/elite-gate/nightly-elite-gate-latest.json ===
 {
   "ok": true
 }
 
-=== <ROOT>/home/.hermes-agent-ultra/logs/elite-gate/nightly-elite-gate-fallback.log ===
+=== <ROOT>/home/.reformed-agent/logs/elite-gate/nightly-elite-gate-fallback.log ===
 (missing)
 --- stderr
 --- calls
-launchctl print gui/<UID>/com.hermes_agent_ultra.nightly_elite_gate
---- file home/.hermes-agent-ultra/logs/elite-gate-launchd.err.log
+launchctl print gui/<UID>/com.reformed_agent.nightly_elite_gate
+--- file home/.reformed-agent/logs/elite-gate-launchd.err.log
 e1
 e2
-e3--- file home/.hermes-agent-ultra/logs/elite-gate-launchd.out.log
+e3--- file home/.reformed-agent/logs/elite-gate-launchd.out.log
 out line 1
 out line 2
 out line 3
@@ -60,7 +60,7 @@ out line 37
 out line 38
 out line 39
 out line 40
---- file home/.hermes-agent-ultra/logs/elite-gate/nightly-elite-gate-latest.json
+--- file home/.reformed-agent/logs/elite-gate/nightly-elite-gate-latest.json
 {
   "ok": true
 }

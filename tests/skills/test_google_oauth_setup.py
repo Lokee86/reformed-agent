@@ -281,23 +281,46 @@ class TestHermesConstantsFallback:
         module = self._load_helper(monkeypatch)
         assert module.get_hermes_home() == tmp_path / "custom-hermes"
 
-    def test_fallback_defaults_to_dot_hermes(self, monkeypatch):
-        """When hermes_constants is missing and HERMES_HOME unset, default to ~/.hermes."""
+    def test_fallback_keeps_an_upstream_profile_separate(self, monkeypatch, tmp_path):
         monkeypatch.delenv("HERMES_HOME", raising=False)
+        monkeypatch.delenv("REFORMED_AGENT_HOME", raising=False)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        (tmp_path / ".hermes").mkdir()
         module = self._load_helper(monkeypatch)
-        assert module.get_hermes_home() == Path.home() / ".hermes"
+        assert module.get_hermes_home() == tmp_path / ".reformed-agent"
+        monkeypatch.setenv("REFORMED_AGENT_HOME", str(tmp_path / "existing"))
+        assert module.get_hermes_home() == tmp_path / "existing"
+
+    def test_implicit_linked_profile_requires_explicit_selection(self, monkeypatch, tmp_path):
+        target = tmp_path / ".hermes" / "profiles" / "work"
+        target.mkdir(parents=True)
+        default = tmp_path / ".reformed-agent"
+        try:
+            default.symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            pytest.skip(f"directory links unavailable: {error}")
+        monkeypatch.delenv("HERMES_HOME", raising=False)
+        monkeypatch.delenv("REFORMED_AGENT_HOME", raising=False)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        module = self._load_helper(monkeypatch)
+        with pytest.raises(RuntimeError, match="Select a profile"):
+            module.get_hermes_home()
+        monkeypatch.setenv("HERMES_HOME", str(default))
+        assert module.get_hermes_home() == default
 
     def test_fallback_ignores_empty_hermes_home(self, monkeypatch):
         """Empty/whitespace HERMES_HOME is treated as unset."""
         monkeypatch.setenv("HERMES_HOME", "  ")
+        monkeypatch.delenv("REFORMED_AGENT_HOME", raising=False)
         module = self._load_helper(monkeypatch)
-        assert module.get_hermes_home() == Path.home() / ".hermes"
+        assert module.get_hermes_home() == Path.home() / ".reformed-agent"
 
     def test_fallback_display_hermes_home_shortens_path(self, monkeypatch):
         """Fallback display_hermes_home() uses ~/ shorthand like the real one."""
         monkeypatch.delenv("HERMES_HOME", raising=False)
+        monkeypatch.delenv("REFORMED_AGENT_HOME", raising=False)
         module = self._load_helper(monkeypatch)
-        assert module.display_hermes_home() == "~/.hermes"
+        assert module.display_hermes_home() == "~/.reformed-agent"
 
     def test_fallback_display_hermes_home_profile_path(self, monkeypatch):
         """Fallback display_hermes_home() handles profile paths under ~/."""

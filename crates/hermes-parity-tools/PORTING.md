@@ -12,7 +12,7 @@ From another directory, point Cargo and the harness at the checkout.
 ```sh
 cargo run --locked -q --manifest-path /path/to/reformed-agent/Cargo.toml \
   -p hermes-parity-tools -- run-golden-parity-harness \
-  --repo-root /path/to/reformed-agent --upstream-root /path/to/hermes-agent
+  --repo-root /path/to/reformed --upstream-root /path/to/hermes-agent
 ```
 
 The harness reads the upstream command definitions from source. The scheduled

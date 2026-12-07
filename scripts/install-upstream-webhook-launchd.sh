@@ -9,10 +9,10 @@ Install/update launchd user agents for webhook listener + queue worker.
 
 Options:
   --repo-root <path>      Repository root (default: script parent)
-  --label-prefix <prefix> launchd label prefix (default: com.hermes_agent_ultra)
+  --label-prefix <prefix> launchd label prefix (default: com.reformed_agent)
   --agents-dir <path>     LaunchAgents directory (default: ~/Library/LaunchAgents)
-  --env-file <path>       Env file read by wrappers (default: ~/.hermes-agent-ultra/upstream-webhook-sync.env)
-  --log-dir <path>        Log directory (default: ~/.hermes-agent-ultra/logs)
+  --env-file <path>       Env file read by wrappers (default: ~/.reformed-agent/upstream-webhook-sync.env)
+  --log-dir <path>        Log directory (default: ~/.reformed-agent/logs)
   --no-load               Only write plist files, do not load with launchctl
   -h, --help              Show help
 USAGE
@@ -20,10 +20,10 @@ USAGE
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${REPO_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
-LABEL_PREFIX="com.hermes_agent_ultra"
+LABEL_PREFIX="com.reformed_agent"
 AGENTS_DIR="${HOME}/Library/LaunchAgents"
-ENV_FILE="${HOME}/.hermes-agent-ultra/upstream-webhook-sync.env"
-LOG_DIR="${HOME}/.hermes-agent-ultra/logs"
+ENV_FILE="${HOME}/.reformed-agent/upstream-webhook-sync.env"
+LOG_DIR="${HOME}/.reformed-agent/logs"
 LOAD_SERVICES="1"
 DEFAULT_HOSTNAME="$(hostname -s 2>/dev/null || hostname)"
 DEFAULT_ELITE_CMD="cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate"

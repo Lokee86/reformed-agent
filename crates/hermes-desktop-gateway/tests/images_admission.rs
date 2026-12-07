@@ -132,7 +132,7 @@ async fn launch(home: &std::path::Path, args: &[&str]) -> (tokio::process::Child
         .args(args)
         .env("HERMES_HOME", home)
         .env("HERMES_DASHBOARD_SESSION_TOKEN", TOKEN)
-        .env_remove("HERMES_AGENT_ULTRA_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
         .env_remove("HERMES_MANAGED_DIR")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

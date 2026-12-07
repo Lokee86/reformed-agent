@@ -272,11 +272,11 @@ async fn an_allowed_cli_call_runs_the_hermes_beside_the_gateway() {
     };
     assert_eq!(
         cli_exec_beside(call(), Some(bin.path())).await,
-        Err((CLI_FAILED, "hermes CLI not found".into()))
+        Err((CLI_FAILED, "reformed CLI not found".into()))
     );
     named_script(
         bin.path(),
-        "hermes",
+        "reformed",
         r#"printf '%s|' "$@"; printf '%s' "$HERMES_HOME""#,
     );
     // The connection already runs 2, so the call is busy until one is given back.

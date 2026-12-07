@@ -12,11 +12,11 @@ use support::{linked_home, snapshot};
 fn cli_refuses_to_start_with_its_home_linked_into_upstreams() {
     let (home, upstream, before) = linked_home();
 
-    let output = Command::cargo_bin("hermes-agent-ultra")
+    let output = Command::cargo_bin("reformed")
         .unwrap()
         .env("HOME", home.path())
         .env_remove("HERMES_HOME")
-        .env_remove("HERMES_AGENT_ULTRA_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
         .args(["config", "set", "model", "openai:gpt-4o-mini"])
         .output()
         .unwrap();

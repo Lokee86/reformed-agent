@@ -1153,7 +1153,7 @@ mod tests {
     fn media_delivery_accepts_running_users_home_deliverable_when_home_prefix_denied() {
         let tmp = tempfile::tempdir().unwrap();
         let fake_home = tmp.path().join("root");
-        let hermes_home = fake_home.join(".hermes-agent-ultra");
+        let hermes_home = fake_home.join(".reformed-agent");
         let workdir = fake_home.join("work");
         std::fs::create_dir_all(&workdir).unwrap();
         std::fs::create_dir_all(&hermes_home).unwrap();
@@ -1171,7 +1171,7 @@ mod tests {
     fn media_delivery_blocks_home_credential_subdir_under_home_exception() {
         let tmp = tempfile::tempdir().unwrap();
         let fake_home = tmp.path().join("root");
-        let hermes_home = fake_home.join(".hermes-agent-ultra");
+        let hermes_home = fake_home.join(".reformed-agent");
         let ssh_dir = fake_home.join(".ssh");
         std::fs::create_dir_all(&ssh_dir).unwrap();
         std::fs::create_dir_all(&hermes_home).unwrap();
@@ -1205,7 +1205,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let my_home = tmp.path().join("home/me");
         let other_home = tmp.path().join("root");
-        let hermes_home = my_home.join(".hermes-agent-ultra");
+        let hermes_home = my_home.join(".reformed-agent");
         std::fs::create_dir_all(&my_home).unwrap();
         std::fs::create_dir_all(&other_home).unwrap();
         std::fs::create_dir_all(&hermes_home).unwrap();
@@ -1228,7 +1228,7 @@ mod tests {
     fn media_delivery_blocks_workdir_symlink_to_home_credential() {
         let tmp = tempfile::tempdir().unwrap();
         let fake_home = tmp.path().join("root");
-        let hermes_home = fake_home.join(".hermes-agent-ultra");
+        let hermes_home = fake_home.join(".reformed-agent");
         let ssh_dir = fake_home.join(".ssh");
         let workdir = fake_home.join("work");
         std::fs::create_dir_all(&ssh_dir).unwrap();
@@ -1249,7 +1249,7 @@ mod tests {
     fn media_delivery_normalizes_wrapped_absolute_safe_path() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
-        let hermes_home = home.join(".hermes-agent-ultra");
+        let hermes_home = home.join(".reformed-agent");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&hermes_home).unwrap();
         let report = tmp.path().join("deliverable.pdf");

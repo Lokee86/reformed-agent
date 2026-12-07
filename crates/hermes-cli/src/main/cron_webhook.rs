@@ -965,7 +965,7 @@ fn run_completion(shell: Option<String>) -> Result<(), AgentError> {
         _ => CompletionShell::Zsh,
     };
     let mut out = Vec::new();
-    generate(sh, &mut cmd, "hermes-agent-ultra", &mut out);
+    generate(sh, &mut cmd, "reformed", &mut out);
     if sh == CompletionShell::Zsh {
         let script = String::from_utf8(out).map_err(|e| AgentError::Config(e.to_string()))?;
         std::io::stdout()
@@ -980,34 +980,29 @@ fn run_completion(shell: Option<String>) -> Result<(), AgentError> {
 }
 
 fn enhance_zsh_provider_completion(mut script: String) -> String {
-    script = script.replace(":MODEL:_default", ":MODEL:_hermes_agent_ultra_model_values");
+    script = script.replace(":MODEL:_default", ":MODEL:_reformed_agent_model_values");
     script = script.replace(
         ":PROVIDER:_default",
-        ":PROVIDER:_hermes_agent_ultra_provider_values",
+        ":PROVIDER:_reformed_agent_provider_values",
     );
     script = script.replace(
         "Provider\\:model identifier (e.g. \"openai\\:gpt-4o\", \"anthropic\\:claude-3-opus\"):_default",
-        "Provider\\:model identifier (e.g. \"openai\\:gpt-4o\", \"anthropic\\:claude-3-opus\"):_hermes_agent_ultra_model_values",
+        "Provider\\:model identifier (e.g. \"openai\\:gpt-4o\", \"anthropic\\:claude-3-opus\"):_reformed_agent_model_values",
     );
     script.push_str(
         r#"
 
-_hermes_agent_ultra_completion_binary() {
-    local cmd="${words[1]:-hermes-agent-ultra}"
+_reformed_agent_completion_binary() {
+    local cmd="${words[1]:-reformed}"
     if command -v "$cmd" >/dev/null 2>&1; then
         echo "$cmd"
         return
     fi
-    for cmd in hermes-agent-ultra hermes-ultra hermes; do
-        if command -v "$cmd" >/dev/null 2>&1; then
-            echo "$cmd"
-            return
-        fi
-    done
+    command -v reformed
 }
 
-_hermes_agent_ultra_model_values() {
-    local cmd="$(_hermes_agent_ultra_completion_binary)"
+_reformed_agent_model_values() {
+    local cmd="$(_reformed_agent_completion_binary)"
     local -a values
     if [[ -n "$cmd" ]]; then
         values=("${(@f)$("$cmd" model --completion-values 2>/dev/null)}")
@@ -1019,8 +1014,8 @@ _hermes_agent_ultra_model_values() {
     fi
 }
 
-_hermes_agent_ultra_provider_values() {
-    local cmd="$(_hermes_agent_ultra_completion_binary)"
+_reformed_agent_provider_values() {
+    local cmd="$(_reformed_agent_completion_binary)"
     local -a values
     if [[ -n "$cmd" ]]; then
         values=("${(@f)$("$cmd" model --completion-providers 2>/dev/null)}")

@@ -2,9 +2,9 @@ const INTERACTIVE_SESSION_LOCK_FILE: &str = "interactive.session.lock";
 const INTERACTIVE_SESSION_LOCK_BYPASS_ENV: &str = "HERMES_ALLOW_PARALLEL_INTERACTIVE";
 
 fn interactive_tty_error_message() -> &'static str {
-    "interactive Hermes requires a terminal (TTY). Run `hermes-ultra setup` first, \
-     use `hermes-ultra chat --query \"...\"` for non-interactive prompts, or run \
-     `hermes-ultra doctor --deep --snapshot --bundle` for diagnostics."
+    "interactive Hermes requires a terminal (TTY). Run `reformed setup` first, \
+     use `reformed chat --query \"...\"` for non-interactive prompts, or run \
+     `reformed doctor --deep --snapshot --bundle` for diagnostics."
 }
 
 fn require_interactive_tty() -> Result<(), AgentError> {
@@ -90,7 +90,12 @@ fn interactive_pid_snapshot(pid: u32) -> Option<InteractivePidSnapshot> {
 #[cfg(unix)]
 fn looks_like_interactive_hermes_process(command: &str) -> bool {
     let cmd = command.to_ascii_lowercase();
-    (cmd.contains("hermes-agent-ultra") || cmd.contains("hermes-ultra")) && !cmd.contains("gateway")
+    // The executable's path may hold spaces, so its name is matched up to the first argument.
+    let runs_reformed = cmd == "reformed"
+        || cmd.starts_with("reformed ")
+        || cmd.ends_with("/reformed")
+        || cmd.contains("/reformed ");
+    runs_reformed && !cmd.contains("gateway")
 }
 
 #[cfg(unix)]

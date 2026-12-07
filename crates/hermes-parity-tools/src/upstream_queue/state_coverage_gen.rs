@@ -30,6 +30,47 @@ fn load_prior_ok(root: &std::path::Path, output: &std::path::Path) -> Prior {
 }
 
 #[test]
+fn cursor_reads_a_full_sha_and_rejects_everything_else() {
+    let dir = tempfile::tempdir().expect("dir");
+    let sha = "A6D60EDA2AA6D0BF59189A79647CA8E35600A141";
+    assert_eq!(read_cursor(&dir.path().join("absent.json")), Ok(None));
+    let path = write_file(
+        dir.path(),
+        "cursor.json",
+        &format!(r#"{{"synced_commit": "{sha}"}}"#),
+    );
+    assert_eq!(read_cursor(&path), Ok(Some(sha.to_ascii_lowercase())));
+    let non_hex = format!(r#"{{"synced_commit": "{}"}}"#, "g".repeat(40));
+    for contents in [
+        "{not json",
+        "{}",
+        r#"["synced_commit"]"#,
+        r#"{"synced_commit": 5}"#,
+        r#"{"synced_commit": ""}"#,
+        r#"{"synced_commit": "a6d60eda2"}"#,
+        non_hex.as_str(),
+    ] {
+        let path = write_file(dir.path(), "bad.json", contents);
+        let error = read_cursor(&path).expect_err(contents);
+        assert!(error.contains("bad.json"), "{error}");
+    }
+    // A directory exists but cannot be read as a file.
+    let error = read_cursor(dir.path()).expect_err("directory");
+    assert!(error.starts_with("cursor "), "{error}");
+}
+
+#[test]
+fn cursor_write_round_trips_and_reports_failures() {
+    let dir = tempfile::tempdir().expect("dir");
+    let sha = "a6d60eda2aa6d0bf59189a79647ca8e35600a141";
+    let path = dir.path().join("cursor.json");
+    write_cursor(&path, sha).expect("write cursor");
+    assert_eq!(read_cursor(&path), Ok(Some(sha.to_owned())));
+    let error = write_cursor(&dir.path().join("missing/cursor.json"), sha).expect_err("no parent");
+    assert!(error.contains("missing"), "{error}");
+}
+
+#[test]
 fn disposition_default_is_pending_and_empty() {
     let value = Disposition::default();
     assert_eq!(value.status, "pending");
