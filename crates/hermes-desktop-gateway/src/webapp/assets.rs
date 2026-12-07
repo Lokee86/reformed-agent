@@ -157,7 +157,14 @@ pub struct Page {
     pub body: Vec<u8>,
     /// The entry document: served with the bootstrap and its own policy.
     pub entry: bool,
+    /// Never kept by a browser or proxy cache: the entry document and [`NO_STORE_FILES`].
+    pub no_store: bool,
 }
+
+/// Root files of the bundle no cache may keep across an update (upstream
+/// `NO_STORE_STATIC_FILES`): the browser refetches the notification service worker on its update
+/// checks without cookies, so a cached copy outlives the bundle it belongs to.
+const NO_STORE_FILES: [&str; 1] = ["notification-worker.js"];
 
 /// What the bootstrap names: the profile this gateway serves.
 pub struct Bootstrap<'a> {
@@ -237,6 +244,7 @@ fn answer(root: &File, index: File, path: &str, boot: &Bootstrap) -> Result<Page
                 content_type: content_type(refs.last().copied().unwrap_or_default()),
                 body,
                 entry: false,
+                no_store: matches!(refs.as_slice(), [name] if NO_STORE_FILES.contains(name)),
             })
         }
         None if has_extension(path) => not_found("not found".into()),
@@ -256,6 +264,7 @@ fn entry(index: File, boot: &Bootstrap) -> Result<Page, Refused> {
         content_type: "text/html; charset=utf-8",
         body: with_bootstrap(html, boot).into_bytes(),
         entry: true,
+        no_store: true,
     })
 }
 
@@ -357,8 +366,10 @@ fn respond(page: Page) -> Response {
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    if let Some(policy) = policy {
+    if page.no_store {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    if let Some(policy) = policy {
         if let Ok(value) = HeaderValue::from_str(&policy) {
             headers.insert(header::CONTENT_SECURITY_POLICY, value);
         }
@@ -497,6 +508,37 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(body.as_ref(), bytes, "{name}");
+        }
+    }
+
+    /// The notification worker at the bundle's root and the entry document are never cached; any
+    /// other file, a worker of that name below the root included, keeps the default.
+    #[test]
+    fn the_notification_worker_and_the_entry_document_are_served_no_store() {
+        let dist = tempfile::tempdir().unwrap();
+        std::fs::write(dist.path().join("index.html"), "<html></html>").unwrap();
+        std::fs::create_dir(dist.path().join("assets")).unwrap();
+        for name in [
+            "notification-worker.js",
+            "assets/notification-worker.js",
+            "assets/app.js",
+            "favicon.ico",
+        ] {
+            std::fs::write(dist.path().join(name), "x").unwrap();
+        }
+        let boot = Bootstrap { profile: "default" };
+        for (path, no_store) in [
+            ("/notification-worker.js", true),
+            ("/", true),
+            ("/chat", true),
+            ("/assets/notification-worker.js", false),
+            ("/assets/app.js", false),
+            ("/favicon.ico", false),
+        ] {
+            let response = serve(Some(dist.path()), path, &boot);
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            let cache = response.headers().get(header::CACHE_CONTROL);
+            assert_eq!(cache.is_some_and(|v| v == "no-store"), no_store, "{path}");
         }
     }
 
