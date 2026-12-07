@@ -183,6 +183,9 @@ jobs:
         env:
           # The desktop app's first-frame tests fail, not skip, without a display.
           REFORMED_TEST_REQUIRE_DISPLAY: '1'
+          # The desktop supervisor's real-engine test fails, not skips, when the workspace
+          # build has not made the reformed binary.
+          REFORMED_TEST_REQUIRE_ENGINE: '1'
         run: |
           xvfb-run -a cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
             2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
@@ -512,7 +515,7 @@ jobs:
       - name: Release binary size
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
         run: |
-          cargo build --locked --release -p reformed-desktop
+          cargo build --locked --release -p reformed-desktop --bin reformed-desktop
           size=$(stat -c %s target/release/reformed-desktop)
           echo "reformed-desktop release binary: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
 

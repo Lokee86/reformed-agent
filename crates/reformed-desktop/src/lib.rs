@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod client;
+pub mod engine;
 pub mod fonts;
 pub mod instance;
 pub mod palette;

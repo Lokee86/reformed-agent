@@ -5747,6 +5747,7 @@ dependencies = [
  "egui_kittest",
  "fontdb",
  "futures",
+ "getrandom 0.4.3",
  "hermes-config",
  "hermes-desktop-gateway",
  "serde",
@@ -5756,6 +5757,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "windows-sys 0.61.2",
  "winit",
  "zeroize",
 ]
