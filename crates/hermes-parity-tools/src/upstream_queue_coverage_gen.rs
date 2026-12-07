@@ -54,6 +54,7 @@ fn report_row(sha: String, subject: String, ticket: usize, status: &str) -> Row 
         python_only: false,
         guarded: false,
         rust_primary: false,
+        needs_review: status == "pending",
     }
 }
 
@@ -91,7 +92,8 @@ fn reports_full_file_count_but_only_twenty_sample_paths() {
                 "allow_python_test_surfaces": false,
                 "rust_primary_surface_only_commit": false
             },
-            "classification_rule": "fixture_rule"
+            "classification_rule": "fixture_rule",
+            "needs_review": false
         })
     );
 }
@@ -119,6 +121,7 @@ fn markdown_counts_all_rows_but_displays_only_the_first_hundred_pending() {
         counts.dispositions,
         BTreeMap::from([("pending", 101), ("ported", 1)])
     );
+    assert_eq!(counts.needs_review, 101);
 
     let text = markdown(
         "2025-01-01T00:00:00+00:00",
@@ -128,6 +131,11 @@ fn markdown_counts_all_rows_but_displays_only_the_first_hundred_pending() {
     );
     assert!(text.contains("Generated: `2025-01-01T00:00:00+00:00`"));
     assert!(text.contains("Range: `main..upstream/main`; total commits tracked: `102`."));
+    assert!(text.contains(
+        "
+- Commits needing review: `101`.
+"
+    ));
     assert!(text.contains(&format!("| #1 | {} | 101 |", ticket_name(1))));
     assert!(text.contains("| pending | 101 |\n| ported | 1 |"));
     assert_eq!(
@@ -256,6 +264,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
         prior: &prior,
         overrides: &overrides,
         patch_equivalent: &patches,
+        cited: &HashSet::new(),
         allow_python_tests: false,
     };
 
@@ -273,6 +282,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert_eq!(row.disposition.notes, "Keep this disposition");
     assert_eq!(row.rule, "prior_state");
     assert!(row.python_only && row.guarded);
+    assert!(!row.needs_review);
 
     let row = queue
         .row(queue_commit(&cherry, "Upstream patch", &[shared_test]))
@@ -285,6 +295,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
         .disposition
         .notes
         .ends_with("patch-equivalent commit already present on main"));
+    assert!(!row.needs_review);
 
     let row = queue
         .row(queue_commit(&test_only, "Incoming test", &[incoming_test]))
@@ -292,6 +303,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert_eq!(row.disposition.status, "superseded");
     assert_eq!(row.rule, "rust_only_python_test_guard");
     assert!(row.disposition.notes.contains("Python test-only"));
+    assert!(!row.needs_review);
 
     let runtime_path = [
         "run_agent.py",
@@ -314,6 +326,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert_eq!(row.disposition.status, "superseded");
     assert_eq!(row.rule, "rust_primary_surface_guard");
     assert!(row.disposition.notes.contains("Rust-native architecture"));
+    assert!(row.needs_review);
 
     let desktop_path = "apps/desktop/src/main.ts";
     let row = queue
@@ -322,6 +335,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert_eq!(row.disposition.status, "superseded");
     assert_eq!(row.rule, "unshipped_surface_guard");
     assert!(row.disposition.notes.contains("nothing to port"));
+    assert!(!row.needs_review);
 
     // One file outside the unshipped surfaces keeps the commit actionable.
     let row = queue
@@ -333,6 +347,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
         .unwrap();
     assert_eq!(row.disposition.status, "pending");
     assert_eq!(row.rule, "default_pending");
+    assert!(row.needs_review);
 
     let row = queue
         .row(queue_commit("mirror", "Same binary", &[binary_path]))
@@ -343,6 +358,8 @@ fn check_blobs_and_row_precedence(root: &Path) {
         row.disposition.notes,
         "all touched files in incoming already mirror main"
     );
+    // A path missing from both sides also mirrors, so a mirror match settles nothing.
+    assert!(row.needs_review);
 
     let row = queue
         .row(queue_commit(&changed, "Incoming docs", &[incoming_doc]))
@@ -350,6 +367,20 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert_eq!(row.disposition.status, "pending");
     assert_eq!(row.rule, "default_pending");
     assert!(row.disposition.notes.is_empty());
+    assert!(row.needs_review);
+
+    // Upstream writes the subject, so a subject pattern does not settle a commit.
+    let row = queue
+        .row(queue_commit(
+            "nit",
+            "review(docs): wording",
+            &[incoming_doc],
+        ))
+        .unwrap();
+    assert_eq!(row.disposition.status, "superseded");
+    assert!(row.needs_review);
+
+    check_review_of_runtime_guard_rows(root, &queue, runtime_path);
 
     let permissive = Queue {
         allow_python_tests: true,
@@ -360,6 +391,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
         .unwrap();
     assert!(row.python_only);
     assert!(!row.guarded);
+    assert!(row.needs_review);
     // Allowing Python tests disables only the dedicated test guard.
     let rust_primary = rust_primary_surface_only(&[incoming_test.to_owned()]);
     assert_eq!(row.rust_primary, rust_primary);
@@ -370,6 +402,71 @@ fn check_blobs_and_row_precedence(root: &Path) {
     };
     assert_eq!(row.disposition.status, status);
     assert_eq!(row.rule, rule);
+}
+
+/// A runtime-guard row needs review unless something shows it was looked at,
+/// including when its status was carried in from the prior queue.
+fn check_review_of_runtime_guard_rows(root: &Path, queue: &Queue<'_>, runtime_path: &str) {
+    let mut prior = Prior::load(root, "main", &root.join("no-prior.json")).unwrap();
+    for sha in ["prior-runtime", "prior-cited"] {
+        prior.by_sha.entry(sha.to_owned()).or_default().status = "superseded".to_owned();
+    }
+    let overrides_path = root.join("sha-overrides.json");
+    fs::write(
+        &overrides_path,
+        json!({"sha": {
+            "overridden": {"disposition": "superseded", "notes": "Reviewed"},
+            "reopened": {"disposition": "pending"}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let overrides = Overrides::load(&overrides_path);
+    let cited = HashSet::from(["cited-sha", "prior-cited", "reopened"].map(str::to_owned));
+    let queue = Queue {
+        prior: &prior,
+        overrides: &overrides,
+        cited: &cited,
+        ..*queue
+    };
+    let row = |sha: &str| {
+        queue
+            .row(queue_commit(sha, "Runtime", &[runtime_path]))
+            .unwrap()
+    };
+
+    let carried = row("prior-runtime");
+    assert_eq!(carried.rule, "prior_state");
+    assert_eq!(carried.disposition.status, "superseded");
+    assert!(carried.needs_review);
+
+    let overridden = row("overridden");
+    assert_eq!(overridden.rule, "sha_override");
+    assert_eq!(overridden.disposition.status, "superseded");
+    assert!(!overridden.needs_review);
+
+    // A pending override withdraws the citation and leaves the guard's verdict unreviewed.
+    let reopened = row("reopened");
+    assert_eq!(reopened.rule, "rust_primary_surface_guard");
+    assert_eq!(reopened.disposition.status, "superseded");
+    assert!(reopened.needs_review);
+
+    // Only the whole SHA is a citation.
+    assert!(row("cited-sha-and-more").needs_review);
+
+    let ported = row("cited-sha");
+    assert_eq!(ported.disposition.status, "ported");
+    assert_eq!(ported.rule, "upstream_citation");
+    assert_eq!(
+        ported.disposition.notes,
+        "cited as upstream in a commit message on main"
+    );
+    assert!(!ported.needs_review);
+
+    let carried_cited = row("prior-cited");
+    assert_eq!(carried_cited.rule, "prior_state");
+    assert_eq!(carried_cited.disposition.status, "superseded");
+    assert!(!carried_cited.needs_review);
 }
 
 fn check_run_with_local_remote(sandbox: &Path) {
@@ -416,6 +513,8 @@ fn check_run_with_local_remote(sandbox: &Path) {
         no_prior_baseline: false,
         allow_python_test_surfaces: false,
         overrides: "queue-overrides.json".to_owned(),
+        cursor: "absent-cursor.json".to_owned(),
+        advance_cursor: false,
     };
 
     let read_json =
@@ -430,11 +529,14 @@ fn check_run_with_local_remote(sandbox: &Path) {
     assert_eq!(refs["prior_ref"], "main");
     assert_eq!(refs["baseline_start_sha"], second.as_str());
     assert_eq!(refs["skipped_before_baseline"], 1);
+    assert_eq!(refs["cursor_sha"], "");
 
     let summary = &report["summary"];
     assert_eq!(summary["total_commits"], 1);
     assert_eq!(summary["patch_equivalent_count"], 0);
     assert_eq!(summary["overrides_path"], "queue-overrides.json");
+    // The row's status is carried from the prior report, which settles nothing.
+    assert_eq!(summary["needs_review"], 1);
     assert_eq!(summary["by_disposition"], json!({"ported": 1}));
     let rows = report["commits"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
@@ -502,6 +604,277 @@ fn check_run_with_local_remote(sandbox: &Path) {
     assert!(!md.contains("_(none)_"));
 }
 
+fn check_cursor_and_citations(sandbox: &Path) {
+    let remote = sandbox.join("remote");
+    let local = sandbox.join("local");
+    let cursor_file = "cursor.json";
+
+    init_repo(&remote);
+    let test_only = commit_file(&remote, "tests/test_one.py", b"one\n", "Upstream test");
+    let plain_cited = commit_file(&remote, "docs/two.txt", b"two\n", "Upstream two");
+    let bullet_cited = commit_file(&remote, "docs/three.txt", b"three\n", "Upstream three");
+    let runtime = commit_file(&remote, "gateway/run.py", b"run\n", "Upstream runtime");
+    let mentioned = commit_file(&remote, "docs/five.txt", b"five\n", "Upstream five");
+    init_repo(&local);
+    commit_file(
+        &local,
+        "local.txt",
+        b"1\n",
+        &format!("Port two\n\nupstream {plain_cited}"),
+    );
+    commit_file(
+        &local,
+        "local.txt",
+        b"2\n",
+        &format!("Sync\n\n* UPSTREAM {}", bullet_cited.to_ascii_uppercase()),
+    );
+    // Neither a mention inside a sentence nor a shortened SHA is a citation.
+    commit_file(
+        &local,
+        "local.txt",
+        b"3\n",
+        &format!(
+            "Leaves upstream {mentioned} for a maintainer\n\nupstream {}",
+            &mentioned[..39]
+        ),
+    );
+    let unrelated = git_ok(&local, &["rev-parse", "HEAD"]);
+
+    let args = |no_fetch: bool, cursor: &str, advance_cursor: bool| UpstreamQueueArgs {
+        repo_root: local.to_str().unwrap().to_owned(),
+        local_ref: "main".to_owned(),
+        upstream_remote: "upstream".to_owned(),
+        upstream_url: remote.to_str().unwrap().to_owned(),
+        upstream_branch: "main".to_owned(),
+        no_fetch,
+        max_commits: decimal_limit::parse("0").unwrap(),
+        out_json: "queue.json".to_owned(),
+        out_md: "queue.md".to_owned(),
+        prior_ref: None,
+        no_prior_baseline: false,
+        allow_python_test_surfaces: false,
+        overrides: "queue-overrides.json".to_owned(),
+        cursor: cursor.to_owned(),
+        advance_cursor,
+    };
+    let report = || -> Value {
+        serde_json::from_slice(&fs::read(local.join("queue.json")).unwrap()).unwrap()
+    };
+    let shas = |report: &Value| -> Vec<String> {
+        report["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["sha"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let cursor_path = local.join(cursor_file);
+    let set_cursor = |sha: &str| {
+        fs::write(&cursor_path, json!({ "synced_commit": sha }).to_string()).unwrap();
+    };
+    let synced = || read_cursor(&cursor_path).unwrap();
+
+    // Without a cursor file the whole range is listed, as before.
+    assert_eq!(run(args(false, cursor_file, false)).unwrap(), 0);
+    assert_eq!(
+        cited_shas(&local, "main", "upstream/main").unwrap(),
+        HashSet::from([plain_cited.clone(), bullet_cited.clone()])
+    );
+    let full = report();
+    assert_eq!(
+        shas(&full),
+        [
+            test_only.as_str(),
+            plain_cited.as_str(),
+            bullet_cited.as_str(),
+            runtime.as_str(),
+            mentioned.as_str()
+        ]
+    );
+    assert_eq!(full["refs"]["cursor_sha"], "");
+    assert_eq!(full["summary"]["needs_review"], 2);
+    let rows = full["commits"].as_array().unwrap();
+    let rules: Vec<_> = rows
+        .iter()
+        .map(|row| row["classification_rule"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        rules,
+        [
+            "rust_only_python_test_guard",
+            "upstream_citation",
+            "upstream_citation",
+            "rust_primary_surface_guard",
+            "default_pending"
+        ]
+    );
+    let review: Vec<_> = rows
+        .iter()
+        .map(|row| row["needs_review"].as_bool().unwrap())
+        .collect();
+    assert_eq!(review, [false, false, false, true, true]);
+    let md = fs::read_to_string(local.join("queue.md")).unwrap();
+    assert!(md.contains("- Commits needing review: `2`."));
+
+    // Advancing needs a cursor to start from: neither a disabled nor a missing file will do.
+    for cursor in ["", cursor_file] {
+        let error = run(args(true, cursor, true)).unwrap_err();
+        assert!(error.contains("--advance-cursor"), "{error}");
+    }
+    assert_eq!(synced(), None);
+
+    // The cursor moves over the settled rows and stops before the runtime-guard row.
+    set_cursor(&test_only);
+    assert_eq!(run(args(true, cursor_file, true)).unwrap(), 0);
+    assert_eq!(synced(), Some(bullet_cited.clone()));
+
+    assert_eq!(run(args(true, cursor_file, false)).unwrap(), 0);
+    let after = report();
+    assert_eq!(shas(&after), [runtime.as_str(), mentioned.as_str()]);
+    assert_eq!(after["refs"]["cursor_sha"], bullet_cited.as_str());
+    assert_eq!(after["refs"]["baseline_start_sha"], "");
+    assert_eq!(after["refs"]["skipped_before_baseline"], 0);
+
+    // The first remaining row needs review, so the cursor stays put.
+    assert_eq!(run(args(true, cursor_file, true)).unwrap(), 0);
+    assert_eq!(synced(), Some(bullet_cited.clone()));
+
+    // An empty --cursor ignores the file; with no prior queue the range starts at its root.
+    fs::remove_file(local.join("queue.json")).unwrap();
+    assert_eq!(run(args(true, "", false)).unwrap(), 0);
+    assert_eq!(shas(&report()).len(), 5);
+    assert_eq!(report()["refs"]["cursor_sha"], "");
+
+    // A cursor at the tip leaves nothing to list.
+    set_cursor(&mentioned);
+    assert_eq!(run(args(true, cursor_file, false)).unwrap(), 0);
+    assert!(shas(&report()).is_empty());
+
+    // A cursor past the fetched tip settles the whole range.
+    let ahead = commit_file(&remote, "docs/six.txt", b"six\n", "Upstream six");
+    // Fetch by path: fetching the named remote would also move `upstream/main`.
+    git_ok(
+        &local,
+        &[
+            "fetch",
+            "--quiet",
+            remote.to_str().unwrap(),
+            "+main:refs/ahead/main",
+        ],
+    );
+    set_cursor(&ahead);
+    assert_eq!(run(args(true, cursor_file, false)).unwrap(), 0);
+    assert!(shas(&report()).is_empty());
+
+    // A cursor unrelated to the upstream tip is an error, never a silent restart.
+    set_cursor(&unrelated);
+    let error = run(args(true, cursor_file, false)).unwrap_err();
+    assert!(error.contains(&unrelated), "{error}");
+
+    fs::write(&cursor_path, "{not json").unwrap();
+    let error = run(args(true, cursor_file, false)).unwrap_err();
+    assert!(error.contains(cursor_file), "{error}");
+    set_cursor("abc123");
+    let error = run(args(true, cursor_file, false)).unwrap_err();
+    assert!(error.contains("40-character"), "{error}");
+}
+
+fn check_cursor_on_merged_history(sandbox: &Path) {
+    let remote = sandbox.join("remote");
+    let local = sandbox.join("local");
+
+    init_repo(&remote);
+    let root = commit_file(&remote, "docs/root.txt", b"root\n", "Root");
+    // A side branch that starts before the cursor and merges after it.
+    git_ok(&remote, &["switch", "--quiet", "-c", "side"]);
+    let side = commit_file(&remote, "tests/test_side.py", b"side\n", "Side test");
+    git_ok(&remote, &["switch", "--quiet", "main"]);
+    let cursor = commit_file(&remote, "docs/main.txt", b"main\n", "Main change");
+    git_ok(
+        &remote,
+        &["merge", "--quiet", "--no-ff", "-m", "Merge side", "side"],
+    );
+    let after = commit_file(&remote, "docs/after.txt", b"after\n", "After merge");
+    init_repo(&local);
+    commit_file(&local, "local.txt", b"1\n", "Local");
+    let cursor_path = local.join("cursor.json");
+    fs::write(&cursor_path, json!({ "synced_commit": cursor }).to_string()).unwrap();
+
+    let args = |advance_cursor: bool| UpstreamQueueArgs {
+        repo_root: local.to_str().unwrap().to_owned(),
+        local_ref: "main".to_owned(),
+        upstream_remote: "upstream".to_owned(),
+        upstream_url: remote.to_str().unwrap().to_owned(),
+        upstream_branch: "main".to_owned(),
+        no_fetch: false,
+        max_commits: decimal_limit::parse("0").unwrap(),
+        out_json: "queue.json".to_owned(),
+        out_md: "queue.md".to_owned(),
+        prior_ref: None,
+        no_prior_baseline: false,
+        allow_python_test_surfaces: false,
+        overrides: "queue-overrides.json".to_owned(),
+        cursor: "cursor.json".to_owned(),
+        advance_cursor,
+    };
+
+    // The side commit is not behind the cursor, wherever a dated log would place it.
+    assert_eq!(run(args(false)).unwrap(), 0);
+    let report: Value =
+        serde_json::from_slice(&fs::read(local.join("queue.json")).unwrap()).unwrap();
+    let shas: Vec<_> = report["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["sha"].as_str().unwrap())
+        .collect();
+    assert_eq!(shas, [side.as_str(), after.as_str()]);
+
+    // The settled side commit does not descend from the cursor, so the cursor stays.
+    assert_eq!(run(args(true)).unwrap(), 0);
+    assert_eq!(read_cursor(&cursor_path).unwrap(), Some(cursor));
+
+    // A citation that upstream wrote is not a port, even once local history contains it.
+    git_ok(&remote, &["switch", "--quiet", "-c", "cite", &root]);
+    commit_file(
+        &remote,
+        "docs/cite.txt",
+        b"cite\n",
+        &format!("Upstream note\n\nupstream {after}"),
+    );
+    git_ok(&remote, &["switch", "--quiet", "main"]);
+    git_ok(
+        &remote,
+        &["merge", "--quiet", "--no-ff", "-m", "Merge cite", "cite"],
+    );
+    git_ok(
+        &local,
+        &["fetch", "--quiet", remote.to_str().unwrap(), "cite"],
+    );
+    git_ok(
+        &local,
+        &[
+            "merge",
+            "--quiet",
+            "--allow-unrelated-histories",
+            "-m",
+            "Merge upstream history",
+            "FETCH_HEAD",
+        ],
+    );
+    assert_eq!(run(args(false)).unwrap(), 0);
+    let report: Value =
+        serde_json::from_slice(&fs::read(local.join("queue.json")).unwrap()).unwrap();
+    let row = report["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["sha"] == after.as_str())
+        .unwrap();
+    assert_eq!(row["disposition"], "pending");
+    assert_eq!(row["needs_review"], true);
+}
+
 #[test]
 fn local_git_queue_behaviour() {
     // Isolate Git even for production commands that inherit the process environment.
@@ -510,6 +883,8 @@ fn local_git_queue_behaviour() {
         let root = std::path::PathBuf::from(root);
         check_blobs_and_row_precedence(&root.join("diverged"));
         check_run_with_local_remote(&root);
+        check_cursor_and_citations(&root.join("cursor"));
+        check_cursor_on_merged_history(&root.join("merged"));
         return;
     }
 
