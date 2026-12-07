@@ -1,0 +1,308 @@
+//! Tool dispatch and schemas for a live Reliquary turn.
+use super::{active, now_ns, Turn};
+use crate::native_reliquary::profile::config_error;
+use hermes_core::{AgentError, NativeMemoryRetention, ToolResult, ToolSchema};
+use reliquary_memory::{
+    EgoPinId, EgoPinPriority, EgoScope, HermesCopyScope, MemoryContextClock, MemoryContextFollowUp,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+const CONTEXT: &str = "memory_context_retrieval";
+const DIRECT: &str = "memory_recall";
+const CREATE: &str = "create_memory";
+const STATUS: &str = "memory_retention_status";
+pub(super) const EXACT: [(&str, MemoryContextFollowUp); 4] = [
+    ("archive_read", MemoryContextFollowUp::Archive),
+    ("echo_read", MemoryContextFollowUp::Echo),
+    ("memory_read", MemoryContextFollowUp::Memory),
+    ("memory_traverse", MemoryContextFollowUp::Traverse),
+];
+const PINS: [&str; 4] = ["list_pins", "pin_anchor", "modify_anchor", "delete_anchor"];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Question {
+    question: String,
+    #[serde(default)]
+    earlier_packages: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    reference: String,
+}
+
+impl Turn {
+    fn invoke(&self, call: &str, tool: &str, arguments: Value) -> Result<Value, AgentError> {
+        self.check()?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| config_error("turn is unavailable"))?;
+        let result = if tool == DIRECT {
+            let question: Question = serde_json::from_value(arguments).map_err(config_error)?;
+            let runtime = self
+                .profile
+                .runtime
+                .as_ref()
+                .ok_or_else(|| config_error("configure Switchboard to recall Memories"))?;
+            let direct = state
+                .direct
+                .as_mut()
+                .ok_or_else(|| config_error("Memory Context is selected"))?;
+            let Some(id) = direct.query(&self.scope, &question.question, runtime)? else {
+                return Ok(json!({"memories": [], "observations": []}));
+            };
+            id
+        } else if tool == CONTEXT {
+            if state.direct.is_some() {
+                return Err(config_error("direct recall is selected"));
+            }
+            let question: Question = serde_json::from_value(arguments).map_err(config_error)?;
+            let runtime = self
+                .profile
+                .runtime
+                .as_ref()
+                .ok_or_else(|| config_error("configure Switchboard to recall Memories"))?;
+            let previous = self.history.earlier(question.earlier_packages)?;
+            let result = state
+                .context
+                .retrieve(
+                    &question.question,
+                    &previous,
+                    MemoryContextClock {
+                        request_time_ns: now_ns(),
+                        calendar_zone: "UTC",
+                    },
+                    runtime,
+                    &self.router,
+                    || self.check().is_ok(),
+                )
+                .map_err(config_error)?;
+            state.packages.insert(result.clone());
+            result
+        } else if let Some((_, kind)) = EXACT.iter().find(|(name, _)| *name == tool) {
+            let reference: Reference = serde_json::from_value(arguments).map_err(config_error)?;
+            state
+                .context
+                .exact(*kind, &reference.reference)
+                .map_err(config_error)?
+        } else if tool == CREATE {
+            let phy = match arguments["scope"].as_str() {
+                Some("rel") => None,
+                Some("phy") => Some(self.scope.phy),
+                _ => return Err(config_error("select rel or phy")),
+            };
+            let key = Sha256::digest(self.id.as_bytes()).into();
+            let prepared = self
+                .scope
+                .instance
+                .prepare_memory_retention(self.scope.rel, key, phy)
+                .map_err(config_error)?;
+            let retention = NativeMemoryRetention {
+                request: prepared.request_id,
+                owner: prepared.owner,
+                history_generation: prepared.history_generation,
+                phy: prepared.phy,
+            };
+            if state
+                .retention
+                .as_ref()
+                .is_some_and(|existing| existing != &retention)
+            {
+                return Err(config_error(
+                    "a different Memory request is already pending for this turn",
+                ));
+            }
+            state.retention = Some(retention);
+            return Ok(json!({"status":"pending", "request_id": hex::encode(prepared.request_id)}));
+        } else if tool == STATUS {
+            let mut request = [0u8; 32];
+            hex::decode_to_slice(
+                arguments["request_id"].as_str().unwrap_or_default(),
+                &mut request,
+            )
+            .map_err(config_error)?;
+            let scope = HermesCopyScope::new(
+                self.profile.settings.profile_id.to_string(),
+                self.source.clone(),
+            )
+            .map_err(config_error)?
+            .conversation_id();
+            let status = self
+                .scope
+                .instance
+                .memory_retention_status(self.scope.rel, request, Some(&scope))
+                .map_err(config_error)?;
+            return match status {
+                Some(status) => serde_json::to_value(status).map_err(config_error),
+                None => Ok(json!({"status":"pending_or_unavailable"})),
+            };
+        } else {
+            return self.pin_tool(tool, arguments);
+        };
+        state.results.insert(call.to_owned(), result.clone());
+        Ok(json!({"memory_context_pending": result}))
+    }
+
+    fn pin_tool(&self, tool: &str, arguments: Value) -> Result<Value, AgentError> {
+        if !PINS.contains(&tool) || !self.profile.settings.ego_enabled {
+            return Err(config_error("tool unavailable in this turn"));
+        }
+        let scope = match arguments["scope"].as_str() {
+            Some("phy") => EgoScope::Phy(self.scope.phy),
+            Some("rel") => EgoScope::Rel(self.scope.rel),
+            _ => return Err(config_error("select rel or phy")),
+        };
+        let instance = &self.scope.instance;
+        match tool {
+            "list_pins" => {
+                let pins = instance.ego_pins(scope).map_err(config_error)?;
+                Ok(Value::Array(pins.into_iter().map(pin_value).collect()))
+            }
+            "pin_anchor" => {
+                let priority =
+                    serde_json::from_value::<Option<EgoPinPriority>>(arguments["priority"].clone())
+                        .map_err(config_error)?;
+                let text = arguments["text"]
+                    .as_str()
+                    .ok_or_else(|| config_error("Pin text is required"))?;
+                instance
+                    .pin_anchor(scope, text.to_owned(), priority)
+                    .map(pin_value)
+                    .map_err(config_error)
+            }
+            _ => {
+                let mut id = [0; 16];
+                hex::decode_to_slice(arguments["id"].as_str().unwrap_or_default(), &mut id)
+                    .map_err(config_error)?;
+                let revision = arguments["revision"]
+                    .as_u64()
+                    .ok_or_else(|| config_error("Pin revision is required"))?;
+                if tool == "delete_anchor" {
+                    instance
+                        .delete_anchor(scope, EgoPinId(id), revision)
+                        .map_err(config_error)?;
+                    return Ok(json!({"status":"deleted"}));
+                }
+                let patch = serde_json::from_value(
+                    json!({"text":arguments["text"], "priority":arguments["priority"]}),
+                )
+                .map_err(config_error)?;
+                instance
+                    .modify_anchor(scope, EgoPinId(id), revision, patch)
+                    .map(pin_value)
+                    .map_err(config_error)
+            }
+        }
+    }
+}
+
+fn pin_value(pin: reliquary_memory::EgoPin) -> Value {
+    json!({
+        "id": hex::encode(pin.id.0),
+        "revision": pin.revision,
+        "priority": pin.priority,
+        "text": pin.text,
+    })
+}
+
+pub(crate) fn is_native_tool(tool: &str) -> bool {
+    tool == CONTEXT
+        || tool == DIRECT
+        || tool == CREATE
+        || tool == STATUS
+        || PINS.contains(&tool)
+        || EXACT.iter().any(|(name, _)| *name == tool)
+}
+
+pub(crate) async fn invoke(
+    turn: Arc<Turn>,
+    call: String,
+    tool: String,
+    arguments: Value,
+) -> ToolResult {
+    let call_for_error = call.clone();
+    match tokio::task::spawn_blocking(move || match turn.invoke(&call, &tool, arguments) {
+        Ok(value) => ToolResult::ok(&call, value.to_string()),
+        Err(error) => ToolResult::err(&call, error.to_string()),
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => ToolResult::err(&call_for_error, "Native Reliquary tool unavailable"),
+    }
+}
+
+pub(crate) fn schemas(mut tools: Vec<ToolSchema>) -> Vec<ToolSchema> {
+    let Some(turn) = active() else {
+        return tools;
+    };
+    tools.retain(|schema| schema.name != "memory" && !is_native_tool(&schema.name));
+    if turn.profile.settings.memory_context_enabled {
+        tools.push(schema(CONTEXT, "Answer a question using the authorized Reliquary Memory Context.",
+            json!({"question":{"type":"string"}, "earlier_packages":{"type":"array","items":{"type":"string"}}}), &["question"]));
+    } else {
+        tools.push(schema(
+            DIRECT,
+            "Find ranked Memories and Observations in the authorized Reliquary scope.",
+            json!({"question":{"type":"string"}}),
+            &["question"],
+        ));
+    }
+    tools.push(schema(
+        CREATE,
+        "Retain the committed user request in Reliquary when asked to remember it.",
+        json!({"scope":{"type":"string","enum":["rel","phy"]}}),
+        &["scope"],
+    ));
+    tools.push(schema(
+        STATUS,
+        "Read the exact completed retention receipt after the chat commits.",
+        json!({"request_id":{"type":"string"}}),
+        &["request_id"],
+    ));
+    if turn.profile.settings.ego_enabled {
+        for name in PINS {
+            let required: &[&str] = match name {
+                "pin_anchor" => &["scope", "text"],
+                "modify_anchor" | "delete_anchor" => &["scope", "id", "revision"],
+                _ => &["scope"],
+            };
+            tools.push(schema(
+                name,
+                "Operate on Pins in an authorized REL or PHY.",
+                json!({"scope":{"type":"string","enum":["rel","phy"]},"text":{"type":"string"},
+                "priority":{"type":"string","enum":["low","normal","high"]},"id":{"type":"string"},
+                "revision":{"type":"integer"}}),
+                required,
+            ));
+        }
+    }
+    tools
+}
+
+pub(super) fn schema(
+    name: &str,
+    description: &str,
+    properties: Value,
+    required: &[&str],
+) -> ToolSchema {
+    serde_json::from_value(json!({
+        "name": name, "description": description,
+        "parameters": {"type":"object","properties":properties,"required":required,"additionalProperties":false}
+    })).expect("native tool schema")
+}
+
+pub(crate) fn exact_tool_available(name: &str) -> bool {
+    EXACT.iter().any(|(tool, _)| *tool == name)
+        && active().is_some_and(|turn| {
+            turn.state
+                .lock()
+                .is_ok_and(|state| state.context.has_exact_tools())
+        })
+}
