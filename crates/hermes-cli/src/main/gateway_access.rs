@@ -231,6 +231,8 @@ fn build_agent_for_gateway_context(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if let Some(h) = home {
+        #[cfg(feature = "reliquary")]
+        { agent_config.hermes_home = Some(h.to_owned()); }
         let _ = AgentLoop::hydrate_stored_system_prompt_from_hermes_home(
             &mut agent_config,
             Path::new(h),
@@ -238,8 +240,78 @@ fn build_agent_for_gateway_context(
     }
     let agent =
         hermes_agent::attach_discovered_memory(AgentLoop::new(agent_config, agent_tools, provider));
+    #[cfg(feature = "reliquary")]
+    let agent = {
+        use hermes_agent::native_reliquary::Caller;
+        let identity = match ctx.platform.as_str() {
+            "webhook" => None,
+            #[cfg(feature = "gateway-api-server")]
+            "api_server" => config
+                .platforms
+                .get("api_server")
+                .or_else(|| config.platforms.get("api-server"))
+                .filter(|platform| build_api_server_config(platform).auth_token.is_some())
+                .map(|_| {
+                    (
+                        "api-credential".to_owned(),
+                        None,
+                        "api-credential".to_owned(),
+                    )
+                }),
+            _ => Some((
+                ctx.chat_id.clone(),
+                ctx.thread_id.clone(),
+                ctx.user_id.clone(),
+            )),
+        };
+        let caller = match (
+            ctx.session_generation.clone(),
+            ctx.logical_session_id.as_ref(),
+            identity,
+        ) {
+            (Some(generation), Some(logical_session), Some((conversation, thread, user))) => {
+                Caller::Gateway {
+                    platform: ctx.platform.clone(),
+                    conversation,
+                    thread,
+                    user,
+                    logical_session: logical_session.clone(),
+                    is_current: Arc::new(move || generation.while_current(|| ()).is_some()),
+                }
+            }
+            _ => Caller::Ineligible,
+        };
+        agent.with_native_reliquary_caller(caller)
+    };
     agent.set_session_spent_usd(ctx.session_spent_usd());
     agent
+}
+
+fn persist_admitted_gateway_result(
+    ctx: &GatewayRuntimeContext,
+    config: &hermes_config::GatewayConfig,
+    result: &hermes_core::AgentResult,
+    model: &str,
+) {
+    let home = ctx.home.as_deref().or(config.home_dir.as_deref());
+    #[cfg(feature = "reliquary")]
+    {
+        let fallback_home = hermes_config::hermes_home();
+        let storage = home.map(Path::new).unwrap_or(&fallback_home);
+        if hermes_agent::native_reliquary::enabled_at(storage) {
+            let save = || persist_gateway_result(
+                storage.to_str(),
+                ctx.logical_session_id.as_deref().unwrap_or(&ctx.session_key),
+                result, model, &ctx.platform,
+            );
+            match &ctx.session_generation {
+                Some(generation) => { generation.while_current(save); }
+                None => save(),
+            }
+            return;
+        }
+    }
+    persist_gateway_result(home, &ctx.session_key, result, model, &ctx.platform);
 }
 
 fn extract_last_assistant_reply(messages: &[hermes_core::Message]) -> String {

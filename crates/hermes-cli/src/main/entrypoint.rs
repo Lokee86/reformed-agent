@@ -698,6 +698,8 @@ async fn run_main() {
             host,
             api_key,
             dry_run,
+            rel,
+            phy,
         }) => {
             hermes_cli::commands::handle_cli_memory(
                 action,
@@ -708,6 +710,8 @@ async fn run_main() {
                     host,
                     api_key,
                     dry_run,
+                    rel,
+                    phy,
                 },
             )
             .await

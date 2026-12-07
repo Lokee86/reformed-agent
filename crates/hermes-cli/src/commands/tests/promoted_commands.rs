@@ -1144,6 +1144,7 @@
             interrupted: false,
             session_cost_usd: Some(0.0123),
             session_started_hooks_fired: false,
+            native_memory: None,
             compressed_transcripts: Vec::new(),
         });
 

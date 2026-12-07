@@ -31,9 +31,9 @@ pub use errors::{
 // Re-export all core types
 pub use types::{
     AgentResult, BudgetConfig, CacheControl, CacheType, CommandOutput, FunctionCall,
-    FunctionCallDelta, LlmResponse, Message, MessageRole, ReasoningContent, ReasoningFormat, Skill,
-    SkillMeta, StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolErrorRecord, ToolResult,
-    UsageStats,
+    FunctionCallDelta, LlmResponse, Message, MessageRole, NativeMemoryCapture,
+    NativeMemoryRetention, ReasoningContent, ReasoningFormat, Skill, SkillMeta, StreamChunk,
+    StreamDelta, ToolCall, ToolCallDelta, ToolErrorRecord, ToolResult, UsageStats,
 };
 
 // Re-export tool schema types

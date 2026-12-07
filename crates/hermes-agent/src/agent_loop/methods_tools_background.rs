@@ -918,6 +918,8 @@ impl AgentLoop {
             let registry = self.tool_registry.clone();
             let plugin_manager = self.plugin_manager.clone();
             let session_id = self.config.session_id.clone();
+            #[cfg(feature = "reliquary")]
+            let native_turn = crate::native_reliquary::turn::active();
 
             join_set.spawn(async move {
                 let params: Value = match serde_json::from_str(&raw_args) {
@@ -931,6 +933,12 @@ impl AgentLoop {
                         return ToolResult::err(&tool_call_id, error_msg);
                     }
                 };
+                #[cfg(feature = "reliquary")]
+                if crate::native_reliquary::turn::is_native_tool(&tool_name) {
+                    if let Some(native_turn) = native_turn {
+                        return crate::native_reliquary::turn::invoke(native_turn, tool_call_id, tool_name, params).await;
+                    }
+                }
                 let middleware_ctx = ToolExecutionMiddlewareContext {
                     tool_name: tool_name.clone(),
                     tool_call_id: tool_call_id.clone(),

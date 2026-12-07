@@ -842,7 +842,45 @@ pub async fn handle_cli_memory(
 
     match action.as_deref().unwrap_or("status") {
         "status" => {
+            #[cfg(feature = "reliquary")]
+            if let Some(status) = hermes_agent::native_reliquary::status(&hermes_home)? {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&status)
+                        .map_err(|error| AgentError::Config(error.to_string()))?
+                );
+                return Ok(());
+            }
             println!("{}", render_memory_backend_status(&hermes_home));
+        }
+        #[cfg(feature = "reliquary")]
+        "pause" | "resume" | "retry" | "archive" | "archive-tree" | "identity" => {
+            let action = action.unwrap_or_default();
+            let result = tokio::task::spawn_blocking(move || {
+                use hermes_agent::native_reliquary as native;
+                match action.as_str() {
+                    "archive" => {
+                        let query = target
+                            .as_deref()
+                            .ok_or_else(|| AgentError::Config("provide an Archive query".into()))?;
+                        native::archive(&hermes_home, query)
+                    }
+                    "archive-tree" => native::archive_tree(&hermes_home),
+                    "identity" => native::identity(
+                        &hermes_home,
+                        target.as_deref().map(Path::new),
+                        options.yes && !options.dry_run,
+                    ),
+                    _ => native::control(&hermes_home, &action, target.as_deref()),
+                }
+            })
+            .await
+            .map_err(|error| AgentError::Io(format!("memory action failed: {error}")))??;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result)
+                    .map_err(|error| AgentError::Config(error.to_string()))?
+            );
         }
         "setup" => {
             let provider = target

@@ -4,6 +4,8 @@
 /// Call `run()` or `run_stream()` to begin an autonomous loop.
 pub struct AgentLoop {
     pub config: AgentConfig,
+    #[cfg(feature = "reliquary")]
+    native_reliquary_caller: crate::native_reliquary::Caller,
     pub tool_registry: Arc<ToolRegistry>,
     pub llm_provider: Arc<dyn LlmProvider>,
     pub interrupt: InterruptController,

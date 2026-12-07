@@ -509,6 +509,12 @@ impl App {
             ))
             .with_session_budget_root(self.state_root.clone())
             .with_callbacks(Self::stream_callbacks(self.stream_handle_shared.clone()));
+            #[cfg(feature = "reliquary")]
+            let agent_inner = agent_inner.with_native_reliquary_caller(
+                std::env::current_dir()
+                    .map(|cwd| hermes_agent::native_reliquary::Caller::workspace(&cwd))
+                    .unwrap_or(hermes_agent::native_reliquary::Caller::Local),
+            );
             let orchestrator = Arc::new(SubAgentOrchestrator::from_parent(
                 &agent_inner,
                 self.state_root.clone(),
