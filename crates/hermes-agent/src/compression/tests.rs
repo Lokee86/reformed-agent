@@ -564,6 +564,40 @@ mod tests {
         assert_eq!(provider.call_count(), 2);
     }
 
+    #[tokio::test]
+    async fn summary_request_ends_with_language_rule_and_latest_user_words() {
+        let provider = CannedSummaryProvider::new("summary");
+        let aux = aux_with_provider(provider.clone());
+        let mut compressor = ContextCompressor::new(quiet_config(), aux);
+        let long = "请检查分享模块".repeat(100);
+        let turns = vec![
+            msg(MessageRole::User, "old English ask"),
+            msg(MessageRole::Assistant, "Checked the module in English."),
+            msg(MessageRole::User, &format!("{SUMMARY_PREFIX}\nhandoff text")),
+            msg(MessageRole::User, "   "),
+            msg(MessageRole::User, &long),
+            msg(MessageRole::Assistant, "Done, in English."),
+        ];
+        compressor.generate_summary(&turns).await.unwrap();
+        let prompt = provider.last_prompt().expect("summary prompt");
+        let (body, reference) = prompt
+            .rsplit_once("The user's latest message, for its language only:\n")
+            .expect("language anchor");
+        assert!(body.trim_end().ends_with("do not translate or switch to English."));
+        assert_eq!(reference, long.chars().take(400).collect::<String>());
+    }
+
+    #[tokio::test]
+    async fn summary_request_has_no_language_anchor_without_user_message() {
+        let provider = CannedSummaryProvider::new("summary");
+        let aux = aux_with_provider(provider.clone());
+        let mut compressor = ContextCompressor::new(quiet_config(), aux);
+        let turns = vec![msg(MessageRole::Assistant, "only assistant work")];
+        compressor.generate_summary(&turns).await.unwrap();
+        let prompt = provider.last_prompt().expect("summary prompt");
+        assert!(!prompt.contains("for its language only"));
+    }
+
     fn messages_with_handoff(summary_body: &str) -> Vec<Message> {
         vec![
             msg(MessageRole::System, "system prompt"),

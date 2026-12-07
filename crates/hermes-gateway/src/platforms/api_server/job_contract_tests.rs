@@ -455,3 +455,12 @@ async fn api_job_patch_enables_a_paused_job_and_persists_delivery() {
     assert_eq!(api_cron_job_body(saved_job), *job);
     assert_eq!(rx.try_recv().unwrap_err(), mpsc::error::TryRecvError::Empty);
 }
+
+#[test]
+fn a_completed_job_maps_to_conflict_not_a_server_error() {
+    let (status, body) = cron_error_to_http(CronError::JobCompleted("job-1".into()));
+    assert_eq!((status.code, status.reason), (409, "Conflict"));
+    assert_eq!(body["error"]["type"], "conflict_error");
+    assert_eq!(body["error"]["code"], "409");
+    assert_eq!(body["error"]["message"], "Job has already completed: job-1");
+}
