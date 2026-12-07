@@ -29,6 +29,7 @@ mod web_search_env_tests {
                 "SEARXNG_URL",
                 "BRAVE_SEARCH_API_KEY",
                 "BRAVE_SEARCH_URL",
+                "KEENABLE_API_KEY",
                 "DDG_SEARCH_URL",
                 "DDG_SEARCH_TIMEOUT_SECONDS",
                 "HERMES_DDGS_TIMEOUT_SECONDS",
@@ -294,6 +295,23 @@ mod web_search_env_tests {
         let _scope = EnvScope::new();
         std::env::set_var("HERMES_WEB_SEARCH_BACKEND", "ddgs");
         assert_eq!(search_backend_choice_from_env(), "ddgs");
+    }
+
+    #[test]
+    fn keenable_requires_the_explicit_search_override() {
+        let _scope = EnvScope::new();
+        std::env::set_var("KEENABLE_API_KEY", "test-key");
+        assert_eq!(search_backend_choice_from_env(), "fallback");
+
+        std::env::set_var("EXA_API_KEY", "exa-key");
+        std::env::set_var("HERMES_WEB_BACKEND", "keenable");
+        assert_eq!(search_backend_choice_from_env(), "exa");
+
+        std::env::remove_var("KEENABLE_API_KEY");
+        std::env::set_var("HERMES_WEB_SEARCH_BACKEND", " Keenable ");
+        assert_eq!(search_backend_choice_from_env(), "keenable");
+        assert_eq!(extract_backend_choice_from_env(), "exa");
+        assert_eq!(crawl_backend_choice_from_env(), "fallback");
     }
 
     #[test]
