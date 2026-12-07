@@ -5,6 +5,9 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::params;
 
+#[path = "prune_batch_tests.rs"]
+mod prune_batch_tests;
+
 fn capture_storage_logs<T>(operation: impl FnOnce() -> T) -> (T, String) {
     #[derive(Clone, Default)]
     struct Log(std::sync::Arc<Mutex<Vec<u8>>>);
@@ -909,6 +912,34 @@ fn pruning_keeps_compressed_turns_whilst_their_session_is_active() {
     mark_session_old(&sp, "live", 40);
     assert_eq!(sp.prune_sessions(30).unwrap(), 3);
     assert_eq!(rows(), 0);
+}
+
+#[test]
+fn pruning_an_old_parent_unlinks_its_recent_child() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let messages = vec![Message::user("heron"), Message::assistant("willow")];
+    sp.persist_session("old-parent", &messages, None, None, None, None)
+        .unwrap();
+    sp.persist_session("recent-child", &messages, None, None, None, None)
+        .unwrap();
+    let conn = rusqlite::Connection::open(&sp.db_path).unwrap();
+    conn.execute(
+        "UPDATE sessions SET parent_session_id = 'old-parent' WHERE id = 'recent-child'",
+        [],
+    )
+    .unwrap();
+    mark_session_old(&sp, "old-parent", 40);
+
+    assert_eq!(sp.prune_sessions(30).unwrap(), 1);
+    let parent: Option<String> = conn
+        .query_row(
+            "SELECT parent_session_id FROM sessions WHERE id = 'recent-child'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(parent, None);
 }
 
 #[test]
