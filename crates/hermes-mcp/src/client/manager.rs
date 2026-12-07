@@ -552,21 +552,24 @@ impl McpManager {
             .get_mut(server_name)
             .ok_or_else(|| McpError::ServerNotFound(server_name.to_string()))?;
 
-        let reconnect_config: McpServerConfig = {
+        // `outcome_unknown` holds the error to return instead of resending: a
+        // call that may have reached the server could run twice.
+        let (reconnect_config, outcome_unknown) = {
             let mut client = managed.client.lock().await;
             let was_modern = client.uses_modern_protocol();
-            match client.call_tool(tool_name, args.clone()).await {
+            match client
+                .call_tool_tracking_send(tool_name, args.clone())
+                .await
+            {
                 Ok(value) => return Ok(value),
-                Err(err) => {
+                Err((err, sent)) => {
                     if !was_modern
                         && !client.uses_modern_protocol()
                         && is_stale_transport_error(&err)
                     {
-                        warn!(
-                            "MCP stale transport detected on '{}' ({}); reconnecting once",
-                            server_name, err
-                        );
-                        managed.config.clone()
+                        let resend = !sent;
+                        warn!("MCP stale transport detected on '{server_name}' ({err}); reconnecting, resend: {resend}");
+                        (managed.config.clone(), sent.then_some(err))
                     } else {
                         return Err(err);
                     }
@@ -605,6 +608,9 @@ impl McpManager {
             Arc::clone(&managed.available),
         );
 
+        if let Some(err) = outcome_unknown {
+            return Err(err);
+        }
         let mut client = managed.client.lock().await;
         client.call_tool(tool_name, args).await
     }
