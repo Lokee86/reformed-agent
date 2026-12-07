@@ -35,7 +35,7 @@ impl EnvScope {
             "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
             "HERMES_TASK_ID",
             "HERMES_HOME",
-            "HERMES_AGENT_ULTRA_HOME",
+            "REFORMED_AGENT_HOME",
             "TOOL_GATEWAY_USER_TOKEN",
             "TOOL_GATEWAY_DOMAIN",
             "TOOL_GATEWAY_SCHEME",

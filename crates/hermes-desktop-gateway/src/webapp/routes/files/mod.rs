@@ -33,7 +33,7 @@
 //! - threat model: refusals protect the configured paths from gateway clients' path-based requests
 //!   to these routes, and from the `git` run for those routes, untrusted cloned repository contents
 //!   included. Processes running as the same user, or as root, are trusted: this gateway runs at
-//!   the user's own UID, and such a process already owns `~/.hermes` and can `ptrace` the gateway.
+//!   the user's own UID, and such a process already owns the profile files and can `ptrace` the gateway.
 //!   A link, mount or file change one makes while a request runs is out of scope, so a check and
 //!   the use it guards are not atomic against it. The hard-link and mount alias checks are defence
 //!   in depth against aliases that already exist when a request starts, and within that scope

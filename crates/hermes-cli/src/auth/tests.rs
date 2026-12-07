@@ -1321,7 +1321,7 @@ fn read_provider_auth_state_falls_back_to_global_store_when_primary_missing_prov
         primary_store.to_string_lossy().to_string(),
     );
 
-    let fallback_store = tmp.path().join(".hermes-agent-ultra").join("auth.json");
+    let fallback_store = tmp.path().join(".reformed-agent").join("auth.json");
     std::fs::create_dir_all(
         fallback_store
             .parent()

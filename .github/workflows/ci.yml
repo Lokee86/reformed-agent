@@ -88,6 +88,7 @@ jobs:
       - name: Tests
         run: |
           cargo nextest run --locked --workspace --no-fail-fast
+          cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
         run: cargo run --locked -q -p hermes-parity-tools -- check-fork-carry
@@ -118,11 +119,11 @@ jobs:
         run: python3 -m unittest tests/skills/test_gitnexus_proxy.py
       - name: Skill and plugin script hardening
         run: python3 -m unittest tests/test_shipped_script_hardening.py
-      - name: Google Workspace credentials are written owner-only
+      - name: Google Workspace credentials are written owner-only and the Google helpers find the home
         run: |
           python3 -m venv "${RUNNER_TEMP:?}/gws"
           "${RUNNER_TEMP}/gws/bin/pip" install --quiet --disable-pip-version-check pytest==9.2.0
-          "${RUNNER_TEMP}/gws/bin/python" -m pytest --noconftest -p no:cacheprovider -q tests/skills/test_google_workspace_setup_permissions.py
+          "${RUNNER_TEMP}/gws/bin/python" -m pytest --noconftest -p no:cacheprovider -q tests/skills/test_google_workspace_setup_permissions.py tests/test_hermes_home_helpers.py
       - name: Skill setup scripts install pinned, hash-checked packages
         run: python3 -m unittest tests/skills/test_pinned_skill_installs.py
       # The cloud tests skip without COMFY_CLOUD_API_KEY.

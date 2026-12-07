@@ -121,7 +121,7 @@ fn maybe_nous_401_diagnostic(
         .unwrap_or_else(|| {
             dirs::home_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
-                .join(".hermes-agent-ultra")
+                .join(".reformed-agent")
         })
         .join("auth.json");
 
@@ -440,13 +440,7 @@ impl ReplayRecorder {
             .hermes_home
             .as_deref()
             .map(PathBuf::from)
-            .or_else(|| std::env::var("HERMES_HOME").ok().map(PathBuf::from))
-            .or_else(|| {
-                std::env::var("HOME")
-                    .ok()
-                    .map(|home| PathBuf::from(home).join(".hermes-agent-ultra"))
-            })
-            .unwrap_or_else(|| PathBuf::from(".hermes-agent-ultra"));
+            .unwrap_or_else(hermes_config::hermes_home);
         let dir = root.join("logs").join("replay");
         if std::fs::create_dir_all(&dir).is_err() {
             return Self {
@@ -455,7 +449,10 @@ impl ReplayRecorder {
             };
         }
         let sid = if session_id.trim().is_empty() {
-            format!("session-{}", jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ"))
+            format!(
+                "session-{}",
+                jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ")
+            )
         } else {
             session_id
                 .chars()
@@ -820,18 +817,7 @@ fn default_route_learning_home(config: &AgentConfig) -> PathBuf {
         .hermes_home
         .as_deref()
         .map(PathBuf::from)
-        .or_else(|| std::env::var("HERMES_HOME").ok().map(PathBuf::from))
-        .or_else(|| {
-            std::env::var("HERMES_AGENT_ULTRA_HOME")
-                .ok()
-                .map(PathBuf::from)
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|home| PathBuf::from(home).join(".hermes-agent-ultra"))
-        })
-        .unwrap_or_else(|| PathBuf::from(".hermes-agent-ultra"))
+        .unwrap_or_else(hermes_config::hermes_home)
 }
 
 fn route_learning_state_path(config: &AgentConfig) -> PathBuf {

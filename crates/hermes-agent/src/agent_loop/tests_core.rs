@@ -330,7 +330,7 @@
         .expect("upstream policy");
         let _home = EnvVarGuard::set("HOME", &tmp.path().to_string_lossy());
         let _hermes_home = EnvVarGuard::remove("HERMES_HOME");
-        let _ultra_home = EnvVarGuard::remove("HERMES_AGENT_ULTRA_HOME");
+        let _ultra_home = EnvVarGuard::remove("REFORMED_AGENT_HOME");
         let _verifier = EnvVarGuard::remove("HERMES_CLAIM_VERIFIER_ENABLED");
         let agent = AgentLoop::new(
             AgentConfig::default(),
@@ -338,7 +338,7 @@
             Arc::new(DummyProvider),
         );
 
-        let own = tmp.path().join(".hermes-agent-ultra");
+        let own = tmp.path().join(".reformed-agent");
         let checks = [
             (
                 "hook spills",
@@ -811,7 +811,7 @@
     #[test]
     fn exploratory_hint_enabled_for_repo_exploration_intent() {
         let msgs = vec![Message::user(
-            "Deeply audit /Users/sheawinkler/Documents/Projects/hermes-agent-ultra/crates/hermes-agent/src/agent_loop.rs and diagnose root cause.",
+            "Deeply audit /Users/sheawinkler/Documents/Projects/reformed-agent/crates/hermes-agent/src/agent_loop.rs and diagnose root cause.",
         )];
         let hint = exploratory_problem_solving_system_hint(&msgs).expect("hint should exist");
         assert!(hint.contains("Exploratory problem-solving protocol active"));
@@ -821,7 +821,7 @@
     #[test]
     fn exploratory_hint_disabled_for_non_exploratory_repo_intent() {
         let msgs = vec![Message::user(
-            "Implement this fix directly in /Users/sheawinkler/Documents/Projects/hermes-agent-ultra/src/main.rs.",
+            "Implement this fix directly in /Users/sheawinkler/Documents/Projects/reformed-agent/src/main.rs.",
         )];
         assert!(exploratory_problem_solving_system_hint(&msgs).is_none());
     }

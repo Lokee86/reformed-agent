@@ -50,7 +50,7 @@ on CLI, Telegram, Discord, or any platform.
 Define a shorthand first:
 
 ```bash
-HERMES_PROFILE_HOME="${HERMES_HOME:-${HERMES_AGENT_ULTRA_HOME:-$HOME/.hermes-agent-ultra}}"
+HERMES_PROFILE_HOME="${HERMES_HOME:-${REFORMED_AGENT_HOME:-$HOME/.reformed-agent}}"
 GSETUP="env HERMES_HOME=$HERMES_PROFILE_HOME python $HERMES_PROFILE_HOME/skills/productivity/google-workspace/scripts/setup.py"
 ```
 

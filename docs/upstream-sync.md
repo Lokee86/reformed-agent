@@ -205,7 +205,7 @@ Default report path:
 
 ## Diverged / Unrelated History Handling
 
-For Hermes Agent Ultra, upstream and local history may diverge enough that direct
+For Reformed Agent, upstream and local history may diverge enough that direct
 merge is either non-linear or unrelated.
 
 Recommended handling for this Rust-first repo:

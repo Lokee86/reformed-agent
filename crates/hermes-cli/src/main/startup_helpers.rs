@@ -34,18 +34,6 @@ fn oneshot_auth_requires_fresh_login(err: &AgentError) -> bool {
         || message.contains("missing refresh token")
 }
 
-fn oneshot_oauth_provider_supports_login(provider: &str) -> bool {
-    matches!(
-        normalize_auth_provider(provider).as_str(),
-        "nous"
-            | "openai"
-            | "openai-codex"
-            | "anthropic"
-            | "qwen-oauth"
-            | "google-gemini-cli"
-    )
-}
-
 fn oneshot_login_prompt_available() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }

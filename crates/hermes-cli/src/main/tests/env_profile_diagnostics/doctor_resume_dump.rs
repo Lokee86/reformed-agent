@@ -5,7 +5,7 @@ fn doctor_self_heal_creates_missing_state_dirs() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cfg = tmp.path().join("cfg");
     let cli = Cli::parse_from([
-        "hermes-ultra",
+        "reformed",
         "--config-dir",
         cfg.to_str().expect("utf8 path"),
         "doctor",
@@ -29,7 +29,7 @@ fn doctor_self_heal_removes_stale_gateway_pid_file() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cfg = tmp.path().join("cfg");
     let cli = Cli::parse_from([
-        "hermes-ultra",
+        "reformed",
         "--config-dir",
         cfg.to_str().expect("utf8 path"),
         "doctor",
@@ -59,7 +59,7 @@ fn doctor_elite_diagnostics_payload_has_required_sections() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cfg = tmp.path().join("cfg");
     let cli = Cli::parse_from([
-        "hermes-ultra",
+        "reformed",
         "--config-dir",
         cfg.to_str().expect("utf8 path"),
         "doctor",
@@ -82,7 +82,7 @@ fn doctor_elite_diagnostics_defaults_to_native_gate() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cfg = tmp.path().join("cfg");
     let cli = Cli::parse_from([
-        "hermes-ultra",
+        "reformed",
         "--config-dir",
         cfg.to_str().expect("utf8 path"),
         "doctor",

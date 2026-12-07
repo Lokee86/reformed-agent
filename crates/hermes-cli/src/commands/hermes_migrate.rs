@@ -580,9 +580,7 @@ impl<'a> Run<'a> {
         ));
         self.report.lines.extend(details);
         if written > 0 {
-            self.line(
-                "  Check each job, then start it with `hermes-ultra cron resume <id>`.".into(),
-            );
+            self.line("  Check each job, then start it with `reformed cron resume <id>`.".into());
         }
         Ok(())
     }

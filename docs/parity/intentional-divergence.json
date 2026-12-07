@@ -112,7 +112,7 @@
       "ticket": 570,
       "last_reviewed": "2026-11-10",
       "review_date": "2027-02-10",
-      "rationale": "Hermes Ultra implements NAS-mediated Chronos provisioning, callback JWT verification, stale/duplicate fire suppression, background dispatch, and post-fire re-arm in hermes-cron plus the Rust API server. The upstream plugins/cron_providers Python files are reference-only and must not become Rust runtime execution paths.",
+      "rationale": "Reformed Agent implements NAS-mediated Chronos provisioning, callback JWT verification, stale/duplicate fire suppression, background dispatch, and post-fire re-arm in hermes-cron plus the Rust API server. The upstream plugins/cron_providers Python files are reference-only and must not become Rust runtime execution paths.",
       "path_prefixes": [
         "plugins/cron/",
         "plugins/cron_providers/"
@@ -141,7 +141,7 @@
       "ticket": 319,
       "last_reviewed": "2026-11-10",
       "review_date": "2026-12-10",
-      "rationale": "dashboard_auth/nous, dashboard_auth/drain, and security-guidance remain upstream-only Python plugin trees after this review. Hermes Ultra keeps runtime behavior Rust-native; these paths stay tracked for dedicated parity slices instead of being silently vendored.",
+      "rationale": "dashboard_auth/nous, dashboard_auth/drain, and security-guidance remain upstream-only Python plugin trees after this review. Reformed Agent keeps runtime behavior Rust-native; these paths stay tracked for dedicated parity slices instead of being silently vendored.",
       "path_prefixes": [
         "plugins/dashboard_auth/nous/",
         "plugins/security-guidance/",
@@ -157,7 +157,7 @@
       "ticket": 26,
       "last_reviewed": "2026-11-10",
       "review_date": "2027-02-10",
-      "rationale": "The upstream s6-overlay plan is a post-implementation reference document for upstream Docker/Python service-management history; Hermes Ultra tracks relevant runtime parity through local Docker, gateway, and release gates.",
+      "rationale": "The upstream s6-overlay plan is a post-implementation reference document for upstream Docker/Python service-management history; Reformed Agent tracks relevant runtime parity through local Docker, gateway, and release gates.",
       "path_prefixes": [
         "docs/plans/2026-05-07-s6-overlay-dynamic-subagent-gateways.md"
       ]

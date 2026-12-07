@@ -18,7 +18,7 @@ fn server_refuses_to_start_with_its_home_linked_into_upstreams() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_hermes-http"))
         .env("HOME", home.path())
         .env_remove("HERMES_HOME")
-        .env_remove("HERMES_AGENT_ULTRA_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
         .env("HERMES_HTTP_ADDR", "127.0.0.1:0")
         .stdout(Stdio::null())
         .stderr(std::fs::File::create(&stderr_path).unwrap())

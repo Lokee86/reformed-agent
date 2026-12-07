@@ -12,6 +12,7 @@ jiff = { workspace = true }
 clap = { workspace = true }
 fancy-regex = "0.11"
 regex = { workspace = true }
+hermes-config = { workspace = true }
 hermes-py = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

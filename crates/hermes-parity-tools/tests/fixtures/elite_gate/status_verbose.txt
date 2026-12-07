@@ -1,6 +1,6 @@
 exit=Some(0)
 --- stdout
-[loaded] com.hermes_agent_ultra.nightly_elite_gate
+[loaded] com.reformed_agent.nightly_elite_gate
   pid: 	pid = abc
 	pid = abc
 	row 1
@@ -156,4 +156,4 @@ exit=Some(0)
 (missing)
 --- stderr
 --- calls
-launchctl print gui/<UID>/com.hermes_agent_ultra.nightly_elite_gate
+launchctl print gui/<UID>/com.reformed_agent.nightly_elite_gate

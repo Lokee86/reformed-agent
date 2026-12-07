@@ -20,7 +20,7 @@ fn write_replay_fixture(home: &Path) {
 }
 
 fn run_cmd(home: &Path, args: &[&str]) -> String {
-    let mut cmd = Command::cargo_bin("hermes-agent-ultra").expect("binary exists");
+    let mut cmd = Command::cargo_bin("reformed").expect("binary exists");
     cmd.env("HERMES_HOME", home).args(args);
     let out = cmd.assert().success().get_output().stdout.clone();
     String::from_utf8(out).expect("utf8")

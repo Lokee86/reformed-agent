@@ -140,7 +140,7 @@ Start worker:
 python3 scripts/upstream_webhook_sync.py worker \
   --backend sqlite \
   --sqlite-path .sync-queue/upstream-events.db \
-  --repo-root /Users/sheawinkler/Documents/Projects/hermes-agent-ultra \
+  --repo-root /Users/sheawinkler/Documents/Projects/reformed-agent \
   --strategy merge \
   --strict-risk-gate \
   --draft-pr \
@@ -261,12 +261,12 @@ bash scripts/uninstall-upstream-webhook-launchd.sh
 
 The installer creates:
 
-- `~/Library/LaunchAgents/com.hermes_agent_ultra.upstream_webhook_listener.plist`
-- `~/Library/LaunchAgents/com.hermes_agent_ultra.upstream_webhook_worker.plist`
-- `~/.hermes-agent-ultra/upstream-webhook-sync.env` (runtime config + secrets)
-- Logs under `~/.hermes-agent-ultra/logs/`
+- `~/Library/LaunchAgents/com.reformed_agent.upstream_webhook_listener.plist`
+- `~/Library/LaunchAgents/com.reformed_agent.upstream_webhook_worker.plist`
+- `~/.reformed-agent/upstream-webhook-sync.env` (runtime config + secrets)
+- Logs under `~/.reformed-agent/logs/`
 
-Relevant env keys in `~/.hermes-agent-ultra/upstream-webhook-sync.env`:
+Relevant env keys in `~/.reformed-agent/upstream-webhook-sync.env`:
 
 - `UPSTREAM_SYNC_DISABLE_PARITY_DRIFT_CHECK=0|1`
 - `UPSTREAM_SYNC_ELITE_GATE=0|1`

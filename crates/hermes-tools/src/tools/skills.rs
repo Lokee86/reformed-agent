@@ -874,7 +874,7 @@ mod tests {
         crate::test_env::with_env(
             &[
                 ("HERMES_HOME", Some(&profile)),
-                ("HERMES_AGENT_ULTRA_HOME", None),
+                ("REFORMED_AGENT_HOME", None),
             ],
             || {
                 assert!(delete("other").is_ok(), "no store links in");

@@ -980,7 +980,7 @@
         let config_dir = tmp.path().join("cfg");
         std::fs::create_dir_all(&config_dir).expect("create cfg dir");
         let cli = Cli::parse_from([
-            "hermes-agent-ultra",
+            "reformed",
             "--config-dir",
             config_dir.to_str().expect("cfg path utf8"),
         ]);
@@ -1026,7 +1026,7 @@
         let config_dir = tmp.path().join("cfg");
         std::fs::create_dir_all(&config_dir).expect("create cfg dir");
         let cli = Cli::parse_from([
-            "hermes-agent-ultra",
+            "reformed",
             "--config-dir",
             config_dir.to_str().expect("cfg path utf8"),
         ]);
@@ -1101,7 +1101,7 @@
         let config_dir = tmp.path().join("cfg");
         std::fs::create_dir_all(&config_dir).expect("create cfg dir");
         let cli = Cli::parse_from([
-            "hermes-agent-ultra",
+            "reformed",
             "--config-dir",
             config_dir.to_str().expect("cfg path utf8"),
         ]);

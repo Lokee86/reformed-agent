@@ -25,7 +25,7 @@ const DEFAULT_POLL_INTERVAL_SECONDS: u64 = 2;
 
 const DEFAULT_XAI_BASE_URL: &str = "https://api.x.ai/v1";
 pub(crate) const NO_XAI_CREDENTIALS: &str =
-    "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY.";
+    "No xAI credentials found. Sign in via `reformed auth add xai-oauth` or set XAI_API_KEY.";
 const DEFAULT_XAI_TEXT_TO_VIDEO_MODEL: &str = "grok-imagine-video";
 const DEFAULT_XAI_IMAGE_TO_VIDEO_MODEL: &str = "grok-imagine-video-1.5-preview";
 const XAI_IMAGE_TO_VIDEO_MODEL_ALIAS: &str = "grok-imagine-video-1.5-2026-05-30";
@@ -1104,7 +1104,7 @@ fn auth_store_candidates() -> Vec<PathBuf> {
     }
     candidates.push(hermes_config::paths::auth_json_path());
     if let Some(home) = user_home_dir() {
-        candidates.push(home.join(".hermes-agent-ultra").join("auth.json"));
+        candidates.push(home.join(".reformed-agent").join("auth.json"));
         candidates.push(home.join(".hermes").join("auth.json"));
     }
 

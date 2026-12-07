@@ -3,7 +3,7 @@ use clap::Parser;
 
 #[test]
 fn version_identifies_reformed_agent() {
-    for alias in ["hermes", "hermes-ultra", "hermes-agent-ultra"] {
+    for alias in ["hermes", "reformed"] {
         let version = Cli::try_parse_from([alias, "--version"]).unwrap_err();
         assert_eq!(version.kind(), clap::error::ErrorKind::DisplayVersion);
         assert_eq!(
@@ -718,12 +718,7 @@ fn cli_parse_billing_trailing_args() {
 #[test]
 fn cli_parse_secrets_set() {
     let cli = Cli::try_parse_from(vec![
-        "hermes-agent-ultra",
-        "secrets",
-        "set",
-        "openai",
-        "--value",
-        "sk-test",
+        "reformed", "secrets", "set", "openai", "--value", "sk-test",
     ])
     .unwrap();
     match cli.command {

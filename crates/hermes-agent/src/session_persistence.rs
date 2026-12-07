@@ -835,7 +835,7 @@ impl SessionPersistence {
     }
 
     /// Create using default home resolution:
-    /// `HERMES_HOME` → `HERMES_AGENT_ULTRA_HOME` → `~/.hermes-agent-ultra`,
+    /// `HERMES_HOME` → `REFORMED_AGENT_HOME` → `~/.reformed-agent`,
     /// never upstream's `~/.hermes`.
     pub fn default_home() -> Self {
         Self::new(crate::memory_plugins::default_hermes_home())

@@ -11,10 +11,10 @@ overrides, loads services, and prints status/log tails.
 
 Options:
   --repo-root <path>       Repository root (default: script parent)
-  --label-prefix <prefix>  launchd label prefix (default: com.hermes_agent_ultra)
+  --label-prefix <prefix>  launchd label prefix (default: com.reformed_agent)
   --agents-dir <path>      LaunchAgents directory (default: ~/Library/LaunchAgents)
-  --env-file <path>        Runtime env file (default: ~/.hermes-agent-ultra/upstream-webhook-sync.env)
-  --log-dir <path>         Log directory (default: ~/.hermes-agent-ultra/logs)
+  --env-file <path>        Runtime env file (default: ~/.reformed-agent/upstream-webhook-sync.env)
+  --log-dir <path>         Log directory (default: ~/.reformed-agent/logs)
   --tail <n>               Tail size for final status output (default: 20)
   --set KEY=VALUE          Set/update env key (repeatable)
   --no-auto-secret         Do not auto-generate GITHUB_WEBHOOK_SECRET
@@ -27,10 +27,10 @@ USAGE
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${REPO_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
-LABEL_PREFIX="com.hermes_agent_ultra"
+LABEL_PREFIX="com.reformed_agent"
 AGENTS_DIR="${HOME}/Library/LaunchAgents"
-ENV_FILE="${HOME}/.hermes-agent-ultra/upstream-webhook-sync.env"
-LOG_DIR="${HOME}/.hermes-agent-ultra/logs"
+ENV_FILE="${HOME}/.reformed-agent/upstream-webhook-sync.env"
+LOG_DIR="${HOME}/.reformed-agent/logs"
 TAIL_N=20
 INTERACTIVE="1"
 SHOW_ONLY="0"

@@ -18,12 +18,12 @@ async fn backup_command_snapshots_and_restores_state_without_printing_secrets() 
     #[cfg(unix)]
     {
         // `echo` stands in for the hermes binary, so the output is the argument list it was given.
-        let previous = std::env::var_os("HERMES_ULTRA_BIN");
-        std::env::set_var("HERMES_ULTRA_BIN", "echo");
+        let previous = std::env::var_os("REFORMED_AGENT_BIN");
+        std::env::set_var("REFORMED_AGENT_BIN", "echo");
         let exported = command_output(&mut app, "/backup", &["EXPORT", "work"]).await;
         match previous {
-            Some(value) => std::env::set_var("HERMES_ULTRA_BIN", value),
-            None => std::env::remove_var("HERMES_ULTRA_BIN"),
+            Some(value) => std::env::set_var("REFORMED_AGENT_BIN", value),
+            None => std::env::remove_var("REFORMED_AGENT_BIN"),
         }
         assert!(exported.contains("profile export work"), "{exported}");
     }

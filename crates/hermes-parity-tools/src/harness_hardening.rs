@@ -26,6 +26,9 @@ const THRESHOLDS: &str = "docs/parity/global-parity-thresholds.json";
 pub struct HarnessHardeningArgs {
     #[arg(long, default_value = ".")]
     repo_root: String,
+    /// ContextLattice project that owns the replay topics.
+    #[arg(long, default_value = "reformed-agent")]
+    checkpoint_project: String,
     /// Return failure for an unmet budget without writing the reports.
     #[arg(long)]
     check: bool,
@@ -233,7 +236,7 @@ fn trend(existing: &Py, latest: &Py) -> Py {
     result
 }
 
-fn replay(coverage: &Py, proof: &Py, queue: &Py, sota: &Py) -> Result<Py, String> {
+fn replay(coverage: &Py, proof: &Py, queue: &Py, sota: &Py, project: &str) -> Result<Py, String> {
     let domains = match sota.get("domains") {
         None | Some(Py::Str(_) | Py::Dict(_)) => &[][..],
         Some(Py::List(items)) => items,
@@ -241,8 +244,8 @@ fn replay(coverage: &Py, proof: &Py, queue: &Py, sota: &Py) -> Result<Py, String
     };
     let groups = domains.iter().filter(|domain| domain.is_dict()).map(|domain| {
         let id = text(domain, "id", "unknown");
-        let topic = format!("hermes-agent-ultra/parity/sota/{id}");
-        let query = format!("Hermes Agent Ultra SOTA harness evidence for {id} including fixtures, Rust tests, failures, and queue status");
+        let topic = format!("{project}/parity/sota/{id}");
+        let query = format!("Reformed Agent SOTA harness evidence for {id} including fixtures, Rust tests, failures, and queue status");
         let mut group = Py::dict([
             ("id", id.as_str().into()),
             ("title", text(domain, "title", &id).into()),
@@ -284,9 +287,9 @@ fn replay(coverage: &Py, proof: &Py, queue: &Py, sota: &Py) -> Result<Py, String
     );
     result.set("replay_evidence_groups", Py::List(groups.collect()));
     result.set("contextlattice_checkpoint_template", Py::dict([
-        ("project", "hermes-agent-ultra".into()),
+        ("project", project.into()),
         ("topic", "parity/sota".into()),
-        ("command", "contextlattice_write -p hermes-agent-ultra -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin".into()),
+        ("command", format!("contextlattice_write -p {} -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin", crate::script_helpers::shlex_quote(project)).into()),
     ]));
     Ok(result)
 }
@@ -367,7 +370,7 @@ pub fn run(args: HarnessHardeningArgs) -> Result<i32, String> {
         return Err("harness sources must contain JSON objects".into());
     }
     let trend = trend(&existing, &snapshot);
-    let replay = replay(&coverage, &proof, &queue, &sota)?;
+    let replay = replay(&coverage, &proof, &queue, &sota, &args.checkpoint_project)?;
     let budget = budget(&snapshot, &thresholds)?;
     if args.check {
         for base in [TREND, REPLAY, BUDGET] {

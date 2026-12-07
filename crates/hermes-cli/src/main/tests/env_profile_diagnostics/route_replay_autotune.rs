@@ -88,7 +88,7 @@ fn apply_route_autotune_env_overrides_sets_missing_keys_only() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cfg = tmp.path().join("cfg");
     let cli = Cli::parse_from([
-        "hermes-ultra",
+        "reformed",
         "--config-dir",
         cfg.to_str().expect("utf8 path"),
         "status",
@@ -129,7 +129,7 @@ fn build_route_autotune_plan_raises_bias_for_critical_health() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let cfg = tmp.path().join("cfg");
     let cli = Cli::parse_from([
-        "hermes-ultra",
+        "reformed",
         "--config-dir",
         cfg.to_str().expect("utf8 path"),
         "status",

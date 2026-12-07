@@ -26,15 +26,11 @@ Hermes Agent works with any OpenAI-compatible API. Supported providers include:
 - **MiniMax** — global and China endpoints
 - **Local models** — via [Ollama](https://ollama.com/), [vLLM](https://docs.vllm.ai/), [llama.cpp](https://github.com/ggerganov/llama.cpp), [SGLang](https://github.com/sgl-project/sglang), or any OpenAI-compatible server
 
-Set your provider with `hermes model` or by editing `~/.hermes/.env`. See the [Environment Variables](./environment-variables.md) reference for all provider keys.
+Set your provider with `reformed model` in the selected profile. See the [Environment Variables](./environment-variables.md) reference for all provider keys.
 
 ### Does it work on Windows?
 
-**Not natively.** Hermes Agent requires a Unix-like environment. On Windows, install [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) and run Hermes from inside it. This fork has published no release yet, so installing means building from source; with Git and a Rust toolchain installed in WSL2, run:
-
-```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
-```
+Yes. Run `.\scripts\install.ps1` from the repository in PowerShell for native Windows, or `bash scripts/install.sh` in a WSL2 checkout. Both can install a release archive. See the [Windows guide](../user-guide/windows-native.md).
 
 ### I run Hermes in WSL2. What's the best way to control my normal Windows Chrome?
 
@@ -400,13 +396,13 @@ docker run hello-world
 **Solution:**
 ```bash
 # Check if the gateway is running
-hermes gateway status
+reformed gateway status
 
 # Start the gateway
-hermes gateway start
+reformed gateway start
 
 # Check logs for errors
-cat ~/.hermes/logs/gateway.log | tail -50
+reformed logs
 ```
 
 #### Messages not delivering
@@ -414,8 +410,8 @@ cat ~/.hermes/logs/gateway.log | tail -50
 **Cause:** Network issues, bot token expired, or platform webhook misconfiguration.
 
 **Solution:**
-- Verify your bot token is valid with `hermes gateway setup`
-- Check gateway logs: `cat ~/.hermes/logs/gateway.log | tail -50`
+- Verify your bot token is valid with `reformed gateway setup`
+- Check gateway logs: `reformed logs`
 - For webhook-based platforms (Slack, WhatsApp), ensure your server is publicly accessible
 
 #### Allowlist confusion — who can talk to the bot?
@@ -439,16 +435,16 @@ Configure in `~/.hermes/config.yaml` under your gateway's settings. See the [Mes
 **Solution:**
 ```bash
 # Verify the Rust gateway configuration and bundled platform support
-hermes-ultra doctor
+reformed doctor
 
 # Check for port conflicts
 lsof -i :8080
 
 # Verify configuration
-hermes-ultra config show
+reformed config show
 ```
 
-#### WSL: Gateway keeps disconnecting or `hermes gateway start` fails
+#### WSL: Gateway keeps disconnecting or `reformed gateway start` fails
 
 **Cause:** WSL's systemd support is unreliable. Many WSL2 installations don't have systemd enabled, and even when enabled, services may not survive WSL restarts or Windows idle shutdowns.
 
@@ -456,14 +452,16 @@ hermes-ultra config show
 
 ```bash
 # Option 1: Direct foreground (simplest)
-hermes gateway run
+reformed gateway run
 
 # Option 2: Persistent via tmux (survives terminal close)
-tmux new -s hermes 'hermes gateway run'
+tmux new -s hermes 'reformed gateway run'
 # Reattach later: tmux attach -t hermes
 
 # Option 3: Background via nohup
-nohup hermes gateway run > ~/.hermes/logs/gateway.log 2>&1 &
+profile="${HERMES_HOME:-${REFORMED_AGENT_HOME:-$HOME/.reformed-agent}}"
+mkdir -p "$profile/logs"
+nohup reformed gateway run > "$profile/logs/gateway.log" 2>&1 &
 ```
 
 If you want to try systemd anyway, make sure it's enabled:
@@ -480,7 +478,7 @@ If you want to try systemd anyway, make sure it's enabled:
 
 :::tip Auto-start on Windows boot
 For reliable auto-start, use Windows Task Scheduler to launch WSL + the gateway on login:
-1. Create a task that runs `wsl -d Ubuntu -- bash -lc 'hermes gateway run'`
+1. Create a task that runs `wsl -d Ubuntu -- bash -lc 'reformed gateway run'`
 2. Set it to trigger on user logon
 :::
 
@@ -488,11 +486,11 @@ For reliable auto-start, use Windows Task Scheduler to launch WSL + the gateway 
 
 **Cause:** launchd services inherit a minimal PATH (`/usr/bin:/bin:/usr/sbin:/sbin`) that doesn't include Homebrew, nvm, cargo, or other user-installed tool directories. This commonly breaks the WhatsApp bridge (`node not found`) or voice transcription (`ffmpeg not found`).
 
-**Solution:** The gateway captures your shell PATH when you run `hermes gateway install`. If you installed tools after setting up the gateway, re-run the install to capture the updated PATH:
+**Solution:** The gateway captures your shell PATH when you run `reformed gateway install`. If you installed tools after setting up the gateway, re-run the install to capture the updated PATH:
 
 ```bash
-hermes gateway install    # Re-snapshots your current PATH
-hermes gateway start      # Detects the updated plist and reloads
+reformed gateway install    # Re-snapshots your current PATH
+reformed gateway start      # Detects the updated plist and reloads
 ```
 
 You can verify the plist has the correct PATH:
@@ -725,7 +723,7 @@ skills:
     telegram: [skill-a, skill-b]  # disabled only on telegram
 ```
 
-After changing this, **restart the gateway** (`hermes gateway restart` or kill and relaunch). The Telegram bot command menu rebuilds on startup.
+After changing this, **restart the gateway** (`reformed gateway restart` or kill and relaunch). The Telegram bot command menu rebuilds on startup.
 
 :::tip
 Skills with very long descriptions are truncated to 40 characters in the Telegram menu to stay within payload size limits. If skills aren't appearing, it may be a total payload size issue rather than the 100 command count limit — disabling unused skills helps with both.
@@ -753,7 +751,7 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
 
 1. Install Hermes Agent on the new machine (from source, with Git and a Rust toolchain installed):
    ```bash
-   cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+   cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
    ```
 
 2. On the **source machine**, create a full backup:

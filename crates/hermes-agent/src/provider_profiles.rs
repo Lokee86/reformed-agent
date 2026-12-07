@@ -1,8 +1,7 @@
 //! Rust-native request-profile contracts for OpenAI-compatible providers.
 //!
-//! Upstream Python keeps this behavior in provider plugin profiles. Hermes
-//! Ultra runs the agent loop in Rust, so the request-shaping contracts live
-//! here instead of importing Python provider plugins at runtime.
+//! Upstream Python keeps this behavior in provider plugin profiles. Reformed Agent
+//! runs the loop in Rust, so the request-shaping contracts live here.
 
 use serde_json::{Map, Value};
 

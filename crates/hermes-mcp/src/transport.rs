@@ -429,25 +429,9 @@ fn sandbox_cwd(profile: McpSandboxProfile) -> Option<PathBuf> {
         }
     }
     if matches!(profile, McpSandboxProfile::Strict) {
-        return Some(hermes_home_dir());
+        return Some(hermes_config::hermes_home());
     }
     None
-}
-
-fn hermes_home_dir() -> PathBuf {
-    if let Ok(path) = std::env::var("HERMES_HOME") {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let trimmed = home.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join(".hermes-agent-ultra");
-        }
-    }
-    PathBuf::from(".hermes-agent-ultra")
 }
 
 /// Stderr for a stdio MCP server: `logs/mcp-stderr.log`, opened for append
@@ -459,7 +443,9 @@ fn hermes_home_dir() -> PathBuf {
 fn mcp_stderr_log(command: &str) -> Stdio {
     use std::io::Write;
 
-    let path = hermes_home_dir().join("logs").join("mcp-stderr.log");
+    let path = hermes_config::hermes_home()
+        .join("logs")
+        .join("mcp-stderr.log");
     let log = path
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -2199,6 +2185,15 @@ pub(super) mod tests {
         let e =
             classify_http_status_error(reqwest::StatusCode::SERVICE_UNAVAILABLE, "not configured");
         assert!(matches!(e, McpError::NotConfigured(_)));
+    }
+
+    #[test]
+    fn only_a_strict_server_starts_in_the_agent_home_by_default() {
+        assert_eq!(
+            sandbox_cwd(McpSandboxProfile::Strict),
+            Some(hermes_config::hermes_home())
+        );
+        assert_eq!(sandbox_cwd(McpSandboxProfile::Balanced), None);
     }
 
     #[test]

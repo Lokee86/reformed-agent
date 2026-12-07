@@ -54,11 +54,11 @@ If that is not solid yet, fix text mode first.
 
 ## Step 2: verify runtime support
 
-Voice, messaging, and TTS surfaces ship with Hermes Agent Ultra's Rust runtime.
+Voice, messaging, and TTS surfaces ship with Reformed Agent's Rust runtime.
 Use the doctor command to verify local audio tools and provider credentials:
 
 ```bash
-hermes-ultra doctor
+reformed doctor
 ```
 
 ### Local NeuTTS (optional)
@@ -423,7 +423,7 @@ By default, the bot needs an `@mention` in Discord server text channels unless c
 If you want the shortest path to success:
 
 1. get text Hermes working
-2. run `hermes-ultra doctor` and fix any local audio dependency warnings
+2. run `reformed doctor` and fix any local audio dependency warnings
 3. use CLI voice mode with local STT + Edge TTS
 4. then enable `/voice on` in Telegram or Discord
 5. only after that, try Discord VC mode

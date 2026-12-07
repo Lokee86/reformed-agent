@@ -37,7 +37,7 @@ const REQUIRED_COMMAND_CONTRACTS: &[(&str, &[&str])] = &[
 
 #[derive(Args, Debug)]
 pub struct GoldenParityArgs {
-    /// Hermes Ultra repository root
+    /// Reformed Agent repository root
     #[arg(long, default_value = ".")]
     repo_root: String,
     /// Path to upstream NousResearch hermes-agent checkout

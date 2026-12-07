@@ -201,20 +201,16 @@ fn doc_path(docs: &Path, slug: &str) -> Option<PathBuf> {
 
 fn emit_llms_index(docs: &Path, patterns: &Patterns) -> Result<String, String> {
     let mut lines: Vec<String> = vec![
-        "# Hermes Agent".into(),
+        "# Reformed Agent".into(),
         String::new(),
-        "> The self-improving AI agent built by Nous Research. A terminal-native \
-         autonomous coding and task agent with persistent memory, agent-created skills, \
-         and a messaging gateway that lives on 21+ messaging platforms — 19 native to \
-         the gateway plus IRC and Microsoft Teams via plugins (Telegram, Discord, Slack, \
-         SMS, Matrix, ...). Runs on local, Docker, SSH, Daytona, Modal, or Singularity \
-         backends. Works with Nous Portal, OpenRouter, OpenAI, Anthropic, Google, or any \
-         OpenAI-compatible endpoint."
+        "> Reformed Agent is a Rust port of Nous Research's Hermes Agent. \
+         It provides terminal chat, persistent memory, skills and a messaging gateway. \
+         Terminal commands run locally or through Docker, SSH or Singularity."
             .into(),
         String::new(),
-        "Install from source (no release yet; needs Git and a Rust toolchain): \
+        "Source install (release archives are also available): \
          `cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli \
-         --locked --bin hermes-agent-ultra --bin hermes-ultra`  \
+         --locked --bin reformed`  \
          (Linux, macOS, WSL2)"
             .into(),
         String::new(),
@@ -266,14 +262,11 @@ fn markdown_files(docs: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(),
 fn emit_llms_full(docs: &Path, patterns: &Patterns) -> Result<String, String> {
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut chunks = vec![
-        "# Hermes Agent — Full Documentation\n".to_string(),
-        "This file is the entire Hermes Agent documentation concatenated for LLM \
-         context ingestion. Section order reflects docs-site navigation: Getting \
-         Started, Using Hermes, Features, Messaging, Integrations, Guides, \
-         Developer Guide, Reference, then everything else.\n"
+        "# Reformed Agent — Full Documentation\n".to_string(),
+        "This file collects the Reformed Agent documentation in website navigation order.\n"
             .to_string(),
-        "Canonical site: https://hermes-agent.nousresearch.com/docs\n".to_string(),
-        "Short index: https://hermes-agent.nousresearch.com/docs/llms.txt\n".to_string(),
+        "Upstream documentation: https://hermes-agent.nousresearch.com/docs\n".to_string(),
+        "Upstream index: https://hermes-agent.nousresearch.com/docs/llms.txt\n".to_string(),
         "\n---\n\n".to_string(),
     ];
     let emit =
@@ -362,7 +355,7 @@ pub fn run(args: WebsiteArgs) -> Result<i32, String> {
         println!(
             "Wrote {} ({} bytes)",
             py::path_str(path),
-            thousands(text.chars().count())
+            thousands(text.len())
         );
     }
     Ok(0)

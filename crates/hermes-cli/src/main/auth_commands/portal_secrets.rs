@@ -9,7 +9,7 @@ fn portal_action_kind(action: Option<&str>) -> Result<PortalActionKind, AgentErr
         None | Some("setup" | "login" | "auth") => Ok(PortalActionKind::Setup),
         Some("info" | "status" | "check") => Ok(PortalActionKind::Info),
         Some(other) => Err(AgentError::Config(format!(
-            "Unknown portal action '{}'. Use `hermes-ultra portal` for setup or `hermes-ultra portal info` for status.",
+            "Unknown portal action '{}'. Use `reformed portal` for setup or `reformed portal info` for status.",
             other
         ))),
     }

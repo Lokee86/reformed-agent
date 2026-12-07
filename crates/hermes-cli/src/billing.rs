@@ -363,7 +363,7 @@ impl NousBillingClient {
                 }
                 reqwest::redirect::Policy::default().redirect(attempt)
             }))
-            .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| BillingError::network(format!("build billing client: {e}")))?;
         Ok(Self {

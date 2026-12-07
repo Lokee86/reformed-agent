@@ -7,7 +7,7 @@ use std::{fs, path::Path, time::Duration};
 fn hermes(home: &Path) -> Command {
     let managed = home.join("managed");
     fs::create_dir_all(&managed).unwrap();
-    let mut cmd = Command::new(cargo_bin!("hermes"));
+    let mut cmd = Command::new(cargo_bin!("reformed"));
     cmd.env_clear()
         .env("HOME", home)
         .env("USERPROFILE", home)
@@ -32,6 +32,98 @@ fn hermes(home: &Path) -> Command {
 
 fn stdout(assertion: &assert_cmd::assert::Assert) -> &str {
     std::str::from_utf8(&assertion.get_output().stdout).unwrap()
+}
+
+#[test]
+fn an_upgraded_install_keeps_its_earlier_home_and_is_told_how_to_move_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let earlier = home.join(".hermes-agent-ultra");
+    fs::create_dir(&earlier).unwrap();
+    fs::write(earlier.join("config.yaml"), "model:\n  default: m\n").unwrap();
+    let run = hermes(home)
+        .env_remove("HERMES_HOME")
+        .args(["acp", "start"])
+        .write_stdin("")
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&run.get_output().stderr);
+    assert_eq!(
+        stderr.matches("Using your existing home").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Choose a profile"), "{stderr}");
+    assert!(earlier.join("cron").is_dir());
+    assert!(!home.join(".reformed-agent").exists());
+}
+
+#[test]
+fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    for args in [["gateway", "run"], ["mcp", "serve"]] {
+        let refused = hermes(home)
+            .env_remove("HERMES_HOME")
+            .args(args)
+            .assert()
+            .code(2);
+        assert!(String::from_utf8_lossy(&refused.get_output().stderr).contains("Choose a profile"));
+        assert!(!home.join(".reformed-agent").exists());
+    }
+    let diagnostic = hermes(home)
+        .env_remove("HERMES_HOME")
+        .args(["acp", "--check"])
+        .assert()
+        .success();
+    assert!(stdout(&diagnostic).contains("ACP check OK"));
+    assert!(!home.join(".reformed-agent").exists());
+    let selected = home.join("selected profile");
+    fs::create_dir(&selected).unwrap();
+    let started = hermes(home)
+        .env_remove("HERMES_HOME")
+        .arg("--config-dir")
+        .arg(&selected)
+        .args(["acp", "start"])
+        .write_stdin("")
+        .assert()
+        .success();
+    assert!(String::from_utf8_lossy(&started.get_output().stderr).contains("Starting ACP server"));
+    assert!(selected.join("cron").is_dir());
+    assert!(!home.join(".reformed-agent").exists());
+    let served = hermes(home)
+        .env_remove("HERMES_HOME")
+        .arg("--config-dir")
+        .arg(&selected)
+        .args(["mcp", "serve"])
+        .write_stdin("")
+        .assert()
+        .success();
+    assert!(String::from_utf8_lossy(&served.get_output().stderr).contains("as MCP server"));
+    assert!(!home.join(".reformed-agent").exists());
+    hermes(home)
+        .env_remove("HERMES_HOME")
+        .arg("--help")
+        .assert()
+        .success();
+    assert!(!home.join(".reformed-agent").exists());
+}
+
+#[cfg(all(windows, feature = "legacy-cli"))]
+#[test]
+fn the_compatibility_executable_finds_its_installed_sibling_without_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let version = Command::new(cargo_bin!("hermes"))
+        .env_clear()
+        .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+        .env("USERPROFILE", dir.path())
+        .env_remove("HOME")
+        .env_remove("HERMES_HOME")
+        .env("PATH", dir.path())
+        .arg("--version")
+        .assert()
+        .success();
+    assert!(stdout(&version).contains(env!("CARGO_PKG_VERSION")));
 }
 
 #[test]

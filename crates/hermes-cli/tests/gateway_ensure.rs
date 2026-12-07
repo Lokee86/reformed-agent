@@ -20,7 +20,7 @@ fn private_root() -> (tempfile::TempDir, PathBuf) {
 }
 
 fn hermes(home: &Path, args: &[&str]) -> Output {
-    Command::new(cargo_bin("hermes"))
+    Command::new(cargo_bin("reformed"))
         .env("HERMES_HOME", home)
         .args(args)
         .output()
@@ -132,7 +132,7 @@ fn concurrent_ensures_converge_on_one_owner() {
     let _owner = Owner(home.clone());
     let clients: Vec<_> = (0..2)
         .map(|_| {
-            Command::new(cargo_bin("hermes"))
+            Command::new(cargo_bin("reformed"))
                 .env("HERMES_HOME", &home)
                 .args(["gateway", "ensure", "--json"])
                 .stdout(std::process::Stdio::piped())
@@ -164,7 +164,7 @@ fn gateway_run_in_a_home_too_deep_for_a_socket_runs_without_local_mode() {
     let home = root.join("d".repeat(100));
     std::fs::create_dir(&home).unwrap();
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let mut run = Command::new(cargo_bin("hermes"))
+    let mut run = Command::new(cargo_bin("reformed"))
         .env("HERMES_HOME", &home)
         .args(["gateway", "run"])
         .stdout(std::process::Stdio::null())
@@ -214,7 +214,7 @@ fn a_run_in_a_home_too_deep_for_a_socket_defers_to_the_running_gateway() {
 /// Runs `gateway run` in `home` until it exits, or for 30 s: a run that does not defer goes on
 /// serving, so it is ended rather than waited on forever.
 fn second_run(home: &Path) -> Output {
-    let mut run = Command::new(cargo_bin("hermes"))
+    let mut run = Command::new(cargo_bin("reformed"))
         .env("HERMES_HOME", home)
         .args(["gateway", "run"])
         .stdout(std::process::Stdio::piped())
@@ -246,7 +246,7 @@ fn status_and_restart_keep_the_owners_lock_and_one_owner() {
     assert_eq!(inode(), before, "status kept the lock");
     assert!(alive(old));
 
-    let mut restart = Command::new(cargo_bin("hermes"))
+    let mut restart = Command::new(cargo_bin("reformed"))
         .env("HERMES_HOME", &home)
         .args(["gateway", "restart"])
         .stdin(std::process::Stdio::null())
@@ -274,7 +274,7 @@ fn a_signalled_run_withdraws_local_mode_before_it_shuts_down() {
     use std::io::{BufRead, BufReader};
     let (_dir, home) = private_root();
     let _owner = Owner(home.clone());
-    let mut run = Command::new(cargo_bin("hermes"))
+    let mut run = Command::new(cargo_bin("reformed"))
         .env("HERMES_HOME", &home)
         .args(["gateway", "run"])
         .stdout(std::process::Stdio::piped())
@@ -309,7 +309,7 @@ fn a_signalled_run_withdraws_local_mode_before_it_shuts_down() {
 fn a_run_signalled_once_its_pid_file_appears_still_shuts_down() {
     let (_dir, home) = private_root();
     let _owner = Owner(home.clone());
-    let mut run = Command::new(cargo_bin("hermes"))
+    let mut run = Command::new(cargo_bin("reformed"))
         .env("HERMES_HOME", &home)
         .args(["gateway", "run"])
         .stdout(std::process::Stdio::null())
@@ -396,7 +396,7 @@ impl Drop for Decoy {
 }
 
 fn spawn_hermes(home: &Path, args: &[&str]) -> std::process::Child {
-    Command::new(cargo_bin("hermes"))
+    Command::new(cargo_bin("reformed"))
         .env("HERMES_HOME", home)
         .args(args)
         .stdin(std::process::Stdio::null())

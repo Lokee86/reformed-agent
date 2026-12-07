@@ -1,7 +1,7 @@
 type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
-/// `hermes gateway ensure`: print the verdict for the home's local desktop runtime, starting a
+/// `reformed gateway ensure`: print the verdict for the home's local desktop runtime, starting a
 /// detached `gateway run` when none answers, and exit with upstream's code for it.
 fn run_gateway_ensure(timeout: &str) -> ! {
     const INVALID: &str =
@@ -24,7 +24,7 @@ fn run_gateway_ensure(timeout: &str) -> ! {
 fn ensure_verdict(timeout: std::time::Duration) -> (String, i32) {
     let home = hermes_config::hermes_home();
     let mut command = std::process::Command::new(
-        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("hermes-agent-ultra")),
+        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("reformed")),
     );
     command
         .args(["gateway", "run", "--quiet"])
@@ -42,7 +42,7 @@ fn ensure_verdict(_timeout: std::time::Duration) -> (String, i32) {
     )
 }
 
-/// Ctrl+C, or on Unix the SIGTERM `hermes gateway stop` sends. Listening starts on the call, not
+/// Ctrl+C, or on Unix the SIGTERM `reformed gateway stop` sends. Listening starts on the call, not
 /// when the future is first polled, so a signal sent as soon as the run reports ready is not met
 /// by the default action, which ends the process before it shuts down.
 fn gateway_shutdown_signal() -> Result<impl std::future::Future<Output = ()>, AgentError> {
@@ -71,7 +71,7 @@ fn gateway_shutdown_signal() -> Result<impl std::future::Future<Output = ()>, Ag
     }
 }
 
-/// Handle `hermes gateway [action]`.
+/// Handle `reformed gateway [action]`.
 #[allow(clippy::too_many_arguments)]
 async fn run_gateway(
     cli: Cli,
@@ -184,11 +184,11 @@ async fn run_gateway(
                     msg.push_str(&issue);
                     msg.push('\n');
                 }
-                msg.push_str("Run `hermes gateway setup` or `hermes auth login <provider>` to fix these issues before starting.");
+                msg.push_str("Run `reformed gateway setup` or `reformed auth login <provider>` to fix these issues before starting.");
                 return Err(AgentError::Config(msg));
             }
 
-            // The runtime Hermes Desktop's local mode attaches to (`hermes gateway ensure`), claimed
+            // The runtime Hermes Desktop's local mode attaches to (`reformed gateway ensure`), claimed
             // here and served once the pid file is written. A failed claim stops the run, as
             // upstream's does, so 2 runs never share a home, and comes before the stale-pid
             // clean-up, so a run that cannot own the home never removes the owner's pid file. A
@@ -848,7 +848,7 @@ async fn run_gateway(
                 }))
                 .await;
 
-            // Cron: same on-disk dir as `hermes cron` + real LLM/tools as the gateway agent.
+            // Cron: same on-disk dir as `reformed cron` + real LLM/tools as the gateway agent.
             let cron_dir = hermes_state_root(&cli).join("cron");
             tokio::fs::create_dir_all(&cron_dir)
                 .await
@@ -1015,7 +1015,7 @@ async fn run_gateway(
             let pid_path = gateway_pid_path_for_cli(&cli);
             if !pid_path.exists() {
                 println!(
-                    "Gateway status: not running (no PID file; start with `hermes gateway start`)"
+                    "Gateway status: not running (no PID file; start with `reformed gateway start`)"
                 );
                 return Ok(());
             }
@@ -1144,13 +1144,13 @@ async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
         println!("Gateway service started.");
     } else {
         println!(
-            "Gateway service start is not available on this platform; use `hermes-ultra gateway start` for foreground runtime."
+            "Gateway service start is not available on this platform; use `reformed gateway start` for foreground runtime."
         );
     }
     if let Some(service_state) = gateway_service_status()? {
         println!("{service_state}");
     }
-    println!("Use `hermes-ultra logs --follow` for runtime logs.");
+    println!("Use `reformed logs --follow` for runtime logs.");
     Ok(())
 }
 
@@ -1634,7 +1634,7 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     println!();
     println!("Gateway setup complete.");
     println!("Config saved: {}", cfg_path.display());
-    println!("Next step: `hermes gateway start`");
+    println!("Next step: `reformed gateway start`");
     Ok(())
 }
 

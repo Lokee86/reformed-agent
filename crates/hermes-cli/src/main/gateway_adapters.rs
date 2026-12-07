@@ -141,7 +141,7 @@ async fn register_gateway_adapters(
                 }));
             } else {
                 println!(
-                    "Telegram is enabled but token is missing; skipping telegram adapter.\n  Fix: run `hermes auth login telegram` or set `platforms.telegram.token` in config.yaml."
+                    "Telegram is enabled but token is missing; skipping telegram adapter.\n  Fix: run `reformed auth login telegram` or set `platforms.telegram.token` in config.yaml."
                 );
             }
         }
@@ -160,11 +160,11 @@ async fn register_gateway_adapters(
             let token_missing = platform_token_or_extra(platform_cfg).is_none();
             if account_id_missing {
                 println!(
-                    "Weixin is enabled but account_id is missing; skipping weixin adapter.\n  Fix: run `hermes auth login weixin --qr` (recommended) or set `platforms.weixin.extra.account_id`."
+                    "Weixin is enabled but account_id is missing; skipping weixin adapter.\n  Fix: run `reformed auth login weixin --qr` (recommended) or set `platforms.weixin.extra.account_id`."
                 );
             } else if token_missing {
                 println!(
-                    "Weixin is enabled but token is missing; skipping weixin adapter.\n  Fix: run `hermes auth login weixin --qr` or set `platforms.weixin.token`."
+                    "Weixin is enabled but token is missing; skipping weixin adapter.\n  Fix: run `reformed auth login weixin --qr` or set `platforms.weixin.token`."
                 );
             } else {
                 let wx_cfg = WeixinConfig::from_platform_config(platform_cfg);
@@ -181,8 +181,8 @@ async fn register_gateway_adapters(
                     }
                     Err(e) => {
                         println!(
-                            "Weixin is enabled but failed to initialize: {}\n  Hint: rerun `hermes auth login weixin --qr` and check account file under ~/.hermes/weixin/accounts/.",
-                            e
+                            "Weixin is enabled but failed to initialize: {e}\n  Hint: rerun `reformed auth login weixin --qr` and check the account file under {}.",
+                            hermes_config::hermes_home().join("weixin/accounts").display()
                         );
                     }
                 }

@@ -438,7 +438,7 @@ fn repair_plan(auth: &Value, memory: &Value) -> Value {
         steps.push(json!({
             "area": "auth",
             "status": "FAIL",
-            "next": "run `/auth status` then `/auth verify` or `hermes-ultra auth add`"
+            "next": "run `/auth status` then `/auth verify` or `reformed auth add`"
         }));
     }
     if memory_ok {

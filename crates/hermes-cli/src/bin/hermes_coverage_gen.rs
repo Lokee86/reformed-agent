@@ -20,16 +20,17 @@ fn candidate_targets_search_order_and_self_guard() {
             expected.push(
                 std::env::current_exe() // nosemgrep: rust.lang.security.current-exe.current-exe
                     .expect("locate the running probe")
-                    .with_file_name("hermes-agent-ultra")
+                    .with_file_name(format!("reformed{}", std::env::consts::EXE_SUFFIX))
                     .into_os_string(),
             );
             expected.push(
                 PathBuf::from("home")
-                    .join(".cargo/bin/hermes-agent-ultra")
+                    .join(".cargo/bin")
+                    .join(format!("reformed{}", std::env::consts::EXE_SUFFIX))
                     .into_os_string(),
             );
         }
-        expected.push(OsString::from("hermes-agent-ultra"));
+        expected.push(OsString::from("reformed"));
         assert_eq!(candidate_targets(), expected);
         println!("{PROBE_PASSED}");
         return;
@@ -47,9 +48,10 @@ fn candidate_targets_search_order_and_self_guard() {
     )
     .expect("copy the test executable");
 
-    let sibling = root.join("hermes-agent-ultra");
+    let executable = format!("reformed{}", std::env::consts::EXE_SUFFIX);
+    let sibling = root.join(&executable);
     let cargo_bin = root.join("home/.cargo/bin");
-    let home_target = cargo_bin.join("hermes-agent-ultra");
+    let home_target = cargo_bin.join(&executable);
     fs::create_dir_all(&cargo_bin).expect("create the fixture Cargo bin directory");
     fs::write(&sibling, b"").expect("create sibling fixture");
     fs::write(&home_target, b"").expect("create home fixture");
@@ -65,7 +67,7 @@ fn candidate_targets_search_order_and_self_guard() {
             .current_dir(&root)
             .env(PROBE_CASE, case)
             .env("HOME", "home")
-            .env("HERMES_ULTRA_BIN", explicit)
+            .env("REFORMED_AGENT_BIN", explicit)
             .output()
             .expect("run candidate probe");
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -76,7 +78,7 @@ fn candidate_targets_search_order_and_self_guard() {
             output.status
         );
         assert_eq!(
-            stderr.contains("Ignoring HERMES_ULTRA_BIN because it points back to this wrapper."),
+            stderr.contains("Ignoring REFORMED_AGENT_BIN because it points back to this wrapper."),
             warn_about_self,
             "{case} probe stderr: {stderr}"
         );
@@ -123,7 +125,7 @@ fn run_target_reports_missing_executable_and_its_path() {
         .path()
         .canonicalize()
         .expect("resolve target directory")
-        .join("missing-hermes-agent-ultra.exe");
+        .join("missing-reformed.exe");
     let prefix = format!("{} (", target.display());
     let error = run_target(target.into_os_string(), &[OsString::from("--help")]);
     let reason = error

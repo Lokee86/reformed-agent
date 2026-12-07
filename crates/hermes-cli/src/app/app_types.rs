@@ -1,12 +1,9 @@
-
 const SESSION_SNAPSHOT_MAX_FILES_DEFAULT: usize = 1500;
 const SESSION_SNAPSHOT_MAX_TOTAL_BYTES_DEFAULT: u64 = 1536 * 1024 * 1024;
 const SESSION_SNAPSHOT_MIN_FREE_BYTES_DEFAULT: u64 = 128 * 1024 * 1024;
 const QUORUM_HINT_PREFIX: &str = "[QUORUM_MODE] ";
 const QUORUM_MAX_VOTER_OUTPUT_CHARS: usize = 120_000;
 const QUORUM_DEFAULT_VOTER_PASSES: usize = 6;
-const QUORUM_AGENT_CONTRACT_DEFAULT_PATH: &str =
-    "/Users/sheawinkler/Documents/Projects/hermes-agent-ultra/docs/QUORUM_AGENTS.md";
 const MOA_DEFAULT_REFERENCE_MODELS: &[&str] = &[
     "openai-codex:gpt-5.5",
     "openrouter:deepseek/deepseek-v4-pro",

@@ -139,29 +139,25 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            artifact: hermes-linux-x86_64.tar.gz
-            binary: hermes-agent-ultra
-            packaged: hermes
+            artifact: reformed-agent-linux-x86_64.tar.gz
+            binary: reformed
           - target: aarch64-unknown-linux-gnu
-            artifact: hermes-linux-aarch64.tar.gz
-            binary: hermes-agent-ultra
-            packaged: hermes
+            artifact: reformed-agent-linux-aarch64.tar.gz
+            binary: reformed
             packages: true
-            package-base: hermes-linux-aarch64
+            package-base: reformed-agent-linux-aarch64
             package-variant: gnu
           # The x86_64 packages wrap the static musl binary, so they install on
           # any glibc. It builds with the same command and default features as
           # the gnu one.
           - target: x86_64-unknown-linux-musl
-            artifact: hermes-linux-x86_64-musl.tar.gz
-            binary: hermes-agent-ultra
-            packaged: hermes
+            artifact: reformed-agent-linux-x86_64-musl.tar.gz
+            binary: reformed
             packages: true
-            package-base: hermes-linux-x86_64
+            package-base: reformed-agent-linux-x86_64
           - target: x86_64-pc-windows-gnu
-            artifact: hermes-windows-x86_64.zip
-            binary: hermes-agent-ultra.exe
-            packaged: hermes.exe
+            artifact: reformed-agent-windows-x86_64.zip
+            binary: reformed.exe
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -172,19 +168,19 @@ jobs:
       - name: Install cross
         run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
       - name: Build release binary
-        run: cross build --locked --release --target ${{ matrix.target }} -p hermes-cli --bin hermes-agent-ultra
+        run: cross build --locked --release --target ${{ matrix.target }} -p hermes-cli --bin reformed
       - name: Package artifact (tar.gz)
         if: "!contains(matrix.artifact, '.zip')"
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/${{ matrix.binary }} dist/${{ matrix.packaged }}
-          tar -C dist -czf ${{ matrix.artifact }} ${{ matrix.packaged }}
+          cp target/${{ matrix.target }}/release/${{ matrix.binary }} dist/${{ matrix.binary }}
+          tar -C dist -czf ${{ matrix.artifact }} ${{ matrix.binary }}
       - name: Package artifact (zip)
         if: contains(matrix.artifact, '.zip')
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/${{ matrix.binary }} dist/${{ matrix.packaged }}
-          cd dist && zip ../${{ matrix.artifact }} ${{ matrix.packaged }}
+          cp target/${{ matrix.target }}/release/${{ matrix.binary }} dist/${{ matrix.binary }}
+          cd dist && zip ../${{ matrix.artifact }} ${{ matrix.binary }}
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -227,10 +223,10 @@ jobs:
         include:
           - runner: macos-latest
             target: aarch64-apple-darwin
-            artifact: hermes-macos-aarch64.tar.gz
+            artifact: reformed-agent-macos-aarch64.tar.gz
           - runner: macos-latest
             target: x86_64-apple-darwin
-            artifact: hermes-macos-x86_64.tar.gz
+            artifact: reformed-agent-macos-x86_64.tar.gz
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     steps:
@@ -243,12 +239,12 @@ jobs:
           rustup toolchain install
           rustup target add x86_64-apple-darwin
       - name: Build release binary
-        run: cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli --bin hermes-agent-ultra
+        run: cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli --bin reformed
       - name: Package artifact
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/hermes-agent-ultra dist/hermes
-          tar -C dist -czf ${{ matrix.artifact }} hermes
+          cp target/${{ matrix.target }}/release/reformed dist/reformed
+          tar -C dist -czf ${{ matrix.artifact }} reformed
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -281,7 +277,13 @@ jobs:
       - name: Generate Homebrew formula
         env:
           VERSION: ${{ needs.qualify.outputs.version }}
-        run: bash scripts/generate-homebrew-formula.sh "${VERSION}"
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            bash scripts/generate-homebrew-formula.sh --staged-dry-run "${VERSION}"
+          else
+            bash scripts/generate-homebrew-formula.sh "${VERSION}"
+          fi
       - name: Collect assets and checksums
         run: |
           count="$(find dist -maxdepth 1 \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l)"
@@ -294,7 +296,7 @@ jobs:
             echo "::error::Expected 4 Linux packages, found ${count}."
             exit 1
           fi
-          cp scripts/install.sh scripts/install.ps1 Formula/hermes-agent-ultra.rb security/release-sbom.cdx.json dist/
+          cp scripts/install.sh scripts/install.ps1 Formula/reformed-agent.rb security/release-sbom.cdx.json dist/
           (cd dist && sha256sum -- * > ../SHA256SUMS) && mv SHA256SUMS dist/
           cat dist/SHA256SUMS
       - name: Upload staged assets
@@ -349,22 +351,22 @@ jobs:
         include:
           - runner: ubuntu-latest
             image: debian@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75 # 12
-            package: hermes-linux-x86_64.deb
+            package: reformed-agent-linux-x86_64.deb
           - runner: ubuntu-latest
             image: debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 # 13
-            package: hermes-linux-x86_64.deb
+            package: reformed-agent-linux-x86_64.deb
           - runner: ubuntu-latest
             image: rockylinux@sha256:03303863808e9cd79f0c58c833db3e5f9cde9f2abe16804a267b05dc54af86e4 # 9
-            package: hermes-linux-x86_64.rpm
+            package: reformed-agent-linux-x86_64.rpm
           - runner: ubuntu-latest
             image: fedora@sha256:99e203b80b1c3d8f7e161ec10a68fd02b081ef83a3963553e513c82846b97814 # 42
-            package: hermes-linux-x86_64.rpm
+            package: reformed-agent-linux-x86_64.rpm
           - runner: ubuntu-24.04-arm
             image: ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 # 24.04
-            package: hermes-linux-aarch64.deb
+            package: reformed-agent-linux-aarch64.deb
           - runner: ubuntu-24.04-arm
             image: rockylinux@sha256:48fbd5632d0593a347f3a36b30ae857b3a4a66862a013be9d2ce47d1eb94d61c # 10
-            package: hermes-linux-aarch64.rpm
+            package: reformed-agent-linux-aarch64.rpm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -400,11 +402,11 @@ jobs:
       matrix:
         include:
           - runner: ubuntu-latest
-            artifact: hermes-linux-x86_64-musl.tar.gz
-            binary: hermes
+            artifact: reformed-agent-linux-x86_64-musl.tar.gz
+            binary: reformed
           - runner: windows-latest
-            artifact: hermes-windows-x86_64.zip
-            binary: hermes.exe
+            artifact: reformed-agent-windows-x86_64.zip
+            binary: reformed.exe
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:

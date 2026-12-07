@@ -463,7 +463,7 @@ pub async fn discover_oidc_metadata(
     let metadata = client
         .get(&url)
         .header("Accept", "application/json")
-        .header("User-Agent", "hermes-agent-ultra")
+        .header("User-Agent", "reformed-agent")
         .send()
         .await
         .map_err(|err| format!("OIDC discovery failed: {err}"))?
@@ -546,7 +546,7 @@ async fn exchange_code(
     client
         .post(&metadata.token_endpoint)
         .header("Accept", "application/json")
-        .header("User-Agent", "hermes-agent-ultra")
+        .header("User-Agent", "reformed-agent")
         .form(&form)
         .send()
         .await
@@ -568,7 +568,7 @@ async fn verify_id_token(
     let jwks = client
         .get(&metadata.jwks_uri)
         .header("Accept", "application/json")
-        .header("User-Agent", "hermes-agent-ultra")
+        .header("User-Agent", "reformed-agent")
         .send()
         .await
         .map_err(|err| format!("OIDC JWKS fetch failed: {err}"))?

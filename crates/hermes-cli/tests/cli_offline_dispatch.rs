@@ -878,8 +878,8 @@ async fn offline_up_explains_linux_service_fallback_and_dry_run() {
         (
             &["up"][..],
             [
-                "use `hermes-ultra gateway start` for foreground runtime",
-                "Use `hermes-ultra logs --follow` for runtime logs.",
+                "use `reformed gateway start` for foreground runtime",
+                "Use `reformed logs --follow` for runtime logs.",
             ],
         ),
     ] {
@@ -1563,4 +1563,30 @@ async fn offline_slo_rollback_rejects_a_missing_repository_before_writing_a_repo
     assert!(error.contains("missing-repo"), "{error}");
     assert!(output.stdout.is_empty());
     assert!(!root.path().join("slo.json").exists());
+}
+
+/// The update check names the installed version first, then reports an unreachable release
+/// service as an error rather than calling the install current.
+#[tokio::test]
+async fn update_names_the_installed_version_before_an_unreachable_check_fails() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        isolated_hermes(sandbox.path())
+            .env("HTTPS_PROXY", "http://127.0.0.1:0")
+            .args(["update", "--check"])
+            .output(),
+    )
+    .await
+    .expect("update check timed out")
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stdout}\n{stderr}");
+    assert_eq!(
+        stdout.lines().next(),
+        Some(format!("Reformed Agent v{}", env!("CARGO_PKG_VERSION")).as_str()),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Update check HTTP error"), "{stderr}");
 }

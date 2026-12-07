@@ -3,15 +3,15 @@ exit=Some(5)
 bootstrap says hi
 --- stderr
 --- calls
-launchctl bootout gui/<UID> <ROOT>/home/Library/LaunchAgents/com.hermes_agent_ultra.nightly_elite_gate.plist
-launchctl bootstrap gui/<UID> <ROOT>/home/Library/LaunchAgents/com.hermes_agent_ultra.nightly_elite_gate.plist
---- file home/Library/LaunchAgents/com.hermes_agent_ultra.nightly_elite_gate.plist
+launchctl bootout gui/<UID> <ROOT>/home/Library/LaunchAgents/com.reformed_agent.nightly_elite_gate.plist
+launchctl bootstrap gui/<UID> <ROOT>/home/Library/LaunchAgents/com.reformed_agent.nightly_elite_gate.plist
+--- file home/Library/LaunchAgents/com.reformed_agent.nightly_elite_gate.plist
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.hermes_agent_ultra.nightly_elite_gate</string>
+  <string>com.reformed_agent.nightly_elite_gate</string>
   <PROGRAM>
   <key>WorkingDirectory</key>
   <string><ROOT>/repo</string>
@@ -30,7 +30,7 @@ launchctl bootstrap gui/<UID> <ROOT>/home/Library/LaunchAgents/com.hermes_agent_
     <key>AUTOMATION_SUMMARY_GITHUB_ISSUE</key>
     <string>0</string>
     <key>AUTOMATION_SUMMARY_LOCAL_PATH</key>
-    <string><ROOT>/home/.hermes-agent-ultra/logs/elite-gate/nightly-elite-gate-fallback.log</string>
+    <string><ROOT>/home/.reformed-agent/logs/elite-gate/nightly-elite-gate-fallback.log</string>
   </dict>
   <key>StartCalendarInterval</key>
   <dict>
@@ -40,8 +40,8 @@ launchctl bootstrap gui/<UID> <ROOT>/home/Library/LaunchAgents/com.hermes_agent_
     <integer>30</integer>
   </dict>
   <key>StandardOutPath</key>
-  <string><ROOT>/home/.hermes-agent-ultra/logs/elite-gate-launchd.out.log</string>
+  <string><ROOT>/home/.reformed-agent/logs/elite-gate-launchd.out.log</string>
   <key>StandardErrorPath</key>
-  <string><ROOT>/home/.hermes-agent-ultra/logs/elite-gate-launchd.err.log</string>
+  <string><ROOT>/home/.reformed-agent/logs/elite-gate-launchd.err.log</string>
 </dict>
 </plist>

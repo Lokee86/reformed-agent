@@ -1,5 +1,3 @@
-const CLI_NAMES: [&str; 2] = ["hermes-agent-ultra", "hermes-ultra"];
-
 fn canonical_or_raw(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
@@ -34,17 +32,15 @@ fn cli_binaries_on_path(
         if running.parent() == Some(real_dir.as_path()) {
             running_dir.get_or_insert(index);
         }
-        for name in CLI_NAMES {
-            for ext in &exts {
-                let file = dir.join(format!("{name}{ext}"));
-                if !is_executable_file(&file) {
-                    continue;
-                }
-                if canonical_or_raw(&file) == running {
-                    running_dir.get_or_insert(index);
-                }
-                found.push((file, index));
+        for ext in &exts {
+            let file = dir.join(format!("reformed{ext}"));
+            if !is_executable_file(&file) {
+                continue;
             }
+            if canonical_or_raw(&file) == running {
+                running_dir.get_or_insert(index);
+            }
+            found.push((file, index));
         }
     }
     found

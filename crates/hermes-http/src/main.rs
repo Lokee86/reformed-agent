@@ -6,11 +6,13 @@ use hermes_telemetry::init_telemetry_from_env;
 
 #[tokio::main]
 async fn main() -> Result<(), AgentError> {
-    hermes_config::normalize_hermes_home_env();
-    // Before anything writes to the home; see check_implicit_home for the limit.
-    if let Err(refusal) = hermes_config::check_implicit_home() {
-        eprintln!("{refusal}");
-        std::process::exit(1);
+    // Before anything reads or writes the home.
+    match hermes_config::select_home_at_start() {
+        Ok(notice) => notice.into_iter().for_each(|notice| eprintln!("{notice}")),
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            std::process::exit(1);
+        }
     }
     init_telemetry_from_env("hermes-http", "info");
 

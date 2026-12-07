@@ -1,6 +1,6 @@
 # Contributing to Reformed Agent
 
-Reformed Agent is a fork of Hermes Agent Ultra, a Rust-first parity and reliability fork of `NousResearch/hermes-agent`. Contributions should preserve that contract: port upstream behaviour intentionally, keep Ultra-only and Reformed-only extensions explicit, and avoid placeholder runtime paths.
+Reformed Agent continues Shea Winkler’s Rust port of `NousResearch/hermes-agent`. Port upstream behaviour intentionally, document fork-specific extensions and avoid placeholder runtime paths.
 
 ## Getting Started
 

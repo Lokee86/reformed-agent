@@ -1,4 +1,4 @@
-/// Handle `hermes model [provider:model]`.
+/// Handle `reformed model [provider:model]`.
 async fn run_model(cli: Cli, provider_model: Option<String>) -> Result<(), AgentError> {
     let config =
         load_config(cli.config_dir.as_deref()).map_err(|e| AgentError::Config(e.to_string()))?;
@@ -78,7 +78,7 @@ async fn run_model(cli: Cli, provider_model: Option<String>) -> Result<(), Agent
                     );
                 }
             }
-            println!("\nUsage: hermes model <provider>:<model>");
+            println!("\nUsage: reformed model <provider>:<model>");
         }
     }
     Ok(())
@@ -105,7 +105,7 @@ async fn run_model_completion_values(cli: Cli, providers_only: bool) -> Result<(
     Ok(())
 }
 
-/// Handle `hermes tools [action]`.
+/// Handle `reformed tools [action]`.
 async fn run_tools(
     cli: Cli,
     action: Option<String>,
@@ -176,7 +176,7 @@ async fn run_tools(
         }
         Some("enable") => {
             let tool_name = name.ok_or_else(|| {
-                AgentError::Config("tools enable: usage `hermes tools enable <name>`".into())
+                AgentError::Config("tools enable: usage `reformed tools enable <name>`".into())
             })?;
             if !disk.tools_config.enabled.iter().any(|t| t == &tool_name) {
                 disk.tools_config.enabled.push(tool_name.clone());
@@ -191,7 +191,7 @@ async fn run_tools(
         }
         Some("disable") => {
             let tool_name = name.ok_or_else(|| {
-                AgentError::Config("tools disable: usage `hermes tools disable <name>`".into())
+                AgentError::Config("tools disable: usage `reformed tools disable <name>`".into())
             })?;
             if !disk.tools_config.disabled.iter().any(|t| t == &tool_name) {
                 disk.tools_config.disabled.push(tool_name.clone());
@@ -647,7 +647,7 @@ fn stale_platform_toolset_diagnostics(
             .map(|(platform, token)| {
                 format!(
                     "platform_toolsets.{platform} names '{token}', which is not a built-in toolset \
-                     or tool or a configured MCP server. Run `hermes config edit` to remove or \
+                     or tool or a configured MCP server. Run `reformed config edit` to remove or \
                      replace it."
                 )
             }),
@@ -655,7 +655,7 @@ fn stale_platform_toolset_diagnostics(
     diagnostics
 }
 
-/// Handle `hermes config [action] [key] [value]`.
+/// Handle `reformed config [action] [key] [value]`.
 fn run_config(
     cli: Cli,
     action: Option<String>,
@@ -674,7 +674,7 @@ fn run_config(
         }
         Some("get") => {
             let key = key.ok_or_else(|| {
-                AgentError::Config("Missing key. Usage: hermes config get <key>".into())
+                AgentError::Config("Missing key. Usage: reformed config get <key>".into())
             })?;
             match user_config_field_display(&config, &key) {
                 Ok(s) => println!("{}", s),
@@ -684,10 +684,10 @@ fn run_config(
         }
         Some("set") => {
             let key = key.ok_or_else(|| {
-                AgentError::Config("Missing key. Usage: hermes config set <key> <value>".into())
+                AgentError::Config("Missing key. Usage: reformed config set <key> <value>".into())
             })?;
             let value = value.ok_or_else(|| {
-                AgentError::Config("Missing value. Usage: hermes config set <key> <value>".into())
+                AgentError::Config("Missing value. Usage: reformed config set <key> <value>".into())
             })?;
             let base: PathBuf = cli
                 .config_dir

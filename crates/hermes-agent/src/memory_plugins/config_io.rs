@@ -6,14 +6,14 @@ use serde_json::{Map, Value};
 #[cfg(test)]
 pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-const DEFAULT_HOME_DIR: &str = ".hermes-agent-ultra";
+const DEFAULT_HOME_DIR: &str = ".reformed-agent";
 /// Same rule as `hermes_config::hermes_home`: upstream's `~/.hermes` is never
 /// chosen implicitly.
 pub(crate) fn default_hermes_home() -> PathBuf {
     if let Some(home) = env_var_path("HERMES_HOME") {
         return home;
     }
-    if let Some(home) = env_var_path("HERMES_AGENT_ULTRA_HOME") {
+    if let Some(home) = env_var_path("REFORMED_AGENT_HOME") {
         return home;
     }
     user_home_dir().join(DEFAULT_HOME_DIR)
@@ -174,14 +174,14 @@ mod tests {
         let _guard = TEST_ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
         let _home = EnvGuard::remove("HERMES_HOME");
-        let _ultra = EnvGuard::remove("HERMES_AGENT_ULTRA_HOME");
+        let _ultra = EnvGuard::remove("REFORMED_AGENT_HOME");
         let _userprofile = EnvGuard::remove("USERPROFILE");
         let _home_dir = EnvGuard::set("HOME", tmp.path());
 
         assert_eq!(default_hermes_home(), tmp.path().join(DEFAULT_HOME_DIR));
 
         let ultra_override = tmp.path().join("custom-ultra-home");
-        let _ultra = EnvGuard::set("HERMES_AGENT_ULTRA_HOME", &ultra_override);
+        let _ultra = EnvGuard::set("REFORMED_AGENT_HOME", &ultra_override);
         assert_eq!(default_hermes_home(), ultra_override);
     }
 
@@ -190,7 +190,7 @@ mod tests {
         let _guard = TEST_ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
         let _home = EnvGuard::remove("HERMES_HOME");
-        let _ultra = EnvGuard::remove("HERMES_AGENT_ULTRA_HOME");
+        let _ultra = EnvGuard::remove("REFORMED_AGENT_HOME");
         let _userprofile = EnvGuard::remove("USERPROFILE");
         let _home_dir = EnvGuard::set("HOME", tmp.path());
         std::fs::create_dir_all(tmp.path().join(".hermes")).expect("upstream home");
@@ -205,7 +205,7 @@ mod tests {
         let _guard = TEST_ENV_LOCK.lock().expect("env lock");
         let tmp = tempfile::tempdir().expect("tempdir");
         let _home = EnvGuard::remove("HERMES_HOME");
-        let _ultra = EnvGuard::remove("HERMES_AGENT_ULTRA_HOME");
+        let _ultra = EnvGuard::remove("REFORMED_AGENT_HOME");
         let _userprofile = EnvGuard::set("USERPROFILE", tmp.path());
         let expected = tmp.path().join(DEFAULT_HOME_DIR);
 

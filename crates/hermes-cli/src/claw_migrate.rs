@@ -496,11 +496,11 @@ mod tests {
         let _lock = crate::test_env_lock::lock();
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join(".hermes")).unwrap();
-        let keys = ["HOME", "HERMES_HOME", "HERMES_AGENT_ULTRA_HOME"];
+        let keys = ["HOME", "HERMES_HOME", "REFORMED_AGENT_HOME"];
         let saved: Vec<_> = keys.iter().map(std::env::var_os).collect();
         std::env::set_var("HOME", tmp.path());
         std::env::remove_var("HERMES_HOME");
-        std::env::remove_var("HERMES_AGENT_ULTRA_HOME");
+        std::env::remove_var("REFORMED_AGENT_HOME");
         let target = get_hermes_home();
         for (key, value) in keys.iter().zip(saved) {
             match value {
@@ -508,7 +508,7 @@ mod tests {
                 None => std::env::remove_var(key),
             }
         }
-        assert_eq!(target, Some(tmp.path().join(".hermes-agent-ultra")));
+        assert_eq!(target, Some(tmp.path().join(".reformed-agent")));
     }
 
     #[test]

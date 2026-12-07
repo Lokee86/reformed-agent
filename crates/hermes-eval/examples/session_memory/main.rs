@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! cargo run --release -p hermes-eval --example session_memory -- --sessions 5 \
-//!   --config config.yaml --work /tmp/sessions -- hermes-agent-ultra -z 'Reply with ok.'
+//!   --config config.yaml --work /tmp/sessions -- reformed -z 'Reply with ok.'
 //! ```
 
 #[cfg(target_os = "linux")]

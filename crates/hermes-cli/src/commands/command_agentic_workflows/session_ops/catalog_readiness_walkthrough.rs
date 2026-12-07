@@ -162,7 +162,7 @@ async fn collect_boot_readiness_checks(app: &App, quick: bool) -> Vec<ReadinessC
             ReadinessState::Fail
         },
         detail: format!("{}", home.display()),
-        remediation: "Run `hermes-ultra setup` to initialize home directories.".to_string(),
+        remediation: "Run `reformed setup` to initialize home directories.".to_string(),
     });
 
     for (name, path) in [
@@ -179,7 +179,7 @@ async fn collect_boot_readiness_checks(app: &App, quick: bool) -> Vec<ReadinessC
                 ReadinessState::Warn
             },
             detail: path.display().to_string(),
-            remediation: "Run `hermes-ultra setup` (or create the directory manually).".to_string(),
+            remediation: "Run `reformed setup` (or create the directory manually).".to_string(),
         });
     }
 
@@ -206,7 +206,7 @@ async fn collect_boot_readiness_checks(app: &App, quick: bool) -> Vec<ReadinessC
             oauth_state_present,
             oauth_capable
         ),
-        remediation: "Run `/auth status` then `/auth verify` (or `hermes-ultra auth add`)."
+        remediation: "Run `/auth status` then `/auth verify` (or `reformed auth add`)."
             .to_string(),
     });
 

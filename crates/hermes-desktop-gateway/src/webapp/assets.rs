@@ -25,16 +25,16 @@ use sha2::{Digest, Sha256};
 
 /// The variable naming the packaged bundle.
 pub const DIST_ENV: &str = "HERMES_WEBAPP_DIST";
-/// A bundle `hermes update` could not rebuild (upstream `STALE_MARKER`).
+/// A bundle `reformed update` could not rebuild (upstream `STALE_MARKER`).
 pub const STALE_MARKER: &str = ".hermes-stale";
 /// How every missing-bundle reason starts (upstream `NOT_BUILT`).
 pub const NOT_BUILT: &str = "The Webapp is not built";
 /// What HTTP clients are told for a missing, stale or unreadable bundle: never its path, which
 /// only the logs and `webapp-status` on the control socket carry.
 const MISSING_DETAIL: &str =
-    "The Webapp is not built on this machine: `hermes webapp --status` there says why.";
+    "The Webapp is not built on this machine: `reformed webapp --status` there says why.";
 const STALE_DETAIL: &str = "The Webapp is not built for this version of Hermes: \
-     `hermes webapp --status` on this machine says why.";
+     `reformed webapp --status` on this machine says why.";
 const UNREADABLE_DETAIL: &str = "The Webapp bundle could not be read.";
 /// Largest file served.
 const MAX_FILE: u64 = 64 << 20;

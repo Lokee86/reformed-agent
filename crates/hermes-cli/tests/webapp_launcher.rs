@@ -1,4 +1,4 @@
-//! `hermes webapp`'s flows on fixed control answers: what each prints and its exit code. The
+//! `reformed webapp`'s flows on fixed control answers: what each prints and its exit code. The
 //! safety properties: a launch ticket reaches no line but the printed link, sign-out reports
 //! success only once the credential was replaced, and status never starts a gateway.
 #![cfg(unix)]
@@ -92,7 +92,7 @@ fn status_reports_where_the_webapp_is_served() {
         [
             format!("Serving at {URL}"),
             format!(
-                "{}/config.yaml no longer turns the Webapp on: it stops at the next gateway restart (hermes gateway restart).",
+                "{}/config.yaml no longer turns the Webapp on: it stops at the next gateway restart (reformed gateway restart).",
                 home.display()
             )
         ]
@@ -104,21 +104,21 @@ fn status_reports_a_starting_off_or_unavailable_webapp() {
     let (outcome, _) = status_of(ON, |_| ok(json!({"state": "starting"})));
     assert_eq!(
         lines(&outcome),
-        ["The gateway is still starting the Webapp. Run hermes webapp --status again in a moment."]
+        ["The gateway is still starting the Webapp. Run reformed webapp --status again in a moment."]
     );
     assert_eq!(outcome.code, 0);
 
     let (outcome, _) = status_of(ON, |_| ok(json!({"state": "off"})));
     assert_eq!(
         lines(&outcome),
-        ["The gateway started before the Webapp was turned on. Restart it to serve the Webapp: hermes gateway restart"]
+        ["The gateway started before the Webapp was turned on. Restart it to serve the Webapp: reformed gateway restart"]
     );
 
     let (outcome, (_dir, home)) = status_of(OFF, |_| ok(json!({"state": "off"})));
     assert_eq!(
         lines(&outcome),
         [format!(
-            "The Webapp is off. Set webapp.enabled: true in {}/config.yaml, then run hermes gateway restart.",
+            "The Webapp is off. Set webapp.enabled: true in {}/config.yaml, then run reformed gateway restart.",
             home.display()
         )]
     );
@@ -136,7 +136,7 @@ fn status_reports_a_starting_off_or_unavailable_webapp() {
         lines(&outcome),
         [
             "Unavailable: port 9119 is in use",
-            "The gateway reads these settings when it starts: after fixing them, run hermes gateway restart."
+            "The gateway reads these settings when it starts: after fixing them, run reformed gateway restart."
         ]
     );
 }
@@ -146,7 +146,7 @@ fn status_names_a_refusal() {
     let (outcome, _) = status_of(ON, |verb| refused(&format!("unknown verb: {verb}")));
     assert_eq!(
         lines(&outcome),
-        ["The running gateway is older than the Webapp and does not know its commands. Restart it onto this version of Hermes: hermes gateway restart"]
+        ["The running gateway is older than the Webapp and does not know its commands. Restart it onto this version of Reformed Agent: reformed gateway restart"]
     );
     assert_eq!(outcome.code, 1);
 
@@ -167,7 +167,7 @@ fn status_without_a_gateway_starts_none() {
     let (outcome, (_dir, home)) = status_of(ON, down);
     assert_eq!(
         lines(&outcome),
-        ["The gateway is not running. Run hermes webapp to start it."]
+        ["The gateway is not running. Run reformed webapp to start it."]
     );
     assert_eq!(outcome.code, 1);
     assert!(!local::lock_held(&home));
@@ -177,7 +177,7 @@ fn status_without_a_gateway_starts_none() {
     assert_eq!(
         lines(&outcome),
         [format!(
-            "The Webapp is off: webapp.port must be a port number (1-65535) in {}/config.yaml. Fix it, then run hermes webapp.",
+            "The Webapp is off: webapp.port must be a port number (1-65535) in {}/config.yaml. Fix it, then run reformed webapp.",
             home.display()
         )]
     );
@@ -208,11 +208,11 @@ fn sign_out_reports_what_the_gateway_did() {
     let cases = [
         (
             json!({"serving": true, "connections_closed": 2}),
-            "Signed out of every Webapp tab: closed 2 browser connections. Run hermes webapp to open it again.",
+            "Signed out of every Webapp tab: closed 2 browser connections. Run reformed webapp to open it again.",
         ),
         (
             json!({"serving": true, "connections_closed": 1}),
-            "Signed out of every Webapp tab: closed 1 browser connection. Run hermes webapp to open it again.",
+            "Signed out of every Webapp tab: closed 1 browser connection. Run reformed webapp to open it again.",
         ),
         (
             json!({"serving": false, "connections_closed": 0}),
@@ -220,7 +220,7 @@ fn sign_out_reports_what_the_gateway_did() {
         ),
         (
             json!({"signed_out": true}),
-            "Replaced the Webapp's browser credential. Restart the gateway (hermes gateway restart) to sign out browsers that signed in with a password or an account too.",
+            "Replaced the Webapp's browser credential. Restart the gateway (reformed gateway restart) to sign out browsers that signed in with a password or an account too.",
         ),
     ];
     for (result, said) in cases {
@@ -277,7 +277,7 @@ fn sign_out_waits_for_a_starting_gateway_and_never_rotates_under_it() {
     let (outcome, asked) = sign_out(&home, down, Duration::ZERO);
     assert_eq!(
         lines(&outcome),
-        ["Nobody was signed out: no gateway is listening. If the gateway is still starting, run hermes webapp --sign-out again once it is up (hermes gateway restart if it never comes up)."]
+        ["Nobody was signed out: no gateway is listening. If the gateway is still starting, run reformed webapp --sign-out again once it is up (reformed gateway restart if it never comes up)."]
     );
     assert_eq!(outcome.code, 1);
     assert_eq!(asked.len(), 1);
@@ -325,7 +325,7 @@ fn sign_out_asks_a_gateway_that_started_whilst_the_credential_was_replaced() {
     );
     assert_eq!(
         lines(&outcome),
-        ["Signed out of every Webapp tab: closed 1 browser connection. Run hermes webapp to open it again."]
+        ["Signed out of every Webapp tab: closed 1 browser connection. Run reformed webapp to open it again."]
     );
     assert_eq!(asked.len(), 3);
 }
@@ -378,7 +378,7 @@ fn launch_refuses_a_webapp_the_config_keeps_off() {
     assert_eq!(
         lines(&outcome),
         [format!(
-            "The Webapp is off. Set webapp.enabled: true in {}/config.yaml, then run hermes webapp again.",
+            "The Webapp is off. Set webapp.enabled: true in {}/config.yaml, then run reformed webapp again.",
             home.display()
         )]
     );
@@ -389,7 +389,7 @@ fn launch_refuses_a_webapp_the_config_keeps_off() {
     assert_eq!(
         lines(&outcome),
         [format!(
-            "{}/config.yaml no longer turns the Webapp on, but the running gateway still serves it at {URL} until it restarts. Run hermes gateway restart to apply the config.",
+            "{}/config.yaml no longer turns the Webapp on, but the running gateway still serves it at {URL} until it restarts. Run reformed gateway restart to apply the config.",
             home.display()
         )]
     );
@@ -423,7 +423,7 @@ fn a_refused_launch_says_why() {
     let (outcome, asked, _) = launch(ON, || Ok(()), refusing(json!({"state": "off"})), None);
     assert_eq!(
         lines(&outcome),
-        ["The gateway started before the Webapp was turned on. Restart it to serve the Webapp: hermes gateway restart"]
+        ["The gateway started before the Webapp was turned on. Restart it to serve the Webapp: reformed gateway restart"]
     );
     assert_eq!(outcome.code, 1);
     assert_eq!(asked, ["webapp-launch", "webapp-status"]);
@@ -434,7 +434,7 @@ fn a_refused_launch_says_why() {
         lines(&outcome),
         [
             "The Webapp is unavailable: port 9119 is in use",
-            "The gateway reads these settings when it starts: after fixing them, run hermes gateway restart."
+            "The gateway reads these settings when it starts: after fixing them, run reformed gateway restart."
         ]
     );
 

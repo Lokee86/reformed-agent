@@ -81,7 +81,7 @@ fn read_file_refuses_over_limit_dotdot_symlinks_via_tilde_and_terminal_cwd() {
 #[cfg(unix)]
 fn setup_local_parity_tree(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let home = tmp.join("home");
-    let hermes_home = home.join(".hermes-agent-ultra");
+    let hermes_home = home.join(".reformed-agent");
     let cwd = tmp.join("cwd");
     let outside = tmp.join("outside");
     for dir in [
@@ -138,7 +138,7 @@ fn local_backend_read_file_parity_allows_resolved_public_and_denies_escaped_cred
         "outside-public-ok\n"
     );
 
-    let auth_err = run_local_backend_read(&env, "~/link_to_sub/../.hermes-agent-ultra/auth.json")
+    let auth_err = run_local_backend_read(&env, "~/link_to_sub/../.reformed-agent/auth.json")
         .expect_err("escaped auth.json must be refused");
     assert!(auth_err.to_string().contains("Access denied"), "{auth_err}");
     assert!(!auth_err.to_string().contains("SECRET-AUTH-TOKEN"));
@@ -247,7 +247,7 @@ fn assert_readable_profile_listings(
 #[cfg(unix)]
 fn setup_unreadable_profiles_tree(tmp: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
     let home = tmp.join("home");
-    let hermes_home = home.join(".hermes-agent-ultra");
+    let hermes_home = home.join(".reformed-agent");
     let profiles = hermes_home.join("profiles");
     let active = profiles.join("active");
     let sibling = profiles.join("sibling");

@@ -400,7 +400,7 @@ fn publish_automation_summary_handles_stdout_json_hyphen_flags_and_py_metadata()
     );
     let text = fs::read_to_string(&log_file).expect("read");
     assert!(text.contains("- status: `True`"));
-    assert!(text.contains(r#"- metadata: `{"agent_id": "hermes_ultra_automation", "arr": [1, "a"], "big": 18446744073709551615, "flag": true}`"#));
+    assert!(text.contains(r#"- metadata: `{"agent_id": "reformed_agent_automation", "arr": [1, "a"], "big": 18446744073709551615, "flag": true}`"#));
 
     let help = Command::new(bin())
         .env("CONTEXTLATTICE_API_KEY", "super-secret-env-token-12345")

@@ -68,10 +68,7 @@ fn isolated_home(test_name: &str, settings: &[(&str, &str)]) -> Option<PathBuf> 
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("APPDATA", home.join("config"))
         .env("LOCALAPPDATA", home.join("local"))
-        .env(
-            "HERMES_AUTH_FILE",
-            home.join(".hermes-agent-ultra/auth.json"),
-        )
+        .env("HERMES_AUTH_FILE", home.join(".reformed-agent/auth.json"))
         .envs(settings.iter().copied())
         .output()
         .unwrap();
@@ -117,10 +114,10 @@ fn video_coverage_config_in_isolated_home() {
     assert!(auth_store_candidates().is_empty());
     assert_eq!(
         execution_error(XaiVideoGenBackend::from_env_or_auth_store()),
-        "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY."
+        "No xAI credentials found. Sign in via `reformed auth add xai-oauth` or set XAI_API_KEY."
     );
 
-    let preferred = home.join(".hermes-agent-ultra/auth.json");
+    let preferred = home.join(".reformed-agent/auth.json");
     let legacy = home.join(".hermes/auth.json");
     for file in [&preferred, &legacy] {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();

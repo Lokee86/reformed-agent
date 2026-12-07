@@ -7,9 +7,7 @@ sidebar_position: 2
 
 # Windows (WSL2) Guide
 
-Hermes Agent Ultra's supported Windows path is WSL2. This page covers that
-path; native Windows is currently an experimental Rust source-build route
-documented in the [Windows guide](./windows-native.md).
+Use this guide to run Reformed Agent inside WSL2. To install the native Windows binary using PowerShell, follow the [Windows guide](./windows-native.md).
 
 **When to pick WSL2 over native:**
 - You want to use the dashboard's embedded terminal (`/chat` tab) — that pane requires a POSIX PTY and is WSL2-only.
@@ -97,18 +95,17 @@ Reopen your WSL terminal. `ps -p 1 -o comm=` should print `systemd`.
 
 The `metadata` mount option above is important — without it, files on `/mnt/c/...` can't store real Linux permission bits, which breaks things like `chmod +x` on scripts under Windows paths.
 
-### Install Hermes Agent Ultra inside WSL
+### Install Reformed Agent inside WSL
 
-This fork has published no release yet, so the installer builds from source and
-must run from a checkout. Once you have a WSL2 shell open with Git and a Rust
-toolchain installed (see [Prerequisites](/docs/getting-started/installation#prerequisites)):
+Run the POSIX installer from a checkout in WSL2. It uses a release archive for a supported architecture. Only a source build needs the Rust toolchain. For an upgrade, export `HERMES_HOME` with the absolute path to your existing profile first. For a fresh profile, complete setup before opening a session.
 
 ```bash
 git clone https://github.com/yungSNAT/reformed-agent.git
 cd reformed-agent
 bash scripts/install.sh
 source ~/.bashrc
-hermes-ultra
+reformed setup
+reformed
 ```
 
 The installer treats WSL2 as plain Linux — nothing WSL-specific is needed. See [Installation](/docs/getting-started/installation) for the full layout.
@@ -130,7 +127,7 @@ Both are real, both work, but they are **not the same filesystem** — they're b
 
 **Rule of thumb: keep everything Linux-ish inside the Linux filesystem.**
 
-- Your Hermes install (`~/.hermes/`) — Linux side. The installer already does this.
+- Your Reformed Agent profile (`$HERMES_HOME` when set, otherwise `~/.reformed-agent/` on the renamed release): Linux side. The installer already does this.
 - Your git repos that you work on from WSL — Linux side (`~/code/...`, `~/projects/...`).
 - Your models, datasets, venvs — Linux side.
 

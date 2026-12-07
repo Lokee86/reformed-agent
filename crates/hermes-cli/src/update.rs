@@ -22,7 +22,7 @@ pub async fn check_for_updates() -> Result<String, AgentError> {
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
 
     let client = reqwest::Client::builder()
-        .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| AgentError::Io(e.to_string()))?;
 
@@ -64,12 +64,12 @@ async fn check_release(request: reqwest::RequestBuilder, repo: &str) -> Result<S
 
     if remote == current {
         Ok(format!(
-            "Hermes v{} is up to date with latest GitHub release {} ({}).",
+            "Reformed Agent v{} is up to date with latest GitHub release {} ({}).",
             current, rel.tag_name, rel.html_url
         ))
     } else {
         Ok(format!(
-            "Hermes local version: {}\n\
+            "Reformed Agent local version: {}\n\
              Latest GitHub release: {} ({}) — {}\n\
              See {} for release notes and install instructions.",
             current,
@@ -142,7 +142,7 @@ mod tests {
                     "tag_name": format!(" v{current} "),
                     "html_url": release_url,
                 })),
-                format!("Hermes v{current} is up to date"),
+                format!("Reformed Agent v{current} is up to date"),
             ),
             (
                 "/different",

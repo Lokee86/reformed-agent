@@ -1,6 +1,6 @@
 # Oh My Pi Ultra Feature Gap Analysis
 
-This ledger maps the 15 requested competitive "illegal-seeming" outcomes to first-class Rust runtime surfaces in Hermes Agent Ultra.
+This ledger maps the 15 requested competitive "illegal-seeming" outcomes to first-class Rust runtime surfaces in Reformed Agent.
 
 | # | Outcome Class | Hermes Surface | Status | Runtime Proof |
 |---|---|---|---|---|
@@ -33,5 +33,5 @@ This ledger maps the 15 requested competitive "illegal-seeming" outcomes to firs
 Run:
 
 ```sh
-CARGO_TARGET_DIR=/Volumes/wd_black/hermes-agent-ultra/target cargo run --locked -q -p hermes-parity-tools -- run-ultra-feature-benchmarks
+cargo run --locked -q -p hermes-parity-tools -- run-ultra-feature-benchmarks
 ```

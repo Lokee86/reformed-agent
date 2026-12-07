@@ -602,24 +602,8 @@ fn is_stale_transport_error(err: &McpError) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
-fn mcp_home_dir() -> PathBuf {
-    if let Ok(path) = std::env::var("HERMES_HOME") {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let trimmed = home.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join(".hermes-agent-ultra");
-        }
-    }
-    PathBuf::from(".hermes-agent-ultra")
-}
-
 fn mcp_image_cache_dir() -> PathBuf {
-    mcp_home_dir().join("cache").join("images")
+    hermes_config::hermes_home().join("cache").join("images")
 }
 
 fn mcp_image_extension_for_mime_type(mime_type: &str) -> &'static str {

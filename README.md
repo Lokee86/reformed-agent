@@ -10,15 +10,15 @@
 <div align="center">
 
 [![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
-[![rust: 1.99.1](.github/assets/badges/rust.svg)](rust-toolchain.toml) [![licence: MIT (fork contributions)](.github/assets/badges/licence.svg)](#licence) [![fork of: hermes-agent-ultra](.github/assets/badges/fork-of.svg)](https://github.com/sheawinkler/hermes-agent-ultra)
+[![rust: 1.99.1](.github/assets/badges/rust.svg)](rust-toolchain.toml) [![licence: MIT (fork contributions)](.github/assets/badges/licence.svg)](#licence)
 
 [![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent)
 
-[Install](#install) · [Use](#use) · [Against Hermes Agent](#against-hermes-agent) · [Against OpenClaw](#against-openclaw) · [Status](#status) · [Footprint](#footprint) · [What Reformed changes](#what-reformed-changes) · [Documentation](#documentation) · [Development](#development) · [Inherited from Ultra](#inherited-from-hermes-agent-ultra) · [Credits](#credits) · [Licence](#licence)
+[Install](#install) · [Use](#use) · [Against Hermes Agent](#against-hermes-agent) · [Against OpenClaw](#against-openclaw) · [Status](#status) · [Footprint](#footprint) · [What Reformed changes](#what-reformed-changes) · [Documentation](#documentation) · [Development](#development) · [Runtime features](#runtime-features) · [Credits](#credits) · [Licence](#licence)
 
 </div>
 
-Reformed Agent is a Rust port of Hermes Agent and a Rust-first autonomous agent runtime that you run from the command line or through chat platforms. It installs as Rust binaries and needs no Python or Node.js runtime. It aims at functional parity with `NousResearch/hermes-agent`, is a fork of [Hermes Agent Ultra](https://github.com/sheawinkler/hermes-agent-ultra) and keeps its reliability, security and operator-control layer. Upstream's source installer, by contrast, adds Python 3.14, Node.js, npm, pnpm, ripgrep and FFmpeg; tools that call another program, such as FFmpeg for video or `npx` for some MCP servers, still need it.
+Reformed Agent is a Rust-first autonomous agent runtime based on Hermes Agent that you run from the command line or through chat platforms. It installs as Rust binaries and needs no Python or Node.js runtime. It aims at functional parity with `NousResearch/hermes-agent` and includes controls for reliability, security and operator oversight. Upstream's source installer, by contrast, adds Python 3.14, Node.js, npm, pnpm, ripgrep and FFmpeg; tools that call another program, such as FFmpeg for video or `npx` for some MCP servers, still need it.
 
 ## Install
 
@@ -27,7 +27,7 @@ Reformed Agent is a Rust port of Hermes Agent and a Rust-first autonomous agent 
 Linux and macOS (`x86_64`, `aarch64`):
 
 ```bash
-curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o install.sh
 bash install.sh
 ```
 
@@ -42,30 +42,28 @@ Homebrew (macOS and Linux):
 
 ```bash
 test -d "$(brew --repository local/reformed)/Formula" || brew tap-new --no-git local/reformed
-curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/hermes-agent-ultra.rb -o "$(brew --repository local/reformed)/Formula/hermes-agent-ultra.rb"
-brew install local/reformed/hermes-agent-ultra
+curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb" ||
+  curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/packaging/homebrew/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb"
+brew install local/reformed/reformed-agent
 ```
 
-The repository copy of the formula is [`packaging/homebrew/hermes-agent.rb`](./packaging/homebrew/hermes-agent.rb).
+The repository copy of the formula is [`packaging/homebrew/reformed-agent.rb`](./packaging/homebrew/reformed-agent.rb).
 
 Debian, Ubuntu, Fedora and Rocky Linux (`x86_64`, `aarch64`): from the first release after
 v0.22.0, each release also carries a `.deb` and an `.rpm` per architecture, such as
-`hermes-linux-x86_64.deb` and `hermes-linux-aarch64.rpm`. They are not in v0.22.0. Each is listed in
-`SHA256SUMS` and signed and attested like the archives. Each installs `hermes-agent-ultra` to
-`/usr/bin` and, in the `.deb`, the `hermes-ultra` command as a link to it, with the licence
-files in `/usr/share/doc/hermes-agent-ultra`:
+`reformed-agent-linux-x86_64.deb` and `reformed-agent-linux-aarch64.rpm`. They are not in v0.22.0. Each is listed in
+`SHA256SUMS` and signed and attested like the archives. Each installs `reformed` to
+`/usr/bin` and puts the licence files in `/usr/share/doc/reformed-agent`:
 
 ```bash
-sudo dpkg -i hermes-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
-sudo rpm -U hermes-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
+sudo dpkg -i reformed-agent-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
+sudo rpm -U reformed-agent-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
 ```
 
 The `x86_64` packages hold the static musl build, so they install on any glibc (tested on Debian 12 and 13,
 Rocky Linux 9, Fedora 42). The `aarch64` packages hold the glibc build, which needs glibc 2.39 or later
 (Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10), and declare it. Check the file against `SHA256SUMS` first, as for an archive. Remove it with
-`sudo dpkg --purge hermes-agent-ultra` or `sudo rpm -e hermes-agent-ultra`. The packages
-run no scripts. The `.rpm` does not add `hermes-ultra` (RPM metadata here has no links): run
-`hermes-agent-ultra`, or use the installer, which adds it.
+`sudo dpkg --purge reformed-agent` or `sudo rpm -e reformed-agent`. The packages run no scripts.
 
 Before unpacking a release asset, both `install.sh` and [`scripts/install.ps1`](./scripts/install.ps1)
 verify it against the release's `SHA256SUMS` and, when `cosign` is on `PATH`, verify `SHA256SUMS`
@@ -73,25 +71,118 @@ against its signature from this repository's release workflow for that tag. Rele
 v0.22.0 are signed with cosign 3: verify them with cosign 3.0 or later, and use each
 archive's own `<archive>.sigstore.json` bundle with `cosign verify-blob --bundle`. Set
 `HERMES_REQUIRE_SIGNATURE=true` to refuse any install that cannot be verified that way.
-Both installers install `hermes-agent-ultra` and `hermes-ultra`, leaving any existing
-`hermes` command untouched.
+Both installers and the default Cargo build expose `reformed`. Until the first
+release with the new names, the installers and the Homebrew commands above
+install the v0.22.0 binary under the name `reformed`; it keeps v0.22.0's home
+`~/.hermes-agent-ultra` and welcome screen. For a source-built compatibility wrapper, select the `legacy-cli` feature and the `hermes` target explicitly.
 
 Each release archive also carries a build provenance attestation. To confirm that this
-repository's release workflow built a downloaded archive, run:
+repository's release workflow built a downloaded archive, run the command below with that
+archive's name. v0.22.0's Linux archive is `hermes-linux-x86_64.tar.gz`; from the first
+release with the new names it is `reformed-agent-linux-x86_64.tar.gz`:
 
 ```bash
 gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 ```
 
+### Upgrading an existing install
+
+Before installing the renamed distribution, stop any running gateway with your
+current installation's `gateway stop` command. If it has a macOS launchd
+service, run that installation's `gateway uninstall` command too. The v0.22.0
+shell installer and Homebrew formula installed `hermes-agent-ultra` and
+`hermes-ultra`, so for them these commands are `hermes-ultra gateway stop` and
+`hermes-ultra gateway uninstall`. Do not assume `hermes`: it may be upstream
+Hermes's command, and would stop or uninstall upstream's gateway. If you
+installed another way (a release archive copied by hand, `cargo install` or
+`cargo binstall`), check the name first: `command -v <name>` shows the file it
+runs and `<name> --version` should print `Reformed Agent 0.22.0`.
+v0.22.0's `gateway stop` does not recognise a gateway started as
+`hermes-ultra gateway run`: it reports the process as not running and removes
+its PID file. Stop such a gateway with Ctrl+C in its terminal, or with
+`kill "$(cat ~/.hermes-agent-ultra/gateway.pid)"` before running `gateway stop`;
+the renamed release's `reformed gateway stop` recognises it.
+After installing the renamed release and selecting
+your existing or new profile, reinstall the service with `reformed gateway install`.
+If a service installed by v0.22.0 is still there and the selected home is
+`~/.hermes-agent-ultra` (the home that service runs on), `reformed gateway status`,
+`reformed gateway stop` and `reformed gateway uninstall` act on it, and
+`reformed gateway install` refuses until it is removed. From any other home they
+act only on the renamed release's own service.
+
+To keep using your existing profile, set `HERMES_HOME` to its directory before
+installing and keep it set when starting the CLI. Both v0.22.0 and the renamed
+release recognise it. The new release also accepts `REFORMED_AGENT_HOME`, and
+still honours the earlier `HERMES_AGENT_ULTRA_HOME`, when `HERMES_HOME` is unset.
+With no variable set, the default home is now `~/.reformed-agent`; whilst it holds
+no profile (no `config.yaml`, `cli-config.yaml`, `gateway.json`, `state.db`, `auth.json`, `.env` or `profiles`
+folder) and the previous default `~/.hermes-agent-ultra` holds one, every command,
+`--profile` included, the desktop app, the desktop gateway, the HTTP server,
+the installers and the bundled Google helper scripts keep using the previous
+folder, and every binary prints one line naming both. Nothing is moved, copied or deleted.
+To decline this and start a separate profile, complete `reformed setup` once with
+`REFORMED_AGENT_HOME` set to `~/.reformed-agent`
+(`REFORMED_AGENT_HOME=~/.reformed-agent reformed setup` in a POSIX shell); later
+commands then use the new home without the variable.
+Google Meet sign-ins saved by an earlier release under upstream's `~/.hermes`
+are not read; sign in again, or set `HERMES_HOME` to that folder for the plugin.
+Installing a v0.22.0 archive under the new command name
+retains that version's profile behaviour and welcome screen. The renamed CLI
+asks you to select a home before starting a session or service if its default
+profile has no configuration or session database. Set `HERMES_HOME` to keep your
+history, pass `--config-dir <directory>` for one invocation, or run
+`reformed setup` to initialise the default profile.
+For v0.22.0 use the compatible shell or PowerShell installer. The cargo-binstall
+metadata targets the first release that publishes the renamed archives and executable.
+For an older verified archive with a different root executable, pass
+`--archive-member NAME` to the shell installer or `-ArchiveMember NAME.exe`
+to the PowerShell installer. Both install it as `reformed`. Set
+`HERMES_HOME` before requesting setup with an older binary.
+Docker Compose mounts the selected host directory into both services. Select
+an existing directory before running `docker compose up`.
+
+If you use ContextLattice, copy the project name from an existing checkpoint
+and set `HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT` to that exact value before restarting. The
+agent and Kanban will keep writing to that project. When regenerating the
+replay evidence index, pass `--checkpoint-project "$HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT"`
+to keep its existing retrieval topics. A new installation uses `reformed-agent`
+for checkpoints. The memory plugin keeps its own `CONTEXTLATTICE_PROJECT` setting.
+
+For each repository with custom compression rules, copy its existing
+`compression-rules.json` to `.reformed-agent/compression-rules.json` in the
+repository root before restarting. Keep the original until you verify the
+rules. If an older installation stored memory in a working directory, select
+the original directory with `HERMES_HOME` to verify its contents before
+moving them to your chosen profile.
+
+The macOS webhook listener, webhook worker and nightly gate have separate
+launchd labels. Read the `Label` from their installed LaunchAgents plists and
+keep the prefix before `.upstream_webhook_listener`, `.upstream_webhook_worker`
+or `.nightly_elite_gate`. Check the webhook jobs with `status-upstream-webhook-launchd.sh
+--label-prefix <prefix> --log-dir <existing-logs>`. For removal, use
+`uninstall-upstream-webhook-launchd.sh --label-prefix <prefix> --agents-dir <existing-plists>`.
+Keep the environment file. Check the nightly job separately with its status
+and uninstall scripts and the same prefix and agents directory. Confirm the old
+jobs are unloaded before setup. Pass the existing `--env-file` and `--log-dir`
+to webhook setup to retain the configuration and logs.
+
+To move a profile to `~/.reformed-agent`, close its running sessions first.
+Windows Credential Manager and macOS Keychain index token-store keys by
+absolute path. If your profile uses either store, first open its token store at
+the original path with `HERMES_TOKEN_STORE_CREDENTIAL_STORE=off` to move the key
+into the profile's owner-only key file. Close the CLI before moving the directory.
+
+The renamed DEB, RPM and Homebrew formula have new package identities. Remove
+the earlier package through the package manager before installing the replacement.
+Keep your profile directory when removing the package.
+
 ### From source
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
 ```
 
-This installs `hermes-agent-ultra` and `hermes-ultra` only, leaving any existing
-`hermes` command from upstream NousResearch Hermes untouched. Run setup
-afterwards with `hermes-ultra setup`.
+Run `reformed setup` after installing. The upstream `hermes` command can coexist with Reformed Agent.
 
 ### From a checkout
 
@@ -113,26 +204,26 @@ Need a shorter path? See [README_QUICKSTART.md](./README_QUICKSTART.md).
 Setup:
 
 ```bash
-hermes-ultra setup
+reformed setup
 ```
 
 Interactive session:
 
 ```bash
-hermes-ultra
+reformed
 ```
 
 Interactive mode is single-instance per Hermes home by default (prevents accidental parallel TUI sessions sharing the same state).  
 If you intentionally want parallel interactive sessions, run:
 
 ```bash
-HERMES_ALLOW_PARALLEL_INTERACTIVE=1 hermes-ultra
+HERMES_ALLOW_PARALLEL_INTERACTIVE=1 reformed
 ```
 
 One-shot query:
 
 ```bash
-hermes-ultra chat --query "summarize this repository"
+reformed chat --query "summarize this repository"
 ```
 
 `chat --query-file <path>` reads the prompt from a UTF-8 file of at most 4 MiB, and `--query-file -` reads it from standard input, so a long prompt stays off the command line.
@@ -140,7 +231,7 @@ hermes-ultra chat --query "summarize this repository"
 A one-shot run (`-z "<prompt>"`, `chat --query` or `chat --query-file`) can be capped for that run alone. `--max-turns <N>` overrides `max_turns`, `HERMES_MAX_TURNS` and `HERMES_MAX_TURNS_UNLIMITED`; `--max-cost <USD>` overrides `agent.max_session_cost_usd` and must be 0 or a positive number. 0 lifts either limit for the run (config takes 0 for the cost cap, not for `max_turns`). A command run without a query and slash commands such as `-z "/init"` refuse the flags. When a flag's limit stops the run, the reply so far is still printed and stderr names the limit:
 
 ```bash
-hermes-ultra -z "fix the failing test" --max-turns 20 --max-cost 0.50
+reformed -z "fix the failing test" --max-turns 20 --max-cost 0.50
 ```
 
 | Exit code | One-shot outcome |
@@ -152,44 +243,44 @@ hermes-ultra -z "fix the failing test" --max-turns 20 --max-cost 0.50
 
 The cost cap is an estimate from each reply's reported usage and the model's listed price. It is checked after each reply, so spend can pass it by up to one reply; the reply that crosses it is kept and its text, if any, is printed, and the exit code is 3 even when that reply was the complete final answer (stdout then holds the whole answer). A reply with no usage or no listed price counts as $0, so a run that moves to such a model part way can pass the cap. At 80% of the cap the run switches to the first fallback model (`fallback_model`, `fallback_models` or `HERMES_FALLBACK_MODELS`), or to `openai:gpt-4o-mini` on OpenAI when none is set. A `--max-turns` stop asks the model for a summary in one more request, which the cost cap does not count. The summary request after a tool-loop guard stop (tool calls failing turn after turn) is not counted either; it cannot follow a cost stop, so spend still passes the cap by at most one reply. A query run the flags accept starts no sub-agent: `delegate_task` returns a pending request and spends nothing. Either flag also turns off, for that run, the end-of-run memory and skill review and the running of cron jobs (due jobs and the `cronjob` tool's `run`, which is refused), as each runs its own loop, which the limits would not count. A slash command (such as `/init` or a skill command) and a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` run in the app runtime, which can start one, so the flags refuse both. Requests a tool makes itself (`vision_analyze`, `video_analyze`, `browser_vision`, `image_generate`, `video_generate`, `text_to_speech`, `tts_premium`, `web_search`, `web_extract`, `web_crawl`, `session_search` summaries and `mixture_of_agents`) are not counted by either flag.
 
-Gateway mode, in the foreground. Without chat platforms the gateway serves only cron jobs and HTTP webhooks; `hermes-ultra gateway setup` enables platforms:
+Gateway mode, in the foreground. Without chat platforms the gateway serves only cron jobs and HTTP webhooks; `reformed gateway setup` enables platforms:
 
 ```bash
-hermes-ultra gateway run
+reformed gateway run
 ```
 
-On Linux and macOS, `gateway run` also serves [Hermes Desktop](https://github.com/NousResearch/hermes-agent/tree/v0.23.5/apps/desktop)'s local mode: the desktop starts and finds the local gateway, then chats over its session protocol (`hermes-gateway-v1`): new sessions, prompts with streamed replies and reopening a saved session. Turns run without tools, and a prompt sent whilst a turn runs is refused rather than queued. `gateway run` holds `gateway.lock` in the Hermes home, so a second `gateway run` for the same home exits at start-up. It listens on one 127.0.0.1 port, answers the desktop on `gateway.sock` (mode 0600) and writes `gateway_state.json`. SIGTERM stops it as Ctrl+C does. The desktop starts it with `hermes gateway ensure --json`. Local mode is off, with a warning, in a home too deep for a socket path or where `gateway.lock` cannot be locked safely (some network file systems). Creating, renaming and deleting profiles from the desktop is not served yet.
+On Linux and macOS, `gateway run` also serves [Hermes Desktop](https://github.com/NousResearch/hermes-agent/tree/v0.23.5/apps/desktop)'s local mode: the desktop starts and finds the local gateway, then chats over its session protocol (`hermes-gateway-v1`): new sessions, prompts with streamed replies and reopening a saved session. Turns run without tools, and a prompt sent whilst a turn runs is refused rather than queued. `gateway run` holds `gateway.lock` in the Hermes home, so a second `gateway run` for the same home exits at start-up. It listens on one 127.0.0.1 port, answers the desktop on `gateway.sock` (mode 0600) and writes `gateway_state.json`. SIGTERM stops it as Ctrl+C does. Upstream Hermes Desktop invokes `hermes gateway ensure --json`. To start the fork's gateway for its selected profile directly, run `reformed gateway ensure --json`. Local mode is off, with a warning, in a home too deep for a socket path or where `gateway.lock` cannot be locked safely (some network file systems). Creating, renaming and deleting profiles from the desktop is not served yet.
 
 Deep diagnostics bundle:
 
 ```bash
-hermes-ultra doctor --deep --snapshot --bundle
+reformed doctor --deep --snapshot --bundle
 ```
 
 ### Migrating from Hermes
 
-`hermes-ultra migrate` moves a Hermes Agent home into Reformed's:
+`reformed migrate` moves a Hermes Agent home into Reformed's:
 
 ```bash
-hermes-ultra migrate                            # plan only: lists each item and writes nothing
-hermes-ultra migrate --apply                    # migrate into a new home
-hermes-ultra migrate --apply --into-existing    # add to a home that already exists
+reformed migrate                            # plan only: lists each item and writes nothing
+reformed migrate --apply                    # migrate into a new home
+reformed migrate --apply --into-existing    # add to a home that already exists
 ```
 
 - It reads `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows, with `HERMES_DATA_DIR_SUFFIX`) unless `--from` names another home or a profile, and writes Reformed's home unless `--to` names another.
 - It moves `config.yaml`, `.env`, the sessions in `state.db`, `memories/`, `skills/`, `SOUL.md`, `plugins/`, `cron/jobs.json` and `scripts/`. It does not move `auth.json`: sign in to each provider again.
 - It replaces nothing. An item already in the Reformed home is listed and left unchanged, and a new home is removed again if the run fails. Links are neither followed nor copied, no file content is printed, and on Unix every file written is owner-only.
 - Sessions convert as `import-hermes-sessions` converts an export. `state.db` is opened read-only; if it reports unapplied changes, stop Hermes, or start and stop it once.
-- Cron jobs are written paused, because Reformed reads schedules in UTC. Cron expressions keep their fields, so check each one's time; interval and one-off jobs keep their times; a job Reformed cannot run the same way is skipped with its reason. Start each with `hermes-ultra cron resume <id>`.
+- Cron jobs are written paused, because Reformed reads schedules in UTC. Cron expressions keep their fields, so check each one's time; interval and one-off jobs keep their times; a job Reformed cannot run the same way is skipped with its reason. Start each with `reformed cron resume <id>`.
 
 ### Importing from Claude Code or Codex
 
-`hermes-ultra import-agent claude-code` or `hermes-ultra import-agent codex` brings that agent's setup into this home:
+`reformed import-agent claude-code` or `reformed import-agent codex` brings that agent's setup into this home:
 
 ```bash
-hermes-ultra import-agent claude-code            # plan only: lists each item and writes nothing
-hermes-ultra import-agent claude-code --apply    # import
-hermes-ultra import-agent codex --apply          # the same for Codex
+reformed import-agent claude-code            # plan only: lists each item and writes nothing
+reformed import-agent claude-code --apply    # import
+reformed import-agent codex --apply          # the same for Codex
 ```
 
 - It reads `~/.claude` (Claude Code, with `~/.claude.json` beside it for MCP servers) or `~/.codex` (Codex, with MCP servers from `config.toml`) unless `--source` names another folder. It never reads either agent's credentials.
@@ -221,7 +312,7 @@ What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch
 | --- | --- | --- |
 | Runtime | One Rust binary; no Python or Node.js ([Footprint](#footprint)) | Python 3.14, Node.js, npm, pnpm, ripgrep and FFmpeg, from its installer ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L53-L55)) |
 | Start-up and size | 35.5 ms cold `--version`; 59.7 MB binary ([Footprint](#footprint)) | 881 ms cold `--version`; 901.6 MB install directory ([Footprint](#footprint)) |
-| Install | Prebuilt release binaries (Linux, macOS and Windows) via [`scripts/install.sh`](./scripts/install.sh), [`scripts/install.ps1`](./scripts/install.ps1) and [Homebrew formula](https://github.com/yungSNAT/reformed-agent/releases/latest/download/hermes-agent-ultra.rb), plus `cargo install` from source; no Termux APT repository or MSIX package ([Install](#install)) | One-line installers for Linux, macOS, WSL2 and Windows, a Termux APT repository and an MSIX package ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L35-L61)) |
+| Install | Prebuilt release binaries (Linux, macOS and Windows) via [`scripts/install.sh`](./scripts/install.sh), [`scripts/install.ps1`](./scripts/install.ps1) and [Homebrew formula](#install), plus `cargo install` from source; no Termux APT repository or MSIX package ([Install](#install)) | One-line installers for Linux, macOS, WSL2 and Windows, a Termux APT repository and an MSIX package ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L35-L61)) |
 | Desktop app | None | Hermes Desktop ([`apps/desktop`](https://github.com/NousResearch/hermes-agent/tree/v0.23.1/apps/desktop)) |
 | Terminal UI | Yes, on Ratatui ([`hermes-cli/src/tui`](./crates/hermes-cli/src/tui)) | Yes ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L24)) |
 | Chat platforms | 17 built in: BlueBubbles, DingTalk, Discord, Email, Feishu, Home Assistant, Matrix, Mattermost, ntfy, QQ Bot, Signal, Slack, SMS, Telegram, WeCom, Weixin and WhatsApp ([`platforms`](./crates/hermes-gateway/src/platforms), enabled by [`gateway-adapters-all`](./crates/hermes-cli/Cargo.toml)) | 26 bundled, adding A2A, Buzz, Google Chat, IRC, LINE, Photon, Raft, SimpleX, Teams and WhatsApp Cloud ([`plugins/platforms`](https://github.com/NousResearch/hermes-agent/tree/v0.23.1/plugins/platforms)); Home Assistant is an official plugin ([catalogue](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/plugin-catalog/homeassistant.yaml)) |
@@ -251,14 +342,13 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 
 ## Status
 
-- **Base:** Hermes Agent Ultra [`v0.22.0`](https://github.com/sheawinkler/hermes-agent-ultra/blob/c002f8c4efe475c89c9f14d3995d44e6a5df5b27/docs/releases/v0.22.0.md) at commit `c002f8c4`.
-- **History:** Ultra's plans, roadmaps and release notes up to the fork stay in [Hermes Agent Ultra](https://github.com/sheawinkler/hermes-agent-ultra) at that commit: [`docs`](https://github.com/sheawinkler/hermes-agent-ultra/tree/c002f8c4efe475c89c9f14d3995d44e6a5df5b27/docs) and [`PARITY_PLAN.md`](https://github.com/sheawinkler/hermes-agent-ultra/blob/c002f8c4efe475c89c9f14d3995d44e6a5df5b27/PARITY_PLAN.md).
-- **Releases:** published on [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) from [`v0.22.0`](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0) with checksummed, cosign-signed prebuilt archives (Linux x86_64/aarch64/musl, macOS x86_64/aarch64, Windows x86_64), `install.sh` and `hermes-agent-ultra.rb` (see [Install](#install)).
-- **Names:** the binaries keep Ultra's names, `hermes-agent-ultra` and `hermes-ultra`, and its config home, `~/.hermes-agent-ultra`.
+- **Base.** Reformed Agent continues Shea Winkler's Rust port from commit `c002f8c4`.
+- **Releases.** [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) has published checksummed, cosign-signed archives for Linux x86_64/aarch64/musl, macOS x86_64/aarch64 and Windows x86_64 since [v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0). That tag includes `install.sh` and its original Homebrew formula. See [Install](#install) for the current formula.
+- **Command and home.** Run `reformed`. Its default home is `~/.reformed-agent`.
 - **Parity:** the [parity dashboard](./docs/parity/PARITY_DASHBOARD.md) reports the latest checked comparison against the [pinned upstream revision](./docs/parity/upstream-reference.txt). See the [slash-command divergences](./docs/parity/slash-command-divergence.json) for missing commands, the [intentional divergence rules](./docs/parity/intentional-divergence.json) for omitted files, the [shared-file backlog](./docs/parity/shared-diff-backlog.md) for deferred reviews and the [test coverage audit](./docs/parity/test-coverage-audit.md) for missing or outdated evidence. The [global parity proof](./docs/parity/global-parity-proof.md) records the release gate result and the checks that determine it.
 - **Drift:** upstream has moved since the pin. The daily [Parity Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/parity-audit.yml) run reports the current gap against upstream `main` in its job summary.
 - **Windows:** hosted CI only cross-builds for Windows. The tests of `hermes-config`, `hermes-cron`, `hermes-environments` and `hermes-tools` pass in a local Windows run (`cargo test -p hermes-config -p hermes-cron -p hermes-environments -p hermes-tools`); the other crates' tests have not been run on Windows. Local shell commands and cron scripts need a POSIX `sh` from Git for Windows or MSYS2 on PATH. They run without shell init files.
-- **Code analysis:** the [SonarCloud](https://sonarcloud.io/project/overview?id=yungSNAT_reformed-agent) ratings cover the Rust crates in `crates/` and the other files outside the excluded paths. Content inherited from Ultra (`scripts/`, `skills/`, `optional-skills/`, `ui-tui/`, `plugins/`, `tests/` and `website/`) and the vendored crates in `third_party/` are excluded from analysis; [`.sonarcloud.properties`](./.sonarcloud.properties) lists each path and why.
+- **Code analysis:** the [SonarCloud](https://sonarcloud.io/project/overview?id=yungSNAT_reformed-agent) ratings cover the Rust crates in `crates/` and the other files outside the excluded paths. Content inherited from the Rust port (`scripts/`, `skills/`, `optional-skills/`, `ui-tui/`, `plugins/`, `tests/` and `website/`) and the vendored crates in `third_party/` are excluded from analysis; [`.sonarcloud.properties`](./.sonarcloud.properties) lists each path and why.
 
 ## Footprint
 
@@ -282,7 +372,7 @@ Method:
 
 - Machine: one x86_64 Linux machine (AMD Ryzen 7 4800H, 4 CPU threads available to the run, 31 GiB RAM) running CachyOS with Linux 7.3.3 and rustc 1.99.1. It was not idle: the load average was 2.46 before the runs and 2.35 after.
 - Network: none. Both tools ran in a network namespace with no interfaces up, each in its own scratch home (empty before the first run for Reformed, as the installer left it for Hermes), with no account or key.
-- Builds: Reformed was built with `cargo build --locked --release -p hermes-cli --bin hermes-agent-ultra`. Hermes was installed by its own installer (`install.sh --non-interactive --skip-browser --skip-computer-use`).
+- Builds: the [original benchmark method](https://github.com/yungSNAT/reformed-agent/blob/1b1d4677e3bd705673d368c82fd9e96385798dfd/README.md#footprint) records the target and installation commands used for these measurements. The current CLI builds with `cargo build --locked --release -p hermes-cli --bin reformed`.
 - Figures: wall-clock medians of 5 cold runs (page cache dropped before each) and 10 warm runs. Peak RSS is the largest resident set of any process in the run.
 - Hermes `doctor`: it runs 44 network connectivity checks, so offline it took about 95 s and exited 1. That is not a start-up time.
 
@@ -302,8 +392,8 @@ These are start-up and size figures from 1 machine, not a general speed comparis
 ## What Reformed changes
 
 - `Reformation skin`: the default terminal theme, a palette for a pure black canvas
-- `Hermes history import`: `hermes-ultra import-hermes-sessions <export.jsonl> --profile-dir <dir>` converts a Hermes JSONL session export into resumable, searchable sessions in a new profile
-- `Hermes home migration`: `hermes-ultra migrate` (see [Migrating from Hermes](#migrating-from-hermes))
+- `Hermes history import`: `reformed import-hermes-sessions <export.jsonl> --profile-dir <dir>` converts a Hermes JSONL session export into resumable, searchable sessions in a new profile
+- `Hermes home migration`: `reformed migrate` (see [Migrating from Hermes](#migrating-from-hermes))
 - `Tool guard`: `security.tool_guard` names a program that speaks Claude Code's PreToolUse hook format; when it is set, local terminal commands, `write_file`, `patch` and cron scripts ask it first and run only on a clean allow (see [security.md](./website/docs/user-guide/security.md))
 - `Stream lifetime cap`: `agent.stream_max_lifetime`, ported from Hermes
 - `Pinned parity reference`: the parity gates compare against one recorded upstream revision, so a day's upstream commits cannot fail an unrelated change
@@ -330,7 +420,7 @@ Guides for this fork live in the repository; there is no published documentation
 - [Decision records](./docs/decisions/README.md): the pinned upstream parity reference and the Rust runtime without Python.
 - [CONTRIBUTING.md](./CONTRIBUTING.md): development setup, PR rules and the no-stub gate.
 
-The user guide under [`website/docs`](./website/docs) is inherited from Hermes Agent and Ultra and is only partly updated for this fork. Where it disagrees with this README, the README describes this fork; for example, its configuration page lists 7 terminal backends, but this fork's build has 4: local, Docker, SSH and Singularity (see [Against Hermes Agent](#against-hermes-agent)).
+The user guide under [`website/docs`](./website/docs) is inherited from Hermes Agent and the original Rust port and is only partly updated for this fork. Where it disagrees with this README, the README describes this fork; for example, its configuration page lists 7 terminal backends, but this fork's build has 4: local, Docker, SSH and Singularity (see [Against Hermes Agent](#against-hermes-agent)).
 
 ## Development
 
@@ -351,9 +441,7 @@ The Rust toolchain is pinned in [`rust-toolchain.toml`](./rust-toolchain.toml). 
 
 Interested in helping? Start with [CONTRIBUTING.md](./CONTRIBUTING.md) for setup, PR expectations, parity rules, and the no-stub completeness gate.
 
-## Inherited from Hermes Agent Ultra
-
-Everything in this section is inherited from Ultra and describes the runtime this fork builds on.
+## Runtime features
 
 ### What You Get
 
@@ -364,10 +452,10 @@ Everything in this section is inherited from Ultra and describes the runtime thi
 - Parity upkeep system for upstream drift triage and controlled roll-forward
 - Production operations surface (`doctor`, replay traces, sync gates, parity artifacts)
 
-### Why Ultra Exists
+### Upstream parity
 
 `NousResearch/hermes-agent` is the canonical upstream product surface.  
-Hermes Agent Ultra keeps that surface in scope while focusing on:
+Reformed Agent keeps that surface in scope while focusing on:
 
 - deterministic Rust execution paths
 - explicit safety and policy controls
@@ -376,7 +464,7 @@ Hermes Agent Ultra keeps that surface in scope while focusing on:
 
 ### Differentiation vs Upstream
 
-Ultra keeps parity work separate from intentional extensions.
+Reformed Agent keeps parity work separate from intentional extensions.
 
 - `Runtime policy engine`: enforce/audit/simulate tool policy decisions at runtime
 - `Session branching + time-travel`: checkpoint/rollback/replay navigation from the TUI
@@ -389,7 +477,7 @@ Ultra keeps parity work separate from intentional extensions.
 - `Memory fusion`: ContextLattice + external memory providers with scoring/fusion logic
 - `One-true-harness cockpit`: `/harness` and `harness_cockpit` unify skills, proof, OIDC, replay, objectives, onboarding, and chaos probes
 - `Ultra autonomy cockpit`: `ultra_autonomy`, `/harness autonomy`, and `harness.autonomy` expose task boards, loop detection, resource-governed subagents, ContextLattice-first memory lifecycle, channel surfaces, and objective-to-board planning
-- `One-command always-on UX`: `hermes-ultra up` composes gateway service install/start/status into a single operator command
+- `One-command always-on UX`: `reformed up` composes gateway service install/start/status into a single operator command
 - `Advanced sync gates`: differential parity checks, red-team/adversarial gating, elite sync gate
 - `Operational tooling`: deep doctor snapshots, replay traces, queue-based upstream webhook sync
 - `Rust-only implementation strategy`: parity in Rust first; no direct Python runtime vendoring
@@ -399,14 +487,14 @@ Ultra keeps parity work separate from intentional extensions.
 Mem0 memory setup supports cloud, self-hosted, and OSS-style endpoints:
 
 ```bash
-hermes-ultra memory setup mem0 --mode selfhosted --host http://127.0.0.1:24220 -y
+reformed memory setup mem0 --mode selfhosted --host http://127.0.0.1:24220 -y
 ```
 
 Add `--api-key ...` only when the self-hosted server requires auth; Hermes writes the host to `mem0.json` and the secret to `$HERMES_HOME/.env`.
 
 ### Skip API-key collection With Nous Portal
 
-Hermes Agent Ultra still supports direct provider and per-tool keys. If you prefer one managed subscription for model access plus hosted tool backends, [Nous Portal](https://portal.nousresearch.com) can cover:
+Reformed Agent still supports direct provider and per-tool keys. If you prefer one managed subscription for model access plus hosted tool backends, [Nous Portal](https://portal.nousresearch.com) can cover:
 
 - 300+ models, selectable with `/model <name>`.
 - Tool Gateway routing for web search, image generation, text-to-speech, and cloud browser backends.
@@ -414,13 +502,13 @@ Hermes Agent Ultra still supports direct provider and per-tool keys. If you pref
 Fresh install path:
 
 ```bash
-hermes-ultra setup --portal
+reformed setup --portal
 ```
 
 That starts Nous OAuth setup, sets Nous as the provider, and enables Tool Gateway routing. Inspect the current state with:
 
 ```bash
-hermes-ultra portal info
+reformed portal info
 ```
 
 You can still bring your own keys for individual tools; gateway routing is per backend, not all-or-nothing.
@@ -432,8 +520,8 @@ Optional Sentrux MCP profile:
 Full MCP guide: [docs/mcp.md](./docs/mcp.md)
 
 ```bash
-hermes-ultra mcp sentrux
-hermes-ultra mcp sentrux-status
+reformed mcp sentrux
+reformed mcp sentrux-status
 ```
 
 With many MCP servers, set `mcp_tool_mode: gateway` in `config.yaml`. The model then sees one `mcp` tool that searches and calls the servers' tools, so its tool list stays the same as servers connect or change their tools, and the provider's prompt cache keeps hitting. The default, `direct`, lists every MCP tool. The mode covers the servers in `config.yaml`, not those an ACP client passes; with a tool policy allowlist, allow `mcp` as well as the MCP tools.
@@ -496,7 +584,7 @@ Key operator commands:
 
 ### Local Backends
 
-`hermes-ultra setup` now includes local/self-host provider options with no mandatory API key:
+`reformed setup` now includes local/self-host provider options with no mandatory API key:
 
 - `ollama-local` (default `http://127.0.0.1:11434/v1`)
 - `llama-cpp` (default `http://127.0.0.1:8080/v1`)
@@ -532,7 +620,7 @@ Detailed guide: [docs/local-backends.md](./docs/local-backends.md)
 
 ### Built-In Context + Memory Behavior
 
-Ultra auto-loads high-value project and persona context:
+Reformed Agent loads project and persona context:
 
 - `SOUL.md`
 - `AGENTS.md`
@@ -615,7 +703,7 @@ Operator runtime overrides (env):
 
 ### Upstream Sync and Parity Upkeep
 
-Ultra uses controlled sync workflows, not blind merges.
+Reformed Agent synchronises upstream changes through a review queue.
 
 - Upstream source of truth: `NousResearch/hermes-agent`
 - Fetch/sync tooling:
@@ -625,7 +713,6 @@ Ultra uses controlled sync workflows, not blind merges.
   - `docs/parity/`
   - `.sync-reports/`
 
-Note: this repository intentionally tracks parity via queue/gate workflows because upstream and ultra history can diverge materially.
 
 ### Architecture Map
 
@@ -645,11 +732,10 @@ Primary Rust workspace crates:
 Canonical/official upstream references:
 
 - Upstream (official): https://github.com/NousResearch/hermes-agent
-- Ultra (the project this repository forks): https://github.com/sheawinkler/hermes-agent-ultra
-- Ultra fork archive (historical): https://github.com/sheawinkler/hermes-agent-rs-fork
+- Earlier Rust fork archive: https://github.com/sheawinkler/hermes-agent-rs-fork
 - Reformed Agent (this repository): https://github.com/yungSNAT/reformed-agent
 
-Integrated ecosystem references used in Ultra workflows:
+Tools used in Reformed Agent workflows:
 
 - OpenAI skills repository: https://github.com/openai/skills
 - Anthropic skills repository: https://github.com/anthropics/skills

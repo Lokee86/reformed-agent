@@ -1,7 +1,7 @@
 # Rust Parity Compatibility Policy
 
 ## Purpose
-This policy defines how `hermes-agent-ultra` maintains parity with `NousResearch/hermes-agent`
+This policy defines how `reformed-agent` maintains parity with `NousResearch/hermes-agent`
 while keeping Rust-first implementation ownership.
 
 ## Decision Rules

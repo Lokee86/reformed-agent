@@ -1576,9 +1576,9 @@ pub(crate) mod tests {
         let home = tempfile::tempdir().expect("temp home");
         let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
         let _hermes_home = EnvGuard::remove("HERMES_HOME");
-        let _ultra_home = EnvGuard::remove("HERMES_AGENT_ULTRA_HOME");
+        let _ultra_home = EnvGuard::remove("REFORMED_AGENT_HOME");
 
-        assert_eq!(hermes_data_dir(), home.path().join(".hermes-agent-ultra"));
+        assert_eq!(hermes_data_dir(), home.path().join(".reformed-agent"));
         assert!(!home.path().join(".hermes").exists());
     }
 
@@ -1597,7 +1597,7 @@ pub(crate) mod tests {
             let _lock = lock_env();
             let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
             let _hermes_home = EnvGuard::remove("HERMES_HOME");
-            let _ultra_home = EnvGuard::remove("HERMES_AGENT_ULTRA_HOME");
+            let _ultra_home = EnvGuard::remove("REFORMED_AGENT_HOME");
             (
                 crate::backends::memory::FileMemoryBackend::new(),
                 crate::backends::todo::FileTodoBackend::default_path(),
@@ -1615,7 +1615,7 @@ pub(crate) mod tests {
             .block_on(todos.create("own task", None, None))
             .expect("todo create");
 
-        let own = home.path().join(".hermes-agent-ultra");
+        let own = home.path().join(".reformed-agent");
         let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap_or_default();
         let memory_md = |root: &std::path::Path| root.join("memories").join("MEMORY.md");
         let checks = [

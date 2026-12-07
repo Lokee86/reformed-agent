@@ -1,4 +1,4 @@
-//! `hermes webapp`'s status, sign-out and launch flows (upstream `hermes_cli/webapp_launcher.py`)
+//! `reformed webapp`'s status, sign-out and launch flows (upstream `hermes_cli/webapp_launcher.py`)
 //! over the runtime's control socket, with upstream's messages. Each flow gets the control client
 //! as `query(verb, params)` and gives the lines to print and the exit code.
 //!
@@ -33,10 +33,10 @@ fn said(code: i32, lines: &[&str]) -> Outcome {
 /// How long sign-out waits for a gateway that holds its lock to answer (upstream's 30 s).
 pub const START_WAIT: Duration = Duration::from_secs(30);
 
-const RESTART: &str = "hermes gateway restart";
-const RETRY_AFTER_FIX: &str = "The gateway reads these settings when it starts: after fixing them, run hermes gateway restart.";
-const STARTED_BEFORE_ON: &str = "The gateway started before the Webapp was turned on. Restart it to serve the Webapp: hermes gateway restart";
-const OLDER_GATEWAY: &str = "The running gateway is older than the Webapp and does not know its commands. Restart it onto this version of Hermes: hermes gateway restart";
+const RESTART: &str = "reformed gateway restart";
+const RETRY_AFTER_FIX: &str = "The gateway reads these settings when it starts: after fixing them, run reformed gateway restart.";
+const STARTED_BEFORE_ON: &str = "The gateway started before the Webapp was turned on. Restart it to serve the Webapp: reformed gateway restart";
+const OLDER_GATEWAY: &str = "The running gateway is older than the Webapp and does not know its commands. Restart it onto this version of Reformed Agent: reformed gateway restart";
 
 /// Upstream `_refusal`: the runtime's error without its exception kind.
 fn refusal(response: &Value) -> String {
@@ -69,7 +69,7 @@ fn restart_applies(reason: &str) -> bool {
     !reason.starts_with(NOT_BUILT)
 }
 
-/// `hermes webapp --status`. Asks the running gateway and never starts one.
+/// `reformed webapp --status`. Asks the running gateway and never starts one.
 pub fn status(home: &Path, query: impl Fn(&str, Value) -> Answer) -> Outcome {
     let settings = settings::read(home);
     let response = match query("webapp-status", json!({})) {
@@ -77,10 +77,10 @@ pub fn status(home: &Path, query: impl Fn(&str, Value) -> Answer) -> Outcome {
         Err(_) if settings.enabled => {
             return said(
                 1,
-                &["The gateway is not running. Run hermes webapp to start it."],
+                &["The gateway is not running. Run reformed webapp to start it."],
             )
         }
-        Err(_) => return said(1, &[&off_message(home, &settings, "run hermes webapp")]),
+        Err(_) => return said(1, &[&off_message(home, &settings, "run reformed webapp")]),
     };
     if response["ok"] != true {
         return said(1, &[&refusal(&response)]);
@@ -103,7 +103,7 @@ pub fn status(home: &Path, query: impl Fn(&str, Value) -> Answer) -> Outcome {
         ),
         Some("starting") => said(
             0,
-            &["The gateway is still starting the Webapp. Run hermes webapp --status again in a moment."],
+            &["The gateway is still starting the Webapp. Run reformed webapp --status again in a moment."],
         ),
         Some("off") => said(0, &[&off_message(home, &settings, &format!("run {RESTART}"))]),
         _ if restart_applies(reason) => {
@@ -126,10 +126,10 @@ fn signed_out(result: &Value) -> String {
         return format!("Replaced the Webapp's browser credential. Restart the gateway ({RESTART}) to sign out browsers that signed in with a password or an account too.");
     };
     let plural = if closed == 1 { "" } else { "s" };
-    format!("Signed out of every Webapp tab: closed {closed} browser connection{plural}. Run hermes webapp to open it again.")
+    format!("Signed out of every Webapp tab: closed {closed} browser connection{plural}. Run reformed webapp to open it again.")
 }
 
-/// `hermes webapp --sign-out`. Success is reported only after the credential was replaced: by
+/// `reformed webapp --sign-out`. Success is reported only after the credential was replaced: by
 /// the runtime's own answer, or, with no runtime holding the lock, by replacing the stored one.
 /// A runtime that holds the lock but does not answer may already hold the credential in memory,
 /// so it is asked again until `start_wait` passes and the stored one is left alone. A runtime
@@ -166,7 +166,7 @@ pub fn sign_out(
             continue;
         }
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return said(1, &[&format!("Nobody was signed out: {error}. If the gateway is still starting, run hermes webapp --sign-out again once it is up ({RESTART} if it never comes up).")]);
+            return said(1, &[&format!("Nobody was signed out: {error}. If the gateway is still starting, run reformed webapp --sign-out again once it is up ({RESTART} if it never comes up).")]);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -187,7 +187,7 @@ pub fn not_started(verdict: &Verdict) -> Option<String> {
     })
 }
 
-/// `hermes webapp`: refuse a Webapp the config keeps off, `ensure` the runtime (Err: what to
+/// `reformed webapp`: refuse a Webapp the config keeps off, `ensure` the runtime (Err: what to
 /// print), ask it for a launch link and open it with `open` (None: `--no-open`) or print it.
 /// The link's ticket reaches only the printed link line or `open`, never another line.
 pub fn launch(
@@ -205,7 +205,7 @@ pub fn launch(
                 home.join("config.yaml").display(),
                 str_of(&status["url"])
             ),
-            _ => off_message(home, &settings, "run hermes webapp again"),
+            _ => off_message(home, &settings, "run reformed webapp again"),
         };
         return said(1, &[&line]);
     }

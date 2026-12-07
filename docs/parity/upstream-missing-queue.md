@@ -1,6 +1,6 @@
 # Upstream Missing Patch Queue
 
-Generated: `2026-12-06T19:03:26.477620+00:00`
+Generated: `2026-12-06T20:53:52.715840+00:00`
 
 - Range: `HEAD..upstream/parity-reference`; total commits tracked: `1`.
 

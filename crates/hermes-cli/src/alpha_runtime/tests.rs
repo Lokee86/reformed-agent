@@ -347,7 +347,7 @@ fn risk_governor_hard_stop_triggers_on_high_ruin() {
 fn repo_drift_marks_missing_project() {
     let spec = TradingProjectSpec {
         id: "missing".to_string(),
-        path: "/tmp/definitely-missing-hermes-ultra-alpha-project".to_string(),
+        path: "/tmp/definitely-missing-reformed-agent-alpha-project".to_string(),
         enabled: true,
     };
     let drift = collect_repo_drift(&spec, &TradingDriftBaseline::default());

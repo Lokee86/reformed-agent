@@ -68,7 +68,7 @@ mod unix {
         let home = dir.path();
         let pid_path = home.join("gateway.pid");
 
-        let mut child = SysCommand::new(cargo_bin("hermes"))
+        let mut child = SysCommand::new(cargo_bin("reformed"))
             .env("HERMES_HOME", home)
             .args(["gateway", "start"])
             .stdin(Stdio::null())
@@ -80,7 +80,7 @@ mod unix {
         let file_pid = wait_gateway_ready(&pid_path, &mut child);
         assert!(file_pid > 0, "gateway.pid should contain a positive PID");
 
-        let mut status = Command::cargo_bin("hermes").expect("hermes binary");
+        let mut status = Command::cargo_bin("reformed").expect("hermes binary");
         status.env("HERMES_HOME", home).args(["gateway", "status"]);
         let out = status.assert().success().get_output().stdout.clone();
         let text = String::from_utf8_lossy(&out);
@@ -110,7 +110,7 @@ mod unix {
     fn isolated_gateway_command(home: &Path, args: &[&str]) -> SysCommand {
         let managed = home.join("managed");
         fs::create_dir_all(&managed).expect("create empty managed config directory");
-        let mut cmd = SysCommand::new(assert_cmd::cargo::cargo_bin!("hermes"));
+        let mut cmd = SysCommand::new(assert_cmd::cargo::cargo_bin!("reformed"));
         cmd.env_clear()
             .current_dir(home)
             .env("HOME", home)

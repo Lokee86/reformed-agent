@@ -1,5 +1,5 @@
-//! Local mode: the runtime `hermes gateway run` hosts for Hermes Desktop on this machine, and the
-//! discovery `hermes gateway ensure` runs (upstream v0.23.2 gateway/control_socket.py,
+//! Local mode: the runtime `reformed gateway run` hosts for Hermes Desktop on this machine, and the
+//! discovery `reformed gateway ensure` runs (upstream v0.23.2 gateway/control_socket.py,
 //! hermes_cli/gateway_runtime.py and gateway_runtime_cli.py; the desktop's side is
 //! apps/desktop/electron/local-gateway.ts).
 //!
@@ -675,7 +675,7 @@ impl Control {
     }
 }
 
-/// `hermes gateway ensure`'s answer (upstream `GatewayDiscovery` and its JSON).
+/// `reformed gateway ensure`'s answer (upstream `GatewayDiscovery` and its JSON).
 #[derive(Debug)]
 pub struct Verdict {
     state: &'static str,
@@ -978,7 +978,7 @@ fn connect_control(home: &Path) -> Result<std::os::unix::net::UnixStream, Unreac
         return Err(Unreachable::Refused(
             "unsafe_control_permissions",
             format!(
-                "{} must be a socket owned by uid {} with mode 600 (found uid {}, mode {:o}): remove it, then run hermes gateway restart",
+                "{} must be a socket owned by uid {} with mode 600 (found uid {}, mode {:o}): remove it, then run reformed gateway restart",
                 path.display(),
                 own_uid(),
                 meta.uid(),

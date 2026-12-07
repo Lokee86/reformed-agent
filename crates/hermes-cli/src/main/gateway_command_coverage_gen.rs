@@ -102,7 +102,7 @@ async fn configure_platform_basic_prompts_unknown_key_preserves_existing_fields(
 #[tokio::test]
 async fn run_gateway_unknown_action_returns_ok_without_touching_state() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut cli = <Cli as clap::Parser>::try_parse_from(["hermes-agent-ultra"])
+    let mut cli = <Cli as clap::Parser>::try_parse_from(["reformed"])
         .expect("cli parses without arguments");
     let path_str = dir.path().to_str().expect("utf-8 temp path");
     cli.config_dir = Some(path_str.parse().expect("config dir parses"));

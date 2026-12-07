@@ -68,6 +68,43 @@ fn rendering_accepts_a_zero_width_or_height() {
 }
 
 #[test]
+fn empty_conversation_renders_the_huguenot_cross_when_it_fits() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering_tests::empty_conversation_renders_the_huguenot_cross_when_it_fits",
+    ) {
+        return;
+    }
+    let app = build_test_app(&hermes_config::hermes_home());
+    let theme = Theme::default_theme();
+    let mut state = TuiState::default();
+    for (width, height, expected_large, expected_compact) in [
+        (100, 34, true, false),
+        (80, 24, false, true),
+        (80, 12, false, false),
+        (20, 24, false, false),
+    ] {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render(frame, &app, &mut state, &theme))
+            .unwrap();
+        let output: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        for line in [r">#######################<", r"`~-.__\#/__.-~'"] {
+            assert_eq!(output.contains(line), expected_large, "{width}x{height}");
+        }
+        for line in [r">###############<", r"`~-.#.-~'"] {
+            assert_eq!(output.contains(line), expected_compact, "{width}x{height}");
+        }
+    }
+}
+
+#[test]
 fn compact_activity_status_survives_a_taller_viewport() {
     if !crate::isolated_test_profile::enter(
         "tui::rendering_tests::compact_activity_status_survives_a_taller_viewport",

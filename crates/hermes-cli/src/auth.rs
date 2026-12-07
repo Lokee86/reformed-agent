@@ -171,7 +171,7 @@ fn hermes_auth_store_discovery_paths() -> Vec<PathBuf> {
     let mut candidates = vec![auth_json_path()];
     if let Some(home) = dirs::home_dir() {
         candidates.push(home.join(".hermes").join("auth.json"));
-        candidates.push(home.join(".hermes-agent-ultra").join("auth.json"));
+        candidates.push(home.join(".reformed-agent").join("auth.json"));
     }
     existing_unique_paths(candidates)
 }
@@ -1102,7 +1102,7 @@ pub async fn resolve_nous_runtime_credentials(
 
     let timeout = default_http_timeout_seconds(15.0, 15.0);
     let client = reqwest::Client::builder()
-        .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout))
         .build()
         .map_err(|e| AgentError::Io(format!("build Nous OAuth client: {}", e)))?;

@@ -2,14 +2,13 @@
 
 > A Rust port of Hermes Agent and a Rust-first autonomous agent runtime that you run from the command line or through
 > chat platforms, which installs as Rust binaries and needs no Python or Node.js runtime.
-> It is a fork of Hermes Agent Ultra and aims at functional parity with NousResearch's
-> Hermes Agent.
+> It aims for functional parity with NousResearch's Hermes Agent.
 
-Version 0.22.0, based on Hermes Agent Ultra v0.22.0. Releases carry checksummed, cosign-signed
-prebuilt archives (Linux x86_64, aarch64 and musl, macOS x86_64 and aarch64, Windows x86_64),
-with `install.sh` for Linux and macOS and `scripts/install.ps1` for Windows. The binaries keep
-Ultra's names, `hermes-agent-ultra` and `hermes-ultra`. Tools that call another program, such
-as FFmpeg or `npx`, still need it.
+Releases carry checksummed, cosign-signed archives for Linux, macOS and Windows.
+Run `reformed setup` for a new profile in the renamed release, then `reformed`.
+The renamed release defaults to `~/.reformed-agent`. For v0.22.0 or an upgrade,
+set `HERMES_HOME` to the selected profile before installing and launching. Tools that
+call another program, such as FFmpeg or `npx`, still need it.
 
 ## Start
 
@@ -35,4 +34,3 @@ as FFmpeg or `npx`, still need it.
 ## Related
 
 - [yungSNAT](https://github.com/yungSNAT): other yungSNAT tools.
-- [Hermes Agent Ultra](https://github.com/sheawinkler/hermes-agent-ultra): the fork's base.

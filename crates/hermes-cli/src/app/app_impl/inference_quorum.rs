@@ -501,7 +501,14 @@ impl App {
             }
         }
         candidates.push(self.state_root.join("quorum").join("AGENTS.md"));
-        candidates.push(PathBuf::from(QUORUM_AGENT_CONTRACT_DEFAULT_PATH));
+        // A development binary can use the contract shipped in its own checkout.
+        // Packaged installations use the profile file or the explicit override.
+        candidates.extend(std::env::current_exe().ok().and_then(|executable| {
+            executable
+                .ancestors()
+                .find(|dir| dir.join("crates/hermes-cli/Cargo.toml").is_file())
+                .map(|root| root.join("docs/QUORUM_AGENTS.md"))
+        }));
         for path in candidates {
             let Ok(content) = std::fs::read_to_string(&path) else {
                 continue;
@@ -648,7 +655,9 @@ impl App {
                 e
             ))
         })?;
-        let timestamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%S%.3fZ").to_string();
+        let timestamp = jiff::Timestamp::now()
+            .strftime("%Y%m%dT%H%M%S%.3fZ")
+            .to_string();
         let file_name = format!("{}-{}.json", self.session_id, timestamp);
         let path = dir.join(file_name);
         let payload = serde_json::json!({
@@ -765,7 +774,6 @@ impl App {
             std::env::set_var("HERMES_MAX_DELEGATE_DEPTH", "4");
         }
     }
-
 }
 
 #[cfg(test)]

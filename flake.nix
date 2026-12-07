@@ -1,5 +1,5 @@
 {
-  description = "Hermes Agent – an AI agent framework in Rust";
+  description = "Reformed Agent – an AI agent framework in Rust";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -18,10 +18,12 @@
         rustToolchain = pkgs.rust-bin.stable.latest.default;
       in {
         packages.default = pkgs.rustPlatform.buildRustPackage {
-          pname = "hermes-agent";
+          pname = "reformed-agent";
           version = "0.22.0";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
+          cargoBuildFlags = [ "-p" "hermes-cli" "--bin" "reformed" ];
+          cargoInstallFlags = [ "--bin" "reformed" ];
 
           nativeBuildInputs = with pkgs; [
             pkg-config
@@ -37,10 +39,10 @@
           ];
 
           meta = with pkgs.lib; {
-            description = "Hermes Agent – an AI agent framework";
+            description = "Reformed Agent – an AI agent framework";
             homepage = "https://github.com/yungSNAT/reformed-agent";
             license = licenses.mit;
-            mainProgram = "hermes";
+            mainProgram = "reformed";
           };
         };
 

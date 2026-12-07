@@ -48,7 +48,7 @@ async fn run_main() {
     if cli.oneshot.is_some() && matches!(effective_command, CliCommand::Resume(_)) {
         eprintln!(
             "Error: `resume` cannot be combined with -z/--oneshot, which starts a fresh session \
-             without the saved history. Run `hermes-ultra resume <id>` in a terminal instead."
+             without the saved history. Run `reformed resume <id>` in a terminal instead."
         );
         std::process::exit(1);
     }
@@ -77,6 +77,17 @@ async fn run_main() {
         }
         return;
     }
+    // Before --profile, which names a folder under the home this selects, and
+    // before anything writes to it. --config-dir names the home itself.
+    if cli.config_dir.is_none() {
+        match hermes_config::select_home_at_start() {
+            Ok(notice) => notice.into_iter().for_each(|notice| eprintln!("{notice}")),
+            Err(refusal) => {
+                eprintln!("{refusal}");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(name) = cli.profile.as_deref() {
         if cli.config_dir.is_some() {
             eprintln!("Error: --profile and --config-dir each choose the home; give one of them.");
@@ -94,14 +105,6 @@ async fn run_main() {
         std::env::set_var("HERMES_HOME", config_dir);
     }
     hermes_config::normalize_hermes_home_env();
-    // Before anything writes to the home; see check_implicit_home for the limit.
-    if let Err(refusal) = hermes_config::check_implicit_home() {
-        eprintln!("{refusal}");
-        std::process::exit(1);
-    }
-    if let Some(notice) = hermes_config::upstream_home_notice() {
-        eprintln!("{notice}");
-    }
     // The flag's later readers get the folder the environment now names, so a
     // quoted `~/x` is one folder for the configuration and for the state.
     if let (Some(config_dir), Ok(home)) = (cli.config_dir.as_mut(), std::env::var("HERMES_HOME")) {
@@ -197,6 +200,25 @@ async fn run_main() {
             std::process::exit(1);
         }
         return;
+    }
+    let starts_session = cli.oneshot.is_some()
+        || matches!(
+            &effective_command,
+            CliCommand::Hermes
+                | CliCommand::Chat(_)
+                | CliCommand::Resume(_)
+                | CliCommand::Up(_)
+                | CliCommand::Dashboard(_)
+                | CliCommand::Serve(_)
+                | CliCommand::DesktopGateway(_)
+        )
+        || matches!(&effective_command, CliCommand::Mcp(args) if args.action.as_deref() == Some("serve"))
+        || matches!(&effective_command, CliCommand::Acp(args) if matches!(
+            acp_action_from_flags(args.action.clone(), args.check, args.setup, args.setup_browser, args.version).as_deref(), Some("start" | "restart")))
+        || matches!(&effective_command, CliCommand::Gateway(args) if matches!(args.action.as_deref(), None | Some("run" | "start" | "restart" | "ensure" | "install")));
+    if starts_session && hermes_config::paths::needs_profile_choice() {
+        eprintln!("{}", hermes_config::paths::profile_choice_message());
+        std::process::exit(2);
     }
     if cli.ignore_user_config {
         std::env::set_var("HERMES_IGNORE_USER_CONFIG", "1");
@@ -294,7 +316,7 @@ async fn run_main() {
                 oneshot_auth_model_hint.as_deref(),
             ) {
                 eprintln!(
-                    "Detected OAuth auth failure for provider '{}' in one-shot mode; running `hermes-ultra auth verify {}` and retrying once...",
+                    "Detected OAuth auth failure for provider '{}' in one-shot mode; running `reformed auth verify {}` and retrying once...",
                     provider, provider
                 );
                 if let Err(verify_err) = run_auth(
@@ -335,21 +357,17 @@ async fn run_main() {
                         Some(provider.as_str()),
                         oneshot_auth_model_hint.as_deref(),
                     ) {
-                        if !oneshot_oauth_provider_supports_login(&login_provider) {
+                        // Every provider that reaches here supports `auth login`.
+                        if !oneshot_login_prompt_available() {
                             eprintln!(
-                                "OAuth still invalid for provider '{}'. Run `hermes-ultra auth login {}` in a real terminal, then retry.",
-                                login_provider, login_provider
-                            );
-                        } else if !oneshot_login_prompt_available() {
-                            eprintln!(
-                                "OAuth still invalid for provider '{}', but this process is not attached to an interactive terminal. Run `hermes-ultra auth login {}` in a real terminal, then retry.",
+                                "OAuth still invalid for provider '{}', but this process is not attached to an interactive terminal. Run `reformed auth login {}` in a real terminal, then retry.",
                                 login_provider, login_provider
                             );
                         } else {
                             let force_fresh = oneshot_auth_requires_fresh_login(retry_err);
                             let freshness = if force_fresh { "fresh " } else { "" };
                             eprintln!(
-                                "OAuth still invalid for provider '{}'; launching `hermes-ultra auth login {}` for a {}login and retrying once...",
+                                "OAuth still invalid for provider '{}'; launching `reformed auth login {}` for a {}login and retrying once...",
                                 login_provider, login_provider, freshness
                             );
                             if let Err(login_err) = run_oneshot_oauth_login_repair(
@@ -364,7 +382,7 @@ async fn run_main() {
                                     login_provider, login_err
                                 );
                                 eprintln!(
-                                    "Action required: run `hermes-ultra auth login {}` in a real terminal, then retry this command.",
+                                    "Action required: run `reformed auth login {}` in a real terminal, then retry this command.",
                                     login_provider
                                 );
                             } else {
@@ -441,18 +459,16 @@ async fn run_main() {
             if let Some(prompt) = query.clone() {
                 match handle_local_slash_query(cli.clone(), &prompt).await {
                     Ok(true) => Ok(()),
-                    Ok(false) => {
-                        hermes_cli::commands::handle_cli_chat(
-                            query,
-                            preload_skill,
-                            yolo,
-                            global_model_override.clone(),
-                            global_provider_override.clone(),
-                            global_allow_tools_override,
-                        )
-                        .await
-                        .map(exit_on_run_limit)
-                    }
+                    Ok(false) => hermes_cli::commands::handle_cli_chat(
+                        query,
+                        preload_skill,
+                        yolo,
+                        global_model_override.clone(),
+                        global_provider_override.clone(),
+                        global_allow_tools_override,
+                    )
+                    .await
+                    .map(exit_on_run_limit),
                     Err(err) => Err(err),
                 }
             } else {

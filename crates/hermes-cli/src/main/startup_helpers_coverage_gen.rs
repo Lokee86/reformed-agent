@@ -99,7 +99,7 @@ fn environment_flags_and_login_prompt_in_a_noninteractive_process() {
 #[tokio::test]
 async fn fresh_openai_login_rejects_nous() {
     if std::env::var(PROBE_MODE).as_deref() == Ok("unsupported-login") {
-        let cli = <Cli as clap::Parser>::try_parse_from(["hermes-agent-ultra"])
+        let cli = <Cli as clap::Parser>::try_parse_from(["reformed"])
             .expect("parse the default CLI options");
         let result = run_fresh_openai_oneshot_login(&cli, "nous").await;
         let Err(AgentError::Config(message)) = result else {

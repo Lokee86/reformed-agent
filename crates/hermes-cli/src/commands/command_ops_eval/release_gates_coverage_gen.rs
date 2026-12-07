@@ -32,7 +32,7 @@ fn recommendations_all_failing_with_empty_objective() {
     );
     assert_eq!(
         recs[0]["command"],
-        "/ops gate status && hermes-ultra doctor --deep --snapshot"
+        "/ops gate status && reformed doctor --deep --snapshot"
     );
     assert_eq!(recs[1]["id"], "EVAL_REGRESSION");
     assert_eq!(recs[1]["reason"], "Eval trend gate failed.");
@@ -72,7 +72,7 @@ fn recommendations_promote_baseline_when_all_pass() {
         recs[0]["reason"],
         "All enabled native sections passed; safe to store this run as a quality baseline. Objective: ship it."
     );
-    assert_eq!(recs[0]["command"], "hermes-ultra doctor --deep --snapshot");
+    assert_eq!(recs[0]["command"], "reformed doctor --deep --snapshot");
 
     let recs_empty = build_self_evolution_recommendations_native("", &sections);
     assert_eq!(

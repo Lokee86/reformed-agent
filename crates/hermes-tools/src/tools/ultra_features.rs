@@ -727,11 +727,15 @@ fn uri_to_local_path(uri: &str, state: &UltraFeatureState) -> Option<PathBuf> {
 }
 
 async fn github_resource(kind: &str, spec: &str) -> Result<String, ToolError> {
+    github_resource_at("https://api.github.com", kind, spec).await
+}
+
+async fn github_resource_at(api: &str, kind: &str, spec: &str) -> Result<String, ToolError> {
     let (owner, repo, number) = parse_github_spec(spec)?;
-    let url = format!("https://api.github.com/repos/{owner}/{repo}/{kind}/{number}");
+    let url = format!("{api}/repos/{owner}/{repo}/{kind}/{number}");
     let mut req = reqwest::Client::new()
         .get(url)
-        .header("User-Agent", "hermes-agent-ultra");
+        .header("User-Agent", "reformed-agent");
     if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
         if !token.trim().is_empty() {
             req = req.bearer_auth(token);
@@ -1370,7 +1374,7 @@ fn dap_initialize_packet() -> String {
         "seq":1,
         "type":"request",
         "command":"initialize",
-        "arguments":{"adapterID":"hermes-debug-probe","clientID":"hermes-agent-ultra","clientName":"Reformed Agent","linesStartAt1":true,"columnsStartAt1":true,"supportsVariableType":true,"supportsRunInTerminalRequest":false}
+        "arguments":{"adapterID":"hermes-debug-probe","clientID":"reformed-agent","clientName":"Reformed Agent","linesStartAt1":true,"columnsStartAt1":true,"supportsVariableType":true,"supportsRunInTerminalRequest":false}
     }).to_string();
     format!("Content-Length: {}\r\n\r\n{}", body.len(), body)
 }
@@ -2920,6 +2924,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn github_resources_are_requested_under_the_agents_name() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let api = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo/pulls/7"))
+            .and(header("User-Agent", "reformed-agent"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("pull request seven"))
+            .mount(&api)
+            .await;
+        let base = api.uri();
+        let read = |spec: &'static str| github_resource_at(&base, "pulls", spec);
+        assert_eq!(read("owner/repo/7").await.unwrap(), "pull request seven");
+        let missing = read("owner/repo/8").await.unwrap_err().to_string();
+        assert!(missing.contains("GitHub returned 404"), "{missing}");
+    }
+
+    #[tokio::test]
     async fn hash_edit_rejects_stale_hash_and_applies_prefix_hash() {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("a.rs");
@@ -3149,7 +3172,7 @@ mod tests {
             &[
                 ("HOME", Some(&home)),
                 ("HERMES_HOME", Some(&profile)),
-                ("HERMES_AGENT_ULTRA_HOME", None),
+                ("REFORMED_AGENT_HOME", None),
                 ("HERMES_WRITE_SAFE_ROOT", None),
             ],
             || {
@@ -3212,7 +3235,7 @@ mod tests {
             &[
                 ("HOME", Some(&home)),
                 ("HERMES_HOME", Some(&profile)),
-                ("HERMES_AGENT_ULTRA_HOME", None),
+                ("REFORMED_AGENT_HOME", None),
                 ("HERMES_WRITE_SAFE_ROOT", None),
             ],
             || {

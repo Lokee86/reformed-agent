@@ -282,7 +282,7 @@ async fn fetch_skills_sh_search_results(
         .get(search_url)
         .query(&[("q", query), ("limit", capped_limit.as_str())])
         .header("Accept", "application/json")
-        .header("User-Agent", "hermes-agent-ultra")
+        .header("User-Agent", "reformed-agent")
         .timeout(std::time::Duration::from_secs(20))
         .send()
         .await

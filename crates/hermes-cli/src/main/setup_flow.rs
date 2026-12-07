@@ -766,7 +766,7 @@ fn merge_missing_env_keys(src: &Path, dst: &Path, label: &str) -> Result<usize, 
         out.push('\n');
     }
     out.push_str(&format!(
-        "# Imported by `hermes-ultra setup` from {label}\n"
+        "# Imported by `reformed setup` from {label}\n"
     ));
     for line in &to_import {
         out.push_str(line);
@@ -1472,10 +1472,10 @@ async fn run_setup(cli: Cli) -> Result<(), AgentError> {
     }
 
     println!(
-        "\nSetup complete! Run `hermes-ultra` (or `hermes-agent-ultra`) to start an interactive session."
+        "\nSetup complete! Run `reformed` to start an interactive session."
     );
     println!(
-        "Run `hermes-ultra doctor` (or `hermes-agent-ultra doctor`) to check system requirements."
+        "Run `reformed doctor` to check system requirements."
     );
     Ok(())
 }

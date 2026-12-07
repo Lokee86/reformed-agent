@@ -8,16 +8,16 @@ Usage: scripts/status-upstream-webhook-launchd.sh [options]
 Show launchd status for upstream webhook listener + worker.
 
 Options:
-  --label-prefix <prefix> launchd label prefix (default: com.hermes_agent_ultra)
-  --log-dir <path>        Log directory (default: ~/.hermes-agent-ultra/logs)
+  --label-prefix <prefix> launchd label prefix (default: com.reformed_agent)
+  --log-dir <path>        Log directory (default: ~/.reformed-agent/logs)
   --tail <n>              Tail last n lines from each log (default: 20)
   --verbose               Print full launchctl service records
   -h, --help              Show help
 USAGE
 }
 
-LABEL_PREFIX="com.hermes_agent_ultra"
-LOG_DIR="${HOME}/.hermes-agent-ultra/logs"
+LABEL_PREFIX="com.reformed_agent"
+LOG_DIR="${HOME}/.reformed-agent/logs"
 TAIL_N=20
 VERBOSE="0"
 

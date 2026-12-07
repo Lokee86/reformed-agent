@@ -27,7 +27,7 @@ fn check_spill_threshold_restoration(test_name: &str) {
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("HERMES_HOME", home.path())
-        .env("HERMES_AGENT_ULTRA_HOME", home.path())
+        .env("REFORMED_AGENT_HOME", home.path())
         .env("TERMINAL_CWD", home.path())
         .env(CHILD, "1")
         .env(THRESHOLD, ORIGINAL)

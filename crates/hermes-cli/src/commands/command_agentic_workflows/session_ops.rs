@@ -194,7 +194,7 @@ fn render_integrations_repair_steps(
     out.push_str("------------------------\n");
     let _ = writeln!(out, "provider: {}", provider);
     if !auth_ok {
-        out.push_str("- auth: FAIL -> run `/auth status` then `/auth verify` (or `hermes-ultra auth add`).\n");
+        out.push_str("- auth: FAIL -> run `/auth status` then `/auth verify` (or `reformed auth add`).\n");
     } else {
         out.push_str("- auth: PASS\n");
     }
@@ -561,7 +561,7 @@ fn handle_feedback_command(app: &mut App, args: &[&str]) -> Result<CommandResult
     if args.is_empty() {
         emit_command_output(
             app,
-            "Usage: /feedback <note>\nStores a local feedback record at ~/.hermes-agent-ultra/logs/feedback.ndjson.",
+            "Usage: /feedback <note>\nStores a local feedback record at ~/.reformed-agent/logs/feedback.ndjson.",
         );
         return Ok(CommandResult::Handled);
     }

@@ -438,7 +438,7 @@ fn handle_handoff_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
         emit_command_output(
             app,
             format!(
-                "Usage: /handoff <platform>\nConfigured platforms: {}\nThis queues a handoff request under ~/.hermes-agent-ultra/handoff_requests for gateway pickup.",
+                "Usage: /handoff <platform>\nConfigured platforms: {}\nThis queues a handoff request under ~/.reformed-agent/handoff_requests for gateway pickup.",
                 configured_text
             ),
         );

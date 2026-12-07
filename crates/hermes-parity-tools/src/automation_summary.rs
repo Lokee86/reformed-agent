@@ -92,7 +92,7 @@ pub struct AutomationSummaryArgs {
     #[arg(long, default_value_t = env_get("AUTOMATION_SUMMARY_CONTEXT_FILE_NAME", "ops/automation-summary.md"))]
     pub(crate) context_file_name: String,
     /// Agent id recorded in summary metadata
-    #[arg(long, default_value_t = env_get("AUTOMATION_SUMMARY_CONTEXT_AGENT_ID", "hermes_ultra_automation"))]
+    #[arg(long, default_value_t = env_get("AUTOMATION_SUMMARY_CONTEXT_AGENT_ID", "reformed_agent_automation"))]
     context_agent_id: String,
     /// ContextLattice write timeout seconds
     #[arg(long, default_value_t = default_timeout_secs(), allow_negative_numbers = true)]

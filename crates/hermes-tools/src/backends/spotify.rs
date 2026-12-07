@@ -262,7 +262,7 @@ fn auth_store_candidates() -> Vec<PathBuf> {
     }
     candidates.push(hermes_config::paths::auth_json_path());
     if let Some(home) = user_home_dir() {
-        candidates.push(home.join(".hermes-agent-ultra").join("auth.json"));
+        candidates.push(home.join(".reformed-agent").join("auth.json"));
         candidates.push(home.join(".hermes").join("auth.json"));
     }
 

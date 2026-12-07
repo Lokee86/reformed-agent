@@ -221,7 +221,7 @@ mod tests {
         reset();
         let tmp = tempfile::tempdir().expect("tempdir");
         for (dir, key) in [
-            (".hermes-agent-ultra", "OWN_HOME_KEY"),
+            (".reformed-agent", "OWN_HOME_KEY"),
             (".hermes", "UPSTREAM_HOME_KEY"),
         ] {
             std::fs::create_dir_all(tmp.path().join(dir)).expect("home dir");
@@ -237,7 +237,7 @@ mod tests {
             .expect("write config");
         }
         let _hermes_home = EnvVarGuard::remove("HERMES_HOME");
-        let _ultra_home = EnvVarGuard::remove("HERMES_AGENT_ULTRA_HOME");
+        let _ultra_home = EnvVarGuard::remove("REFORMED_AGENT_HOME");
         let _home = EnvVarGuard::set("HOME", tmp.path());
         reset_config_passthrough_cache_for_tests();
 

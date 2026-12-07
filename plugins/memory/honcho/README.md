@@ -309,7 +309,7 @@ Presets:
 ## CLI Commands
 
 The Rust runtime currently supports direct setup and chat tools. Legacy
-`hermes honcho ...` Python plugin commands are not dispatched in Ultra.
+`hermes honcho ...` Python plugin commands are not dispatched in Reformed Agent.
 
 | Command | Description |
 |---------|-------------|

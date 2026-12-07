@@ -12,6 +12,13 @@ fn mock_roots() -> (PathBuf, PathBuf) {
 }
 
 #[test]
+fn profile_entries_consume_the_shared_probe_budget() {
+    let mut budget = ReadChainBudget::new(8, 1);
+    assert!(budget.visit_profile_entry().is_ok());
+    assert!(budget.visit_profile_entry().is_err());
+}
+
+#[test]
 fn cached_symlink_hops_still_consume_chain_budget_across_walks() {
     let (root, _) = mock_roots();
     let sym = root.join("loop-link");
