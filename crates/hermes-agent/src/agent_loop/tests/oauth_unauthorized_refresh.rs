@@ -814,7 +814,8 @@
             .await;
         let provider = UnauthorizedUntilRefreshed::new("old-access", "unused");
         let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider);
-        let locked = agent.lock_oauth_store().await.expect("store lock");
+        let oauth = agent.oauth_refresher();
+        let locked = oauth.lock_oauth_store().await.expect("store lock");
         let entries = AgentLoop::read_oauth_store(&locked.path)
             .await
             .expect("stored credential");
@@ -830,7 +831,7 @@
         if !writable {
             set_mode(0o500);
         }
-        let minted = agent
+        let minted = oauth
             .refresh_oauth_store_entry(&locked, "anthropic", &entries["anthropic"])
             .await;
         #[cfg(unix)]

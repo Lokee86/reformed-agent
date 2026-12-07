@@ -78,6 +78,12 @@ fn request(provider: Arc<CacheProvider>, model: &str, extra_body: Option<Value>)
         extra_body,
         usage: usage(0, 50_000),
         sent_at: tokio::time::Instant::now(),
+        provider_name: String::new(),
+        oauth: OAuthRefresher {
+            tokens_path: std::path::PathBuf::new(),
+            runtime_providers: HashMap::new(),
+            oauth_refresh_backoff: Arc::default(),
+        },
     }
 }
 
