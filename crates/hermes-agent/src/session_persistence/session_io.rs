@@ -33,6 +33,25 @@ impl SessionPersistence {
         platform: Option<&str>,
         system_prompt: Option<&str>,
     ) -> Result<(), AgentError> {
+        self.persist_session_with_capture(
+            session_id, compressed, messages, model, platform, system_prompt, |_, _| Ok(()),
+        )
+    }
+
+    /// Save a transcript and its host-provided capture in the same transaction.
+    /// A capture error rolls back both writes. The hook must not commit or do
+    /// external I/O; it is invoked only after the transcript rows are written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn persist_session_with_capture(
+        &self,
+        session_id: &str,
+        compressed: &[Vec<Message>],
+        messages: &[Message],
+        model: Option<&str>,
+        platform: Option<&str>,
+        system_prompt: Option<&str>,
+        capture: impl FnOnce(&rusqlite::Transaction<'_>, &str) -> Result<(), AgentError>,
+    ) -> Result<(), AgentError> {
         self.write_session(|tx| {
             Self::upsert_session(
                 tx,
@@ -46,7 +65,7 @@ impl SessionPersistence {
             for transcript in compressed {
                 Self::insert_compressed_parent(tx, session_id, transcript)?;
             }
-            Ok(())
+            capture(tx, session_id)
         })
     }
 
@@ -419,6 +438,17 @@ impl SessionPersistence {
         session_id: &str,
         user_turns_back: usize,
     ) -> Result<Option<RewindOutcome>, AgentError> {
+        self.rewind_active_user_turns_with(session_id, user_turns_back, |_, _, _| Ok(()))
+    }
+
+    /// Record the host's rewind alongside the transcript edit. The hook sees
+    /// the logical session and target row before that row is made inactive.
+    pub fn rewind_active_user_turns_with(
+        &self,
+        session_id: &str,
+        user_turns_back: usize,
+        record: impl FnOnce(&rusqlite::Transaction<'_>, &str, i64) -> Result<(), AgentError>,
+    ) -> Result<Option<RewindOutcome>, AgentError> {
         let session_id = session_id.trim();
         if session_id.is_empty() || !self.db_path.exists() {
             return Ok(None);
@@ -460,6 +490,7 @@ impl SessionPersistence {
         let tx = conn
             .unchecked_transaction()
             .map_err(|e| AgentError::Io(format!("Failed to open rewind transaction: {e}")))?;
+        record(&tx, session_id, target_message_id)?;
         let inactive_count = tx
             .execute(
                 "UPDATE messages

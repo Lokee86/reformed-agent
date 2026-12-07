@@ -2599,3 +2599,84 @@ fn messages_saved_without_the_insert_trigger_are_indexed_when_it_returns() {
     assert_eq!(fts_hits(&conn, "mango"), 1);
     fts_index_check(&conn).expect("the index matches messages");
 }
+
+#[test]
+fn host_capture_and_rewind_share_the_transcript_transaction() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(tmp.path());
+    let before = vec![Message::user("original")];
+    store
+        .persist_session_after_compression("logical", &[], &before, None, None, None)
+        .unwrap();
+    let mut after = before.clone();
+    after.push(Message::user("new turn"));
+
+    let capture = |tx: &rusqlite::Transaction<'_>, id: &str| {
+        assert_eq!(id, "logical");
+        let count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND active = 1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+        tx.execute_batch("CREATE TABLE fixture_capture (id TEXT NOT NULL);")
+            .unwrap();
+        tx.execute("INSERT INTO fixture_capture VALUES (?1)", [id])
+            .unwrap();
+    };
+
+    assert!(store
+        .persist_session_with_capture("logical", &[], &after, None, None, None, |tx, id| {
+            capture(tx, id);
+            Err(AgentError::Io("refuse capture".into()))
+        })
+        .is_err());
+    assert_eq!(store.load_session("logical").unwrap(), before);
+
+    store
+        .persist_session_with_capture("logical", &[], &after, None, None, None, |tx, id| {
+            capture(tx, id);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(store.load_session("logical").unwrap(), after);
+
+    assert!(store
+        .rewind_active_user_turns_with("logical", 1, |tx, id, target| {
+            assert_eq!(id, "logical");
+            let body: String = tx
+                .query_row(
+                    "SELECT content FROM messages WHERE id = ?1 AND active = 1",
+                    [target],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(body, "new turn");
+            tx.execute("DELETE FROM fixture_capture WHERE id = ?1", [id])
+                .unwrap();
+            Err(AgentError::Io("refuse rewind".into()))
+        })
+        .is_err());
+    assert_eq!(store.load_session("logical").unwrap(), after);
+
+    let outcome = store
+        .rewind_active_user_turns_with("logical", 1, |tx, id, _| {
+            assert_eq!(
+                tx.execute("DELETE FROM fixture_capture WHERE id = ?1", [id])
+                    .unwrap(),
+                1
+            );
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(outcome.target_content.as_deref(), Some("new turn"));
+    assert_eq!(
+        SessionPersistence::new(tmp.path())
+            .load_session("logical")
+            .unwrap(),
+        before
+    );
+}

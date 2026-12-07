@@ -594,6 +594,16 @@ impl SessionManager {
         (entry.generation == expected?).then(action)
     }
 
+    pub(crate) async fn logical_session_id(
+        &self,
+        session_key: &str,
+        generation: &SessionGeneration,
+    ) -> Option<String> {
+        let sessions = self.sessions.read().await;
+        let entry = sessions.get(session_key)?;
+        (&entry.generation == generation).then(|| entry.session.id.clone())
+    }
+
     /// Reset a session by key, clearing all messages.
     pub async fn reset_session(&self, session_id: &str) {
         let _ = self.reset_session_with_snapshots(session_id).await;
@@ -622,6 +632,37 @@ impl SessionManager {
         }
         entry.session.last_active_at = Timestamp::now();
         Some(update(&mut entry.session.messages))
+    }
+
+    pub(crate) async fn rewind_turn_messages(
+        &self,
+        session_key: &str,
+        generation: &SessionGeneration,
+        update: impl FnOnce(&mut Vec<Message>) -> usize,
+        persist: impl FnOnce(&str, usize) -> Result<(), String>,
+    ) -> Result<Option<usize>, String> {
+        let mut sessions = self.sessions.write().await;
+        let Some(entry) = sessions
+            .get_mut(session_key)
+            .filter(|entry| &entry.generation == generation)
+        else {
+            return Ok(None);
+        };
+        let messages = &mut entry.session.messages;
+        let mut next = messages.clone();
+        let removed = update(&mut next);
+        let removed_user_turns = messages
+            .get(next.len()..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|message| message.role == hermes_core::MessageRole::User)
+            .count();
+        if removed_user_turns > 0 {
+            persist(&entry.session.id, removed_user_turns)?;
+        }
+        *messages = next;
+        entry.session.last_active_at = Timestamp::now();
+        Ok(Some(removed))
     }
 
     pub(crate) async fn replace_turn_messages_if_unchanged(
@@ -1275,6 +1316,64 @@ mod tests {
             .await
             .is_none());
         assert_eq!(manager.expire_idle_sessions().await, 0);
+    }
+
+    #[tokio::test]
+    async fn host_rewind_checks_the_logical_session_before_mutating_live_messages() {
+        let manager = SessionManager::new(SessionConfig::default());
+        let key = "telegram:rewind-fixture";
+        let admission = manager
+            .admit_session("telegram", "rewind-fixture", "user1", None)
+            .await
+            .unwrap();
+        let generation = &admission.generation;
+        let id = manager.logical_session_id(key, generation).await.unwrap();
+        assert_ne!(id, key);
+        manager.add_message(key, Message::user("question")).await;
+        manager.add_message(key, Message::assistant("answer")).await;
+        let original = manager.turn_messages(key, generation).await.unwrap();
+        let remove = |messages: &mut Vec<Message>| {
+            let count = messages.len();
+            messages.clear();
+            count
+        };
+        assert!(manager
+            .rewind_turn_messages(key, generation, remove, |session_id, user_turns| {
+                assert_eq!(session_id, id);
+                assert_eq!(user_turns, 1);
+                Err("storage failed".into())
+            })
+            .await
+            .is_err());
+        assert_eq!(
+            manager.turn_messages(key, generation).await.unwrap(),
+            original
+        );
+        assert_eq!(
+            manager
+                .rewind_turn_messages(key, &SessionGeneration::default(), remove, |_, _| panic!(
+                    "stale generations cannot call the handler"
+                ))
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            manager
+                .rewind_turn_messages(key, generation, remove, |session_id, user_turns| {
+                    assert_eq!(session_id, id);
+                    assert_eq!(user_turns, 1);
+                    Ok(())
+                })
+                .await
+                .unwrap(),
+            Some(2)
+        );
+        assert!(manager
+            .turn_messages(key, generation)
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
