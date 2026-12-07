@@ -1,11 +1,16 @@
 //! Docker terminal backend – executes commands inside Docker containers.
 
+use std::path::Path;
+
 use async_trait::async_trait;
 use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
 
 use crate::shell::{bounded, output_with_stdin, quote_path, read_command, write_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
+
+const LAUNCH_TIMEOUT_SECS: u64 = 120;
+const CLEANUP_TIMEOUT_SECS: u64 = 10;
 
 /// A `docker` command with `args`, killed when dropped, as a timeout drops it.
 fn docker<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> TokioCommand {
@@ -99,7 +104,7 @@ impl DockerBackend {
     }
 
     fn build_run_args(&self, image: &str) -> Vec<String> {
-        let mut args = vec!["run".to_string(), "-d".to_string(), "--tty".to_string()];
+        let mut args = vec!["-d".to_string(), "--tty".to_string()];
         if !self.container_persistent {
             args.push("--rm".to_string());
         }
@@ -169,25 +174,78 @@ impl DockerBackend {
 
         tracing::info!("Creating Docker container from image: {}", image);
 
-        let args = self.build_run_args(image);
-
-        let output = docker(&args)
-            .output()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to create Docker container: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(AgentError::Io(format!(
-                "Failed to create Docker container: {}",
-                stderr
-            )));
-        }
-
-        let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let id = self.launch_container(image, LAUNCH_TIMEOUT_SECS).await?;
         tracing::info!("Created container: {}", id);
         *cached_id = Some(id.clone());
         Ok(id)
+    }
+
+    async fn launch_container(&self, image: &str, timeout_secs: u64) -> Result<String, AgentError> {
+        // Docker writes the ID before attempting to start the new container.
+        let launch_dir = tempfile::tempdir().map_err(|error| {
+            AgentError::Io(format!(
+                "Failed to prepare Docker container ID file: {error}"
+            ))
+        })?;
+        let cid_file = launch_dir.path().join("container-id");
+        let result = bounded(timeout_secs, "Docker container launch", async {
+            let output = docker(["run", "--cidfile"])
+                .arg(&cid_file)
+                .args(self.build_run_args(image))
+                .output()
+                .await
+                .map_err(|error| {
+                    AgentError::Io(format!("Failed to create Docker container: {error}"))
+                })?;
+            if !output.status.success() {
+                return Err(AgentError::Io(format!(
+                    "Failed to create Docker container: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                )));
+            }
+            let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if id.is_empty() {
+                return Err(AgentError::Io(
+                    "Docker did not return a container ID after launch".into(),
+                ));
+            }
+            Ok(id)
+        })
+        .await;
+        if result.is_err() {
+            Self::cleanup_failed_launch(&cid_file).await;
+        }
+        result
+    }
+
+    async fn cleanup_failed_launch(cid_file: &Path) {
+        let Ok(container_id) = tokio::fs::read_to_string(cid_file).await else {
+            return;
+        };
+        let container_id = container_id.trim();
+        if container_id.len() != 64 || !container_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return;
+        }
+        let result = bounded(
+            CLEANUP_TIMEOUT_SECS,
+            "Docker failed-launch cleanup",
+            async {
+                let output = docker(["rm", "--force", "--volumes", "--", container_id])
+                    .output()
+                    .await
+                    .map_err(|error| AgentError::Io(error.to_string()))?;
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if output.status.success() || container_gone_message(&stderr) {
+                    Ok(())
+                } else {
+                    Err(AgentError::Io(stderr.into_owned()))
+                }
+            },
+        )
+        .await;
+        if let Err(error) = result {
+            tracing::warn!(container_id, %error, "Could not remove Docker container after failed launch");
+        }
     }
 
     fn truncate_output(&self, s: String) -> String {
