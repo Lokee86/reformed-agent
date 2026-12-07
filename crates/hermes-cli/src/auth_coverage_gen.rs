@@ -177,6 +177,11 @@ fn blank_nous_access_token_is_rejected_without_overwriting_the_agent_key() {
 
 #[tokio::test]
 async fn nous_refresh_rejects_missing_tokens_and_invalid_portal_urls() {
+    // The refresh probes the auth store before its request: keep that probe off the real home.
+    let _guard = crate::test_env_lock::lock_async().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let prev_auth_file = std::env::var_os("HERMES_AUTH_FILE");
+    std::env::set_var("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let mut state = nous_fixture("fixture-access");
     for refresh_token in [None, Some(" \t ".to_owned())] {
@@ -199,6 +204,8 @@ async fn nous_refresh_rejects_missing_tokens_and_invalid_portal_urls() {
             if message.starts_with("Nous OAuth refresh failed:")
     ));
     assert_eq!(serde_json::to_value(&state).unwrap(), before);
+    let key = "HERMES_AUTH_FILE";
+    prev_auth_file.map_or_else(|| std::env::remove_var(key), |v| std::env::set_var(key, v));
 }
 
 #[cfg(unix)]

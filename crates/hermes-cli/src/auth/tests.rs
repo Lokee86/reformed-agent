@@ -11,7 +11,7 @@ fn encode_nous_test_jwt(claims: Value) -> String {
     )
 }
 
-fn nous_test_jwt(seconds: i64, scope: Value) -> String {
+pub(super) fn nous_test_jwt(seconds: i64, scope: Value) -> String {
     encode_nous_test_jwt(serde_json::json!({
         "exp": jiff::Timestamp::now().as_second() + seconds,
         "scope": scope,

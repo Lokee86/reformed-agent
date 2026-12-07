@@ -1,5 +1,8 @@
 use super::*;
 
+// Cases that fail before the store is probed.
+const UNUSED_STORE: &str = "unused-store.json";
+
 fn sample_credential(provider: &str, refresh_token: Option<&str>) -> OAuthCredential {
     OAuthCredential {
         provider: provider.to_string(),
@@ -97,7 +100,7 @@ fn nous_auth_error_requires_fresh_login_ignores_other_errors() {
 #[tokio::test]
 async fn refresh_oauth_store_credential_requires_refresh_token() {
     let cred = sample_credential("openai", None);
-    match refresh_oauth_store_credential("openai", &cred).await {
+    match refresh_oauth_store_credential("openai", &cred, Path::new(UNUSED_STORE)).await {
         Err(AgentError::AuthFailed(msg)) => {
             assert!(msg.contains("refresh token missing"), "{msg}");
             assert!(msg.contains("openai"), "{msg}");
@@ -110,7 +113,7 @@ async fn refresh_oauth_store_credential_requires_refresh_token() {
 #[tokio::test]
 async fn refresh_oauth_store_credential_rejects_blank_refresh_token() {
     let cred = sample_credential("anthropic", Some("   "));
-    match refresh_oauth_store_credential("anthropic", &cred).await {
+    match refresh_oauth_store_credential("anthropic", &cred, Path::new(UNUSED_STORE)).await {
         Err(AgentError::AuthFailed(msg)) => {
             assert!(msg.contains("refresh token missing"), "{msg}");
             assert!(msg.contains("anthropic"), "{msg}");
@@ -123,7 +126,7 @@ async fn refresh_oauth_store_credential_rejects_blank_refresh_token() {
 #[tokio::test]
 async fn refresh_oauth_store_credential_rejects_unconfigured_provider() {
     let cred = sample_credential("nous", Some("refresh-token-value"));
-    match refresh_oauth_store_credential("nous", &cred).await {
+    match refresh_oauth_store_credential("nous", &cred, Path::new(UNUSED_STORE)).await {
         Err(AgentError::AuthFailed(msg)) => {
             assert!(msg.contains("OAuth refresh not configured"), "{msg}");
             assert!(msg.contains("nous"), "{msg}");
@@ -131,6 +134,31 @@ async fn refresh_oauth_store_credential_rejects_unconfigured_provider() {
         Err(other) => panic!("unexpected error: {other}"),
         Ok(_) => panic!("expected error for unconfigured provider"),
     }
+}
+
+#[tokio::test]
+async fn codex_refresh_sends_nothing_when_its_store_cannot_be_written() {
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test_name =
+        format!("{module}::codex_refresh_sends_nothing_when_its_store_cannot_be_written");
+    if !crate::isolated_test_profile::enter(&test_name) {
+        return;
+    }
+
+    let server = wiremock::MockServer::start().await;
+    std::env::set_var(
+        "HERMES_OPENAI_CODEX_OAUTH_TOKEN_URL",
+        format!("{}/refresh", server.uri()),
+    );
+    let home = tempfile::tempdir().unwrap();
+    let blocker = home.path().join("not-a-directory");
+    std::fs::write(&blocker, "").unwrap();
+    let cred = sample_credential("openai-codex", Some("fixture-single-use-renewal"));
+
+    let result =
+        refresh_oauth_store_credential("openai-codex", &cred, &blocker.join("tokens.json")).await;
+    assert!(matches!(result, Err(AgentError::Io(_))));
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -176,7 +204,7 @@ async fn auth_verify_refreshes_a_fixture_credential_and_keeps_it_on_rejection() 
         .expect(1)
         .mount(&server)
         .await;
-    let verified = verify_single_oauth_provider(provider, &store, &manager)
+    let verified = verify_single_oauth_provider(provider, &store, &manager, &credential_store)
         .await
         .unwrap();
     assert_eq!(verified.outcome.as_str(), "valid_refreshed");
@@ -188,9 +216,14 @@ async fn auth_verify_refreshes_a_fixture_credential_and_keeps_it_on_rejection() 
     assert_eq!(saved.refresh_token.as_deref(), Some("fixture-updated-renewal"));
     assert!(saved.expires_at.is_some());
     assert!(!saved.is_expired(60));
-    run_auth_verify(provider, &reopened, &AuthManager::new(reopened.clone()))
-        .await
-        .unwrap();
+    run_auth_verify(
+        provider,
+        &reopened,
+        &AuthManager::new(reopened.clone()),
+        &credential_store,
+    )
+    .await
+    .unwrap();
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 
     set_endpoint("/declined");
@@ -204,7 +237,7 @@ async fn auth_verify_refreshes_a_fixture_credential_and_keeps_it_on_rejection() 
         .mount(&server)
         .await;
     manager.save_credential(expired.clone()).await.unwrap();
-    let rejected = verify_single_oauth_provider(provider, &store, &manager)
+    let rejected = verify_single_oauth_provider(provider, &store, &manager, &credential_store)
         .await
         .unwrap();
     assert_eq!(rejected.outcome.as_str(), "refresh_failed");
@@ -223,7 +256,7 @@ async fn auth_verify_refreshes_a_fixture_credential_and_keeps_it_on_rejection() 
     expired.refresh_token = None;
     manager.save_credential(expired).await.unwrap();
     assert!(matches!(
-        run_auth_verify(provider, &store, &manager).await,
+        run_auth_verify(provider, &store, &manager, &credential_store).await,
         Err(AgentError::AuthFailed(ref message)) if message.contains(provider)
     ));
     assert_eq!(server.received_requests().await.unwrap().len(), 2);

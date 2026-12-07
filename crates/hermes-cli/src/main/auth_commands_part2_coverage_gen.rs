@@ -16,7 +16,8 @@ async fn fixture_vault() -> (tempfile::TempDir, FileTokenStore, AuthManager) {
 }
 
 async fn verify(provider: &str, store: &FileTokenStore, manager: &AuthManager) -> AuthVerifyResult {
-    verify_single_oauth_provider(provider, store, manager)
+    // No case here refreshes a credential, so the store path is never probed.
+    verify_single_oauth_provider(provider, store, manager, Path::new("fixture-store.json"))
         .await
         .expect("verify provider")
 }
@@ -136,7 +137,7 @@ async fn other_provider_verify_reports_env_stored_expired_and_missing_credential
     );
 
     // A provider without OAuth is reported, not counted as a failure.
-    run_auth_verify("openrouter", &store, &manager)
+    run_auth_verify("openrouter", &store, &manager, Path::new("fixture-store.json"))
         .await
         .expect("unsupported provider is not a failure");
 }

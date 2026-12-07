@@ -105,7 +105,7 @@ async fn run_auth_with_gemini_login(
 ) -> Result<(), AgentError> {
     let provider = resolve_auth_provider(provider);
     let auth_store_path = secret_vault_path_for_cli(&cli);
-    let token_store = FileTokenStore::new(auth_store_path).await?;
+    let token_store = FileTokenStore::new(&auth_store_path).await?;
     let manager = AuthManager::new(token_store.clone());
     let pool_path = auth_pool_path_for_cli(&cli);
     let mut pool_store = load_auth_pool_store(&pool_path)?;
@@ -532,7 +532,7 @@ async fn run_auth_with_gemini_login(
             return Ok(());
         }
         "verify" => {
-            run_auth_verify(&provider, &token_store, &manager).await?;
+            run_auth_verify(&provider, &token_store, &manager, &auth_store_path).await?;
             return Ok(());
         }
         "login" => {
