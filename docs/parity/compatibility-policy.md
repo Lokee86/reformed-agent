@@ -14,6 +14,9 @@ while keeping Rust-first implementation ownership.
    explicitly approved.
 5. Divergences must be declared in `docs/parity/intentional-divergence.json`.
 6. Upstream commit deltas are processed through the parity upkeep queue before release.
+7. Upstream commits wholly under trees with nothing to port (`apps/desktop/`,
+   `apps/bootstrap-installer/`, `plugin-catalog/`, `contributors/`) are `superseded` by
+   default. A commit that also touches any other path stays actionable.
 
 ## Compatibility Tiers
 1. `rust-native`: feature implemented and validated in Rust crates.

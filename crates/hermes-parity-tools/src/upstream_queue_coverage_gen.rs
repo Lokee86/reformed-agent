@@ -315,6 +315,25 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert_eq!(row.rule, "rust_primary_surface_guard");
     assert!(row.disposition.notes.contains("Rust-native architecture"));
 
+    let desktop_path = "apps/desktop/src/main.ts";
+    let row = queue
+        .row(queue_commit("desktop", "Desktop only", &[desktop_path]))
+        .unwrap();
+    assert_eq!(row.disposition.status, "superseded");
+    assert_eq!(row.rule, "unshipped_surface_guard");
+    assert!(row.disposition.notes.contains("nothing to port"));
+
+    // One file outside the unshipped surfaces keeps the commit actionable.
+    let row = queue
+        .row(queue_commit(
+            "mixed",
+            "Desktop and docs",
+            &[desktop_path, incoming_doc],
+        ))
+        .unwrap();
+    assert_eq!(row.disposition.status, "pending");
+    assert_eq!(row.rule, "default_pending");
+
     let row = queue
         .row(queue_commit("mirror", "Same binary", &[binary_path]))
         .unwrap();

@@ -14,7 +14,10 @@ use crate::decimal_limit::{self, DecimalLimit};
 use crate::git::{ensure_remote, fetch_remote_branch, git, git_text, python_lines, python_words};
 use crate::py::{self, Py};
 use crate::report_io::{resolve_argument, write_reports};
-use classification::{classify_ticket, python_test_only, rust_primary_surface_only, ticket_name};
+use classification::{
+    classify_ticket, python_test_only, rust_primary_surface_only, ticket_name,
+    unshipped_surface_only,
+};
 use state::{shown_path, Disposition, Overrides, Prior};
 
 #[derive(Args, Debug)]
@@ -213,6 +216,12 @@ impl Queue<'_> {
                 ))
             } else if rust_primary {
                 Some(("superseded", "rust-primary parity policy: upstream Python runtime surface commit is covered by Rust-native architecture and tracked via Rust gates".to_owned(), "rust_primary_surface_guard"))
+            } else if unshipped_surface_only(&files) {
+                Some((
+                    "superseded",
+                    "unshipped surface: upstream desktop app, plugin catalogue or contributor record commit has nothing to port".to_owned(),
+                    "unshipped_surface_guard",
+                ))
             } else if self.mirrored(&files)? {
                 Some((
                     "mirrored",
