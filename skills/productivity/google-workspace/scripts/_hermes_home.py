@@ -1,53 +1,37 @@
-"""Resolve HERMES_HOME for standalone skill scripts.
-
-Skill scripts may run outside the Hermes process (e.g. system Python,
-nix env, CI) where ``hermes_constants`` is not importable.  This module
-provides the same ``get_hermes_home()`` and ``display_hermes_home()``
-contracts as ``hermes_constants`` without requiring it on ``sys.path``.
-
-When ``hermes_constants`` IS available it is used directly so that any
-future enhancements (profile resolution, Docker detection, etc.) are
-picked up automatically.  The fallback path replicates the core logic
-from ``hermes_constants.py`` using only the stdlib.
-
-All scripts under ``google-workspace/scripts/`` should import from here
-instead of duplicating the ``HERMES_HOME = Path(os.getenv(...))`` pattern.
-"""
+"""Resolve the Reformed Agent profile for standalone Google Workspace scripts."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
-try:
-    from hermes_constants import display_hermes_home as display_hermes_home
-    from hermes_constants import get_hermes_home as get_hermes_home
-except (ModuleNotFoundError, ImportError):
+_DATA_MARKERS = ("config.yaml", "cli-config.yaml", "gateway.json", "state.db", "auth.json", ".env", "profiles")
+"""What makes a home hold a user's data, as the agent decides it."""
 
-    def get_hermes_home() -> Path:
-        """Return the Hermes home directory.
 
-        Mirrors the Rust Ultra profile rules when ``hermes_constants`` is not
-        importable: explicit ``HERMES_HOME`` first, then
-        ``HERMES_AGENT_ULTRA_HOME``, then ``~/.hermes-agent-ultra`` unless only
-        the legacy ``~/.hermes`` profile exists.
-        """
-        for key in ("HERMES_HOME", "HERMES_AGENT_ULTRA_HOME"):
-            val = os.environ.get(key, "").strip()
-            if val:
-                return Path(val)
-        primary = Path.home() / ".hermes-agent-ultra"
-        legacy = Path.home() / ".hermes"
-        if primary.exists() or not legacy.exists():
-            return primary
-        return legacy
+def get_hermes_home() -> Path:
+    for key in ("HERMES_HOME", "REFORMED_AGENT_HOME", "HERMES_AGENT_ULTRA_HOME"):
+        val = os.environ.get(key, "").strip()
+        if val:
+            return Path(os.path.expandvars(val)).expanduser()
+    # As the agent selects its home at start: an install from before the rename
+    # keeps ~/.hermes-agent-ultra when it holds a profile and ~/.reformed-agent does not.
+    root = Path.home()
+    home = root / ".reformed-agent"
+    earlier = root / ".hermes-agent-ultra"
+    def holds_data(folder: Path) -> bool:
+        return any((folder / marker).exists() for marker in _DATA_MARKERS)
 
-    def display_hermes_home() -> str:
-        """Return a user-friendly ``~/``-shortened display string.
+    if holds_data(earlier) and not holds_data(home):
+        home = earlier
+    if home.resolve().is_relative_to((root / ".hermes").resolve()):
+        raise RuntimeError(f"{home} points into the upstream Hermes profile. Select a profile with HERMES_HOME.")
+    return home
 
-        Mirrors ``hermes_constants.display_hermes_home()``."""
-        home = get_hermes_home()
-        try:
-            return "~/" + str(home.relative_to(Path.home()))
-        except ValueError:
-            return str(home)
+
+def display_hermes_home() -> str:
+    home = get_hermes_home()
+    try:
+        return "~/" + home.relative_to(Path.home()).as_posix()
+    except ValueError:
+        return str(home)

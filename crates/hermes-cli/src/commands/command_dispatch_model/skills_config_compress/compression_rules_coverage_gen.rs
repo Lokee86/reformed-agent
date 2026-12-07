@@ -195,7 +195,7 @@ fn check_policy_status_fixture(scenario: &str) {
     let project_path = cwd
         .parent()
         .expect("working directory is a subdirectory of the checkout")
-        .join(".hermes-ultra")
+        .join(".reformed-agent")
         .join("compression-rules.json");
     assert_eq!(
         resolve_compression_plane_path(" PrOjEcT ").expect("resolve the project plane"),

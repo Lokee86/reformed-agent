@@ -377,7 +377,7 @@ If this returns your user info, the token is valid. If it returns an error, gene
 pip install 'mautrix[encryption]'
 ```
 
-Hermes Agent Ultra itself is installed with the release installer or Cargo; do
+Reformed Agent itself is installed with the release installer or Cargo; do
 not install the app with Python extras.
 
 ### Encryption errors / "could not decrypt event"
@@ -558,7 +558,7 @@ FROM python:3.11-slim
 
 RUN apt-get update && apt-get install -y libolm-dev && rm -rf /var/lib/apt/lists/*
 
-CMD ["hermes-ultra", "gateway"]
+CMD ["reformed", "gateway"]
 ```
 
 That's the entire container. No API keys for OpenRouter, Anthropic, or any inference provider.

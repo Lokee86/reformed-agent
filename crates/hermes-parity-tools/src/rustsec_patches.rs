@@ -185,7 +185,7 @@ fn download_and_patch(
             "curl".to_string(),
             "-fsSL".to_string(),
             "-A".to_string(),
-            "hermes-agent-ultra-rustsec-patch-refresh/1.0".to_string(),
+            "reformed-agent-rustsec-patch-refresh/1.0".to_string(),
             "-H".to_string(),
             "Accept: application/octet-stream".to_string(),
             url,

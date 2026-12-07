@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use axum::body::Body;
 use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -19,6 +20,7 @@ use super::assets::{self, Bootstrap};
 use super::credential::{self, Credential};
 use super::handoff::{self, Kind, Tickets};
 use super::settings::{self, Settings};
+use super::socket_batch::{batch_names, MAX_BATCH_BODY};
 
 /// What the runtime's control socket says about the Webapp.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,6 +197,17 @@ impl Webapp {
         let credential = self.serving_credential()?;
         self.tickets
             .mint_current(kind, generation, || credential.generation())
+    }
+
+    /// [`Webapp::mint_ticket`] for `count` socket tickets at once: all of them or none.
+    pub fn mint_socket_tickets(
+        &self,
+        generation: u64,
+        count: usize,
+    ) -> Option<Result<Vec<String>, &'static str>> {
+        let credential = self.serving_credential()?;
+        self.tickets
+            .mint_current_many(Kind::Socket, generation, count, || credential.generation())
     }
 
     /// The credential's generation watch and a count of this open socket, for a browser socket
@@ -455,21 +468,52 @@ const UNSERVED_SOCKETS: [&str; 4] = [
     "relay",
 ];
 
-async fn socket_ticket(
-    State(webapp): State<Arc<Webapp>>,
-    ctx: Ctx,
-    Query(query): Query<HashMap<String, String>>,
-) -> Response {
-    let socket = query.get("socket").map(String::as_str).unwrap_or_default();
-    if socket != "gateway" {
-        return if UNSERVED_SOCKETS.contains(&socket) {
+/// 404 for a socket upstream mints tickets for that this build does not serve, 400 for any other
+/// but `gateway`.
+fn refuse_socket(socket: &str) -> Option<Response> {
+    (socket != "gateway").then(|| {
+        if UNSERVED_SOCKETS.contains(&socket) {
             detail(
                 StatusCode::NOT_FOUND,
                 &format!("Webapp {socket} tickets are unavailable on this surface"),
             )
         } else {
             detail(StatusCode::BAD_REQUEST, "Unknown socket")
-        };
+        }
+    })
+}
+
+/// One ticket for `?socket=`, or with a body a reconnect burst's tickets in one round trip
+/// (upstream's batch form): every name is checked before any ticket exists, and each ticket is
+/// the single form's, spent alone.
+async fn socket_ticket(
+    State(webapp): State<Arc<Webapp>>,
+    ctx: Ctx,
+    Query(query): Query<HashMap<String, String>>,
+    body: Body,
+) -> Response {
+    let socket = query.get("socket").map(String::as_str).unwrap_or_default();
+    let names = match axum::body::to_bytes(body, MAX_BATCH_BODY).await {
+        Ok(raw) => batch_names(&raw, socket),
+        Err(_) => Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("Batch ticket body exceeds {MAX_BATCH_BODY} bytes"),
+        )),
+    };
+    let names = match names {
+        Ok(names) => names,
+        Err((status, text)) => return detail(status, &text),
+    };
+    if names.is_some() && (query.contains_key("plugin") || query.contains_key("connection_id")) {
+        return detail(
+            StatusCode::BAD_REQUEST,
+            "Plugin and connection scopes are minted one ticket per request",
+        );
+    }
+    let single = [socket.to_owned()];
+    let asked = names.as_deref().unwrap_or(&single[..]);
+    if let Some(refused) = asked.iter().find_map(|name| refuse_socket(name)) {
+        return refused;
     }
     let Some(generation) = browser_generation(&ctx) else {
         return detail(StatusCode::UNAUTHORIZED, "Unauthorized");
@@ -477,10 +521,23 @@ async fn socket_ticket(
     if let Err(e) = served_profile(&ctx.api, query.get("profile").map(String::as_str)) {
         return e.into_response();
     }
-    match webapp.mint_ticket(Kind::Socket, generation) {
-        Some(Ok(ticket)) => no_store(
-            Json(json!({"ticket": ticket, "ttl_seconds": handoff::SOCKET_TTL.as_secs()}))
-                .into_response(),
+    let ttl = handoff::SOCKET_TTL.as_secs();
+    match webapp.mint_socket_tickets(generation, asked.len()) {
+        Some(Ok(tickets)) => no_store(
+            Json(match names {
+                None => json!({"ticket": tickets[0], "ttl_seconds": ttl}),
+                Some(names) => {
+                    let tickets: Vec<Value> = names
+                        .iter()
+                        .zip(&tickets)
+                        .map(|(socket, ticket)| {
+                            json!({"socket": socket, "ticket": ticket, "ttl_seconds": ttl})
+                        })
+                        .collect();
+                    json!({"tickets": tickets, "ttl_seconds": ttl})
+                }
+            })
+            .into_response(),
         ),
         Some(Err(e)) => detail(StatusCode::TOO_MANY_REQUESTS, e),
         None => detail(StatusCode::UNAUTHORIZED, "Unauthorized"),
@@ -664,6 +721,99 @@ mod tests {
         assert_eq!(posted.status(), StatusCode::NOT_FOUND);
     }
 
+    /// Upstream's batch form: one request mints a reconnect burst's tickets in the order asked,
+    /// each spent once; a refused name, scope, count or body refuses the whole request, and the
+    /// body-less form keeps its single answer.
+    #[tokio::test]
+    async fn a_reconnect_burst_mints_its_socket_tickets_in_one_request() {
+        let home = tempfile::tempdir().unwrap();
+        let dist = tempfile::tempdir().unwrap();
+        let (_listener, webapp) =
+            bind_with(home.path(), on(free_port()), Some(dist.path().into())).unwrap();
+        let chat = crate::Chat::new(hermes_config::load_config(home.path().to_str()).unwrap());
+        let api = Arc::new(super::super::api::Api {
+            chat: Arc::new(chat),
+            home: Some(home.path().into()),
+            profile: webapp.profile().to_string(),
+        });
+        let token = webapp.credential.as_ref().unwrap().current(1).unwrap();
+        let admitted = webapp.admit_browser(&token).unwrap();
+        let post = |query: &[(&str, &str)], body: &str| {
+            let query: HashMap<String, String> = query
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let ctx = Ctx {
+                api: Arc::clone(&api),
+                caller: Caller::Browser {
+                    generation: admitted,
+                },
+            };
+            let body = Body::from(body.to_owned());
+            socket_ticket(State(Arc::clone(&webapp)), ctx, Query(query), body)
+        };
+        let answer = |response: Response| async move {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&body).unwrap()
+        };
+
+        let burst = answer(post(&[], r#"{"sockets": ["gateway", "gateway"]}"#).await).await;
+        assert_eq!(burst["ttl_seconds"], 30);
+        let tickets = burst["tickets"].as_array().unwrap();
+        assert_eq!(tickets.len(), 2);
+        assert_ne!(tickets[0]["ticket"], tickets[1]["ticket"]);
+        for entry in tickets {
+            assert_eq!(entry["socket"], "gateway");
+            assert_eq!(entry["ttl_seconds"], 30);
+            let ticket = entry["ticket"].as_str().unwrap();
+            assert_eq!(webapp.take_socket_ticket(ticket), Some(admitted));
+            assert_eq!(webapp.take_socket_ticket(ticket), None);
+        }
+        let counted = answer(post(&[("socket", "gateway")], r#"{"count": 3}"#).await).await;
+        assert_eq!(counted["tickets"].as_array().unwrap().len(), 3);
+        let single = answer(post(&[("socket", "gateway")], "").await).await;
+        assert!(single["ticket"].is_string(), "{single}");
+        assert!(single.get("tickets").is_none(), "{single}");
+
+        let oversized = "x".repeat(MAX_BATCH_BODY + 1);
+        let none: &[(&str, &str)] = &[];
+        for (query, body, status) in [
+            (&[("socket", "plugin")][..], "", StatusCode::BAD_REQUEST),
+            (
+                none,
+                r#"{"sockets": ["gateway", "plugin"]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                none,
+                r#"{"sockets": ["gateway", "relay"]}"#,
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                &[("plugin", "p")][..],
+                r#"{"sockets": ["gateway"]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                &[("connection_id", "c")][..],
+                r#"{"sockets": ["gateway"]}"#,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                none,
+                r#"{"socket": "gateway", "count": 65}"#,
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (none, oversized.as_str(), StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            assert_eq!(post(query, body).await.status(), status, "{query:?} {body}");
+        }
+    }
+
     /// Signing out lands between a browser request's admission and its ticket mint: the order is
     /// forced by calling the handlers with the generation admitted before it.
     #[tokio::test]
@@ -704,7 +854,8 @@ mod tests {
         let window = window_ticket(State(Arc::clone(&webapp)), ctx()).await;
         assert_eq!(window.status(), StatusCode::OK);
         let window = ticket(window).await;
-        let socket = socket_ticket(State(Arc::clone(&webapp)), ctx(), gateway()).await;
+        let socket =
+            socket_ticket(State(Arc::clone(&webapp)), ctx(), gateway(), Body::empty()).await;
         assert_eq!(socket.status(), StatusCode::OK);
         let socket = ticket(socket).await;
         // A full ticket store still answers 429, not 401.
@@ -712,14 +863,14 @@ mod tests {
         while matches!(webapp.mint_ticket(Kind::Socket, admitted), Some(Ok(_))) {}
         let full = window_ticket(State(Arc::clone(&webapp)), ctx()).await;
         assert_eq!(full.status(), StatusCode::TOO_MANY_REQUESTS);
-        let full = socket_ticket(State(Arc::clone(&webapp)), ctx(), gateway()).await;
+        let full = socket_ticket(State(Arc::clone(&webapp)), ctx(), gateway(), Body::empty()).await;
         assert_eq!(full.status(), StatusCode::TOO_MANY_REQUESTS);
 
         webapp.sign_out().unwrap();
 
         let late = window_ticket(State(Arc::clone(&webapp)), ctx()).await;
         assert_eq!(late.status(), StatusCode::UNAUTHORIZED);
-        let late = socket_ticket(State(Arc::clone(&webapp)), ctx(), gateway()).await;
+        let late = socket_ticket(State(Arc::clone(&webapp)), ctx(), gateway(), Body::empty()).await;
         assert_eq!(late.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(webapp.mint_ticket(Kind::Socket, admitted), None);
         // Tickets minted before signing out redeem nothing after it.

@@ -252,7 +252,7 @@ pub async fn handle_cli_mcp(
             use hermes_skills::{FileSkillStore, SkillManager};
             use hermes_tools::ToolRegistry;
 
-            eprintln!("Starting Hermes as MCP server on stdio...");
+            eprintln!("Starting Reformed Agent as MCP server on stdio...");
 
             let config = hermes_config::load_config(None)
                 .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;

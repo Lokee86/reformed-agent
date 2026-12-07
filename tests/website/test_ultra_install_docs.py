@@ -20,9 +20,9 @@ PYTHON_LIBRARY_GUIDE = REPO_ROOT / "website" / "docs" / "guides" / "python-libra
 UPSTREAM_INSTALL_PATTERNS = (
     "raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh",
     "raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1",
-    "raw.githubusercontent.com/sheawinkler/hermes-agent-ultra/",
-    "github.com/sheawinkler/hermes-agent-ultra hermes-cli",
-    "github.com/sheawinkler/hermes-agent-ultra.git",
+    "raw.githubusercontent.com/sheawinkler/",
+    "git clone https://github.com/sheawinkler/",
+    "cargo install --git https://github.com/sheawinkler/",
 )
 # This fork has published no release, so its installer works only from a
 # checkout, where it builds from source; piped through curl it fails.
@@ -78,14 +78,16 @@ def test_docs_do_not_recommend_pip_installing_the_ultra_app() -> None:
 def test_install_docs_use_ultra_commands_and_coexistence_contract() -> None:
     install = (REPO_ROOT / "website" / "docs" / "getting-started" / "installation.md").read_text()
     quickstart = (REPO_ROOT / "website" / "docs" / "getting-started" / "quickstart.md").read_text()
-    llms_generator = (REPO_ROOT / "website" / "scripts" / "generate-llms-txt.py").read_text()
+    llms_generator = (
+        REPO_ROOT / "crates" / "hermes-parity-tools" / "src" / "llms_txt.rs"
+    ).read_text()
 
     assert FORK_CARGO_INSTALL in install
     assert FORK_CLONE in install
     assert "bash scripts/install.sh" in install
     assert FORK_CARGO_INSTALL in quickstart or FORK_CLONE in quickstart
-    assert "hermes-ultra setup" in install
-    assert "hermes-ultra model" in quickstart
+    assert "reformed setup" in install
+    assert "reformed model" in quickstart
     assert "INSTALL_LEGACY_ALIAS=true" in install
     assert "yungSNAT/reformed-agent" in llms_generator
 

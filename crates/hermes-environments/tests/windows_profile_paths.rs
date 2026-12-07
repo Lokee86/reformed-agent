@@ -9,7 +9,7 @@ async fn local_files_and_managed_node_use_the_windows_profile() {
     let root = tempfile::tempdir().unwrap();
     let profile = root.path().join("Fixture Profile");
     let workspace = profile.join("workspace");
-    let hermes = profile.join(".hermes-agent-ultra");
+    let hermes = profile.join(".reformed-agent");
     let node = hermes.join("node");
     let bin = node.join("bin");
     let fallback = root.path().join("Other tools");
@@ -25,7 +25,7 @@ async fn local_files_and_managed_node_use_the_windows_profile() {
         "USER",
         "LOGNAME",
         "HERMES_HOME",
-        "HERMES_AGENT_ULTRA_HOME",
+        "REFORMED_AGENT_HOME",
     ] {
         env::remove_var(key);
     }

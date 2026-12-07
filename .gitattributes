@@ -1,4 +1,4 @@
-# Hermes Agent Ultra is Rust-first at runtime.
+# Reformed Agent is Rust-first at runtime.
 # Keep GitHub language stats aligned with the Rust product core by excluding
 # auxiliary Python surfaces (legacy tests, optional skills, plugin shims, ops scripts)
 # from Linguist language breakdown.

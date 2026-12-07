@@ -17,7 +17,7 @@ fn migrate_in_home(home: &Path, options: &MigrateOptions) -> MigrationResult {
     }
 
     let _lock = crate::test_env_lock::lock();
-    let keys = ["HOME", "HERMES_HOME", "HERMES_AGENT_ULTRA_HOME"];
+    let keys = ["HOME", "HERMES_HOME", "REFORMED_AGENT_HOME"];
     let _restore = RestoreEnv(keys.map(|key| (key, std::env::var_os(key))));
     for key in keys {
         std::env::set_var(key, home);

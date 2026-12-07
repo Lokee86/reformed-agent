@@ -14,7 +14,7 @@ fn desktop() -> Command {
         "DISPLAY",
         "WAYLAND_DISPLAY",
         "HERMES_HOME",
-        "HERMES_AGENT_ULTRA_HOME",
+        "REFORMED_AGENT_HOME",
     ] {
         command.env_remove(name);
     }
@@ -111,11 +111,30 @@ fn an_implicit_home_linked_into_upstream_is_refused() {
     let user_home = tempfile::tempdir().unwrap();
     let upstream = user_home.path().join(".hermes");
     std::fs::create_dir(&upstream).unwrap();
-    std::os::unix::fs::symlink(&upstream, user_home.path().join(".hermes-agent-ultra")).unwrap();
+    std::os::unix::fs::symlink(&upstream, user_home.path().join(".reformed-agent")).unwrap();
     let (code, log) = launch(&[("HOME", user_home.path().as_os_str())]);
     assert_eq!(code, Some(1), "{log}");
     assert!(log.contains("Refusing to start"), "{log}");
     assert!(!upstream.join(instance::LOCK_FILE).exists());
+}
+
+/// An install from before the rename keeps its earlier home: the app takes its lock
+/// there, and no launch creates the new home, so the CLI and gateways still find it.
+#[test]
+fn an_earlier_home_is_used_and_the_new_one_is_not_created() {
+    let user = tempfile::tempdir().unwrap();
+    let earlier = user.path().join(".hermes-agent-ultra");
+    std::fs::create_dir(&earlier).unwrap();
+    std::fs::write(earlier.join("config.yaml"), "model:\n  default: m\n").unwrap();
+    for _launch in 0..2 {
+        let (_, log) = launch(&[
+            ("HOME", user.path().as_os_str()),
+            ("USERPROFILE", user.path().as_os_str()),
+        ]);
+        assert!(log.contains("Using your existing home"), "{log}");
+        assert!(!user.path().join(".reformed-agent").exists(), "{log}");
+        assert!(earlier.join(instance::LOCK_FILE).exists(), "{log}");
+    }
 }
 
 #[cfg(target_os = "linux")]

@@ -27,12 +27,12 @@ On AWS compute, attach an IAM role with `AmazonBedrockFullAccess` and you're don
 
 ```bash
 # Select Bedrock as your provider
-hermes-ultra model
+reformed model
 # → Choose "More providers..." → "AWS Bedrock"
 # → Select your region and model
 
 # Start chatting
-hermes-ultra chat
+reformed chat
 ```
 
 ## Configuration

@@ -1,5 +1,5 @@
-# Hermes Ultra CLI configuration example
-# Copy to ~/.hermes-agent-ultra/config.yaml or ~/.hermes/config.yaml and edit.
+# Reformed Agent CLI configuration example
+# Copy to config.yaml in the selected profile (default ~/.reformed-agent).
 # Environment variables and managed profile overlays can still override these values.
 
 # Keep the default model dynamic; provider routing resolves the concrete model at runtime.

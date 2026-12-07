@@ -231,7 +231,7 @@ fn assert_windows_links_and_junctions_hidden(
 fn windows_read_guard_and_listings_refuse_loopback_unc_and_link_hops() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
-    let hermes_home = home.join(".hermes-agent-ultra");
+    let hermes_home = home.join(".reformed-agent");
     let outside = tmp.path().join("outside");
     std::fs::create_dir_all(&outside).expect("outside");
     touch(&hermes_home.join("auth.json"));
@@ -278,7 +278,7 @@ fn windows_read_guard_and_listings_refuse_loopback_unc_and_link_hops() {
 fn check_read_path_access_rejects_nt_and_remote_unc_before_mapping_and_maps_loopback() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
-    let hermes_home = home.join(".hermes-agent-ultra");
+    let hermes_home = home.join(".reformed-agent");
     std::fs::create_dir_all(&hermes_home).expect("hermes_home");
     let env = [
         ("TERMINAL_ENV", None),
@@ -328,7 +328,7 @@ fn check_read_path_access_returns_expanded_local_and_tilde_paths() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     let cwd = tmp.path().join("cwd");
-    let hermes_home = home.join(".hermes-agent-ultra");
+    let hermes_home = home.join(".reformed-agent");
     std::fs::create_dir_all(&hermes_home).expect("hermes_home");
     std::fs::create_dir_all(&cwd).expect("cwd");
     let env = [
@@ -358,7 +358,7 @@ fn check_read_path_access_returns_expanded_local_and_tilde_paths() {
 fn local_directory_listing_with_blocks_protected_canonical_targets() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
-    let hermes_home = home.join(".hermes-agent-ultra");
+    let hermes_home = home.join(".reformed-agent");
     let safe_dir = tmp.path().join("safe");
     let regular_file = safe_dir.join("notes.txt");
     std::fs::create_dir_all(hermes_home.join("vault")).expect("vault");
@@ -392,7 +392,7 @@ fn local_directory_listing_with_blocks_protected_canonical_targets() {
 fn read_file_propagates_listing_security_refusal_without_calling_backend() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
-    let hermes_home = home.join(".hermes-agent-ultra");
+    let hermes_home = home.join(".reformed-agent");
     let safe_dir = tmp.path().join("safe");
     std::fs::create_dir_all(&hermes_home).expect("hermes_home");
     std::fs::create_dir_all(home.join(".ssh")).expect("ssh");

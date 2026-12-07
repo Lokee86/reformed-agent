@@ -73,6 +73,8 @@ const CREDENTIAL_FILES: &[&str] = &[
     "mem0.json",
     "supermemory.json",
     "openviking.json",
+    "contextlattice.json",
+    "hindsight/config.json",
 ];
 
 /// Credential trees under the Hermes home. `auth` holds upstream's
@@ -93,6 +95,49 @@ const CREDENTIAL_DIRS: &[&str] = &[
     "backend_migration",
     "weixin/accounts",
 ];
+
+pub(crate) fn contains_profile_data(
+    root: &Path,
+    budget: &mut ReadChainBudget,
+) -> std::io::Result<bool> {
+    let entries = match std::fs::read_dir(budget.local_profile_path(root)?) {
+        Ok(entries) => entries,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false)
+        }
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        budget.visit_profile_entry()?;
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        for marker in ["profiles", "cli-config.yaml", "gateway.json", "state.db"]
+            .iter()
+            .chain(CREDENTIAL_FILES)
+            .chain(CREDENTIAL_DIRS)
+        {
+            if name.eq_ignore_ascii_case(marker) {
+                return Ok(true);
+            }
+            let Some((first, rest)) = marker.split_once('/') else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case(first)
+                && budget
+                    .local_profile_path(&root.join(name.as_ref()).join(rest))?
+                    .try_exists()?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
 
 /// Device and descriptor files whose reads never end, block or make no sense.
 const DEVICE_PATHS: &[&str] = &[
@@ -130,9 +175,37 @@ const PROC_SUFFIXES: &[&str] = &[
 /// (such as bounding aggregate symlink work across a directory listing).
 pub struct ReadChainBudget(ChainBudget);
 
+impl Default for ReadChainBudget {
+    fn default() -> Self {
+        Self::new(MAX_GUARD_HOPS, MAX_GUARD_PROBES)
+    }
+}
+
 impl ReadChainBudget {
+    /// Charge one directory entry, including a name that does not match a profile.
+    pub fn visit_profile_entry(&mut self) -> std::io::Result<()> {
+        if self.0.take_probe() {
+            return Ok(());
+        }
+        Err(std::io::Error::other(
+            "profile inventory entry budget exceeded",
+        ))
+    }
+
     pub fn new(hops_left: usize, probes_left: usize) -> Self {
         Self(ChainBudget::new(hops_left, probes_left))
+    }
+
+    /// Resolve a profile path locally before inspecting its metadata.
+    pub fn local_profile_path(&mut self, path: &Path) -> std::io::Result<PathBuf> {
+        resolve_checked_chain(
+            path,
+            cfg!(windows),
+            &mut self.0,
+            &mut DefaultInstallFs,
+            "profile path",
+        )
+        .map_err(std::io::Error::other)
     }
 }
 
@@ -150,10 +223,12 @@ pub struct ReadSafetyGuard {
 
 impl Default for ReadSafetyGuard {
     fn default() -> Self {
-        Self::for_home(
+        Self::for_installations(
             &crate::paths::hermes_home(),
+            crate::paths::protected_agent_homes(&crate::paths::user_home_dir()),
             cfg!(windows),
             cfg!(any(windows, target_os = "macos")),
+            &mut DefaultInstallFs,
         )
     }
 }
@@ -163,6 +238,7 @@ impl ReadSafetyGuard {
         Self::default()
     }
 
+    #[cfg(test)]
     fn for_home(hermes_home: &Path, windows: bool, fold_case: bool) -> Self {
         Self::for_home_with(hermes_home, windows, fold_case, &mut DefaultInstallFs)
     }
@@ -190,23 +266,54 @@ impl ReadSafetyGuard {
         Ok((hub_bases, credential_bases))
     }
 
+    #[cfg(test)]
     fn for_home_with(
         hermes_home: &Path,
         windows: bool,
         fold_case: bool,
         fs: &mut dyn profiles::InstallFs,
     ) -> Self {
-        let raw = hermes_home.to_string_lossy();
-        let normalized_home = if is_nt_namespace_or_remote_unc(&raw, windows) {
-            hermes_home.to_path_buf()
-        } else {
-            local_drive_spelling(&raw, windows)
-        };
+        Self::for_installations(hermes_home, Ok(Vec::new()), windows, fold_case, fs)
+    }
+
+    fn for_installations(
+        active: &Path,
+        previous: std::io::Result<Vec<PathBuf>>,
+        windows: bool,
+        fold_case: bool,
+        fs: &mut dyn profiles::InstallFs,
+    ) -> Self {
         let mut budget = ChainBudget::new(MAX_GUARD_HOPS, MAX_GUARD_PROBES);
-        let (homes, mut incomplete_profiles_error) =
-            install_homes_with(&normalized_home, windows, fold_case, &mut budget, fs);
-        let (mut hub_bases, mut credential_bases) = (Vec::new(), Vec::new());
-        if incomplete_profiles_error.is_none() {
+        let mut guard = Self {
+            windows,
+            fold_case,
+            hub_bases: Vec::new(),
+            credential_bases: Vec::new(),
+            incomplete_profiles_error: None,
+        };
+        let previous = match previous {
+            Ok(homes) => homes,
+            Err(error) => {
+                guard.incomplete_profiles_error =
+                    Some(format!("Cannot enumerate protected profiles: {error}"));
+                return guard;
+            }
+        };
+        for home in std::iter::once(active.to_path_buf())
+            .chain(previous.into_iter().filter(|p| p != active))
+        {
+            let raw = home.to_string_lossy();
+            let normalized_home = if is_nt_namespace_or_remote_unc(&raw, windows) {
+                home
+            } else {
+                local_drive_spelling(&raw, windows)
+            };
+            let (homes, error) =
+                install_homes_with(&normalized_home, windows, fold_case, &mut budget, fs);
+            if error.is_some() {
+                guard.incomplete_profiles_error = error;
+                break;
+            }
             match Self::resolve_protected_bases(
                 &homes,
                 &homes[0],
@@ -216,19 +323,16 @@ impl ReadSafetyGuard {
                 fs,
             ) {
                 Ok((hubs, creds)) => {
-                    hub_bases = hubs;
-                    credential_bases = creds;
+                    guard.hub_bases.extend(hubs);
+                    guard.credential_bases.extend(creds);
                 }
-                Err(err) => incomplete_profiles_error = Some(err),
+                Err(err) => {
+                    guard.incomplete_profiles_error = Some(err);
+                    break;
+                }
             }
         }
-        Self {
-            windows,
-            fold_case,
-            hub_bases,
-            credential_bases,
-            incomplete_profiles_error,
-        }
+        guard
     }
 
     /// Validate `path` using a shared traversal `budget` bounded per-path to

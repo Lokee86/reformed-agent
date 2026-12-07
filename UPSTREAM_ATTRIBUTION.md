@@ -1,14 +1,12 @@
 # Upstream Attribution and Ownership
 
-This repository, `yungSNAT/reformed-agent`, is a fork of Hermes Agent Ultra at `v0.22.0` (commit `c002f8c4`). The rest of this file is Ultra's statement, and 'this repository' in it means Ultra unless it says otherwise:
-
-- Product repository: `sheawinkler/hermes-agent-ultra`
-- Canonical upstream reference: `NousResearch/hermes-agent`
+Reformed Agent continues Shea Winkler's Rust port (`sheawinkler/hermes-agent-ultra`) from commit `c002f8c4` (`v0.22.0`).
+The canonical upstream reference is `NousResearch/hermes-agent`.
 
 ## Credit and Provenance
 
 1. Upstream history remains credited to upstream contributors.
-2. Ultra-specific Rust implementation and operations layers remain credited to this repository's contributors.
+2. The Rust implementation and operations layers remain credited to their original contributors.
 3. Feature parity work is tracked through explicit parity artifacts and sync workflows rather than silent code copy.
 4. Intentional divergences are documented in `docs/parity/intentional-divergence.json`.
 5. Changes made after the fork are credited to Reformed Agent's contributors and recorded in this repository's Git history.
@@ -27,8 +25,8 @@ The latest sync report is stored at:
 
 ## Why Sync Uses Queue/Gates
 
-Ultra and upstream histories can diverge significantly over time.  
-To keep parity rigorous and auditable, Ultra uses:
+Reformed Agent and upstream histories can diverge over time.
+Reformed Agent tracks parity through:
 
 - fetch + parity queue generation
 - differential parity gates

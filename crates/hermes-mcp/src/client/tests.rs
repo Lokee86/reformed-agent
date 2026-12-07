@@ -20,6 +20,8 @@ struct FakeTransport {
     responses: VecDeque<serde_json::Value>,
     closed: Arc<AtomicBool>,
     sent: Arc<Mutex<Vec<serde_json::Value>>>,
+    /// Fail each `tools/call` write, as a pipe to an exited server does.
+    broken_pipe: bool,
 }
 
 #[test]
@@ -54,6 +56,7 @@ impl FakeTransport {
             responses: responses.into(),
             closed,
             sent,
+            broken_pipe: false,
         }
     }
 }
@@ -65,6 +68,11 @@ impl McpTransport for FakeTransport {
     }
 
     async fn send(&mut self, message: serde_json::Value) -> Result<(), McpError> {
+        if self.broken_pipe && message["method"] == "tools/call" {
+            return Err(McpError::ConnectionError(
+                "Write body failed: Broken pipe (os error 32)".to_string(),
+            ));
+        }
         self.sent.lock().expect("sent lock").push(message);
         Ok(())
     }
@@ -391,11 +399,20 @@ fn mcp_call_timeout_defaults_to_upstream_long_running_budget() {
     std::env::remove_var("HERMES_MCP_CALL_TIMEOUT_SECS");
     assert_eq!(mcp_call_timeout_duration().as_secs(), 300);
 
+    // The HTTP request timeout keeps its 300s floor and rises to a longer call
+    // timeout. Checked here, as this test already owns the variable.
+    let http_timeout = || {
+        crate::transport::HttpSseTransport::new("http://127.0.0.1:9/mcp", None)
+            .sse_read_timeout
+            .as_secs()
+    };
     std::env::set_var("HERMES_MCP_CALL_TIMEOUT_SECS", "120");
     assert_eq!(mcp_call_timeout_duration().as_secs(), 120);
+    assert_eq!(http_timeout(), 300);
 
     std::env::set_var("HERMES_MCP_CALL_TIMEOUT_SECS", "9999");
     assert_eq!(mcp_call_timeout_duration().as_secs(), 900);
+    assert_eq!(http_timeout(), 900);
     std::env::remove_var("HERMES_MCP_CALL_TIMEOUT_SECS");
 }
 

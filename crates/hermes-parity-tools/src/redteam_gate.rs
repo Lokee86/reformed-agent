@@ -1,4 +1,4 @@
-//! Deterministic adversarial regression gate for Hermes Agent Ultra.
+//! Deterministic adversarial regression gate for Reformed Agent.
 //! Port of `scripts/run-redteam-gate.py`.
 
 use std::fs;

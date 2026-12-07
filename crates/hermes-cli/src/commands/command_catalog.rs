@@ -894,7 +894,7 @@ async fn fetch_hermes_skills_index(
 ) -> Result<Vec<HermesSkillsIndexEntry>, AgentError> {
     let resp = request
         .header("Accept", "application/json")
-        .header("User-Agent", "hermes-agent-ultra")
+        .header("User-Agent", "reformed-agent")
         .timeout(std::time::Duration::from_secs(25))
         .send()
         .await
@@ -1383,7 +1383,7 @@ fn github_request(client: &reqwest::Client, url: &str, accept: &str) -> reqwest:
     let mut req = client
         .get(url)
         .header("Accept", accept)
-        .header("User-Agent", "hermes-agent-ultra");
+        .header("User-Agent", "reformed-agent");
     if let Ok(token) = std::env::var("GITHUB_TOKEN")
         .or_else(|_| std::env::var("GH_TOKEN"))
         .map(|v| v.trim().to_string())

@@ -1,4 +1,4 @@
-# QUORUM AGENTS CONTRACT (Hermes Ultra)
+# QUORUM AGENTS CONTRACT (Reformed Agent)
 
 Mission:
 - Deliver maximum-depth, evidence-grounded analysis with zero fabricated entities.

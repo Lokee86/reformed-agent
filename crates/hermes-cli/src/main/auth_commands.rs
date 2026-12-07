@@ -187,9 +187,11 @@ fn oauth_refresh_config_for_provider(provider: &str) -> Option<(String, String)>
     Some((token_url, client_id))
 }
 
+/// Refreshes `current`, whose renewal is saved to the token store at `store_path`.
 async fn refresh_oauth_store_credential(
     provider: &str,
     current: &OAuthCredential,
+    store_path: &Path,
 ) -> Result<OAuthCredential, AgentError> {
     let refresh_token = current
         .refresh_token
@@ -208,6 +210,9 @@ async fn refresh_oauth_store_credential(
             provider
         ))
     })?;
+    // The provider spends the single-use refresh token on this request, so a
+    // store that cannot take the replacement must stop it being sent.
+    hermes_cli::auth::probe_auth_store_write(store_path)?;
     let endpoints = OAuth2Endpoints {
         authorize_url: "http://127.0.0.1/oauth/authorize-unused".to_string(),
         token_url,
@@ -428,6 +433,7 @@ async fn verify_single_oauth_provider(
     provider: &str,
     token_store: &FileTokenStore,
     manager: &AuthManager,
+    store_path: &Path,
 ) -> Result<AuthVerifyResult, AgentError> {
     let provider = normalize_auth_provider(provider);
     let env_present = provider_api_key_from_env(&provider).is_some();
@@ -665,6 +671,7 @@ async fn verify_single_oauth_provider(
                         scope: None,
                         expires_at: parse_unix_millis_utc(status.expires_at_ms),
                     },
+                    store_path,
                 )
                 .await
                 {
@@ -727,7 +734,9 @@ async fn verify_single_oauth_provider(
                     .map(str::trim)
                     .is_some_and(|v| !v.is_empty())
                 {
-                    match refresh_oauth_store_credential(provider.as_str(), &credential).await {
+                    match refresh_oauth_store_credential(provider.as_str(), &credential, store_path)
+                        .await
+                    {
                         Ok(refreshed) => {
                             manager.save_credential(refreshed.clone()).await?;
                             result.outcome = AuthVerifyOutcome::ValidRefreshed;
@@ -788,6 +797,7 @@ async fn run_auth_verify(
     provider: &str,
     token_store: &FileTokenStore,
     manager: &AuthManager,
+    store_path: &Path,
 ) -> Result<(), AgentError> {
     let targets: Vec<String> = if provider == "all" || provider == "*" {
         hermes_cli::providers::OAUTH_CAPABLE_PROVIDERS
@@ -813,7 +823,7 @@ async fn run_auth_verify(
             print_auth_verify_result(&result);
             continue;
         }
-        let result = verify_single_oauth_provider(&target, token_store, manager).await?;
+        let result = verify_single_oauth_provider(&target, token_store, manager, store_path).await?;
         print_auth_verify_result(&result);
         if !result.outcome.is_success() {
             failed.push(result);

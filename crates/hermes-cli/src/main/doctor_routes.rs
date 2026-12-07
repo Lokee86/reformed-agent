@@ -1,4 +1,4 @@
-/// Handle `hermes doctor`.
+/// Handle `reformed doctor`.
 use hermes_core::subprocess::CommandNoWindowExt;
 
 include!("doctor_routes/elite_gate_lookup.rs");
@@ -127,7 +127,7 @@ async fn run_doctor(
     if config_dir_ok {
         println!("✓");
     } else {
-        println!("✗ (run `hermes-ultra setup`)");
+        println!("✗ (run `reformed setup`)");
     }
     checks.push(serde_json::json!({
         "name": "config_dir",
@@ -141,7 +141,7 @@ async fn run_doctor(
     if config_yaml_ok {
         println!("✓");
     } else {
-        println!("✗ (run `hermes-ultra setup`)");
+        println!("✗ (run `reformed setup`)");
     }
     checks.push(serde_json::json!({
         "name": "config_yaml",
@@ -161,7 +161,7 @@ async fn run_doctor(
     } else if let Some(ref p) = project_env {
         println!("✓ (using fallback {})", p.display());
     } else {
-        println!("✗ (run `hermes-ultra setup`)");
+        println!("✗ (run `reformed setup`)");
     }
     checks.push(serde_json::json!({
         "name": "env_file",
@@ -176,7 +176,7 @@ async fn run_doctor(
     if soul_ok {
         println!("✓");
     } else {
-        println!("✗ (will be created by `hermes-ultra setup` or installer)");
+        println!("✗ (will be created by `reformed setup` or installer)");
     }
     checks.push(serde_json::json!({
         "name": "soul_md",
@@ -1270,10 +1270,14 @@ fn build_doctor_support_bundle(cli: &Cli, snapshot_path: &Path) -> Result<PathBu
     build_doctor_support_bundle_with_options(cli, snapshot_path, None, false)
 }
 
-/// Handle `hermes update`.
-async fn run_update(_check: bool) -> Result<(), AgentError> {
-    println!("Hermes Agent v{}", env!("CARGO_PKG_VERSION"));
-    println!("{}", hermes_cli::update::check_for_updates().await?);
+/// Handle `reformed update`.
+async fn run_update(apply: bool) -> Result<(), AgentError> {
+    println!("Reformed Agent v{}", env!("CARGO_PKG_VERSION"));
+    if apply {
+        println!("{}", hermes_cli::update::apply_update().await?);
+    } else {
+        println!("{}", hermes_cli::update::check_for_updates().await?);
+    }
     Ok(())
 }
 

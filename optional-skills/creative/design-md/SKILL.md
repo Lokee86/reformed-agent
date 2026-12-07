@@ -2,7 +2,7 @@
 name: design-md
 description: Author, lint, diff, and export DESIGN.md files (Google's open-source format for giving coding agents persistent design-system context). Use when building a design system, porting brand rules, enforcing consistency, or validating accessibility contrast.
 version: 1.0.0
-author: Hermes Agent Ultra
+author: Contributors to Shea Winkler's Rust port
 license: MIT
 metadata:
   hermes:

@@ -45,19 +45,20 @@ else
   INSTALL_DIR_EXPLICIT=false
 fi
 # The agent's own home; upstream Hermes keeps ~/.hermes.
-HERMES_HOME="${HERMES_HOME:-${HERMES_AGENT_ULTRA_HOME:-$HOME/.hermes-agent-ultra}}"
+common_home="${HERMES_HOME:-}"
+archive_member=""
 HERMES_RELEASE_BASE_URL="${HERMES_RELEASE_BASE_URL:-}"
 HERMES_REQUIRE_SIGNATURE="${HERMES_REQUIRE_SIGNATURE:-false}"
-CANONICAL_BIN_NAME="${CANONICAL_BIN_NAME:-hermes-agent-ultra}"
-PRIMARY_BIN_NAME="${PRIMARY_BIN_NAME:-hermes-ultra}"
+CANONICAL_BIN_NAME="${CANONICAL_BIN_NAME:-reformed}"
+PRIMARY_BIN_NAME="${PRIMARY_BIN_NAME:-${CANONICAL_BIN_NAME}}"
 LEGACY_BIN_NAME="${LEGACY_BIN_NAME:-hermes}"
 INSTALL_LEGACY_ALIAS="${INSTALL_LEGACY_ALIAS:-false}"
-RELEASE_BIN_BASENAME="${RELEASE_BIN_BASENAME:-hermes}"
+RELEASE_BIN_BASENAME="${RELEASE_BIN_BASENAME:-reformed-agent}"
 RUN_SETUP_MODE="${RUN_SETUP_MODE:-auto}" # auto|always|never
 ROOT_FHS_LAYOUT=false
 PATH_GUARD_APPLIED=false
 POSITIONAL_VERSION=""
-DEFAULT_SOUL_MD="You are Hermes Agent, an intelligent AI assistant created by Nous Research. You are helpful, knowledgeable, and direct. You assist users with a wide range of tasks including answering questions, writing and editing code, analyzing information, creative work, and executing actions via your tools. You communicate clearly, admit uncertainty when appropriate, and prioritize being genuinely useful over being verbose unless otherwise directed below. Be targeted and efficient in your exploration and investigations. When the user asks for an actionable task, execute immediately: run the first concrete step with available tools, then continue until completion. Do not stop at intent-only narration such as 'I'll proceed' without performing work."
+DEFAULT_SOUL_MD="You are Reformed Agent, an intelligent AI assistant. You are helpful, knowledgeable, and direct. You assist users with a wide range of tasks including answering questions, writing and editing code, analyzing information, creative work, and executing actions via your tools. You communicate clearly, admit uncertainty when appropriate, and prioritize being genuinely useful over being verbose unless otherwise directed below. Be targeted and efficient in your exploration and investigations. When the user asks for an actionable task, execute immediately: run the first concrete step with available tools, then continue until completion. Do not stop at intent-only narration such as 'I'll proceed' without performing work."
 if [[ -t 0 ]]; then
   IS_INTERACTIVE=true
 else
@@ -68,7 +69,7 @@ show_help() {
   cat <<'EOF'
 Usage: scripts/install.sh [version] [options]
 
-Install Reformed Agent (hermes-agent-ultra) from GitHub Releases, or build it
+Install Reformed Agent from GitHub Releases, or build it
 from source when run from a checkout that has no release asset for this target.
 
 Arguments:
@@ -80,19 +81,20 @@ Options:
   --skip-setup           Skip post-install setup flow
   --dir PATH             Install directory for binaries/symlink (explicit override)
   --hermes-home PATH     Hermes home directory for SOUL.md bootstrap
+  --archive-member NAME  Select one root executable from a verified archive
   -h, --help             Show this help
 
 Environment variables:
   REPO                   GitHub repo slug (default: yungSNAT/reformed-agent)
   HERMES_INSTALL_DIR     Destination bin directory (explicit override)
   INSTALL_DIR            Destination bin directory (legacy alias, overridden by HERMES_INSTALL_DIR)
-  HERMES_HOME            Hermes config dir for SOUL.md bootstrap (default: $HERMES_AGENT_ULTRA_HOME,
-                         else $HOME/.hermes-agent-ultra)
-  CANONICAL_BIN_NAME     Installed binary name (default: hermes-agent-ultra)
-  PRIMARY_BIN_NAME       Primary user-facing command symlink (default: hermes-ultra)
+  HERMES_HOME            Hermes config dir for SOUL.md bootstrap (default: $REFORMED_AGENT_HOME, then
+                         $HERMES_AGENT_ULTRA_HOME, else $HOME/.reformed-agent or an earlier $HOME/.hermes-agent-ultra)
+  CANONICAL_BIN_NAME     Installed binary name (default: reformed)
+  PRIMARY_BIN_NAME       Primary user-facing command symlink (default: CANONICAL_BIN_NAME)
   INSTALL_LEGACY_ALIAS   Also install the legacy hermes alias (default: false)
   LEGACY_BIN_NAME        Compatibility alias symlink name when enabled (default: hermes)
-  RELEASE_BIN_BASENAME   Tarball executable basename (default: hermes)
+  RELEASE_BIN_BASENAME   Release archive basename (default: reformed-agent)
   RUN_SETUP_MODE         auto|always|never for setup flow (default: auto)
   HERMES_INSTALL_PROBE_TIMEOUT_SECONDS
                          Timeout for post-install doctor/auth/setup probes (default: 45; 0 disables)
@@ -145,11 +147,16 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --hermes-home)
-      if [[ $# -lt 2 ]]; then
+      if [[ -z "${2:-}" || ! "$2" =~ [^[:space:]] ]]; then
         echo "--hermes-home requires a value" >&2
         exit 1
       fi
-      HERMES_HOME="$2"
+      common_home="$2"
+      shift 2
+      ;;
+    --archive-member)
+      archive_member="${2:?--archive-member requires a root executable name}"
+      [[ "$archive_member" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "Invalid archive member" >&2; exit 2; }
       shift 2
       ;;
     --*)
@@ -168,6 +175,54 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+expand_profile_home() {
+  local rest="$1" expanded="" name spelling value
+  rest="${rest#"${rest%%[![:space:]]*}"}"
+  rest="${rest%"${rest##*[![:space:]]}"}"
+  while [[ "$rest" == *'$'* ]]; do
+    expanded+="${rest%%\$*}"
+    rest="${rest#*\$}"
+    if [[ "$rest" == '{'*'}'* ]]; then
+      spelling="${rest%%\}*}}"
+      name="${spelling:1:${#spelling}-2}"
+    elif [[ "$rest" =~ ^([a-zA-Z0-9_]+) ]]; then
+      spelling="${BASH_REMATCH[1]}"
+      name="$spelling"
+    else
+      expanded+='$'
+      continue
+    fi
+    rest="${rest#"$spelling"}"
+    if [[ -n "$name" && "$name" != -* ]] && value="$(printenv "$name" && printf '.')"; then
+      expanded+="${value%$'\n.'}"
+    else
+      expanded+="\$${spelling}"
+    fi
+  done
+  expanded+="$rest"
+  case "$expanded" in
+    '~') expanded="$HOME" ;;
+    '~/'*) expanded="${HOME}/${expanded:2}" ;;
+  esac
+  printf '%s' "$expanded"
+}
+
+common_home="$(expand_profile_home "$common_home")"
+explicit_home="$common_home"
+if [[ -z "$explicit_home" ]]; then
+  explicit_home="$(expand_profile_home "${REFORMED_AGENT_HOME:-${HERMES_AGENT_ULTRA_HOME:-}}")"
+fi
+HERMES_HOME="${explicit_home:-$HOME/.reformed-agent}"
+# As the CLI selects its home at start: an install from before the rename keeps
+# its earlier home whilst the new one holds no profile. Nothing is moved.
+earlier_home="$HOME/.hermes-agent-ultra"
+if [[ -z "$explicit_home" && -d "$earlier_home" ]]; then
+  HERMES_HOME="$earlier_home"
+  for marker in config.yaml cli-config.yaml gateway.json state.db auth.json .env profiles; do
+    if [[ -e "$HOME/.reformed-agent/$marker" ]]; then HERMES_HOME="$HOME/.reformed-agent"; break; fi
+  done
+fi
 
 if [[ -n "${POSITIONAL_VERSION}" ]]; then
   VERSION="${POSITIONAL_VERSION}"
@@ -231,6 +286,18 @@ regex_escape() {
   printf '%s' "$1" | sed 's/[][\.*^$(){}+?|]/\\&/g'
 }
 
+# Succeeds only for cosign 3.1.3 or later, or 2.6.5 or later on the 2 line. Earlier
+# releases accept a legacy bundle holding a bare public key and ignore the pinned
+# identity, and the bundle is downloaded.
+cosign_has_signature_fix() {
+  local version major minor patch
+  version="$(cosign version 2>/dev/null | sed -n 's/^GitVersion:[[:space:]]*v\{0,1\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)[[:space:]]*$/\1/p' | head -n 1)" || return 1
+  [[ -n "${version}" ]] || return 1
+  IFS=. read -r major minor patch <<<"${version}"
+  (( 10#${major} > 3 || (10#${major} == 3 && (10#${minor} > 1 || (10#${minor} == 1 && 10#${patch} >= 3))) \
+    || (10#${major} == 2 && (10#${minor} > 6 || (10#${minor} == 6 && 10#${patch} >= 5))) ))
+}
+
 # Checks the downloaded archive against the release's SHA256SUMS, and that file
 # against its cosign signature, before anything is extracted.
 verify_release_asset() {
@@ -238,6 +305,8 @@ verify_release_asset() {
   curl -fsSL "$(release_url SHA256SUMS)" -o "${sums}" \
     || refuse_install "could not download SHA256SUMS for ${asset}."
   if command -v cosign >/dev/null 2>&1; then
+    cosign_has_signature_fix \
+      || refuse_install "cosign is older than 3.1.3 (2.6.5 on the 2 line) or its version could not be read; those releases can accept a forged signature (GHSA-fx35-mq7g-6g98). Update cosign and retry."
     [[ "${VERSION}" != "latest" ]] \
       || refuse_install "could not resolve the latest release tag, so its signature cannot be checked; pass a version."
     curl -fsSL "$(release_url SHA256SUMS.sigstore.json)" -o "${sums}.sigstore.json" \
@@ -446,6 +515,15 @@ if [[ "$TARGET" == "macos-aarch64" ]]; then
 elif [[ "$TARGET" == "linux-aarch64" ]]; then
   ASSET_CANDIDATES+=("${RELEASE_BIN_BASENAME}-linux-arm64.tar.gz")
 fi
+# Earlier signed releases used the hermes archive prefix.
+if [[ "${RELEASE_BIN_BASENAME}" == "reformed-agent" ]]; then
+  ASSET_CANDIDATES+=("hermes-${TARGET}.tar.gz")
+  case "$TARGET" in
+    macos-aarch64|linux-aarch64)
+      ASSET_CANDIDATES+=("hermes-${TARGET%-aarch64}-arm64.tar.gz")
+      ;;
+  esac
+fi
 
 mkdir -p "${INSTALL_DIR}"
 TMP_DIR="$(mktemp -d)"
@@ -465,16 +543,27 @@ done
 
 if [[ -n "${DOWNLOADED_ASSET}" ]]; then
   verify_release_asset "${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz" "${DOWNLOADED_ASSET}"
-  tar -xzf "${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz" -C "${TMP_DIR}"
-  for candidate in "${CANONICAL_BIN_NAME}" "${PRIMARY_BIN_NAME}" "${RELEASE_BIN_BASENAME}" "${LEGACY_BIN_NAME}"; do
-    if [[ -f "${TMP_DIR}/${candidate}" ]]; then
-      SOURCE_BIN="${TMP_DIR}/${candidate}"
-      break
-    fi
+  archive="${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz"
+  members="$(tar -tzf "$archive")" || refuse_install "could not list release archive"
+  candidates=(reformed "${CANONICAL_BIN_NAME}" "${PRIMARY_BIN_NAME}" reformed-agent "${RELEASE_BIN_BASENAME}" "${LEGACY_BIN_NAME}" hermes)
+  if [[ -n "$archive_member" ]]; then candidates=("$archive_member"); fi
+  for candidate in "${candidates[@]}"; do
+    [[ -n "$candidate" ]] || continue
+    entry="$(awk -v name="$candidate" '$0 == name || $0 == "./" name' <<< "$members")"
+    [[ -n "$entry" ]] || continue
+    [[ "$entry" != *$'\n'* ]] || refuse_install "archive member must be one regular file"
+    member_info="$(tar -tvzf "$archive" -- "$entry")" || refuse_install "could not inspect archive member"
+    [[ "$member_info" == -* && "$member_info" != *$'\n'* ]] || refuse_install "archive member must be one regular file"
+    mkdir "${TMP_DIR}/selected"
+    SOURCE_BIN="${TMP_DIR}/selected/${candidate}"
+    tar -xOzf "$archive" -- "$entry" > "$SOURCE_BIN"
+    [[ -s "$SOURCE_BIN" ]] || refuse_install "empty archive member"
+    break
   done
 fi
 
 if [[ -z "${SOURCE_BIN}" ]]; then
+  [[ -z "$archive_member" ]] || refuse_install "no verified release archive for --archive-member"
   if truthy_env "${HERMES_REQUIRE_SIGNATURE}"; then
     refuse_install "HERMES_REQUIRE_SIGNATURE is set but there is no signed release archive for ${TARGET} in ${VERSION}, and a source build carries no signature."
   fi
@@ -482,11 +571,12 @@ if [[ -z "${SOURCE_BIN}" ]]; then
   SOURCE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
   if [[ -f "${SOURCE_ROOT}/Cargo.toml" ]] && command -v cargo >/dev/null 2>&1; then
     echo "Release asset not available for target (${TARGET}); building from source at ${SOURCE_ROOT}"
+    stage="$(cd "$TMP_DIR" && pwd -P)/source-install"
     (
-      cd "${SOURCE_ROOT}"
-      cargo build --release -p hermes-cli --bin "${CANONICAL_BIN_NAME}"
+      cd "$SOURCE_ROOT"
+      cargo install --locked --path crates/hermes-cli --bin reformed --no-track --root "$stage"
     )
-    SOURCE_BIN="${SOURCE_ROOT}/target/release/${CANONICAL_BIN_NAME}"
+    SOURCE_BIN="$stage/bin/reformed"
   else
     echo "No executable release asset found for target (${TARGET}) in repo ${REPO}." >&2
     echo "Tried assets: ${ASSET_CANDIDATES[*]}" >&2
@@ -499,6 +589,14 @@ if [[ ! -f "${SOURCE_BIN}" ]]; then
   exit 1
 fi
 
+earlier_profile=false
+if [[ "${SOURCE_BIN##*/}" != reformed && "${SOURCE_BIN##*/}" != reformed-agent ]]; then
+  earlier_profile=true
+  explicit_home="$common_home"
+  if [[ -z "$explicit_home" && "$RUN_SETUP_MODE" == always ]]; then
+    refuse_install "set HERMES_HOME or --hermes-home before requesting setup with this archive"
+  fi
+fi
 install -m 0755 "${SOURCE_BIN}" "${INSTALL_DIR}/${CANONICAL_BIN_NAME}"
 if [[ "${PRIMARY_BIN_NAME}" != "${CANONICAL_BIN_NAME}" ]]; then
   ln -sfn "${CANONICAL_BIN_NAME}" "${INSTALL_DIR}/${PRIMARY_BIN_NAME}"
@@ -515,8 +613,23 @@ if [[ ! -x "${INSTALL_DIR}/${CANONICAL_BIN_NAME}" ]]; then
   exit 1
 fi
 
-mkdir -p "${HERMES_HOME}"
-if [[ ! -f "${HERMES_HOME}/SOUL.md" ]]; then
+profile_selected=false
+if [[ "$earlier_profile" == true && -z "${explicit_home}" ]]; then
+  echo "This archive uses the earlier CLI profile. Set HERMES_HOME to select a profile for both the installer and the CLI."
+elif [[ -n "${explicit_home}" || "${RUN_SETUP_MODE}" == always ]]; then
+  profile_selected=true
+else
+  for marker in config.yaml cli-config.yaml gateway.json state.db auth.json; do
+    if [[ -f "${HERMES_HOME}/${marker}" ]]; then profile_selected=true; break; fi
+  done
+fi
+if [[ "${profile_selected}" != true ]]; then
+  echo "Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed setup to create a new profile."
+  if [[ -d "$earlier_home" ]]; then
+    echo "Your earlier home ${earlier_home} is still there; set HERMES_HOME=${earlier_home} to keep using it."
+  fi
+elif [[ -n "${explicit_home}" && ! -f "${HERMES_HOME}/SOUL.md" ]]; then
+  mkdir -p "${HERMES_HOME}"
   printf '%s' "${DEFAULT_SOUL_MD}" > "${HERMES_HOME}/SOUL.md"
   echo "Created ${HERMES_HOME}/SOUL.md (edit to customize personality)."
 fi
@@ -548,7 +661,12 @@ if [[ "${PATH_GUARD_APPLIED}" == "true" ]]; then
 fi
 
 BIN_PATH="${INSTALL_DIR}/${CANONICAL_BIN_NAME}"
-if [[ -x "${BIN_PATH}" ]]; then
+if [[ "${profile_selected}" == true && -x "${BIN_PATH}" ]]; then
+  if [[ -n "${explicit_home}" ]]; then
+    export HERMES_HOME
+  else
+    export -n HERMES_HOME
+  fi
   case "${RUN_SETUP_MODE}" in
     always)
       run_post_install_flow "${BIN_PATH}"

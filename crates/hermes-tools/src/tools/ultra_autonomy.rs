@@ -186,7 +186,7 @@ impl ToolHandler for UltraAutonomyHandler {
         );
         tool_schema(
             TOOL_NAME,
-            "Operate the Hermes Ultra autonomy cockpit: loop guard, task boards, resource-governed subagents, memory lifecycle, channel/service surfaces, and dashboard event envelopes.",
+            "Operate the Reformed Agent autonomy cockpit: loop guard, task boards, resource-governed subagents, memory lifecycle, channel/service surfaces, and dashboard event envelopes.",
             JsonSchema::object(props, vec![]),
         )
     }
@@ -1109,13 +1109,13 @@ fn recall_quality_action(params: &Value) -> Result<Value, ToolError> {
 fn service_plan_action() -> Value {
     json!({
         "status": "ok",
-        "one_command": "hermes-ultra up",
+        "one_command": "reformed up",
         "equivalent_steps": [
-            "hermes-ultra gateway install",
-            "hermes-ultra gateway start",
-            "hermes-ultra gateway status"
+            "reformed gateway install",
+            "reformed gateway start",
+            "reformed gateway status"
         ],
-        "logs": "hermes-ultra logs --follow",
+        "logs": "reformed logs --follow",
         "contract": "ensure service exists, start it when supported, then print gateway status",
         "platform_notes": {
             "macos": "uses user LaunchAgent; no sudo required",

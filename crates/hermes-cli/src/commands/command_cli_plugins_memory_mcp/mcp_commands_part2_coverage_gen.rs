@@ -245,7 +245,7 @@ fn mcp_serve_starts_and_returns_on_stdin_eof() {
     assert!(
         stderr
             .lines()
-            .any(|line| line == "Starting Hermes as MCP server on stdio..."),
+            .any(|line| line == "Starting Reformed Agent as MCP server on stdio..."),
         "expected stdio server startup message:\n{stderr}"
     );
 }

@@ -104,7 +104,7 @@ async fn oneshot_retries_oauth_rejection_once_without_opening_login() {
         }
         assert_eq!(stderr.matches("and retrying once").count(), 1, "{stderr}");
         assert!(!stdout.contains(fixture_key) && !stderr.contains(fixture_key));
-        assert!(!stderr.contains("launching `hermes-ultra auth login"));
+        assert!(!stderr.contains("launching `reformed auth login"));
         let attempts: Vec<_> = provider
             .received_requests()
             .await
@@ -131,6 +131,104 @@ async fn oneshot_retries_oauth_rejection_once_without_opening_login() {
             assert!(stderr.contains("fixture OAuth token rejected"), "{stderr}");
         }
     }
+}
+
+/// In a terminal, a one-shot whose retry is still refused launches the login once; when that
+/// login cannot reach the sign-in service, it says how to log in by hand and fails.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn oneshot_login_repair_that_fails_asks_for_a_manual_login() {
+    use wiremock::matchers::path;
+
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+            "error": {"message": "fixture OAuth token rejected", "type": "authentication_error"}
+        })))
+        .expect(2)
+        .mount(&provider)
+        .await;
+    let sandbox = tempfile::tempdir().expect("temporary CLI home");
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).expect("create fixture home");
+    let endpoint = format!("{}/v1", provider.uri());
+    std::fs::write(
+        home.join("config.yaml"),
+        format!("model: openai:gpt-4o-mini\nllm_providers:\n  openai:\n    base_url: {endpoint}\n    api_mode: chat_completions\n    discover_models: false\n    models:\n      gpt-4o-mini: {{}}\n"),
+    )
+    .expect("write fixture provider");
+    // `script` gives the CLI a terminal, so it may prompt for the login.
+    let isolated = isolated_hermes(sandbox.path());
+    let mut command = tokio::process::Command::new("/usr/bin/script");
+    command
+        .env_clear()
+        .current_dir(sandbox.path())
+        .kill_on_drop(true);
+    for (key, value) in isolated.as_std().get_envs() {
+        if let Some(value) = value {
+            command.env(key, value);
+        }
+    }
+    let line = format!(
+        "exec '{}' --provider openai --oneshot 'Read the fixture'",
+        env!("CARGO_BIN_EXE_reformed")
+    );
+    let output = tokio::time::timeout(
+        Duration::from_secs(60),
+        command
+            .env("OPENAI_BASE_URL", &endpoint)
+            .env("OPENAI_API_KEY", "fixture-oneshot-key")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .env("NO_PROXY", "127.0.0.1")
+            .env("HERMES_QUERY_DISABLE_TOOLS", "1")
+            .args(["-qec", &line, "/dev/null"])
+            .output(),
+    )
+    .await
+    .expect("one-shot login repair timed out")
+    .expect("run one-shot CLI in a terminal");
+    let terminal = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{terminal}");
+    assert!(
+        terminal.contains("launching `reformed auth login openai`"),
+        "{terminal}"
+    );
+    assert!(
+        terminal.contains("Action required: run `reformed auth login openai` in a real terminal"),
+        "{terminal}"
+    );
+}
+
+/// With no saved session, an OpenAI Codex login asks the sign-in service for a device code;
+/// when that service cannot be reached, the command fails and saves no credential.
+#[tokio::test]
+async fn codex_login_fails_without_saving_when_the_sign_in_service_is_unreachable() {
+    let sandbox = tempfile::tempdir().expect("temporary CLI home");
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).expect("create fixture home");
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        isolated_hermes(sandbox.path())
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .args(["auth", "login", "openai-codex"])
+            .output(),
+    )
+    .await
+    .expect("Codex login timed out")
+    .expect("run Codex login");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("failed to request codex device code"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("Added OpenAI Codex OAuth credential"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("Saved OAuth state"), "{stdout}");
 }
 
 #[tokio::test]

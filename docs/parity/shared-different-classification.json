@@ -54,7 +54,7 @@
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "Dockerfile",
-      "rationale": "Hermes Agent Ultra intentionally ships a Rust multi-stage container with tini/gosu and /data state instead of upstream's Python uv+s6-overlay image; Rust-native container contracts cover the retained runtime behavior.",
+      "rationale": "Reformed Agent intentionally ships a Rust multi-stage container with tini/gosu and /data state instead of upstream's Python uv+s6-overlay image; Rust-native container contracts cover the retained runtime behavior.",
       "ticket": 305
     },
     {
@@ -89,7 +89,7 @@
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "docker-compose.yml",
-      "rationale": "Compose defaults intentionally target the Ultra Rust image, /data volume, and hermes-agent-ultra naming while preserving localhost dashboard and UID/GID runtime controls.",
+      "rationale": "Compose defaults intentionally target the Ultra Rust image, /data volume, and reformed-agent naming while preserving localhost dashboard and UID/GID runtime controls.",
       "ticket": 305
     },
     {
@@ -138,7 +138,7 @@
       "classification": "policy_only",
       "owner": "sheawinkler",
       "path": "docs/security/network-egress-isolation.md",
-      "rationale": "The network-egress guide is deployment hardening documentation adapted to Hermes Agent Ultra Docker/OrbStack usage and does not change runtime behavior.",
+      "rationale": "The network-egress guide is deployment hardening documentation adapted to Reformed Agent Docker/OrbStack usage and does not change runtime behavior.",
       "ticket": 25
     },
     {
@@ -152,28 +152,28 @@
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "flake.nix",
-      "rationale": "Nix packaging intentionally builds the Rust workspace with the Hermes Ultra release version rather than upstream's Python flake-parts packaging stack.",
+      "rationale": "Nix packaging intentionally builds the Rust workspace with the Reformed Agent release version rather than upstream's Python flake-parts packaging stack.",
       "ticket": 305
     },
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "optional-skills",
-      "rationale": "Optional skill catalog content is curated locally; Hermes Ultra tracks runtime parity through native skill-loader contracts instead of vendoring every upstream Python skill implementation.",
+      "rationale": "Optional skill catalog content is curated locally; Reformed Agent tracks runtime parity through native skill-loader contracts instead of vendoring every upstream Python skill implementation.",
       "ticket": 25
     },
     {
       "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "optional-skills/autonomous-ai-agents",
-      "rationale": "Folder entry for the parity matrix, which lists this folder among those that differ most. Its rows keep the classification of the `optional-skills` entry: Optional skill catalog content is curated locally; Hermes Ultra tracks runtime parity through native skill-loader contracts instead of vendoring every upstream Python skill implementation.",
+      "rationale": "Folder entry for the parity matrix, which lists this folder among those that differ most. Its rows keep the classification of the `optional-skills` entry: Optional skill catalog content is curated locally; Reformed Agent tracks runtime parity through native skill-loader contracts instead of vendoring every upstream Python skill implementation.",
       "ticket": 3524
     },
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "optional-skills/blockchain",
-      "rationale": "Upstream optional-skills blockchain tree is Python-skill-store content; Hermes Ultra keeps Rust-first runtime parity and supports external skill registries via native loader paths.",
+      "rationale": "Upstream optional-skills blockchain tree is Python-skill-store content; Reformed Agent keeps Rust-first runtime parity and supports external skill registries via native loader paths.",
       "ticket": 25
     },
     {
@@ -187,42 +187,42 @@
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "optional-skills/devops",
-      "rationale": "Optional DevOps skill content is curated locally while runtime behavior is governed by Hermes Ultra's Rust skill loader and local tool gates.",
+      "rationale": "Optional DevOps skill content is curated locally while runtime behavior is governed by Reformed Agent's Rust skill loader and local tool gates.",
       "ticket": 25
     },
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "optional-skills/finance",
-      "rationale": "Upstream optional-skills finance content is curated catalog material; Hermes Ultra tracks it through skill catalog governance while keeping runtime execution Rust-first.",
+      "rationale": "Upstream optional-skills finance content is curated catalog material; Reformed Agent tracks it through skill catalog governance while keeping runtime execution Rust-first.",
       "ticket": 25
     },
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "optional-skills/health",
-      "rationale": "Upstream optional-skills health content is curated catalog material; Hermes Ultra tracks it through skill catalog governance while keeping runtime execution Rust-first.",
+      "rationale": "Upstream optional-skills health content is curated catalog material; Reformed Agent tracks it through skill catalog governance while keeping runtime execution Rust-first.",
       "ticket": 25
     },
     {
       "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "optional-skills/mcp",
-      "rationale": "Folder entry for the parity matrix, which lists this folder among those that differ most. Its rows keep the classification of the `optional-skills` entry: Optional skill catalog content is curated locally; Hermes Ultra tracks runtime parity through native skill-loader contracts instead of vendoring every upstream Python skill implementation.",
+      "rationale": "Folder entry for the parity matrix, which lists this folder among those that differ most. Its rows keep the classification of the `optional-skills` entry: Optional skill catalog content is curated locally; Reformed Agent tracks runtime parity through native skill-loader contracts instead of vendoring every upstream Python skill implementation.",
       "ticket": 3524
     },
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "optional-skills/migration",
-      "rationale": "Optional migration skill content is curated locally for Hermes Agent Ultra migration workflows while runtime skill loading remains governed by native skill-loader contracts.",
+      "rationale": "Optional migration skill content is curated locally for Reformed Agent migration workflows while runtime skill loading remains governed by native skill-loader contracts.",
       "ticket": 25
     },
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "optional-skills/mlops",
-      "rationale": "Upstream optional-skills MLOps content is curated catalog material; Hermes Ultra tracks it through skill catalog governance while keeping runtime execution Rust-first.",
+      "rationale": "Upstream optional-skills MLOps content is curated catalog material; Reformed Agent tracks it through skill catalog governance while keeping runtime execution Rust-first.",
       "ticket": 25
     },
     {
@@ -243,21 +243,21 @@
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "optional-skills/research",
-      "rationale": "Upstream optional-skills research content is curated catalog material; Hermes Ultra tracks it through skill catalog governance while keeping runtime execution Rust-first.",
+      "rationale": "Upstream optional-skills research content is curated catalog material; Reformed Agent tracks it through skill catalog governance while keeping runtime execution Rust-first.",
       "ticket": 25
     },
     {
       "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "optional-skills/security",
-      "rationale": "Folder entry for the parity matrix, which lists this folder among those that differ most. Its rows keep the classification of the `optional-skills` entry: Optional skill catalog content is curated locally; Hermes Ultra tracks runtime parity through native skill-loader contracts instead of vendoring every upstream Python skill implementation.",
+      "rationale": "Folder entry for the parity matrix, which lists this folder among those that differ most. Its rows keep the classification of the `optional-skills` entry: Optional skill catalog content is curated locally; Reformed Agent tracks runtime parity through native skill-loader contracts instead of vendoring every upstream Python skill implementation.",
       "ticket": 3524
     },
     {
       "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "optional-skills/web-development",
-      "rationale": "Folder entry for the parity matrix, which lists this folder among those that differ most. Its rows keep the classification of the `optional-skills` entry: Optional skill catalog content is curated locally; Hermes Ultra tracks runtime parity through native skill-loader contracts instead of vendoring every upstream Python skill implementation.",
+      "rationale": "Folder entry for the parity matrix, which lists this folder among those that differ most. Its rows keep the classification of the `optional-skills` entry: Optional skill catalog content is curated locally; Reformed Agent tracks runtime parity through native skill-loader contracts instead of vendoring every upstream Python skill implementation.",
       "ticket": 3524
     },
     {
@@ -270,8 +270,8 @@
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
-      "path": "packaging/homebrew/hermes-agent.rb",
-      "rationale": "Homebrew packaging uses Hermes Ultra's checksummed Rust release artifacts instead of upstream's Python virtualenv formula.",
+      "path": "packaging/homebrew/reformed-agent.rb",
+      "rationale": "Homebrew packaging uses Reformed Agent's checksummed Rust release artifacts instead of upstream's Python virtualenv formula.",
       "ticket": 305
     },
     {
@@ -1380,14 +1380,14 @@
       "classification": "intentional_divergence",
       "owner": "yungSNAT",
       "path": "scripts/install.ps1",
-      "rationale": "Windows PowerShell installer intentionally downloads checksummed Reformed Agent Rust release binaries (hermes-windows-x86_64.zip) instead of cloning upstream's Python/uv environment; installer contracts cover SHA-256 verification, HTTPS enforcement and coexistence.",
+      "rationale": "Windows PowerShell installer intentionally downloads checksummed Reformed Agent Rust release binaries (reformed-agent-windows-x86_64.zip) instead of cloning upstream's Python/uv environment; installer contracts cover SHA-256 verification, HTTPS enforcement and coexistence.",
       "ticket": 305
     },
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "scripts/install.sh",
-      "rationale": "Installer intentionally downloads or builds Hermes Agent Ultra Rust release binaries instead of cloning upstream's Python/uv environment; installer contracts cover release assets, symlinks, PATH guard, Termux pathing, and post-install probes.",
+      "rationale": "Installer intentionally downloads or builds Reformed Agent Rust release binaries instead of cloning upstream's Python/uv environment; installer contracts cover release assets, symlinks, PATH guard, Termux pathing, and post-install probes.",
       "ticket": 305
     },
     {
@@ -1402,13 +1402,13 @@
       "owner": "yungSNAT",
       "path": "skills/apple/findmy/SKILL.md",
       "ticket": 3524,
-      "rationale": "Compared b51fbc73 with v0.23.2: upstream moved the skill's screenshots from /tmp to ~/.hermes/cache/scratch. This tree's home is ~/.hermes-agent-ultra, so upstream's path would point at the wrong home; the earlier text stays."
+      "rationale": "Compared b51fbc73 with v0.23.2: upstream moved the skill's screenshots from /tmp to ~/.hermes/cache/scratch. This tree's home is ~/.reformed-agent, so upstream's path would point at the wrong home; the earlier text stays."
     },
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "skills/autonomous-ai-agents",
-      "rationale": "Autonomous-agent skill catalog content is curated locally while runtime behavior is governed by Hermes Ultra's native skill loader and execution contracts.",
+      "rationale": "Autonomous-agent skill catalog content is curated locally while runtime behavior is governed by Reformed Agent's native skill loader and execution contracts.",
       "ticket": 25
     },
     {
@@ -1485,7 +1485,7 @@
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "skills/social-media/xurl/SKILL.md",
-      "rationale": "xurl skill documentation is curated locally for Hermes Agent Ultra safety guidance while skill loading and execution are governed separately.",
+      "rationale": "xurl skill documentation is curated locally for Reformed Agent safety guidance while skill loading and execution are governed separately.",
       "ticket": 25
     },
     {
@@ -1819,7 +1819,7 @@
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "tests/providers/test_plugin_discovery.py",
-      "rationale": "Upstream model-provider plugin discovery intent is covered by Rust bundled provider-manifest registry coverage and PluginManager model-provider kind preservation; Hermes Ultra uses Rust profiles/config for runtime provider resolution instead of importing Python provider plugins.",
+      "rationale": "Upstream model-provider plugin discovery intent is covered by Rust bundled provider-manifest registry coverage and PluginManager model-provider kind preservation; Reformed Agent uses Rust profiles/config for runtime provider resolution instead of importing Python provider plugins.",
       "ticket": 25
     },
     {

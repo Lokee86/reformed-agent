@@ -7,7 +7,7 @@ gateway to a connector service. The connector owns platform-specific sockets,
 normalizes inbound events, strips platform credentials at the edge, and sends
 sanitized `MessageEvent` frames back over the authenticated WebSocket.
 
-Hermes Ultra's current Rust runtime does not register this experimental relay
+Reformed Agent's current Rust runtime does not register this experimental relay
 adapter as a first-class platform. Supported messaging behavior is owned by
 Rust-native gateway adapters such as Telegram, Discord, Slack, Signal, Matrix,
 WeCom, WhatsApp, ntfy, Home Assistant, email, SMS, and API server surfaces.

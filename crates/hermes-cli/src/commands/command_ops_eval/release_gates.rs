@@ -211,7 +211,7 @@ fn build_self_evolution_recommendations_native(
                 "Native parity proof or shared backlog gate failed.{}",
                 objective_hint
             ),
-            "/ops gate status && hermes-ultra doctor --deep --snapshot",
+            "/ops gate status && reformed doctor --deep --snapshot",
         ));
     }
     if !section_ok("eval_trend") {
@@ -241,7 +241,7 @@ fn build_self_evolution_recommendations_native(
                 "All enabled native sections passed; safe to store this run as a quality baseline.{}",
                 objective_hint
             ),
-            "hermes-ultra doctor --deep --snapshot",
+            "reformed doctor --deep --snapshot",
         ));
     }
     out

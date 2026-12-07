@@ -7,10 +7,12 @@ import importlib
 import json
 import sys
 
+import pytest
+
 
 def test_google_meet_imports_without_upstream_hermes_constants(tmp_path, monkeypatch) -> None:
     """Google Meet keeps its own home helper in the Rust-first tree."""
-    hermes_home = tmp_path / ".hermes-ultra"
+    hermes_home = tmp_path / ".reformed-agent"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
 
     for name in list(sys.modules):
@@ -28,6 +30,32 @@ def test_google_meet_imports_without_upstream_hermes_constants(tmp_path, monkeyp
 
     helper = importlib.import_module("plugins.google_meet._hermes_home")
     assert helper.get_hermes_home() == hermes_home
+    monkeypatch.delenv("HERMES_HOME")
+    monkeypatch.setenv("REFORMED_AGENT_HOME", str(tmp_path / "custom"))
+    assert helper.get_hermes_home() == tmp_path / "custom"
+    monkeypatch.delenv("REFORMED_AGENT_HOME")
+    monkeypatch.setattr(helper.Path, "home", lambda: tmp_path)
+    (tmp_path / ".hermes").mkdir()
+    assert helper.get_hermes_home() == hermes_home
+
+
+def test_linked_default_into_upstream_requires_explicit_selection(tmp_path, monkeypatch):
+    from plugins.google_meet import _hermes_home as helper
+
+    upstream = tmp_path / ".hermes"
+    upstream.mkdir()
+    default = tmp_path / ".reformed-agent"
+    try:
+        default.symlink_to(upstream, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"directory links unavailable: {error}")
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.delenv("REFORMED_AGENT_HOME", raising=False)
+    monkeypatch.setattr(helper.Path, "home", lambda: tmp_path)
+    with pytest.raises(RuntimeError, match="Select a profile"):
+        helper.get_hermes_home()
+    monkeypatch.setenv("REFORMED_AGENT_HOME", str(default))
+    assert helper.get_hermes_home() == default
 
 
 def test_google_meet_node_say_requires_text_before_active_meeting(tmp_path) -> None:

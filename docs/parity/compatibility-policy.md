@@ -1,7 +1,7 @@
 # Rust Parity Compatibility Policy
 
 ## Purpose
-This policy defines how `hermes-agent-ultra` maintains parity with `NousResearch/hermes-agent`
+This policy defines how `reformed-agent` maintains parity with `NousResearch/hermes-agent`
 while keeping Rust-first implementation ownership.
 
 ## Decision Rules
@@ -14,6 +14,13 @@ while keeping Rust-first implementation ownership.
    explicitly approved.
 5. Divergences must be declared in `docs/parity/intentional-divergence.json`.
 6. Upstream commit deltas are processed through the parity upkeep queue before release.
+7. Upstream commits wholly under trees with nothing to port (`apps/desktop/`,
+   `apps/bootstrap-installer/`, `plugin-catalog/`, `contributors/`) are `superseded` by
+   default. A commit that also touches any other path stays actionable.
+8. A port commit cites each upstream commit it covers on a line of its own in its message,
+   as `upstream <full 40-character sha>`, which marks that commit `ported`. A SHA override
+   outranks a citation. The cursor in `docs/parity/upstream-cursor.json` cuts by ancestry and
+   moves only over commits that need no review.
 
 ## Compatibility Tiers
 1. `rust-native`: feature implemented and validated in Rust crates.

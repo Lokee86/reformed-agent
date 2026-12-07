@@ -199,7 +199,7 @@ enum Command {
     /// Run integrated self-evolution loop across parity, eval trend and elite gates.
     #[command(name = "run-self-evolution-loop")]
     RunSelfEvolutionLoop(self_evolution_loop::SelfEvolutionLoopArgs),
-    /// Run behavior-level parity contract for Hermes Ultra command and TUI surfaces.
+    /// Run behavior-level parity contract for Reformed Agent command and TUI surfaces.
     #[command(name = "run-behavioral-parity-suite")]
     RunBehavioralParitySuite(behavioral_parity::BehavioralParityArgs),
     /// Run cargo clippy and enforce the warning allowlist.

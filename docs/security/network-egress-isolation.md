@@ -1,6 +1,6 @@
 # Network Egress Isolation for Docker Deployments
 
-The default Docker Compose profile runs Hermes Agent Ultra with
+The default Docker Compose profile runs Reformed Agent with
 `network_mode: host`. That is convenient for local gateway and dashboard
 development, but it gives commands executed by the runtime the host network
 surface. For production-like deployments, segment the container network so
@@ -22,7 +22,7 @@ traffic is explicitly routed through an allowlisted path.
 ```text
 Docker network: internal, no internet
 
-  hermes-agent-ultra  <-->  dashboard
+  reformed  <-->  dashboard
           |
           v
       gateway
@@ -85,7 +85,7 @@ services:
     environment:
       - HTTP_PROXY=http://egress-proxy:3128
       - HTTPS_PROXY=http://egress-proxy:3128
-      - NO_PROXY=localhost,127.0.0.1,hermes-agent-ultra-dashboard
+      - NO_PROXY=localhost,127.0.0.1,reformed-agent-dashboard
 
   dashboard:
     network_mode: ""
@@ -130,7 +130,7 @@ docker --context orbstack compose exec gateway \
   && echo "FAIL: egress not blocked" || echo "OK: egress blocked"
 
 docker --context orbstack compose exec gateway \
-  curl -sf --max-time 5 http://hermes-agent-ultra-dashboard:9119/health \
+  curl -sf --max-time 5 http://reformed-agent-dashboard:9119/health \
   && echo "OK: internal reachable" || echo "FAIL: dashboard unreachable"
 
 docker --context orbstack compose exec gateway \

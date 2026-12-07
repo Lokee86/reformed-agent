@@ -6,37 +6,90 @@ use std::path::{Path, PathBuf};
 // hermes_home
 // ---------------------------------------------------------------------------
 
-const DEFAULT_HOME_DIR: &str = ".hermes-agent-ultra";
+const DEFAULT_HOME_DIR: &str = ".reformed-agent";
 /// Upstream Hermes Agent's home. Never chosen implicitly: its config, sessions
 /// and keys belong to upstream, and `uninstall` removes whatever home is in use.
 const UPSTREAM_HOME_DIR: &str = ".hermes";
 
-/// Return the hermes home directory.
-///
-/// - If the `HERMES_HOME` environment variable is set, use that.
-/// - Else if `HERMES_AGENT_ULTRA_HOME` is set, use that.
-/// - Otherwise `~/.hermes-agent-ultra`, even when upstream's `~/.hermes`
-///   exists; set `HERMES_HOME` to use that one.
-pub fn hermes_home() -> PathBuf {
-    if let Some(home) = env_var_path("HERMES_HOME") {
-        return home;
+/// Protect the canonical profile even when a different one is active, plus earlier installations.
+pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut homes = vec![user_home.join(DEFAULT_HOME_DIR)];
+    let mut budget = crate::file_safety::ReadChainBudget::default();
+    let entries = match std::fs::read_dir(budget.local_profile_path(user_home)?) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(homes),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.starts_with(".hermes-") && !name.starts_with(".reformed-agent-") {
+            continue;
+        }
+        // Charged only for candidates, so a crowded home folder is still listed.
+        budget.visit_profile_entry()?;
+        let path = entry.path();
+        if crate::file_safety::contains_profile_data(&path, &mut budget)? {
+            homes.push(user_home.join(entry.file_name()));
+        }
     }
-    if let Some(home) = env_var_path("HERMES_AGENT_ULTRA_HOME") {
-        return home;
-    }
-    user_home_dir().join(DEFAULT_HOME_DIR)
+    Ok(homes)
 }
 
-/// A one-line notice for stderr when no home variable is set, this fork's own
-/// home does not exist yet and upstream Hermes's `~/.hermes` does: it names the
-/// home in use and how to point at the old one. `None` otherwise.
-pub fn upstream_home_notice() -> Option<String> {
-    if env_var_path("HERMES_HOME").is_some() || env_var_path("HERMES_AGENT_ULTRA_HOME").is_some() {
-        return None;
+/// Return the hermes home directory.
+///
+/// - If `HERMES_HOME` is set, use that.
+/// - Else `REFORMED_AGENT_HOME`, else the earlier `HERMES_AGENT_ULTRA_HOME`.
+/// - Otherwise `~/.reformed-agent`, even when upstream's `~/.hermes`
+///   exists; set `HERMES_HOME` to use that one. [`select_home_at_start`]
+///   puts an adopted earlier home in `HERMES_HOME` first.
+pub fn hermes_home() -> PathBuf {
+    explicit_home().unwrap_or_else(|| user_home_dir().join(DEFAULT_HOME_DIR))
+}
+
+/// First explicitly selected profile, using the same expansion as the main CLI.
+pub fn explicit_home() -> Option<PathBuf> {
+    HOME_VARS.into_iter().find_map(env_var_path)
+}
+
+/// The variables that select a home, in precedence order. The last one named
+/// this fork's home before the rename and is still honoured.
+const HOME_VARS: [&str; 3] = [
+    "HERMES_HOME",
+    "REFORMED_AGENT_HOME",
+    "HERMES_AGENT_ULTRA_HOME",
+];
+
+/// What a binary prints when [`needs_profile_choice`] stops it; it names the
+/// earlier home when that folder exists.
+pub fn profile_choice_message() -> String {
+    format!(
+        "Choose a profile before starting Reformed Agent. Set HERMES_HOME to your existing profile directory or run reformed setup to create the default profile.{}",
+        earlier_home_hint()
+    )
+}
+
+/// An unselected, unconfigured home needs a choice before opening a session or starting a service.
+pub fn needs_profile_choice() -> bool {
+    if explicit_home().is_some() {
+        return false;
     }
-    let home_dir = user_home_dir();
-    let own = home_dir.join(DEFAULT_HOME_DIR);
-    let upstream = home_dir.join(UPSTREAM_HOME_DIR);
+    let home = user_home_dir().join(DEFAULT_HOME_DIR);
+    ![
+        "config.yaml",
+        "cli-config.yaml",
+        "gateway.json",
+        "state.db",
+        "auth.json",
+    ]
+    .iter()
+    .any(|file| home.join(file).is_file())
+}
+
+/// A one-line notice for stderr when this fork's own home does not exist yet
+/// and upstream Hermes's `~/.hermes` does: it names the home in use and how to
+/// point at the old one. `None` otherwise.
+fn upstream_home_notice(own: &Path) -> Option<String> {
+    let upstream = user_home_dir().join(UPSTREAM_HOME_DIR);
     (!own.exists() && upstream.is_dir()).then(|| {
         format!(
             "Using {} as this agent's home and leaving Hermes's {} untouched; set HERMES_HOME={} to use that one instead.",
@@ -47,33 +100,111 @@ pub fn upstream_home_notice() -> Option<String> {
     })
 }
 
-/// Refuses an implicit home that resolves to, or inside, upstream Hermes's
-/// `~/.hermes`, as a link at `~/.hermes-agent-ultra` would make it: every
-/// default writer would then write upstream's files. An explicit
-/// `HERMES_HOME` or `HERMES_AGENT_ULTRA_HOME` is honoured.
-///
-/// shortcut: [`hermes_home`] has no error path and 211 call sites, so each
-/// binary calls this once at start, before any write; library callers that
-/// bypass those entry points are not covered.
-pub fn check_implicit_home() -> Result<(), String> {
-    if env_var_path("HERMES_HOME").is_some() || env_var_path("HERMES_AGENT_ULTRA_HOME").is_some() {
-        return Ok(());
+/// This fork's default home before it was renamed, read only to keep an
+/// existing install on its data.
+const EARLIER_HOME_DIR: &str = ".hermes-agent-ultra";
+
+/// `~/.hermes-agent-ultra`, this fork's default home before the rename.
+pub fn earlier_home() -> PathBuf {
+    user_home_dir().join(EARLIER_HOME_DIR)
+}
+
+/// What makes a home hold a user's data: configuration, credentials, the state
+/// database or profiles. A folder that only a lock file or one launch created
+/// holds none of these.
+const HOME_DATA_MARKERS: [&str; 7] = [
+    "config.yaml",
+    "cli-config.yaml",
+    "gateway.json",
+    "state.db",
+    "auth.json",
+    ".env",
+    "profiles",
+];
+
+fn holds_data(home: &Path) -> bool {
+    HOME_DATA_MARKERS
+        .iter()
+        .any(|marker| home.join(marker).exists())
+}
+
+/// ` Your earlier home ...` when `~/.hermes-agent-ultra` exists, else empty.
+fn earlier_home_hint() -> String {
+    let earlier = earlier_home();
+    if earlier.is_dir() {
+        format!(
+            " Your earlier home {} is still there; set HERMES_HOME={} to keep using it.",
+            earlier.display(),
+            earlier.display()
+        )
+    } else {
+        String::new()
     }
-    // The same resolution as `uninstall`'s refusals.
-    let resolve = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+}
+
+/// Selects this process's home. Every binary calls it once at start, before
+/// anything reads or creates the default home (the CLI before `--profile`,
+/// which names a folder under it; `--config-dir` skips it).
+///
+/// An explicit `HERMES_HOME`, `REFORMED_AGENT_HOME` or `HERMES_AGENT_ULTRA_HOME`
+/// wins. Else `~/.reformed-agent` when it holds data; else the earlier
+/// `~/.hermes-agent-ultra` when it holds data (adopted); else `~/.reformed-agent`.
+/// A home chosen any way but `HERMES_HOME` or `REFORMED_AGENT_HOME` is put in
+/// `HERMES_HOME` for this process and its children, which read that variable.
+/// Nothing is moved, copied or deleted.
+///
+/// Returns a one-line notice for stderr, or a refusal when the implicit home
+/// resolves into upstream Hermes's `~/.hermes`: every default writer would then
+/// write upstream's files.
+///
+/// shortcut: [`hermes_home`] has no error path and 211 call sites, so library
+/// callers that bypass the binaries' entry points are not covered.
+pub fn select_home_at_start() -> Result<Option<String>, String> {
+    normalize_hermes_home_env();
+    if let Some(home) = explicit_home() {
+        if HOME_VARS[..2].iter().all(|var| env_var_path(var).is_none()) {
+            std::env::set_var("HERMES_HOME", home);
+        }
+        return Ok(None);
+    }
     let home_dir = user_home_dir();
     let own = home_dir.join(DEFAULT_HOME_DIR);
-    let upstream = home_dir.join(UPSTREAM_HOME_DIR);
-    if resolve(&own).starts_with(resolve(&upstream)) {
-        return Err(format!(
-            "Refusing to start: {} resolves into upstream Hermes's home {}, so this agent would \
-             write upstream's files. Remove the link, or set HERMES_HOME={} to share that home on purpose.",
-            own.display(),
-            upstream.display(),
-            upstream.display()
-        ));
+    let earlier = earlier_home();
+    if holds_data(&own) || !holds_data(&earlier) {
+        refuse_upstream_link(&own, &earlier_home_hint())?;
+        return Ok(upstream_home_notice(&own));
     }
-    Ok(())
+    refuse_upstream_link(&earlier, "")?;
+    std::env::set_var("HERMES_HOME", &earlier);
+    let move_aside = if own.exists() {
+        format!(", after moving the existing {} aside", own.display())
+    } else {
+        String::new()
+    };
+    Ok(Some(format!(
+        "Using your existing home {} because {} holds no profile. To move it, stop Reformed Agent and rename the folder to {}{move_aside} (see 'Upgrading an existing install' in the README first if your keys are in Keychain or Credential Manager), or set HERMES_HOME to keep this one. To start a separate profile instead, set REFORMED_AGENT_HOME={} for one run of reformed setup.",
+        earlier.display(),
+        own.display(),
+        own.display(),
+        own.display()
+    )))
+}
+
+/// Refuses `home` when it resolves to, or inside, upstream Hermes's `~/.hermes`.
+fn refuse_upstream_link(home: &Path, hint: &str) -> Result<(), String> {
+    // The same resolution as `uninstall`'s refusals.
+    let resolve = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let upstream = user_home_dir().join(UPSTREAM_HOME_DIR);
+    if !resolve(home).starts_with(resolve(&upstream)) {
+        return Ok(());
+    }
+    Err(format!(
+        "Refusing to start: {} resolves into upstream Hermes's home {}, so this agent would \
+         write upstream's files. Remove the link, or set HERMES_HOME={} to share that home on purpose.{hint}",
+        home.display(),
+        upstream.display(),
+        upstream.display()
+    ))
 }
 
 fn env_var_path(var: &str) -> Option<PathBuf> {
@@ -82,6 +213,7 @@ fn env_var_path(var: &str) -> Option<PathBuf> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(|s| expand_home_spelling(&s))
+        .filter(|path| !path.as_os_str().is_empty())
 }
 
 /// Expand `$VAR`, `${VAR}` and a leading `~` in a home path taken from the
@@ -137,13 +269,13 @@ fn expand_env_vars(input: &str) -> String {
     output
 }
 
-/// Rewrite `HERMES_HOME` and `HERMES_AGENT_ULTRA_HOME` with `~` and `$VAR`
+/// Rewrite `HERMES_HOME`, `REFORMED_AGENT_HOME` and `HERMES_AGENT_ULTRA_HOME` with `~` and `$VAR`
 /// expanded. Call once at process entry.
 ///
 /// Many callers read these variables directly; without this each would resolve
 /// a literal `~` against the working directory whilst [`hermes_home`] expands it.
 pub fn normalize_hermes_home_env() {
-    for var in ["HERMES_HOME", "HERMES_AGENT_ULTRA_HOME"] {
+    for var in HOME_VARS {
         let Ok(raw) = std::env::var(var) else {
             continue;
         };
@@ -259,222 +391,5 @@ pub fn auth_json_override() -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hermes_home_respects_env() {
-        // Ensure helper always yields a concrete path.
-        let home = hermes_home();
-        assert!(!home.as_os_str().is_empty());
-    }
-
-    /// Combined test for all path helpers.
-    ///
-    /// Environment-variable mutations are not thread-safe, so we test
-    /// both "derived paths" and "explicit home" in a single test to
-    /// avoid races with parallel test threads.
-    #[test]
-    fn derived_paths_and_explicit_home() {
-        let _guard = crate::managed_gateway::test_lock::lock();
-        let original = std::env::var("HERMES_HOME").ok();
-        let original_ultra = std::env::var("HERMES_AGENT_ULTRA_HOME").ok();
-
-        // -- Part 1: derived paths are consistent --
-        std::env::set_var("HERMES_HOME", "/tmp/hermes-path-test");
-        let home = hermes_home();
-        assert_eq!(home, PathBuf::from("/tmp/hermes-path-test"));
-        assert_eq!(state_dir(None), home);
-        assert_eq!(config_path(), home.join("config.yaml"));
-        assert_eq!(cli_config_path(), home.join("cli-config.yaml"));
-        assert_eq!(gateway_json_path(), home.join("gateway.json"));
-        assert_eq!(gateway_pid_path(), home.join("gateway.pid"));
-        assert_eq!(memory_path(), home.join("MEMORY.md"));
-        assert_eq!(user_path(), home.join("USER.md"));
-        assert_eq!(skills_dir(), home.join("skills"));
-        assert_eq!(sessions_dir(), home.join("sessions"));
-        assert_eq!(cron_dir(), home.join("cron"));
-        assert_eq!(env_path(), home.join(".env"));
-
-        // -- Part 2: explicit home override --
-        std::env::set_var("HERMES_HOME", "/tmp/test-hermes");
-        assert_eq!(hermes_home(), PathBuf::from("/tmp/test-hermes"));
-        assert_eq!(config_path(), PathBuf::from("/tmp/test-hermes/config.yaml"));
-
-        // -- Part 3: ultra env alias works when HERMES_HOME is absent --
-        std::env::remove_var("HERMES_HOME");
-        std::env::set_var("HERMES_AGENT_ULTRA_HOME", "/tmp/test-hermes-ultra");
-        assert_eq!(hermes_home(), PathBuf::from("/tmp/test-hermes-ultra"));
-        assert_eq!(
-            config_path(),
-            PathBuf::from("/tmp/test-hermes-ultra/config.yaml")
-        );
-        std::env::remove_var("HERMES_AGENT_ULTRA_HOME");
-
-        // Restore
-        match original {
-            Some(v) => std::env::set_var("HERMES_HOME", v),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-        match original_ultra {
-            Some(v) => std::env::set_var("HERMES_AGENT_ULTRA_HOME", v),
-            None => std::env::remove_var("HERMES_AGENT_ULTRA_HOME"),
-        }
-    }
-
-    /// Runs `body` with `HOME` set to a fresh folder and neither home variable set.
-    fn with_clean_home(body: impl FnOnce(&Path)) {
-        let _guard = crate::managed_gateway::test_lock::lock();
-        let saved: Vec<(&str, Option<std::ffi::OsString>)> =
-            ["HOME", "HERMES_HOME", "HERMES_AGENT_ULTRA_HOME"]
-                .into_iter()
-                .map(|key| (key, std::env::var_os(key)))
-                .collect();
-        let tmp = tempfile::tempdir().expect("tempdir");
-        std::env::set_var("HOME", tmp.path());
-        std::env::remove_var("HERMES_HOME");
-        std::env::remove_var("HERMES_AGENT_ULTRA_HOME");
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(tmp.path())));
-        for (key, value) in saved {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-        if let Err(panic) = outcome {
-            std::panic::resume_unwind(panic);
-        }
-    }
-
-    #[test]
-    fn hermes_home_never_adopts_upstream_hermes_home() {
-        with_clean_home(|user_home| {
-            std::fs::create_dir_all(user_home.join(".hermes")).unwrap();
-            assert_eq!(hermes_home(), user_home.join(".hermes-agent-ultra"));
-        });
-    }
-
-    #[test]
-    fn hermes_home_variable_still_wins_over_both_defaults() {
-        with_clean_home(|user_home| {
-            std::fs::create_dir_all(user_home.join(".hermes")).unwrap();
-            std::fs::create_dir_all(user_home.join(".hermes-agent-ultra")).unwrap();
-            let chosen = user_home.join("chosen");
-            std::env::set_var("HERMES_HOME", &chosen);
-            assert_eq!(hermes_home(), chosen);
-            std::env::set_var("HERMES_HOME", user_home.join(".hermes"));
-            assert_eq!(hermes_home(), user_home.join(".hermes"));
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn check_implicit_home_refuses_an_own_home_linked_into_upstreams() {
-        with_clean_home(|user_home| {
-            assert_eq!(check_implicit_home(), Ok(()), "no homes");
-            let upstream = user_home.join(".hermes");
-            std::fs::create_dir_all(upstream.join("profiles")).unwrap();
-            assert_eq!(check_implicit_home(), Ok(()), "upstream only");
-            let own = user_home.join(".hermes-agent-ultra");
-            for target in [upstream.clone(), upstream.join("profiles")] {
-                std::os::unix::fs::symlink(&target, &own).unwrap();
-                let err = check_implicit_home().expect_err("linked into upstream");
-                assert!(err.contains(&own.display().to_string()), "{err}");
-                assert!(
-                    err.contains(&format!("HERMES_HOME={}", upstream.display())),
-                    "{err}"
-                );
-                std::fs::remove_file(&own).unwrap();
-            }
-            std::os::unix::fs::symlink(&upstream, &own).unwrap();
-            std::env::set_var("HERMES_HOME", &upstream);
-            assert_eq!(check_implicit_home(), Ok(()), "explicit HERMES_HOME");
-            std::env::remove_var("HERMES_HOME");
-        });
-    }
-
-    #[test]
-    fn upstream_home_notice_only_before_the_own_home_exists() {
-        with_clean_home(|user_home| {
-            assert_eq!(upstream_home_notice(), None, "no upstream home");
-
-            std::fs::create_dir_all(user_home.join(".hermes")).unwrap();
-            let notice = upstream_home_notice().expect("notice");
-            assert!(!notice.contains('\n'));
-            assert!(notice.contains(&user_home.join(".hermes-agent-ultra").display().to_string()));
-            assert!(notice.contains(&format!(
-                "HERMES_HOME={}",
-                user_home.join(".hermes").display()
-            )));
-
-            std::env::set_var("HERMES_HOME", user_home.join("chosen"));
-            assert_eq!(upstream_home_notice(), None, "HERMES_HOME set");
-            std::env::remove_var("HERMES_HOME");
-
-            std::fs::create_dir_all(user_home.join(".hermes-agent-ultra")).unwrap();
-            assert_eq!(upstream_home_notice(), None, "own home exists");
-        });
-    }
-
-    #[test]
-    fn hermes_home_expands_tilde_and_variables() {
-        const ROOT_VAR: &str = "HERMES_PATHS_TEST_ROOT";
-        let _guard = crate::managed_gateway::test_lock::lock();
-        let original = std::env::var_os("HERMES_HOME");
-        let original_ultra = std::env::var_os("HERMES_AGENT_ULTRA_HOME");
-        std::env::set_var(ROOT_VAR, "/tmp/hermes-paths-root");
-        std::env::remove_var("HERMES_PATHS_TEST_UNSET");
-        let user_home = user_home_dir();
-        let root = PathBuf::from("/tmp/hermes-paths-root");
-
-        let cases = [
-            ("~", user_home.clone()),
-            ("~/profiles/work", user_home.join("profiles/work")),
-            ("$HERMES_PATHS_TEST_ROOT/home", root.join("home")),
-            ("${HERMES_PATHS_TEST_ROOT}/home", root.join("home")),
-            (" $HERMES_PATHS_TEST_ROOT ", root.clone()),
-            // Left as written: unset variables, `~user`, a bare `$` and plain paths.
-            (
-                "$HERMES_PATHS_TEST_UNSET/home",
-                PathBuf::from("$HERMES_PATHS_TEST_UNSET/home"),
-            ),
-            (
-                "${HERMES_PATHS_TEST_UNSET}/home",
-                PathBuf::from("${HERMES_PATHS_TEST_UNSET}/home"),
-            ),
-            ("~other/home", PathBuf::from("~other/home")),
-            ("/tmp/cost$/${open", PathBuf::from("/tmp/cost$/${open")),
-            ("relative/home", PathBuf::from("relative/home")),
-        ];
-        for (raw, expected) in &cases {
-            std::env::set_var("HERMES_HOME", raw);
-            assert_eq!(&hermes_home(), expected, "HERMES_HOME={raw:?}");
-        }
-
-        // The entry-point rewrite gives direct readers of either variable the same path.
-        std::env::set_var("HERMES_HOME", "~/profiles/work");
-        std::env::set_var("HERMES_AGENT_ULTRA_HOME", "~/profiles/ultra");
-        normalize_hermes_home_env();
-        assert_eq!(
-            std::env::var_os("HERMES_HOME").map(PathBuf::from),
-            Some(user_home.join("profiles/work"))
-        );
-        assert_eq!(
-            std::env::var_os("HERMES_AGENT_ULTRA_HOME").map(PathBuf::from),
-            Some(user_home.join("profiles/ultra"))
-        );
-        std::env::set_var("HERMES_HOME", "relative/home");
-        normalize_hermes_home_env();
-        assert_eq!(std::env::var("HERMES_HOME").unwrap(), "relative/home");
-
-        std::env::remove_var(ROOT_VAR);
-        match original {
-            Some(v) => std::env::set_var("HERMES_HOME", v),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-        match original_ultra {
-            Some(v) => std::env::set_var("HERMES_AGENT_ULTRA_HOME", v),
-            None => std::env::remove_var("HERMES_AGENT_ULTRA_HOME"),
-        }
-    }
-}
+#[path = "paths_tests.rs"]
+mod tests;

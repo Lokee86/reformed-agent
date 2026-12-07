@@ -37,7 +37,7 @@ pub struct Args {
     /// Directory for the session homes; a home already in it is refused.
     #[arg(long)]
     work: PathBuf,
-    /// One session's command, such as `hermes-agent-ultra -z 'Reply with ok.'`.
+    /// One session's command, such as `reformed -z 'Reply with ok.'`.
     #[arg(last = true, required = true)]
     command: Vec<OsString>,
 }

@@ -265,8 +265,7 @@ terminal:
 ```
 
 **Runtime status:** Vercel Sandbox is not available in the Rust terminal
-runtime yet. Choose `local`, `docker`, `ssh`, `daytona`, `modal`, or
-`singularity` for production Hermes Agent Ultra sessions.
+runtime yet. Choose `local`, `docker`, `ssh` or `singularity` for production Reformed Agent sessions.
 
 **Required authentication:** Configure access-token auth with all three of `VERCEL_TOKEN`, `VERCEL_PROJECT_ID`, and `VERCEL_TEAM_ID`. This is the supported setup for deployments and normal long-running Hermes processes on Render, Railway, Docker, and similar hosts.
 

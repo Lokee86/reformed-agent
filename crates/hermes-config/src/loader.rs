@@ -1170,7 +1170,7 @@ fn with_managed_overlay(user: Option<serde_json::Value>) -> Option<serde_json::V
 
     let managed = load_managed_config_overlay_json();
     if let Some(overlay) = &managed {
-        deep_merge(&mut base, overlay);
+        merge_managed_overlay(&mut base, overlay);
     }
 
     if had_user || managed.is_some() {
@@ -1309,12 +1309,42 @@ fn apply_managed_config_overlay(
 ) -> Result<(), String> {
     let mut base = serde_json::to_value(&*config)
         .map_err(|err| format!("failed to serialize base config: {err}"))?;
-    deep_merge(&mut base, overlay);
+    merge_managed_overlay(&mut base, overlay);
     let mut merged = serde_json::from_value::<GatewayConfig>(base)
         .map_err(|err| format!("failed to apply config overlay: {err}"))?;
     merged.home_dir = config.home_dir.take();
     *config = merged;
     Ok(())
+}
+
+/// [`deep_merge`] of the managed overlay, except that a managed `model` naming only a provider
+/// keeps the user's model under that provider instead of replacing it, as upstream does.
+fn merge_managed_overlay(base: &mut serde_json::Value, overlay: &serde_json::Value) {
+    let kept = base
+        .get("model")
+        .and_then(|user| user_model_under_managed_provider(overlay.get("model"), user));
+    deep_merge(base, overlay);
+    if let Some(model) = kept {
+        base["model"] = model;
+    }
+}
+
+/// The user's `model` moved under the provider a managed `model` names alone (normalised to
+/// `provider:`), or `None` when the managed layer names a model or no model at all. A user
+/// block not yet normalised keeps its fields; a `provider:model` string keeps its model part.
+fn user_model_under_managed_provider(
+    managed: Option<&serde_json::Value>,
+    user: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let provider = managed?.as_str()?.strip_suffix(':')?;
+    if let Some(block) = user.as_object() {
+        let mut block = block.clone();
+        block.insert("provider".to_string(), provider.into());
+        return Some(block.into());
+    }
+    let model = user.as_str()?;
+    let model = model.split_once(':').map_or(model, |(_, model)| model);
+    Some(format!("{provider}:{model}").into())
 }
 
 /// Skips a configuration file that failed to load, as

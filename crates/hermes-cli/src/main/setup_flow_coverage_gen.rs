@@ -115,7 +115,7 @@ fn merge_missing_env_keys_imports_only_new_non_empty_keys() {
     let out = std::fs::read_to_string(&dst).unwrap();
     assert_eq!(
         out,
-        "A=old\n# Imported by `hermes-ultra setup` from label\nB=2\n"
+        "A=old\n# Imported by `reformed setup` from label\nB=2\n"
     );
 }
 
@@ -173,7 +173,7 @@ fn maybe_import_legacy_env_respects_consent_and_retains_existing_keys() {
     );
 
     let expected =
-        "SURVEY_KEEP=existing\n# Imported by `hermes-ultra setup` from .env\nSURVEY_NEW=added\n";
+        "SURVEY_KEEP=existing\n# Imported by `reformed setup` from .env\nSURVEY_NEW=added\n";
     for _ in 0..2 {
         let mut accept = std::io::Cursor::new(b"\n");
         maybe_import_legacy_env(&mut accept, &target).unwrap();

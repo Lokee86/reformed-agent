@@ -25,7 +25,7 @@ pub fn snapshot(root: &Path) -> Snapshot {
     entries
 }
 
-/// A user home whose `.hermes-agent-ultra` links to upstream's `.hermes`,
+/// A user home whose `.reformed-agent` links to upstream's `.hermes`,
 /// which holds a config file; returns the home, upstream's folder and its
 /// snapshot before the run.
 pub fn linked_home() -> (tempfile::TempDir, PathBuf, Snapshot) {
@@ -33,7 +33,7 @@ pub fn linked_home() -> (tempfile::TempDir, PathBuf, Snapshot) {
     let upstream = home.path().join(".hermes");
     std::fs::create_dir_all(&upstream).unwrap();
     std::fs::write(upstream.join("config.yaml"), "model: upstream\n").unwrap();
-    std::os::unix::fs::symlink(&upstream, home.path().join(".hermes-agent-ultra")).unwrap();
+    std::os::unix::fs::symlink(&upstream, home.path().join(".reformed-agent")).unwrap();
     let before = snapshot(&upstream);
     (home, upstream, before)
 }

@@ -146,7 +146,7 @@ async fn contextlattice_preflight_section() -> serde_json::Value {
 
     let search_payload = serde_json::json!({
         "agent_id": std::env::var("CONTEXTLATTICE_AGENT_ID").unwrap_or_else(|_| "codex_gpt5".to_string()),
-        "query": "hermes-ultra contextlattice intelligence preflight",
+        "query": "reformed-agent contextlattice intelligence preflight",
         "limit": 2,
         "retrieval_mode": "fast",
     });

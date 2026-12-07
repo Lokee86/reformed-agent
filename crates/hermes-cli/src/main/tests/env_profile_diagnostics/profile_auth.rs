@@ -69,7 +69,7 @@ fn provenance_sign_and_verify_round_trip() {
     let config_dir = tmp.path().join("cfg");
     std::fs::create_dir_all(&config_dir).expect("create cfg dir");
     let cli = Cli::parse_from([
-        "hermes-agent-ultra",
+        "reformed",
         "--config-dir",
         config_dir.to_str().expect("cfg path utf8"),
     ]);
@@ -95,7 +95,7 @@ fn provenance_verify_detects_tampered_artifact() {
     let config_dir = tmp.path().join("cfg");
     std::fs::create_dir_all(&config_dir).expect("create cfg dir");
     let cli = Cli::parse_from([
-        "hermes-agent-ultra",
+        "reformed",
         "--config-dir",
         config_dir.to_str().expect("cfg path utf8"),
     ]);
@@ -123,7 +123,7 @@ fn provenance_verify_detects_signature_mismatch() {
     let config_dir = tmp.path().join("cfg");
     std::fs::create_dir_all(&config_dir).expect("create cfg dir");
     let cli = Cli::parse_from([
-        "hermes-agent-ultra",
+        "reformed",
         "--config-dir",
         config_dir.to_str().expect("cfg path utf8"),
     ]);
@@ -159,7 +159,7 @@ fn provenance_verify_detects_missing_sidecar_with_code() {
     let config_dir = tmp.path().join("cfg");
     std::fs::create_dir_all(&config_dir).expect("create cfg dir");
     let cli = Cli::parse_from([
-        "hermes-agent-ultra",
+        "reformed",
         "--config-dir",
         config_dir.to_str().expect("cfg path utf8"),
     ]);
@@ -185,7 +185,7 @@ async fn rotate_provenance_key_archives_previous_key_and_rekeys() {
     let config_dir = tmp.path().join("cfg");
     std::fs::create_dir_all(&config_dir).expect("create cfg dir");
     let cli = Cli::parse_from([
-        "hermes-agent-ultra",
+        "reformed",
         "--config-dir",
         config_dir.to_str().expect("cfg path utf8"),
     ]);

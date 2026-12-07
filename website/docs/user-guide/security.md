@@ -106,7 +106,7 @@ The guard receives a Claude Code `PreToolUse` event on stdin. A command goes as 
 
 Anything else refuses the call: a missing or crashing guard, no answer within `timeout_secs`, an unreadable answer, a `config.yaml` that cannot be read or parsed, or a `tool_guard` with no `command` or with an unknown key.
 
-Only the `config.yaml` in the profile home counts, as resolved at the first guarded call: `HERMES_HOME` (which `--config-dir` sets), then `HERMES_AGENT_ULTRA_HOME`, then the default home. The setting is ignored in `cli-config.yaml` and the managed configuration, and `--ignore-user-config` does not switch it off.
+Only the `config.yaml` in the profile home counts, as resolved at the first guarded call: `HERMES_HOME` (which `--config-dir` sets), then `REFORMED_AGENT_HOME`, then the default home. The setting is ignored in `cli-config.yaml` and the managed configuration, and `--ignore-user-config` does not switch it off.
 
 Until a guarded call finds a guard, the file is read at each guarded call, so a guard added then applies from the next call. Once a guarded call finds one, it stays in force until the process exits: rewriting the file can no longer remove or replace it, and a change applies at the next start. Before then, an unguarded tool such as `execute_code` could rewrite the file, and a rewrite carries into the next start, so if the agent must not change the guard, protect the profile's `config.yaml` in the guard's own policy.
 

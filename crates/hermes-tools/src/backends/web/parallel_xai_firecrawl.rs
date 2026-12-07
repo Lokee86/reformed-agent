@@ -658,7 +658,7 @@ impl WebSearchBackend for XaiWebSearchBackend {
             .post(format!("{}/responses", self.base_url))
             .bearer_auth(&self.api_key)
             .header("Content-Type", "application/json")
-            .header("User-Agent", "hermes-agent-ultra/rust-web-search")
+            .header("User-Agent", "reformed-agent/rust-web-search")
             .timeout(std::time::Duration::from_secs(self.timeout_secs))
             .json(&payload)
             .send()

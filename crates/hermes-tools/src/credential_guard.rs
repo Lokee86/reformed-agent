@@ -92,7 +92,7 @@ const HOME_TOKEN_SOURCES: &[&str] = &[
     ".codex/auth.json",
     ".pi/agent/auth.json",
     ".hermes/auth.json",
-    ".hermes-agent-ultra/auth.json",
+    ".reformed-agent/auth.json",
     ".hermes/.anthropic_oauth.json",
     ".hermes/.nous_oauth.json",
     ".qwen/oauth_creds.json",
@@ -177,6 +177,7 @@ const WRITE_DENY_HERMES_HOME_PREFIX: &[&str] = &[
     "auth.json",
     "auth",
     "mcp_auth.json",
+    "mcp-tokens",
     "hub_token",
     "plugin-provenance.json",
     "plugin-provenance.json.lock",
@@ -590,8 +591,20 @@ fn credential_stores(
     home: Option<&Path>,
     hermes_home: Option<&Path>,
     auth_override: Option<&Path>,
-) -> Vec<(PathBuf, bool)> {
-    let (hermes_homes, unlisted_profiles) = hermes_home.map(profile_homes).unwrap_or_default();
+) -> std::io::Result<Vec<(PathBuf, bool)>> {
+    let (mut hermes_homes, unlisted) = hermes_home.map(profile_homes).unwrap_or_default();
+    let mut unlisted_profiles: Vec<_> = unlisted.into_iter().collect();
+    for previous in home
+        .map(hermes_config::paths::protected_agent_homes)
+        .transpose()?
+        .unwrap_or_default()
+    {
+        if !hermes_homes.contains(&previous) {
+            let (profiles, unlisted) = profile_homes(&previous);
+            hermes_homes.extend(profiles);
+            unlisted_profiles.extend(unlisted);
+        }
+    }
     let profile_stores = hermes_homes.iter().flat_map(|hermes_home| {
         // Include known stores even when the directory cannot be listed.
         let auth = hermes_home.join("auth");
@@ -640,7 +653,7 @@ fn credential_stores(
         }))
         .flat_map(with_link)
         .map(|source| (source, true));
-    stores.chain(sources).collect()
+    Ok(stores.chain(sources).collect())
 }
 
 #[cfg(test)]
@@ -667,6 +680,7 @@ pub struct ProtectedPaths {
     /// Each path in both forms, its comparison key, and whether it is one
     /// file (`true`) or a folder protected with everything below it.
     members: Vec<(PathBuf, PathBuf, bool)>,
+    incomplete: bool,
 }
 
 impl ProtectedPaths {
@@ -687,8 +701,9 @@ impl ProtectedPaths {
 
     /// These paths and another Hermes home's stores and sources.
     pub fn and_hermes_home(mut self, hermes_home: &Path) -> Self {
-        self.members
-            .extend(Self::build(None, Some(hermes_home), None).members);
+        let other = Self::build(None, Some(hermes_home), None);
+        self.incomplete |= other.incomplete;
+        self.members.extend(other.members);
         self
     }
 
@@ -697,7 +712,12 @@ impl ProtectedPaths {
         hermes_home: Option<&Path>,
         auth_override: Option<&Path>,
     ) -> Self {
-        let mut paths = credential_stores(home, hermes_home, auth_override);
+        let Ok(mut paths) = credential_stores(home, hermes_home, auth_override) else {
+            return Self {
+                members: Vec::new(),
+                incomplete: true,
+            };
+        };
         if let Some(home) = home {
             paths.extend(
                 WRITE_DENY_HOME_EXACT
@@ -719,7 +739,10 @@ impl ProtectedPaths {
                 })
             })
             .collect();
-        Self { members }
+        Self {
+            members,
+            incomplete: false,
+        }
     }
 
     /// Both comparison keys of `path`, or None when a link in it does not
@@ -733,6 +756,9 @@ impl ProtectedPaths {
     /// Whether `path` is itself protected: a token source, or in a store.
     /// A path with a link that does not resolve counts as protected.
     pub fn contains(&self, path: &Path) -> bool {
+        if self.incomplete {
+            return true;
+        }
         let Some(keys) = Self::keys(path) else {
             return true;
         };
@@ -752,6 +778,9 @@ impl ProtectedPaths {
     /// reading the folder; a link inside it is not followed by the delete,
     /// so a store it points at is kept and is not counted.
     pub fn removed_by(&self, path: &Path) -> Option<PathBuf> {
+        if self.incomplete {
+            return Some(path.to_path_buf());
+        }
         let Some(keys) = Self::keys(path) else {
             return Some(path.to_path_buf());
         };
@@ -896,13 +925,11 @@ fn may_have_single_link_alias(
 fn is_hard_link_to_protected_file(
     path: &Path,
     home: Option<&Path>,
-    hermes_home: Option<&Path>,
-    auth_override: Option<&Path>,
+    stores: Vec<(PathBuf, bool)>,
 ) -> bool {
     let Some(target) = hermes_config::file_identity(path) else {
         return false;
     };
-    let stores = credential_stores(home, hermes_home, auth_override);
     let exact_home_files = home.into_iter().flat_map(|home| {
         WRITE_DENY_HOME_EXACT
             .iter()
@@ -1040,11 +1067,14 @@ fn is_expanded_write_denied(
     }
 
     let form_keys = forms.each_ref().map(|form| store_key(form));
-    for (store, exact) in credential_stores(home, hermes_home, auth_override) {
-        for store_form in root_forms(&store) {
+    let Ok(stores) = credential_stores(home, hermes_home, auth_override) else {
+        return true;
+    };
+    for (store, exact) in &stores {
+        for store_form in root_forms(store) {
             let store_form = store_key(&store_form);
             if form_keys.iter().any(|form| {
-                if exact {
+                if *exact {
                     *form == store_form
                 } else {
                     form.starts_with(&store_form)
@@ -1055,7 +1085,7 @@ fn is_expanded_write_denied(
         }
     }
 
-    if is_hard_link_to_protected_file(&forms[1], home, hermes_home, auth_override) {
+    if is_hard_link_to_protected_file(&forms[1], home, stores) {
         return true;
     }
 
@@ -1331,7 +1361,7 @@ mod tests {
             ".codex/auth.json",
             ".pi/agent/auth.json",
             ".hermes/auth.json",
-            ".hermes-agent-ultra/auth.json",
+            ".reformed-agent/auth.json",
             ".hermes/.anthropic_oauth.json",
             ".hermes/.nous_oauth.json",
             ".qwen/oauth_creds.json",
@@ -1345,7 +1375,7 @@ mod tests {
         for path in [
             home.join(".codex/config.toml"),
             home.join(".pi/agent/settings.json"),
-            home.join(".hermes-agent-ultra/config.yaml"),
+            home.join(".reformed-agent/config.yaml"),
             home.join(".qwen/settings.json"),
             tmp.path().join("project/.codex/auth.json"),
             tmp.path().join("project/.qwen/oauth_creds.json"),
@@ -1444,12 +1474,55 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_profile_inventory_keeps_path_protection_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let invalid = tmp.path().join("not-a-directory");
+        std::fs::write(&invalid, "fixture").unwrap();
+        let protected = ProtectedPaths::with_roots(Some(&invalid), Some(tmp.path()));
+        let candidate = tmp.path().join("notes");
+        assert!(protected.contains(&candidate));
+        assert!(protected.removed_by(&candidate).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn historical_profile_link_requires_a_local_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes.txt");
+        let profile = tmp.path().join(".reformed-agent");
+        assert!(!is_write_denied_with_roots(
+            &notes,
+            Some(tmp.path()),
+            Some(&profile)
+        ));
+        let link = tmp.path().join(".hermes-previous");
+        std::os::unix::fs::symlink(r"\\reference.invalid\profile", link).unwrap();
+        assert!(hermes_config::paths::protected_agent_homes(tmp.path()).is_err());
+        // Without a complete list of installations, writes stay closed.
+        assert!(is_write_denied_with_roots(
+            &notes,
+            Some(tmp.path()),
+            Some(&profile)
+        ));
+    }
+
+    #[test]
     fn protected_paths_name_what_a_delete_would_remove() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().join("home");
         let hermes_home = tmp.path().join("profile");
-        std::fs::create_dir_all(&home).unwrap();
+        let previous_home = home.join(".hermes-previous");
+        std::fs::create_dir_all(previous_home.join("auth")).unwrap();
+        let sibling = home.join(".reformed-agent-work");
+        std::fs::create_dir_all(sibling.join("mcp-tokens")).unwrap();
         std::fs::create_dir_all(&hermes_home).unwrap();
+        let unrelated_file = home.join(".hermes-backup.tar");
+        std::fs::write(&unrelated_file, "fixture").unwrap();
+        let backup = home.join(".hermes-backup");
+        std::fs::create_dir(&backup).unwrap();
+        std::fs::write(backup.join("config.yaml"), "description: ordinary backup").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&backup, home.join(".hermes-backup-link")).unwrap();
         let protected = ProtectedPaths::with_roots(Some(&home), Some(&hermes_home));
 
         // A store, a folder holding one, and a file inside a store.
@@ -1464,6 +1537,17 @@ mod tests {
             .is_some());
         assert!(protected.contains(&hermes_home.join("Mem0.json")));
         assert!(protected.contains(&home.join(".ssh/config")));
+        assert!(protected.contains(&previous_home.join("Auth.json")));
+        assert!(protected.contains(&sibling.join("mcp-tokens/key.json")));
+        assert!(protected.removed_by(&sibling).is_some());
+        assert!(protected.contains(&previous_home.join("auth/tokens.json")));
+        assert!(protected.contains(&previous_home.join("Mem0.json")));
+        assert!(protected.removed_by(&previous_home).is_some());
+        assert!(!protected.contains(&previous_home.join("config.yaml")));
+        assert_eq!(protected.removed_by(&unrelated_file), None);
+        assert_eq!(protected.removed_by(&backup), None);
+        assert!(!protected.contains(&home.join(".hermes-backup-link/auth.json")));
+        assert!(protected.contains(&home.join(".reformed-agent/mcp-tokens/token.json")));
         // Neither, nor below a one-file source.
         assert_eq!(protected.removed_by(&tmp.path().join("project")), None);
         assert_eq!(protected.removed_by(&hermes_home.join("cache")), None);
@@ -2625,7 +2709,7 @@ mod tests {
             &[
                 ("HOME", Some(&home)),
                 ("HERMES_HOME", None),
-                ("HERMES_AGENT_ULTRA_HOME", None),
+                ("REFORMED_AGENT_HOME", None),
                 ("HERMES_WRITE_SAFE_ROOT", None),
             ],
             || is_write_denied(&hermes_config::hermes_home().join(".env")),

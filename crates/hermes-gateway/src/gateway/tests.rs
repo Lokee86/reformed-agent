@@ -71,9 +71,9 @@ impl HermesHomeEnvGuard {
             .lock()
             .expect("env lock poisoned");
         let prev_home = std::env::var("HERMES_HOME").ok();
-        let prev_ultra_home = std::env::var("HERMES_AGENT_ULTRA_HOME").ok();
+        let prev_ultra_home = std::env::var("REFORMED_AGENT_HOME").ok();
         std::env::set_var("HERMES_HOME", path);
-        std::env::remove_var("HERMES_AGENT_ULTRA_HOME");
+        std::env::remove_var("REFORMED_AGENT_HOME");
         Self {
             prev_home,
             prev_ultra_home,
@@ -89,8 +89,8 @@ impl Drop for HermesHomeEnvGuard {
             None => std::env::remove_var("HERMES_HOME"),
         }
         match &self.prev_ultra_home {
-            Some(value) => std::env::set_var("HERMES_AGENT_ULTRA_HOME", value),
-            None => std::env::remove_var("HERMES_AGENT_ULTRA_HOME"),
+            Some(value) => std::env::set_var("REFORMED_AGENT_HOME", value),
+            None => std::env::remove_var("REFORMED_AGENT_HOME"),
         }
     }
 }

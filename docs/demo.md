@@ -37,7 +37,7 @@ The script downloads the given tag from `yungSNAT/reformed-agent`; use
 - downloads the published `install.sh` from that GitHub release
 - installs the published platform artifact into a temporary `bin` directory
 - fails if the installer falls back to building from source
-- verifies `hermes-agent-ultra` and `hermes-ultra`
+- verifies the installed `reformed` command
 - verifies an existing upstream `hermes` command is not clobbered by default
 - checks setup help, auth status, memory status, provider route health,
   systems release/status, and one-true-harness tool registry entries

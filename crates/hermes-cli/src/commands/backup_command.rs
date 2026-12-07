@@ -512,11 +512,11 @@ fn profile_argv(sub: &str, args: &[&str]) -> Option<Vec<String>> {
     Some(argv)
 }
 
-/// Runs the `hermes` binary (`HERMES_ULTRA_BIN` when set, as the launcher reads it, else this
+/// Runs the `reformed` binary (`REFORMED_AGENT_BIN` when set, as the launcher reads it, else this
 /// one) with `argv`, and returns what it printed.
 fn run_profile(argv: Vec<String>) -> String {
     // nosemgrep: rust.lang.security.current-exe.current-exe
-    let exe = std::env::var_os("HERMES_ULTRA_BIN")
+    let exe = std::env::var_os("REFORMED_AGENT_BIN")
         .map_or_else(std::env::current_exe, |bin| Ok(bin.into()));
     match exe.and_then(|exe| {
         std::process::Command::new(exe)

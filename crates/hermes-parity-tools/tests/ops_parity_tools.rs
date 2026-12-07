@@ -230,6 +230,21 @@ fn audit_background_queue_detects_and_repairs_jobs() {
     assert_eq!(parsed3["ok"], true);
     assert_eq!(parsed3["totals"]["stale_running"], 0);
     assert_eq!(parsed3["totals"]["duplicate_active"], 0);
+
+    // Without --home it audits the agent's home.
+    let default_home = Command::new(bin())
+        .args(["audit-background-queue", "--report"])
+        .arg(&report_path)
+        .arg("--json")
+        .current_dir(tmp.path())
+        .env("HERMES_HOME", &home)
+        .env_remove("REFORMED_AGENT_HOME")
+        .output()
+        .unwrap();
+    assert_eq!(default_home.status.code(), Some(0));
+    let parsed4: Value = serde_json::from_slice(&default_home.stdout).unwrap();
+    assert_eq!(parsed4["home"], parsed3["home"]);
+    assert_eq!(parsed4["totals"]["files"], 3);
 }
 
 #[test]
@@ -1579,7 +1594,7 @@ fn ultra_feature_gate_uses_one_target_directory_and_stops_on_failure() {
         &mock_bin.join("cargo"),
         r#"#!/bin/sh
 set -eu
-printf '%s|%s\n' "$CARGO_TARGET_DIR" "$*" >> "$FIXTURE_CALLS"
+printf '%s|%s\n' "${CARGO_TARGET_DIR:-}" "$*" >> "$FIXTURE_CALLS"
 if [ -n "$FIXTURE_FAILURE" ] && [ "${4:-}" = "$FIXTURE_FAILURE" ]; then
     exit 7
 fi
@@ -1623,7 +1638,7 @@ fi
         let expected_target = if custom_target {
             target.to_str().unwrap()
         } else {
-            "/Volumes/wd_black/hermes-agent-ultra/target"
+            ""
         };
         let log = fs::read_to_string(calls).unwrap();
         let expected: Vec<_> = steps[..steps_run]

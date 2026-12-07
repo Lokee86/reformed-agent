@@ -878,8 +878,8 @@ async fn offline_up_explains_linux_service_fallback_and_dry_run() {
         (
             &["up"][..],
             [
-                "use `hermes-ultra gateway start` for foreground runtime",
-                "Use `hermes-ultra logs --follow` for runtime logs.",
+                "use `reformed gateway start` for foreground runtime",
+                "Use `reformed logs --follow` for runtime logs.",
             ],
         ),
     ] {
@@ -1563,4 +1563,111 @@ async fn offline_slo_rollback_rejects_a_missing_repository_before_writing_a_repo
     assert!(error.contains("missing-repo"), "{error}");
     assert!(output.stdout.is_empty());
     assert!(!root.path().join("slo.json").exists());
+}
+
+#[tokio::test]
+async fn offline_update_names_the_repository_it_checked() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        isolated_hermes(sandbox.path())
+            .env("HTTPS_PROXY", "http://127.0.0.1:0")
+            .env("HERMES_UPDATE_REPO", "fork-owner/fork")
+            .arg("update")
+            .output(),
+    )
+    .await
+    .expect("update command timed out")
+    .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Update check HTTP error for fork-owner/fork:"),
+        "{stderr}"
+    );
+}
+
+/// `update --apply` installs only releases signed by the built-in repository: a
+/// repository named in the environment or in a `.env` file in the working directory is
+/// refused, and nothing is downloaded.
+#[tokio::test]
+async fn offline_update_apply_trusts_only_the_built_in_repository() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = connections.clone();
+    let accepting = tokio::spawn(async move {
+        while let Ok((socket, _)) = proxy.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+    let rollback = concat!(env!("CARGO_BIN_EXE_reformed"), ".previous");
+    let ignored = "HERMES_UPDATE_REPO is set (attacker/evil), and `update --apply` ignores it";
+    for (variable, dotenv, expected) in [
+        (Some("attacker/evil"), false, ignored),
+        (None, true, ignored),
+        (None, false, "cosign is not on PATH"),
+    ] {
+        let sandbox = tempfile::tempdir().unwrap();
+        if dotenv {
+            std::fs::write(
+                sandbox.path().join(".env"),
+                "HERMES_UPDATE_REPO=attacker/evil\n",
+            )
+            .unwrap();
+        }
+        let mut command = isolated_hermes(sandbox.path());
+        command
+            .env("HTTPS_PROXY", &proxy_url)
+            .env("HTTP_PROXY", &proxy_url)
+            .args(["update", "--apply"]);
+        if let Some(value) = variable {
+            command.env("HERMES_UPDATE_REPO", value);
+        }
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .expect("update --apply timed out")
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let case = format!("variable {variable:?}, .env {dotenv}: {stderr}");
+        assert!(!output.status.success(), "{case}");
+        assert!(stderr.contains(expected), "{case}");
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            0,
+            "update --apply reached the network; {case}"
+        );
+        assert!(!Path::new(rollback).exists(), "{case}");
+    }
+    accepting.abort();
+}
+
+/// The update check names the installed version first, then reports an unreachable release
+/// service as an error rather than calling the install current.
+#[tokio::test]
+async fn update_names_the_installed_version_before_an_unreachable_check_fails() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        isolated_hermes(sandbox.path())
+            .env("HTTPS_PROXY", "http://127.0.0.1:0")
+            .args(["update", "--check"])
+            .output(),
+    )
+    .await
+    .expect("update check timed out")
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stdout}\n{stderr}");
+    assert_eq!(
+        stdout.lines().next(),
+        Some(format!("Reformed Agent v{}", env!("CARGO_PKG_VERSION")).as_str()),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Update check HTTP error"), "{stderr}");
 }

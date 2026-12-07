@@ -125,7 +125,7 @@ def test_dockerfile_builds_rust_workspace_binary(dockerfile_text):
 def test_dockerfile_runtime_installs_rust_binary(dockerfile_text):
     assert (
         "COPY --link --from=builder --chmod=0755 "
-        "/app/target/release/hermes /usr/local/bin/hermes"
+        "/app/target/release/reformed /usr/local/bin/reformed"
         in dockerfile_text
     )
     assert "uv sync" not in dockerfile_text

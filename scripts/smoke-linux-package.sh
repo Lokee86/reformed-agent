@@ -38,8 +38,8 @@ pkg="${1:?usage: smoke-linux-package.sh <package-file> <version>}"
 version="${2:?usage: smoke-linux-package.sh <package-file> <version>}"
 rpm_version="$(package_version "${version}")"
 deb_version="${rpm_version}-1"
-name=hermes-agent-ultra
-bin="/usr/bin/${name}"
+name=reformed-agent
+bin=/usr/bin/reformed
 docs="/usr/share/doc/${name}"
 export HERMES_HOME="$(mktemp -d)"
 
@@ -58,8 +58,6 @@ case "${pkg}" in
     [ "${arch}" = "$(dpkg --print-architecture)" ] || fail "deb architecture ${arch}"
     dpkg -s "${name}" | grep -qx "Version: ${deb_version}" || fail "deb version is not ${deb_version}"
     licences=(copyright NOTICE UPSTREAM_ATTRIBUTION.md)
-    [ "$(readlink /usr/bin/hermes-ultra)" = "${name}" ] || fail "/usr/bin/hermes-ultra does not point at ${name}"
-    /usr/bin/hermes-ultra --version >/dev/null
     ;;
   *.rpm)
     rpm -i "${pkg}"
@@ -89,7 +87,7 @@ case "${pkg}" in
   *.rpm) rpm -e "${name}" ;;
 esac
 [ ! -e "${bin}" ] || fail "${bin} remains after removal"
-[ ! -L /usr/bin/hermes-ultra ] || fail "/usr/bin/hermes-ultra remains after removal"
+[ ! -L "${bin}" ] || fail "${bin} remains as a link after removal"
 # rpm leaves the empty documentation folder (the package lists files, not folders).
 [ -z "$(find "${docs}" -type f 2>/dev/null)" ] || fail "files remain in ${docs} after removal"
 echo "Package ${pkg} installed, ran and uninstalled cleanly."

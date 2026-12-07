@@ -1,4 +1,4 @@
-//! `hermes-ultra import-agent`: bring another coding agent's setup into this
+//! `reformed import-agent`: bring another coding agent's setup into this
 //! home, after the importer in the official `agent-importers` plugin
 //! (NousResearch/hermes-official-plugins@471acd3b, `agent-importers/importer.py`,
 //! MIT).

@@ -1,18 +1,18 @@
 exit=Some(0)
 --- stdout
-Installed: <ROOT>/home/Library/LaunchAgents/com.hermes_agent_ultra.nightly_elite_gate.plist
-Label: com.hermes_agent_ultra.nightly_elite_gate
+Installed: <ROOT>/home/Library/LaunchAgents/com.reformed_agent.nightly_elite_gate.plist
+Label: com.reformed_agent.nightly_elite_gate
 Schedule: daily at 03:30 local time
 Service not loaded (--no-load).
 --- stderr
 --- calls
---- file home/Library/LaunchAgents/com.hermes_agent_ultra.nightly_elite_gate.plist
+--- file home/Library/LaunchAgents/com.reformed_agent.nightly_elite_gate.plist
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.hermes_agent_ultra.nightly_elite_gate</string>
+  <string>com.reformed_agent.nightly_elite_gate</string>
   <PROGRAM>
   <key>WorkingDirectory</key>
   <string><ROOT>/repo</string>
@@ -31,7 +31,7 @@ Service not loaded (--no-load).
     <key>AUTOMATION_SUMMARY_GITHUB_ISSUE</key>
     <string>0</string>
     <key>AUTOMATION_SUMMARY_LOCAL_PATH</key>
-    <string><ROOT>/home/.hermes-agent-ultra/logs/elite-gate/nightly-elite-gate-fallback.log</string>
+    <string><ROOT>/home/.reformed-agent/logs/elite-gate/nightly-elite-gate-fallback.log</string>
   </dict>
   <key>StartCalendarInterval</key>
   <dict>
@@ -41,8 +41,8 @@ Service not loaded (--no-load).
     <integer>30</integer>
   </dict>
   <key>StandardOutPath</key>
-  <string><ROOT>/home/.hermes-agent-ultra/logs/elite-gate-launchd.out.log</string>
+  <string><ROOT>/home/.reformed-agent/logs/elite-gate-launchd.out.log</string>
   <key>StandardErrorPath</key>
-  <string><ROOT>/home/.hermes-agent-ultra/logs/elite-gate-launchd.err.log</string>
+  <string><ROOT>/home/.reformed-agent/logs/elite-gate-launchd.err.log</string>
 </dict>
 </plist>

@@ -84,7 +84,9 @@ fn read_file_refuses_proc_and_device_paths_before_backend_io() {
 fn read_file_refuses_hermes_home_stores_by_direct_tilde_and_relative_paths() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
-    let hermes_home = home.join(".hermes-agent-ultra");
+    let hermes_home = home.join(".reformed-agent");
+    let previous = home.join(".hermes-previous/mcp-tokens/server.json");
+    touch(&previous);
     for rel in [
         "auth.json",
         "mcp-tokens/server.json",
@@ -104,6 +106,10 @@ fn read_file_refuses_hermes_home_stores_by_direct_tilde_and_relative_paths() {
         ("TERMINAL_CWD", Some(hermes_home.as_path())),
     ];
 
+    let (result, calls) = run_read(&env, previous.to_str().unwrap());
+    assert!(result.unwrap_err().to_string().contains("Access denied"));
+    assert_eq!(calls, 0);
+
     for rel in [
         "auth.json",
         "mcp-tokens/server.json",
@@ -115,7 +121,7 @@ fn read_file_refuses_hermes_home_stores_by_direct_tilde_and_relative_paths() {
     ] {
         let direct = hermes_home.join(rel);
         let direct_str = direct.to_str().expect("utf-8");
-        let tilde = format!("~/.hermes-agent-ultra/{rel}");
+        let tilde = format!("~/.reformed-agent/{rel}");
         for candidate in [direct_str, tilde.as_str(), rel] {
             let (result, calls) = run_read(&env, candidate);
             let err = result.expect_err(&format!("{candidate} must be refused"));
@@ -142,7 +148,7 @@ fn read_file_refuses_hermes_home_stores_by_direct_tilde_and_relative_paths() {
 fn read_file_refuses_non_local_tilde_and_proc_paths_before_backend_io() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
-    let hermes_home = home.join(".hermes-agent-ultra");
+    let hermes_home = home.join(".reformed-agent");
     touch(&hermes_home.join("auth.json"));
     let docker = Path::new("docker");
     let env = [
@@ -157,7 +163,7 @@ fn read_file_refuses_non_local_tilde_and_proc_paths_before_backend_io() {
         assert_eq!(expand_user_path("~/"), Some(home.clone()));
         assert_eq!(expand_user_path("~//"), Some(home.clone()));
         assert_eq!(
-            expand_user_path("~//.hermes-agent-ultra/auth.json"),
+            expand_user_path("~//.reformed-agent/auth.json"),
             Some(hermes_home.join("auth.json"))
         );
     });
@@ -171,14 +177,14 @@ fn read_file_refuses_non_local_tilde_and_proc_paths_before_backend_io() {
     crate::test_env::with_env(&empty_home, || {
         assert_eq!(expand_user_path("~"), Some(home.clone()));
         assert_eq!(
-            expand_user_path("~//.hermes-agent-ultra/auth.json"),
+            expand_user_path("~//.reformed-agent/auth.json"),
             Some(hermes_home.join("auth.json"))
         );
     });
 
     for candidate in [
-        "~/.hermes-agent-ultra/auth.json",
-        "~//.hermes-agent-ultra/auth.json",
+        "~/.reformed-agent/auth.json",
+        "~//.reformed-agent/auth.json",
         "/proc/self/environ",
         r"\\?\UNC\fixture-host\share\notes.md",
     ] {
@@ -198,7 +204,7 @@ fn read_file_refuses_non_local_tilde_and_proc_paths_before_backend_io() {
         ("USERPROFILE", Some(home.as_path())),
         ("HERMES_HOME", Some(hermes_home.as_path())),
     ];
-    let (result, calls) = run_read(&alias_env, "~//.hermes-agent-ultra/auth.json");
+    let (result, calls) = run_read(&alias_env, "~//.reformed-agent/auth.json");
     let err = result.expect_err("TERMINAL_BACKEND=docker must refuse ~// secret");
     assert!(err.to_string().contains("Access denied"), "{err}");
     assert_eq!(calls, 0);
@@ -209,7 +215,7 @@ fn read_file_refuses_non_local_tilde_and_proc_paths_before_backend_io() {
 fn read_file_refuses_symlinks_into_protected_or_hermes_stores_and_tilde_user() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
-    let hermes_home = home.join(".hermes-agent-ultra");
+    let hermes_home = home.join(".reformed-agent");
     let outside = tmp.path().join("work");
     std::fs::create_dir_all(&outside).expect("work");
     touch(&hermes_home.join("auth.json"));
@@ -277,7 +283,7 @@ fn read_file_refuses_symlinks_into_protected_or_hermes_stores_and_tilde_user() {
 fn directory_listing_hides_protected_children_and_link_targets() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
-    let hermes_home = home.join(".hermes-agent-ultra");
+    let hermes_home = home.join(".reformed-agent");
     touch(&hermes_home.join("auth.json"));
     touch(&hermes_home.join("vault/secret.txt"));
     touch(&hermes_home.join("skills/.hub/index.json"));

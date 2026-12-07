@@ -1,4 +1,4 @@
-//! `local::query`, the client `hermes webapp` uses: one control request to the runtime serving a
+//! `local::query`, the client `reformed webapp` uses: one control request to the runtime serving a
 //! home, with the checks `gateway ensure` makes before it trusts the socket. Every refusal here is
 //! an access boundary: the Webapp's verbs mint browser sign-in links.
 //! A serving runtime runs on its test's multi-thread Tokio runtime whilst `query` blocks one worker.

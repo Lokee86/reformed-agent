@@ -319,7 +319,7 @@
                     generate(
                         shell,
                         &mut Cli::command(),
-                        "hermes-agent-ultra",
+                        "reformed",
                         &mut expected,
                     );
                     let expected = String::from_utf8(expected).unwrap();
@@ -329,16 +329,16 @@
                         "missing {shell:?} script"
                     );
                 }
-                assert_eq!(stdout.matches("#compdef hermes-agent-ultra").count(), 2);
+                assert_eq!(stdout.matches("#compdef reformed").count(), 2);
                 assert_eq!(
                     stdout
-                        .matches("_hermes_agent_ultra_model_values() {")
+                        .matches("_reformed_agent_model_values() {")
                         .count(),
                     2
                 );
                 assert_eq!(
                     stdout
-                        .matches("_hermes_agent_ultra_provider_values() {")
+                        .matches("_reformed_agent_provider_values() {")
                         .count(),
                     2
                 );

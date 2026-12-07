@@ -603,7 +603,7 @@ esac
         .and(path("/memory/search"))
         .and(body_json(serde_json::json!({
             "agent_id": "evolution-fixture",
-            "query": "hermes-ultra contextlattice intelligence preflight",
+            "query": "reformed-agent contextlattice intelligence preflight",
             "limit": 2,
             "retrieval_mode": "fast",
         })))

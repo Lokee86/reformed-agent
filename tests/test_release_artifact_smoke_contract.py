@@ -21,7 +21,7 @@ def test_release_smoke_defaults_to_current_workspace_tag() -> None:
 def test_release_smoke_downloads_release_installer_not_local_script() -> None:
     text = SCRIPT.read_text()
     assert 'https://github.com/${REPO}/releases/download/${VERSION}/install.sh' in text
-    assert 'curl -fsSL "${INSTALLER_URL}" -o "${INSTALLER}"' in text
+    assert '-fsSL "${INSTALLER_URL}" -o "${INSTALLER}"' in text
     assert '"${INSTALLER}" "${VERSION}" --dir "${BIN_DIR}"' in text
 
 
@@ -79,12 +79,12 @@ def test_release_smoke_covers_public_runtime_surfaces() -> None:
 
 def test_release_workflow_packages_canonical_binary_not_legacy_wrapper() -> None:
     text = RELEASE_WORKFLOW.read_text()
-    assert "--bin hermes-agent-ultra" in text
-    assert "binary: hermes-agent-ultra" in text
-    assert "binary: hermes-agent-ultra.exe" in text
-    assert "packaged: hermes" in text
-    assert "packaged: hermes.exe" in text
-    assert "release/hermes-agent-ultra dist/hermes" in text
+    assert "--bin reformed" in text
+    assert "binary: reformed" in text
+    assert "binary: reformed.exe" in text
+    assert "reformed-agent-linux-x86_64.tar.gz" in text
+    assert "reformed-agent-windows-x86_64.zip" in text
+    assert "release/reformed dist/reformed" in text
     assert "binary: hermes\n" not in text
     assert "release/hermes dist/" not in text
 

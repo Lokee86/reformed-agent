@@ -158,6 +158,68 @@ fn a_missing_relative_path_is_allowed_through_the_default_home() {
 }
 
 #[test]
+fn a_different_active_profile_keeps_the_documented_sibling_store_private() {
+    let fx = fixture();
+    let sibling = fx.home.join(".reformed-agent-work");
+    std::fs::create_dir_all(sibling.join("mcp-tokens")).unwrap();
+    let guard = ReadSafetyGuard::for_installations(
+        &fx.outside,
+        crate::paths::protected_agent_homes(&fx.home),
+        cfg!(windows),
+        FOLD_CASE,
+        &mut DefaultInstallFs,
+    );
+    assert!(guard
+        .read_block_error(&sibling.join("mcp-tokens/fixture.json"))
+        .is_some());
+    assert!(guard.read_block_error(&sibling.join("notes.txt")).is_none());
+}
+
+#[test]
+fn an_earlier_installation_is_found_by_a_store_nested_in_a_folder() {
+    let fx = fixture();
+    let nested = fx.home.join(".hermes-previous");
+    touch(&nested.join("Hindsight").join("config.json"));
+    // The folder name alone, a file named like a profile and an empty folder are not installations.
+    std::fs::create_dir_all(fx.home.join(".hermes-scratch").join("hindsight")).unwrap();
+    touch(&fx.home.join(".hermes-file"));
+    std::fs::create_dir(fx.home.join(".reformed-agent-empty")).unwrap();
+    assert_eq!(
+        crate::paths::protected_agent_homes(&fx.home).unwrap(),
+        [fx.home.join(".reformed-agent"), nested]
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = fx.home.join(".hermes-locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A superuser can still list it; the refusal is only observable without that.
+        if std::fs::read_dir(&locked).is_err() {
+            assert!(crate::paths::protected_agent_homes(&fx.home).is_err());
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn an_unlisted_set_of_earlier_installations_refuses_reads() {
+    let fx = fixture();
+    let guard = ReadSafetyGuard::for_installations(
+        &fx.home,
+        Err(std::io::Error::other("fixture listing failure")),
+        cfg!(windows),
+        FOLD_CASE,
+        &mut DefaultInstallFs,
+    );
+    assert_eq!(
+        guard.read_block_error(touch(&fx.outside.join("notes.txt"))),
+        Some("Cannot enumerate protected profiles: fixture listing failure".to_string())
+    );
+}
+
+#[test]
 fn refuses_this_forks_own_credential_stores() {
     let fx = fixture();
     for name in [
@@ -402,4 +464,20 @@ fn prepared_guard_matches_resolved_directory_entries() {
             "hermes-nonexistent-read-safety-fixture/auth.json"
         )]
     );
+}
+
+/// A home folder with more entries than the probe budget is still listed: only
+/// names that could be an installation are charged.
+#[cfg(unix)]
+#[test]
+fn a_crowded_home_folder_does_not_close_every_read() {
+    let fx = fixture();
+    for n in 0..=MAX_GUARD_PROBES {
+        std::fs::File::create(fx.home.join(format!("f{n}"))).unwrap();
+    }
+    let earlier = fx.home.join(".hermes-agent-ultra");
+    std::fs::create_dir(&earlier).unwrap();
+    std::fs::write(earlier.join("state.db"), "").unwrap();
+    let homes = crate::paths::protected_agent_homes(&fx.home).unwrap();
+    assert!(homes.contains(&earlier), "{homes:?}");
 }

@@ -23,6 +23,7 @@ use crate::tools::ultra_autonomy::ResourceGovernorInput;
 use crate::verification_evidence::verification_status;
 
 const TOOL_NAME: &str = "harness_cockpit";
+const ISSUE_702: &str = "https://github.com/sheawinkler/hermes-agent-ultra/issues/702";
 
 const MATTPOCOCK_TAP: &str = "https://github.com/mattpocock/skills::skills";
 
@@ -106,8 +107,8 @@ pub fn harness_cockpit_snapshot(repo_root: Option<&Path>) -> Value {
     json!({
         "status": "ok",
         "mission": "one_true_rust_first_agent_harness",
+        "issue": ISSUE_702,
         "repo_root": repo_root.map(|path| path.display().to_string()),
-        "issue": "https://github.com/sheawinkler/hermes-agent-ultra/issues/702",
         "roadmap": harness_items(),
         "skills": {
             "default_tap": MATTPOCOCK_TAP,
@@ -174,7 +175,7 @@ pub fn render_harness_cockpit_text(repo_root: Option<&Path>) -> String {
     out.push_str("Hermes one-true-harness cockpit\n");
     out.push_str("=================================\n");
     out.push_str("status=ok\n");
-    out.push_str("issue=https://github.com/sheawinkler/hermes-agent-ultra/issues/702\n");
+    out.push_str(&format!("issue={ISSUE_702}\n"));
     if let Some(root) = repo_root {
         out.push_str(&format!("repo_root={}\n", root.display()));
     }
@@ -542,7 +543,7 @@ fn autonomy_surfaces() -> Vec<Value> {
         json!({"surface": "ultra_autonomy resource_plan", "purpose": "resource-aware subagent concurrency admission", "sample": resource_plan}),
         json!({"surface": "ultra_autonomy memory_lifecycle", "purpose": "ContextLattice-first hot/warm/archive memory projection", "sample": memory}),
         json!({"surface": "ultra_autonomy memory_resolve", "purpose": "memory reinforcement/conflict resolution with provenance notes"}),
-        json!({"surface": "ultra_autonomy service_plan", "purpose": "one-command service UX contract for hermes-ultra up"}),
+        json!({"surface": "ultra_autonomy service_plan", "purpose": "one-command service UX contract for reformed up"}),
         json!({"surface": "ultra_autonomy channel_surface", "purpose": "CLI/dashboard/gateway/Telegram status, skill, and permission surface map"}),
         json!({"surface": "ultra_autonomy events", "purpose": "dashboard/gateway SSE-style event envelopes for board and memory changes"}),
     ]

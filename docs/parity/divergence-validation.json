@@ -1,6 +1,6 @@
 {
   "divergence_file": "docs/parity/intentional-divergence.json",
-  "generated_at_utc": "2026-12-06T19:02:35.541977+00:00",
+  "generated_at_utc": "2026-12-06T20:53:04.379590+00:00",
   "items": [
     {
       "errors": [],
@@ -218,7 +218,7 @@
       "errors": [],
       "id": "rust-cli-tui-primary-ux-surface",
       "last_reviewed": "2026-11-10",
-      "matched_files": 1852,
+      "matched_files": 1853,
       "matched_sample": [
         "ui-tui/.gitignore",
         "ui-tui/.npmrc",
@@ -605,7 +605,7 @@
   "summary": {
     "errors": 0,
     "items": 27,
-    "local_paths": 4281,
+    "local_paths": 4287,
     "review_overdue": 0,
     "unowned": 0,
     "upstream_paths": 28401,

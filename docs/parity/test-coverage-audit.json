@@ -444,7 +444,7 @@
         "ui-tui/src/lib/todo.ts",
         "ui-tui/src/lib/viewportStore.ts"
       ],
-      "entries": 180,
+      "entries": 181,
       "missing_rust_test_refs": [],
       "missing_rust_tests_entries": [],
       "not_rechecked_entries": [
@@ -546,13 +546,13 @@
         "ui-tui/src/types/hermes-ink.d.ts"
       ],
       "path": "docs/parity/ui-tui-source-coverage.json",
-      "referenced_rust_tests": 68,
+      "referenced_rust_tests": 71,
       "status_counts": {
-        "covered_by_rust_primary_tui_contracts": 22,
+        "covered_by_rust_primary_tui_contracts": 23,
         "deferred_not_covered": 62,
         "not_rechecked_since_upstream_changed": 96
       },
-      "valid_entries_with_rust_tests": 22
+      "valid_entries_with_rust_tests": 23
     }
   ],
   "critical_gaps": [],
@@ -662,10 +662,10 @@
   },
   "summary": {
     "coverage_manifest_deferred_entries": 121,
-    "coverage_manifest_entries": 442,
-    "coverage_manifest_entries_with_valid_rust_tests": 22,
+    "coverage_manifest_entries": 443,
+    "coverage_manifest_entries_with_valid_rust_tests": 23,
     "coverage_manifest_not_rechecked_entries": 299,
-    "covered_behavior_rows": 32,
+    "covered_behavior_rows": 33,
     "divergence_errors": 0,
     "divergence_review_overdue": 0,
     "divergence_unowned": 0,
@@ -675,7 +675,7 @@
     "test_intent_mapping_ratio": 1.0,
     "test_intents_mapped": 10,
     "test_intents_total": 10,
-    "tracked_behavior_coverage_ratio": 0.0708,
-    "tracked_behavior_rows": 452
+    "tracked_behavior_coverage_ratio": 0.0728,
+    "tracked_behavior_rows": 453
   }
 }

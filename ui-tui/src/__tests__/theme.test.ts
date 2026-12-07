@@ -40,10 +40,23 @@ afterEach(() => {
 })
 
 describe('DEFAULT_THEME', () => {
+  it('fits the welcome artwork to the terminal in both dimensions', async () => {
+    const { DEFAULT_THEME } = await importThemeWithCleanEnv()
+    const { logo, logoFits } = await import('../banner.js')
+    const cross = logo(DEFAULT_THEME.color)
+
+    expect(cross).toHaveLength(14)
+    expect(logoFits(cross, 80, 24)).toBe(true)
+    expect(logoFits(cross, 80, 12)).toBe(false)
+    expect(logoFits(cross, 20, 24)).toBe(false)
+    expect(logoFits([['red', '界界']], 3, 5)).toBe(false)
+    expect(logoFits([['red', '界界']], 4, 5)).toBe(true)
+  })
+
   it('has brand defaults', async () => {
     const { DEFAULT_THEME } = await importThemeWithCleanEnv()
 
-    expect(DEFAULT_THEME.brand.name).toBe('Hermes Agent')
+    expect(DEFAULT_THEME.brand.name).toBe('Reformed Agent')
     expect(DEFAULT_THEME.brand.prompt).toBe('❯')
     expect(DEFAULT_THEME.brand.tool).toBe('┊')
   })

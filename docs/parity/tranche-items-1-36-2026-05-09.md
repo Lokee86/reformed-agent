@@ -1,6 +1,6 @@
 # Upstream Parity Tranche: Items 1-36 (2026-05-09)
 
-This tranche maps the first 36 pending upstream commits from `main..upstream/main` to Hermes Ultra Rust outcomes.
+This tranche maps the first 36 pending upstream commits from `main..upstream/main` to Reformed Agent Rust outcomes.
 
 ## Scope
 

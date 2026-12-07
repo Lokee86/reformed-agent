@@ -264,6 +264,10 @@ mod tests {
                 _ => panic!("unknown fixture case {case}"),
             }
             if case != "disabled" {
+                assert_eq!(
+                    hermes_config::contextlattice_checkpoint_project(),
+                    "checkpoint-fixture"
+                );
                 let provider = manager.get_provider("contextlattice").unwrap();
                 assert!(provider
                     .system_prompt_block()
@@ -296,7 +300,11 @@ mod tests {
             if case != "disabled" {
                 command
                     .env("HERMES_ENABLE_CONTEXTLATTICE", "true")
-                    .env("CONTEXTLATTICE_PROJECT", "carry-fixture");
+                    .env("CONTEXTLATTICE_PROJECT", "carry-fixture")
+                    .env(
+                        "HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT",
+                        "checkpoint-fixture",
+                    );
             }
             if case == "custom-order" {
                 command.env("HERMES_MEMORY_PROVIDER_ORDER", "holographic,contextlattice");

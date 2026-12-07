@@ -97,8 +97,10 @@ async fn main() -> std::process::ExitCode {
 async fn run() -> EvalResult<()> {
     let args = Args::parse();
     let config_dir = use_config_dir_as_home(args.config_dir.as_deref());
-    // Before anything writes to the home; see check_implicit_home for the limit.
-    hermes_config::check_implicit_home().map_err(EvalError::Other)?;
+    // Before anything reads or writes the home; a no-op after --config-dir.
+    if let Some(notice) = hermes_config::select_home_at_start().map_err(EvalError::Other)? {
+        eprintln!("{notice}");
+    }
     let benchmark_path = args.benchmark.clone();
 
     let cfg = load_gateway_config(config_dir.as_deref())?;

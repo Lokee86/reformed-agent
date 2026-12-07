@@ -137,7 +137,7 @@ pub fn objective_profile_specialized_for(operator_hint: &str) -> ObjectiveProfil
             memory_backend: "contextlattice-primary".to_string(),
             specialization_note: "Specialized operator profile: ContextLattice-first, zsh-first, objective verification with deterministic evidence gates.".to_string(),
             preferred_repos: vec![
-                "~/Documents/Projects/hermes-agent-ultra".to_string(),
+                "~/Documents/Projects/reformed-agent".to_string(),
                 "~/Documents/Projects/algotraderv2_rust".to_string(),
                 "~/Documents/Projects/fastapi-sidecar".to_string(),
             ],

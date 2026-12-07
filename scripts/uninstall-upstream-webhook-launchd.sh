@@ -8,7 +8,7 @@ Usage: scripts/uninstall-upstream-webhook-launchd.sh [options]
 Unload and remove launchd user agents for upstream webhook sync.
 
 Options:
-  --label-prefix <prefix> launchd label prefix (default: com.hermes_agent_ultra)
+  --label-prefix <prefix> launchd label prefix (default: com.reformed_agent)
   --agents-dir <path>     LaunchAgents directory (default: ~/Library/LaunchAgents)
   --env-file <path>       Env file to optionally remove
   --purge-env             Remove env file
@@ -16,9 +16,9 @@ Options:
 USAGE
 }
 
-LABEL_PREFIX="com.hermes_agent_ultra"
+LABEL_PREFIX="com.reformed_agent"
 AGENTS_DIR="${HOME}/Library/LaunchAgents"
-ENV_FILE="${HOME}/.hermes-agent-ultra/upstream-webhook-sync.env"
+ENV_FILE="${HOME}/.reformed-agent/upstream-webhook-sync.env"
 PURGE_ENV="0"
 
 while [[ $# -gt 0 ]]; do

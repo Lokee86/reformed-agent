@@ -82,11 +82,11 @@ mod tests {
     #[test]
     fn default_cache_path_is_in_the_own_home_not_upstreams() {
         let tmp = tempfile::tempdir().unwrap();
-        let keys = ["HOME", "HERMES_HOME", "HERMES_AGENT_ULTRA_HOME"];
+        let keys = ["HOME", "HERMES_HOME", "REFORMED_AGENT_HOME"];
         let saved: Vec<_> = keys.iter().map(std::env::var_os).collect();
         std::env::set_var("HOME", tmp.path());
         std::env::remove_var("HERMES_HOME");
-        std::env::remove_var("HERMES_AGENT_ULTRA_HOME");
+        std::env::remove_var("REFORMED_AGENT_HOME");
         let path = default_cache_path();
         for (key, value) in keys.iter().zip(saved) {
             match value {
@@ -97,7 +97,7 @@ mod tests {
         assert_eq!(
             path,
             tmp.path()
-                .join(".hermes-agent-ultra")
+                .join(".reformed-agent")
                 .join("models_dev_cache.json")
         );
     }

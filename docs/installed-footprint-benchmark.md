@@ -2,7 +2,7 @@
 
 Reformed Agent v0.22.0 had the smallest installed payload of the 4 AI agent CLIs measured on
 Linux x86-64. Its extracted executable was 43,504,416 bytes (41.49 MiB), 18.1% smaller than its
-upstream Hermes Ultra v0.22.0, the next smallest payload. First measured on 28 November 2026 and
+pre-fork build v0.22.0, the next smallest payload. First measured on 28 November 2026 and
 rechecked on 4 December 2026, when Hermes Agent and OpenClaw were remeasured at their newest
 stable releases. The 2 standalone binaries are the newest releases of both tools, downloaded again
 on 4 December with unchanged byte counts.
@@ -12,13 +12,13 @@ on 4 December with unchanged byte counts.
 | Tool and version | Installed payload (bytes) | Scratch install home (bytes) |
 | --- | ---: | ---: |
 | [Reformed Agent v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0) | 43,504,416 | n/a |
-| [Hermes Ultra v0.22.0](https://github.com/sheawinkler/hermes-agent-ultra/releases/tag/v0.22.0) | 53,130,632 | n/a |
+| [Pre-fork build v0.22.0](https://github.com/yungSNAT/reformed-agent/blob/1b1d4677e3bd705673d368c82fd9e96385798dfd/docs/installed-footprint-benchmark.md#all-4-installations) | 53,130,632 | n/a |
 | [Hermes Agent v0.23.6](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.6) | 956,133,554 | 3,103,032,091 |
 | [OpenClaw v2026.12.1](https://github.com/openclaw/openclaw/releases/tag/v2026.12.1) | 577,057,690 | 319,657,194 |
 
 ## Method
 
-- For Reformed Agent and Hermes Ultra, measure the extracted Linux x86-64 musl executable.
+- For Reformed Agent and its pre-fork build, measure the extracted Linux x86-64 musl executable.
 - For Hermes Agent, run the tagged Linux installer in a scratch home with the browser and
   computer-use components disabled. Measure the install directory.
 - For OpenClaw, install the pinned npm package globally into a scratch prefix with
@@ -109,7 +109,7 @@ ships, not between equal feature sets.
 - The other tool's system libraries are a cost of running it, not part of its archive. They are counted in their own
   row and not in the installed bytes.
 - Reformed Agent v0.22.0 needed its home folder to exist before the gateway would start: with an empty home it exited
-  with `Configuration error: Desktop local runtime: cannot resolve the Hermes home .../.hermes-agent-ultra: No such file or directory`.
+  because the desktop runtime could not resolve the profile directory used by that release.
   The runs created that folder empty first. This is fixed on `main` since and not yet released. The other tool needed
   no such step.
 - The other tool's gateway was given a data folder with `--data-dir`; Reformed Agent used its default home under the

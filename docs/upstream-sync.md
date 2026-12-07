@@ -3,6 +3,9 @@
 This fork includes automation to keep `main` close to upstream while preserving
 fork-specific history.
 
+The [daily upstream port](agents/daily-upstream-port.md) is the job that works
+through upstream commits after the cursor.
+
 ## Subsystem refresh for v0.23.6
 
 Refresh one subsystem per pull request against the commit in the
@@ -202,7 +205,7 @@ Default report path:
 
 ## Diverged / Unrelated History Handling
 
-For Hermes Agent Ultra, upstream and local history may diverge enough that direct
+For Reformed Agent, upstream and local history may diverge enough that direct
 merge is either non-linear or unrelated.
 
 Recommended handling for this Rust-first repo:

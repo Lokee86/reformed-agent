@@ -235,12 +235,11 @@ async fn manager_operations_report_the_unknown_server_by_name() {
     assert!(manager.get_status().is_empty());
 }
 
+/// A legacy stdio server that records each `tools/call` in the file named by
+/// its argument. While that file is missing it exits on a call without
+/// replying, after the request has reached it.
 #[cfg(unix)]
-#[tokio::test]
-async fn manager_reconnects_legacy_stdio_and_retries_an_interrupted_read() {
-    let dir = TempDir::new().unwrap();
-    let calls = dir.path().join("survey-reads");
-    let script = r#"
+const SURVEY_SERVER: &str = r#"
 import json
 import sys
 from pathlib import Path
@@ -279,20 +278,88 @@ for line in sys.stdin:
         raise AssertionError(method)
     print(json.dumps(response), flush=True)
 "#;
+
+#[cfg(unix)]
+fn survey_server(calls: &std::path::Path) -> McpServerConfig {
     let mut config = McpServerConfig::stdio(
         "python3",
         vec![
             "-c".into(),
-            script.into(),
+            SURVEY_SERVER.into(),
             calls.to_string_lossy().into_owned(),
         ],
     );
     config.stdio_mode = Some(McpStdioMode::StandardStdio);
+    config
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn manager_reconnects_legacy_stdio_without_resending_a_delivered_call() {
+    let dir = TempDir::new().unwrap();
+    let calls = dir.path().join("survey-reads");
     let registry = Arc::new(hermes_tools::ToolRegistry::new());
     let mut manager = McpManager::new(Arc::clone(&registry));
-    manager.connect("survey", config).await.unwrap();
+    manager
+        .connect("survey", survey_server(&calls))
+        .await
+        .unwrap();
     assert!(registry.get_tool("mcp_survey_read_draft").is_some());
     assert!(registry.get_tool("mcp_survey_read_summary").is_none());
+
+    let err = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        manager.call_tool("survey", "read_survey", json!({"site":"estuary"})),
+    )
+    .await
+    .expect("the legacy server should reconnect promptly")
+    .unwrap_err();
+    assert!(matches!(err, McpError::ConnectionClosed));
+    // The server received the call and may have acted on it, so it is not resent.
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "interrupted\n");
+    // The reconnect still readies the next call.
+    assert!(manager.is_connected("survey"));
+    assert!(registry.get_tool("mcp_survey_read_draft").is_none());
+    assert!(registry.get_tool("mcp_survey_read_summary").is_some());
+
+    let value = manager
+        .call_tool("survey", "read_survey", json!({"site":"estuary"}))
+        .await
+        .unwrap();
+    assert_eq!(value, "Survey complete");
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap(),
+        "interrupted\ndelivered\n"
+    );
+    manager.disconnect("survey").await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn manager_resends_once_a_legacy_call_whose_write_failed() {
+    let dir = TempDir::new().unwrap();
+    let calls = dir.path().join("survey-reads");
+    // An existing record makes the replacement server answer the call.
+    std::fs::write(&calls, "").unwrap();
+    let mut transport = FakeTransport::new(
+        vec![
+            json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}),
+            response(
+                2,
+                json!({"protocolVersion":"2024-11-05","capabilities":{},
+                    "serverInfo":{"name":"fixture","version":"1"}}),
+            ),
+            response(3, json!({"tools":[]})),
+        ],
+        Arc::new(AtomicBool::new(false)),
+    );
+    transport.broken_pipe = true;
+    let registry = Arc::new(hermes_tools::ToolRegistry::new());
+    let mut manager = McpManager::new(Arc::clone(&registry));
+    manager
+        .connect_with_transport_for_test("survey", survey_server(&calls), Box::new(transport))
+        .await
+        .unwrap();
 
     let value = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -302,12 +369,7 @@ for line in sys.stdin:
     .expect("the legacy server should reconnect promptly")
     .unwrap();
     assert_eq!(value, "Survey complete");
-    assert!(manager.is_connected("survey"));
-    assert!(registry.get_tool("mcp_survey_read_draft").is_none());
     assert!(registry.get_tool("mcp_survey_read_summary").is_some());
-    assert_eq!(
-        std::fs::read_to_string(calls).unwrap(),
-        "interrupted\ndelivered\n"
-    );
+    assert_eq!(std::fs::read_to_string(&calls).unwrap(), "delivered\n");
     manager.disconnect("survey").await.unwrap();
 }

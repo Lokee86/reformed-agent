@@ -157,6 +157,33 @@ impl Prior {
     }
 }
 
+/// The last settled upstream commit, or `None` when the cursor file does not exist.
+pub(super) fn read_cursor(path: &Path) -> Result<Option<String>, String> {
+    let shown = py::path_str(path);
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cursor {shown}: {error}")),
+    };
+    let document = py::loads(&text).map_err(|error| format!("cursor {shown}: {error}"))?;
+    match document.get("synced_commit") {
+        Some(Py::Str(sha))
+            if sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            Ok(Some(sha.to_ascii_lowercase()))
+        }
+        _ => Err(format!(
+            "cursor {shown} must set synced_commit to a 40-character hex SHA"
+        )),
+    }
+}
+
+pub(super) fn write_cursor(path: &Path, sha: &str) -> Result<(), String> {
+    let document = Py::dict([("synced_commit", sha.into())]);
+    fs::write(path, py::dumps(&document, Some(2), true) + "\n")
+        .map_err(|error| format!("cursor {}: {error}", py::path_str(path)))
+}
+
 struct SubjectPattern {
     regex: Result<Regex, fancy_regex::Error>,
     disposition: String,

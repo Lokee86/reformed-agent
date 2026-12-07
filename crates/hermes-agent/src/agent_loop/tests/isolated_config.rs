@@ -214,7 +214,7 @@
                         Mock::given(method("POST"))
                             .and(path("/memory/write"))
                             .and(body_json(json!({
-                                "projectName": "hermes-agent-ultra",
+                                "projectName": "reformed-agent",
                                 "fileName": "notes/hermes-agent-compaction.md",
                                 "topicPath": "runbooks/alpha/compaction/fixture-session",
                                 "content": format!("compaction_event mode={mode} session=fixture-session before_chars=150000 after_chars=40000 max_chars=200000 pressure_before_pct=75 pressure_after_pct=20")

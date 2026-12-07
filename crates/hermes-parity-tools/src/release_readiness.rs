@@ -301,7 +301,7 @@ fn markdown(report: &Py) -> String {
     let status = state(truth(report.get("ok")));
     let version = text(report, "workspace_version", "unknown");
     let head: String = text(report, "head", "").chars().take(12).collect();
-    let mut out = format!("# Hermes Agent Ultra Release Readiness Summary\n\nStatus: **{status}**\nWorkspace version: `{version}`\nHEAD: `{head}`\n");
+    let mut out = format!("# Reformed Agent Release Readiness Summary\n\nStatus: **{status}**\nWorkspace version: `{version}`\nHEAD: `{head}`\n");
     let tag = text(report, "tag", "");
     if !tag.is_empty() {
         let _ = writeln!(out, "Tag: `{tag}`");

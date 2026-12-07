@@ -1,8 +1,8 @@
-# Hermes Agent
+# Reformed Agent
 
-> The self-improving AI agent built by Nous Research. A terminal-native autonomous coding and task agent with persistent memory, agent-created skills, and a messaging gateway that lives on 21+ messaging platforms — 19 native to the gateway plus IRC and Microsoft Teams via plugins (Telegram, Discord, Slack, SMS, Matrix, ...). Runs on local, Docker, SSH, Daytona, Modal, or Singularity backends. Works with Nous Portal, OpenRouter, OpenAI, Anthropic, Google, or any OpenAI-compatible endpoint.
+> Reformed Agent is a Rust port of Nous Research's Hermes Agent. It provides terminal chat, persistent memory, skills and a messaging gateway. Terminal commands run locally or through Docker, SSH or Singularity.
 
-Install from source (no release yet; needs Git and a Rust toolchain): `cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra`  (Linux, macOS, WSL2)
+Source install (release archives are also available): `cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed`  (Linux, macOS, WSL2)
 
 Repo: https://github.com/yungSNAT/reformed-agent
 

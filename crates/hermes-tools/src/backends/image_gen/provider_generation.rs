@@ -467,7 +467,7 @@ impl ImageGenBackend for XaiImageGenBackend {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
                 ToolError::ExecutionFailed(
-                    "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY.".into(),
+                    "No xAI credentials found. Sign in via `reformed auth add xai-oauth` or set XAI_API_KEY.".into(),
                 )
             })?;
         let aspect = xai_aspect_from_tool_size(request.size.as_deref());

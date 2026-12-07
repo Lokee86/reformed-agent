@@ -526,7 +526,7 @@ fn eval_actions_reject_non_object_params() {
 #[test]
 fn static_surfaces_have_expected_content() {
     let service = service_plan_action();
-    assert_eq!(service["one_command"], "hermes-ultra up");
+    assert_eq!(service["one_command"], "reformed up");
     assert_eq!(
         service["equivalent_steps"].as_array().map(Vec::len),
         Some(3)
@@ -615,7 +615,7 @@ async fn handler_status_and_static_actions() {
     assert_eq!(help["tool"], "ultra_autonomy");
 
     let service = run(&handler, json!({"action": "service_plan"})).await;
-    assert_eq!(service["logs"], "hermes-ultra logs --follow");
+    assert_eq!(service["logs"], "reformed logs --follow");
 
     let channels = run(&handler, json!({"action": "channel_surface"})).await;
     assert_eq!(channels["channels"][0]["name"], "cli");

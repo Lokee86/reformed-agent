@@ -1034,7 +1034,7 @@ mod tests {
     use tempfile::TempDir;
 
     fn cleaner(tmp: &TempDir) -> DiskCleanup {
-        let home = tmp.path().join(".hermes-agent-ultra");
+        let home = tmp.path().join(".reformed-agent");
         fs::create_dir_all(&home).unwrap();
         DiskCleanup::new(home)
     }

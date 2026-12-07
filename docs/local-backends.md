@@ -1,6 +1,6 @@
 # Local/Self-Host Backends
 
-Hermes Agent Ultra supports OpenAI-compatible local or private inference endpoints directly.
+Reformed Agent supports OpenAI-compatible local or private inference endpoints directly.
 
 ## Provider IDs
 
@@ -48,7 +48,7 @@ Optional API-key env vars are also supported if your server enforces auth:
 Run:
 
 ```bash
-hermes-ultra setup
+reformed setup
 ```
 
 Pick a local provider in the provider menu. Local providers do not require OAuth and do not require an API key by default. For no-key localhost/private endpoints, Hermes uses a local no-key marker internally and does not add an authorization bearer header to OpenAI-compatible requests.
@@ -73,7 +73,7 @@ For provider contract checks and catalog/auth diagnostics:
 
 ## Hugging Face live catalog fusion
 
-Hermes Ultra now treats Hugging Face as a first-class dynamic catalog:
+Reformed Agent now treats Hugging Face as a first-class dynamic catalog:
 
 - curated compatibility picks are always included first
 - live router models are appended from `HF_BASE_URL/models` (default `https://router.huggingface.co/v1/models`)
@@ -115,7 +115,7 @@ Current profiles include:
 Applying a profile:
 
 - sets process env overrides immediately for the active runtime
-- writes a persisted profile file under `~/.hermes-agent-ultra/runtime/backend_profiles/*.env`
+- writes a persisted profile file under `~/.reformed-agent/runtime/backend_profiles/*.env`
 - forces model runtime refresh when applying to the currently active provider
 
 ## Async background job observability
@@ -150,7 +150,7 @@ The diagnostics are also included in `/graph status`.
 Run:
 
 ```bash
-hermes-ultra doctor --deep
+reformed doctor --deep
 ```
 
 Doctor prints optional reachability checks for every provider-runtime local backend endpoint listed above.

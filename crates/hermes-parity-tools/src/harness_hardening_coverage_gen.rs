@@ -232,6 +232,7 @@ fn replay_indexes_only_object_domains_and_supplies_missing_fields() {
         &json(PROOF_INPUT),
         &json(QUEUE_INPUT),
         &json(SOTA_INPUT),
+        "reformed-agent",
     )
     .unwrap();
     assert_json(
@@ -254,8 +255,8 @@ fn replay_indexes_only_object_domains_and_supplies_missing_fields() {
                 "title": "Workflow replay",
                 "status": "covered",
                 "why": "Check deterministic playback",
-                "contextlattice_topic": "hermes-agent-ultra/parity/sota/replay",
-                "retrieval_query": "Hermes Agent Ultra SOTA harness evidence for replay including fixtures, Rust tests, failures, and queue status",
+                "contextlattice_topic": "reformed-agent/parity/sota/replay",
+                "retrieval_query": "Reformed Agent SOTA harness evidence for replay including fixtures, Rust tests, failures, and queue status",
                 "fixtures": ["fixtures/replay.json"],
                 "rust_tests": ["replay_is_repeatable"],
                 "required_capabilities": ["playback"]
@@ -265,8 +266,8 @@ fn replay_indexes_only_object_domains_and_supplies_missing_fields() {
                 "title": "unknown",
                 "status": "unknown",
                 "why": "",
-                "contextlattice_topic": "hermes-agent-ultra/parity/sota/unknown",
-                "retrieval_query": "Hermes Agent Ultra SOTA harness evidence for unknown including fixtures, Rust tests, failures, and queue status",
+                "contextlattice_topic": "reformed-agent/parity/sota/unknown",
+                "retrieval_query": "Reformed Agent SOTA harness evidence for unknown including fixtures, Rust tests, failures, and queue status",
                 "fixtures": [],
                 "rust_tests": [],
                 "required_capabilities": []
@@ -277,9 +278,9 @@ fn replay_indexes_only_object_domains_and_supplies_missing_fields() {
         &report,
         &["contextlattice_checkpoint_template"],
         r#"{
-            "project": "hermes-agent-ultra",
+            "project": "reformed-agent",
             "topic": "parity/sota",
-            "command": "contextlattice_write -p hermes-agent-ultra -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin"
+            "command": "contextlattice_write -p reformed-agent -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin"
         }"#,
     );
 }

@@ -364,7 +364,7 @@ async fn reload_env_keeps_a_key_the_project_env_still_holds() {
         .current_dir(project.path())
         .env("HERMES_HOME", home.path())
         .env("HERMES_DASHBOARD_SESSION_TOKEN", TOKEN)
-        .env_remove("HERMES_AGENT_ULTRA_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
         .env_remove("HERMES_MANAGED_DIR")
         .env_remove("XIAOMI_API_KEY")
         .env_remove("OPENAI_API_KEY")

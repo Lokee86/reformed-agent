@@ -306,7 +306,7 @@ fn github_request_uses_expected_headers_and_token_precedence() {
     assert_eq!(request.method(), reqwest::Method::GET);
     assert_eq!(request.url().as_str(), url);
     assert_eq!(request.headers()["accept"], "application/vnd.github+json");
-    assert_eq!(request.headers()["user-agent"], "hermes-agent-ultra");
+    assert_eq!(request.headers()["user-agent"], "reformed-agent");
     assert_eq!(
         request
             .headers()

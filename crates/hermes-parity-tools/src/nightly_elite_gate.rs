@@ -31,7 +31,7 @@ pub struct NightlyEliteGateArgs {
     /// Repository root (default: the current directory)
     #[arg(long)]
     repo_root: Option<String>,
-    /// Log directory (default: ~/.hermes-agent-ultra/logs/elite-gate)
+    /// Log directory (default: ~/.reformed-agent/logs/elite-gate)
     #[arg(long)]
     log_dir: Option<String>,
     /// Do not run `git pull --ff-only origin main`
@@ -345,7 +345,7 @@ pub fn run(args: NightlyEliteGateArgs) -> Result<i32, String> {
     let repo_root = repo_root_arg(args.repo_root.as_deref())?;
     let log_dir = match &args.log_dir {
         Some(dir) => absolute_arg("--log-dir", dir)?,
-        None => format!("{}/.hermes-agent-ultra/logs/elite-gate", home_dir()?),
+        None => format!("{}/.reformed-agent/logs/elite-gate", home_dir()?),
     };
     let sink_order = env_or(
         "AUTOMATION_SUMMARY_SINK_ORDER",
@@ -362,7 +362,7 @@ pub fn run(args: NightlyEliteGateArgs) -> Result<i32, String> {
     );
     let agent_id = env_or(
         "AUTOMATION_SUMMARY_CONTEXT_AGENT_ID",
-        "hermes_ultra_nightly",
+        "reformed_agent_nightly",
     );
     let github_issue = env_or("AUTOMATION_SUMMARY_GITHUB_ISSUE", "0");
     let local_path = env_or(

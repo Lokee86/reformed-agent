@@ -362,7 +362,7 @@ fn kanban_command_validation_leaves_the_board_unchanged() {
         ),
         (
             &["unrecognized"],
-            "Unknown kanban action. Use `hermes kanban help`.",
+            "Unknown kanban action. Use `reformed kanban help`.",
         ),
     ];
     for &(args, expected) in cases {
@@ -373,7 +373,7 @@ fn kanban_command_validation_leaves_the_board_unchanged() {
         .starts_with("Usage: kanban init <board-name>"));
     let help = run_kanban_command(&["help"]).unwrap();
     assert!(help.starts_with("Kanban commands:\n"));
-    assert!(help.contains("hermes kanban attachments <task-id|title>"));
+    assert!(help.contains("reformed kanban attachments <task-id|title>"));
     assert!(help.ends_with("Interactive alias: /kanban <command>"));
     assert_eq!(run_kanban_command(&[]).unwrap(), before);
 }

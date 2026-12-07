@@ -7,7 +7,7 @@
 //! and `_save_trajectory` methods.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::Duration,
@@ -147,6 +147,10 @@ static FTS_INDEX_REBUILD_FAILURES: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock:
 /// another process, before it fails with SQLITE_BUSY. FTS5 reports that failure, when it meets
 /// it as a statement first uses the index, as 'vtable constructor failed'.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Sessions deleted per write transaction by [`SessionPersistence::prune_sessions`], as in
+/// Hermes Agent: one transaction for a large prune would hold the write lock for minutes.
+const PRUNE_BATCH: usize = 200;
 
 impl SessionPersistence {
     fn connect(db_path: &Path) -> rusqlite::Result<rusqlite::Connection> {
@@ -835,7 +839,7 @@ impl SessionPersistence {
     }
 
     /// Create using default home resolution:
-    /// `HERMES_HOME` → `HERMES_AGENT_ULTRA_HOME` → `~/.hermes-agent-ultra`,
+    /// `HERMES_HOME` → `REFORMED_AGENT_HOME` → `~/.reformed-agent`,
     /// never upstream's `~/.hermes`.
     pub fn default_home() -> Self {
         Self::new(crate::memory_plugins::default_hermes_home())
@@ -1160,8 +1164,22 @@ impl SessionPersistence {
     /// As in Hermes Agent, a row that ended with compression goes only with
     /// every continuation after it, so a session keeps its compressed turns.
     ///
+    /// Deletes in write transactions of about [`PRUNE_BATCH`] sessions, so other writers get the
+    /// lock between them. If another writer holds the lock after some batches have committed,
+    /// pruning stops there and the rest waits for the next run.
+    ///
     /// Returns the number of deleted sessions.
     pub fn prune_sessions(&self, older_than_days: u32) -> Result<u64, AgentError> {
+        self.prune_sessions_in_batches(older_than_days, PRUNE_BATCH, |_, _| {})
+    }
+
+    /// [`Self::prune_sessions`] with the batch size and a hook run before each batch, for tests.
+    fn prune_sessions_in_batches(
+        &self,
+        older_than_days: u32,
+        batch_size: usize,
+        mut before_batch: impl FnMut(usize, &rusqlite::Connection),
+    ) -> Result<u64, AgentError> {
         self.ensure_db()?;
         // No session predates the earliest instant, so a longer window stops
         // there instead of overflowing.
@@ -1170,7 +1188,7 @@ impl SessionPersistence {
                 .checked_sub(SignedDuration::from_hours(24 * i64::from(older_than_days)))
                 .unwrap_or(Timestamp::MIN),
         );
-        let conn = Self::connect(&self.db_path)
+        let mut conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
 
         let mut session_ids: Vec<String> = Vec::new();
@@ -1200,33 +1218,128 @@ impl SessionPersistence {
                 );
             }
         }
-        if session_ids.is_empty() {
-            return Ok(0);
-        }
-
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|e| AgentError::Io(format!("Failed to open prune transaction: {e}")))?;
-        for sid in &session_ids {
-            tx.execute(
-                "DELETE FROM messages WHERE session_id = ?1",
-                rusqlite::params![sid],
-            )
-            .map_err(|e| AgentError::Io(format!("Failed to delete message rows: {e}")))?;
-            tx.execute("DELETE FROM sessions WHERE id = ?1", rusqlite::params![sid])
-                .map_err(|e| AgentError::Io(format!("Failed to delete session row: {e}")))?;
-        }
-        tx.commit()
-            .map_err(|e| AgentError::Io(format!("Failed to commit prune transaction: {e}")))?;
+        let mut deleted: Vec<String> = Vec::new();
+        let outcome = Self::lineage_batches(&conn, session_ids, batch_size).and_then(|batches| {
+            batches.iter().enumerate().try_for_each(|(index, batch)| {
+                before_batch(index, &conn);
+                deleted.extend(Self::prune_batch(&mut conn, &cutoff, batch)?);
+                Ok::<_, rusqlite::Error>(())
+            })
+        });
+        // Committed batches stay deleted whatever happened later, so their caches go too.
         if let Some(home) = self.sessions_dir.parent() {
             let archives = home.join(crate::context::tool_result_prune::PRUNED_SUBDIR);
-            for sid in &session_ids {
+            for sid in &deleted {
                 crate::context::cache_keep_alive::forget(sid);
                 crate::sub_agent_orchestrator::forget_session_results(home, sid);
                 crate::context::tool_result_prune::remove_session_archives(&archives, sid);
             }
         }
-        Ok(session_ids.len() as u64)
+        match outcome {
+            Err(e) if deleted.is_empty() || !Self::is_lock_contention(&e) => {
+                Err(AgentError::Io(format!("Failed to prune sessions: {e}")))
+            }
+            _ => Ok(deleted.len() as u64),
+        }
+    }
+
+    fn is_lock_contention(error: &rusqlite::Error) -> bool {
+        matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        )
+    }
+
+    /// Packs stale sessions into batches of about `batch_size`, keeping each compression
+    /// lineage whole: deleting part of one would cut a conversation from its continuation.
+    /// A lineage larger than `batch_size` makes one batch of its own.
+    fn lineage_batches(
+        conn: &rusqlite::Connection,
+        session_ids: Vec<String>,
+        batch_size: usize,
+    ) -> rusqlite::Result<Vec<Vec<String>>> {
+        let stale: HashSet<&str> = session_ids.iter().map(String::as_str).collect();
+        // Only compression edges join a lineage; branches and subagents prune on their own.
+        let edges =
+            "SELECT c.id, p.id FROM sessions c JOIN sessions p ON p.id = c.parent_session_id
+             WHERE p.end_reason = 'compression'";
+        let mut stmt = conn.prepare(edges)?;
+        let parents = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|(child, parent)| {
+                stale.contains(child.as_str()) && stale.contains(parent.as_str())
+            })
+            .collect::<HashMap<String, String>>();
+        let mut lineages: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for sid in &session_ids {
+            // The walk is bounded so a corrupt parent cycle cannot loop for ever.
+            let root = std::iter::successors(Some(sid.as_str()), |id| {
+                parents.get(*id).map(String::as_str)
+            })
+            .take(session_ids.len())
+            .last()
+            .unwrap_or(sid);
+            lineages.entry(root).or_default().push(sid.clone());
+        }
+        let mut batches: Vec<Vec<String>> = Vec::new();
+        for lineage in lineages.into_values() {
+            match batches.last_mut() {
+                Some(batch) if batch.len() + lineage.len() <= batch_size => batch.extend(lineage),
+                _ => batches.push(lineage),
+            }
+        }
+        Ok(batches)
+    }
+
+    /// Deletes one batch in its own write transaction and returns the ids deleted. The batch is
+    /// checked again under the lock: a session written since selection, or the compression
+    /// ancestors of one, are kept.
+    fn prune_batch(
+        conn: &mut rusqlite::Connection,
+        cutoff: &str,
+        batch: &[String],
+    ) -> rusqlite::Result<Vec<String>> {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let batch_json = serde_json::Value::from(batch.to_vec()).to_string();
+        let ids = tx
+            .prepare(
+                "WITH RECURSIVE batch(id) AS (SELECT value FROM json_each(?2)),
+                 kept(id) AS (
+                     SELECT p.id FROM sessions p JOIN sessions c ON c.parent_session_id = p.id
+                     WHERE p.id IN (SELECT id FROM batch) AND p.end_reason = 'compression'
+                       AND (c.id NOT IN (SELECT id FROM batch) OR c.updated_at >= ?1)
+                     UNION
+                     SELECT p.id FROM kept k
+                     JOIN sessions c ON c.id = k.id
+                     JOIN sessions p ON p.id = c.parent_session_id
+                     WHERE p.id IN (SELECT id FROM batch) AND p.end_reason = 'compression'
+                 )
+                 SELECT id FROM sessions
+                 WHERE id IN (SELECT id FROM batch) AND updated_at < ?1
+                   AND id NOT IN (SELECT id FROM kept)",
+            )?
+            .query_map(rusqlite::params![cutoff, batch_json], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for sid in &ids {
+            // As in delete_session, a kept child loses the link instead of dangling.
+            tx.execute(
+                "UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id = ?1",
+                rusqlite::params![sid],
+            )?;
+            tx.execute(
+                "DELETE FROM messages WHERE session_id = ?1",
+                rusqlite::params![sid],
+            )?;
+            tx.execute("DELETE FROM sessions WHERE id = ?1", rusqlite::params![sid])?;
+        }
+        tx.commit()?;
+        Ok(ids)
     }
 
     /// Delete a session from the store: its row, messages and search entries
