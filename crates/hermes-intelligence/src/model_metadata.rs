@@ -97,8 +97,12 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     ("qwen3-coder-plus", 1_000_000),
     ("qwen3-coder", 262_144),
     ("qwen", 131_072),
-    // MiniMax
+    // MiniMax: M4 and M3 are 1M (M3.1-Flash matches "minimax-m3"); M2.x is 204,800.
+    ("minimax-m4", 1_000_000),
+    ("minimax-m3", 1_000_000),
     ("minimax", 204_800),
+    // Amazon Ergo
+    ("ergo-1", 1_048_576),
     // GLM
     ("glm-5.2", 1_000_000),
     ("glm", 202_752),
@@ -787,6 +791,11 @@ mod tests {
         assert_eq!(get_model_context_length("zai/glm-5.2"), 1_000_000);
         assert_eq!(get_model_context_length("xiaomi/mimo-v2.5-pro"), 1_000_000);
         assert_eq!(get_model_context_length("hy3-preview"), 262_144);
+        assert_eq!(get_model_context_length("amazon/ergo-1.0"), 1_048_576);
+        assert_eq!(get_model_context_length("MiniMax-M4"), 1_000_000);
+        assert_eq!(get_model_context_length("MiniMax-M3"), 1_000_000);
+        assert_eq!(get_model_context_length("MiniMax-M3.1-Flash"), 1_000_000);
+        assert_eq!(get_model_context_length("MiniMax-M2.7"), 204_800);
         assert_eq!(get_model_context_length("tencent/hy3-preview"), 262_144);
         assert_eq!(
             get_model_context_length("unknown-model"),

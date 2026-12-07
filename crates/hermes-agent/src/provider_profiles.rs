@@ -658,7 +658,9 @@ fn apply_minimax_profile(
     base_url: &str,
     extra_body: Option<&Value>,
 ) {
-    if !is_minimax_global_openai_base_url(base_url) || !is_minimax_m3(effective_model) {
+    if !is_minimax_global_openai_base_url(base_url)
+        || !is_minimax_reasoning_split_model(effective_model)
+    {
         return;
     }
 
@@ -669,8 +671,10 @@ fn apply_minimax_profile(
         .and_then(|cfg| cfg.get("enabled"))
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    // M4 and M3.1-Flash always think and reject `disabled` with a 400.
+    let disabled = !enabled && is_minimax_m3(effective_model);
     body["thinking"] = serde_json::json!({
-        "type": if enabled { "adaptive" } else { "disabled" },
+        "type": if disabled { "disabled" } else { "adaptive" },
     });
 }
 
@@ -942,10 +946,19 @@ fn is_minimax_global_openai_base_url(base_url: &str) -> bool {
     normalized == "https://api.minimax.io/v1"
 }
 
+fn minimax_model_name(model: &str) -> String {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.strip_prefix("minimax/").unwrap_or(&lower).to_string()
+}
+
 fn is_minimax_m3(model: &str) -> bool {
+    minimax_model_name(model) == "minimax-m3"
+}
+
+fn is_minimax_reasoning_split_model(model: &str) -> bool {
     matches!(
-        model.trim().to_ascii_lowercase().as_str(),
-        "minimax-m3" | "minimax/minimax-m3"
+        minimax_model_name(model).as_str(),
+        "minimax-m3" | "minimax-m4" | "minimax-m3.1-flash"
     )
 }
 
@@ -1242,5 +1255,36 @@ mod tests {
             Some(&extra)
         )
         .is_empty());
+    }
+
+    fn minimax_thinking(model: &str, base_url: &str, enabled: bool) -> Option<Value> {
+        let extra = serde_json::json!({"reasoning": {"enabled": enabled}});
+        let mut body = serde_json::json!({});
+        apply_profile_to_body(Some("minimax"), &mut body, model, base_url, Some(&extra));
+        body.get("thinking").cloned()
+    }
+
+    #[test]
+    fn minimax_openai_route_disables_thinking_only_for_m3() {
+        let url = "https://api.minimax.io/v1";
+        let disabled = Some(serde_json::json!({"type": "disabled"}));
+        let adaptive = Some(serde_json::json!({"type": "adaptive"}));
+        assert_eq!(minimax_thinking("MiniMax-M3", url, false), disabled);
+        assert_eq!(minimax_thinking("minimax/minimax-m3", url, false), disabled);
+        assert_eq!(minimax_thinking("MiniMax-M3", url, true), adaptive);
+        for model in ["MiniMax-M4", "minimax/minimax-m4", "MiniMax-M3.1-Flash"] {
+            assert_eq!(minimax_thinking(model, url, false), adaptive, "{model}");
+            assert_eq!(minimax_thinking(model, url, true), adaptive, "{model}");
+        }
+    }
+
+    #[test]
+    fn minimax_profile_ignores_other_models_and_routes() {
+        let url = "https://api.minimax.io/v1";
+        assert_eq!(minimax_thinking("MiniMax-M2.7", url, false), None);
+        assert_eq!(
+            minimax_thinking("MiniMax-M4", "https://api.minimax.io/anthropic", false),
+            None
+        );
     }
 }
