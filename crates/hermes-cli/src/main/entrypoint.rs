@@ -560,7 +560,7 @@ async fn run_main() {
             snapshot_path,
             bundle,
         }) => run_doctor(cli, deep, self_heal, snapshot, snapshot_path, bundle).await,
-        CliCommand::Update(UpdateArgs { check }) => run_update(check).await,
+        CliCommand::Update(UpdateArgs { apply, .. }) => run_update(apply).await,
         CliCommand::EliteCheck(EliteCheckArgs { json, strict }) => {
             run_elite_check(cli, json, strict).await
         }

@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, CWD};
 use serde_json::{json, Value};
 
-pub(crate) use super::fs_mime::{etag, mime_type};
+pub(crate) use super::fs_mime::{etag, mime_type, stamp};
 use super::git_validate::{load_mount_snapshot, MountSnapshot};
 use super::refused_alias::opened_alias_refused;
 use super::roots::{

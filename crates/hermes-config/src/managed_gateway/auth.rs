@@ -16,7 +16,7 @@
 //! 4. The cached (potentially-expiring) token, as a last-resort fallback.
 //!    Matches Python's behaviour when the refresh path raises.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde_json::Value;
@@ -49,16 +49,44 @@ fn auth_json_path() -> PathBuf {
     crate::paths::auth_json_path()
 }
 
+/// Reads a Hermes credential store such as `auth.json`. On Windows a reader that opens it while
+/// another process's save swaps it in, or while a scanner holds it without read sharing, gets a
+/// sharing violation (32) or access denied (5), though the file is intact a moment later; those
+/// are retried for about 0.5 s, so a real ACL denial still fails, just later. Every other error,
+/// and every error elsewhere, fails at once.
+pub fn read_store_text(path: &Path) -> std::io::Result<String> {
+    #[cfg(windows)]
+    for delay_ms in [20, 40, 80, 100, 100, 100] {
+        match std::fs::read_to_string(path) {
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => {
+                std::thread::sleep(jittered(delay_ms))
+            }
+            done => return done,
+        }
+    }
+    std::fs::read_to_string(path)
+}
+
+/// `delay_ms` plus up to half again, so concurrent readers do not retry in step.
+#[cfg(windows)]
+fn jittered(delay_ms: u64) -> std::time::Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| u64::from(since.subsec_nanos()));
+    std::time::Duration::from_millis(delay_ms)
+        + std::time::Duration::from_nanos(nanos % (delay_ms * 500_000))
+}
+
 /// Read `providers.nous` out of `auth.json`. Returns `Default` (all-`None`)
 /// when the file is missing or malformed — never panics, never propagates
 /// errors. Mirrors Python's `_read_nous_provider_state`.
 pub fn read_nous_provider_state() -> NousProviderState {
     let path = auth_json_path();
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
+    let raw = match read_store_text(&path) {
+        Ok(raw) => raw,
         Err(_) => return NousProviderState::default(),
     };
-    let value: Value = match serde_json::from_slice(&bytes) {
+    let value: Value = match serde_json::from_str(&raw) {
         Ok(v) => v,
         Err(_) => return NousProviderState::default(),
     };
@@ -451,5 +479,50 @@ mod tests {
                 "{token} is not masked"
             );
         }
+    }
+
+    // Under the first retry delay, so a retried read would show.
+    #[test]
+    fn read_store_text_fails_at_once_on_a_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let err = read_store_text(&tmp.path().join("auth.json")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(started.elapsed() < std::time::Duration::from_millis(20));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_store_text_waits_out_a_windows_sharing_hold() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("auth.json");
+        std::fs::write(&path, "{\"providers\": {}}").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap_err().raw_os_error(),
+            Some(32)
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        assert_eq!(read_store_text(&path).unwrap(), "{\"providers\": {}}");
+        release.join().unwrap();
+    }
+
+    // Reading a directory is access denied (5) on Windows: retried, then the last error returns.
+    #[cfg(windows)]
+    #[test]
+    fn read_store_text_returns_a_lasting_denial_after_its_retries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let err = read_store_text(tmp.path()).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(5));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(440));
     }
 }

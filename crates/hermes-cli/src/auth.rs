@@ -9,6 +9,7 @@ use base64::engine::general_purpose::{
     URL_SAFE as BASE64_URL_SAFE, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
 };
 use base64::Engine as _;
+use hermes_config::managed_gateway::auth::read_store_text;
 use hermes_core::nous_urls::{trusted_nous_inference_url, trusted_nous_portal_url};
 use hermes_core::secret_values::register_credential_json;
 use hermes_core::AgentError;
@@ -27,7 +28,7 @@ fn load_auth_store(path: &Path) -> Result<AuthStore, AgentError> {
     if !path.exists() {
         return Ok(AuthStore::default());
     }
-    let raw = std::fs::read_to_string(path)
+    let raw = read_store_text(path)
         .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?;
     if raw.trim().is_empty() {
         return Ok(AuthStore::default());
@@ -57,6 +58,28 @@ fn write_owner_only_atomic(path: &Path, raw: &str) -> Result<(), AgentError> {
             other => other.to_string(),
         })
     })
+}
+
+/// Fails with the error a save of `path` would hit (unwritable directory, full disk) by staging
+/// the current file's size plus room for new tokens beside it, so a single-use refresh token is
+/// never spent without room to save its replacement. A preflight, not a guarantee: the disk can
+/// still fill before the save. A missing directory passes, as the save creates it. A linked
+/// store is probed where the save writes: beside the link's target.
+pub fn probe_auth_store_write(path: &Path) -> Result<(), AgentError> {
+    let refused = |e: std::io::Error| {
+        AgentError::Io(format!("cannot stage a write for {}: {e}", path.display()))
+    };
+    let target = hermes_config::resolve_credential_link_target(path).map_err(refused)?;
+    let Some(dir) = target.parent().filter(|dir| dir.exists()) else {
+        return Ok(());
+    };
+    let len = std::fs::metadata(&target).map_or(0, |meta| meta.len()) + 4096;
+    tempfile::NamedTempFile::new_in(dir)
+        .and_then(|mut staged| {
+            staged.write_all(&vec![0; len as usize])?;
+            staged.as_file().sync_all()
+        })
+        .map_err(refused)
 }
 
 fn save_auth_store(path: &Path, store: &AuthStore) -> Result<(), AgentError> {
@@ -241,7 +264,7 @@ pub fn discover_existing_openai_oauth() -> Result<Option<OpenAiOAuthImport>, Age
 }
 
 fn read_provider_auth_state_from_store_path(path: &Path, provider: &str) -> Option<Value> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    let raw = read_store_text(path).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
     register_credential_json("auth", &parsed);
     parsed
@@ -1013,6 +1036,7 @@ async fn refresh_nous_access_token(
         state.client_id.trim().to_string()
     };
     let portal_base_url = state.portal_base_url.trim_end_matches('/').to_string();
+    probe_auth_store_write(&auth_json_path())?;
 
     let response = client
         .post(format!("{portal_base_url}/api/oauth/token"))
@@ -1037,7 +1061,23 @@ async fn refresh_nous_access_token(
             status, detail
         )));
     }
-    let payload: NousTokenResponse = serde_json::from_str(&body)
+    let raw: Value = serde_json::from_str(&body)
+        .map_err(|e| AgentError::AuthFailed(format!("invalid Nous refresh response: {}", e)))?;
+
+    // The Portal has spent the old single-use refresh token: save its replacement before anything
+    // below can fail, including a field of an unexpected type, or the next refresh replays a spent
+    // token and the user is signed out.
+    let rotated = raw
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if rotated.is_some() {
+        state.refresh_token = rotated.clone();
+        save_nous_auth_state(state)?;
+    }
+    let payload: NousTokenResponse = serde_json::from_value(raw)
         .map_err(|e| AgentError::AuthFailed(format!("invalid Nous refresh response: {}", e)))?;
 
     let access_token = payload
@@ -1051,13 +1091,16 @@ async fn refresh_nous_access_token(
         .to_string();
 
     let now = Timestamp::now();
-    let access_expires_in = payload.expires_in.filter(|v| *v > 0);
-    let access_expires_at = access_expires_in
-        .map(|secs| nous_access_expires_at(now, secs))
-        .transpose()?;
+    // A lifetime out of range reads as absent, as a missing or non-integer one does, so the
+    // access JWT's own `exp` bounds it; failing here would discard the refreshed tokens.
+    let access_expires_at = payload
+        .expires_in
+        .filter(|v| *v > 0)
+        .and_then(|secs| nous_access_expires_at(now, secs).ok());
+    let access_expires_in = payload.expires_in.filter(|_| access_expires_at.is_some());
 
     state.access_token = access_token;
-    state.refresh_token = payload.refresh_token.or(Some(refresh_token));
+    state.refresh_token = rotated.or(Some(refresh_token));
     state.token_type = payload.token_type.unwrap_or_else(|| "Bearer".to_string());
     state.scope = payload.scope.or_else(|| state.scope.clone());
     state.obtained_at = format!("{now:.0}");
@@ -1084,6 +1127,11 @@ pub async fn resolve_nous_runtime_credentials(
     refresh_skew_seconds: i64,
     _min_key_ttl_seconds: u32,
 ) -> Result<NousRuntimeCredentials, AgentError> {
+    // Held through the read, the exchange and the saves, so callers in this and other processes
+    // spend each single-use refresh token once and read the one a peer has just saved.
+    let store = auth_json_path();
+    let _ = tokio::fs::create_dir_all(store.parent().unwrap_or(Path::new(""))).await;
+    let _store_lock = hermes_auth::lock_store_file(&store).await?;
     let mut state = read_nous_auth_state()?.ok_or_else(|| {
         AgentError::AuthFailed("Hermes is not logged into Nous Portal. Run `hermes portal`.".into())
     })?;
@@ -1173,6 +1221,9 @@ include!("auth/provider_oauth.rs");
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod durability_tests;
 
 #[cfg(test)]
 #[path = "auth_coverage_gen.rs"]

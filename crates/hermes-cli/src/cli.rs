@@ -74,7 +74,7 @@ pub enum CliCommand {
     /// Check dependencies and configuration health.
     Doctor(DoctorArgs),
 
-    /// Check for updates.
+    /// Check for updates, or install the newest verified release with `--apply`.
     Update(UpdateArgs),
 
     /// Run consolidated elite diagnostics and release gates.
@@ -407,6 +407,11 @@ pub struct UpdateArgs {
     /// Compatibility flag for upstream parity (`hermes update --check`).
     #[arg(long)]
     pub check: bool,
+    /// Download the newest release for this platform, verify it against the release's
+    /// cosign-signed SHA256SUMS, and replace this binary, keeping the old one as
+    /// `<binary>.previous`. Needs `cosign` on PATH.
+    #[arg(long, conflicts_with = "check")]
+    pub apply: bool,
 }
 
 #[derive(Debug, Clone, Args)]

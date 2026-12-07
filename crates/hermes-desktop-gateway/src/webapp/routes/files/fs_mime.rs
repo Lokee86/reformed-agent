@@ -46,13 +46,28 @@ pub(crate) fn mime_type(path: &Path) -> &'static str {
         .map_or("application/octet-stream", |(_, mime)| *mime)
 }
 
-pub(crate) fn etag(path: &Path, st: &Stat) -> String {
+/// The change validator `fs/stat` answers and `read-data-url`'s ETag carries. The ctime catches a
+/// same-size rewrite whose mtime was put back: no call sets it, and each write or mtime change
+/// moves it to the kernel's clock. Its limit is the filesystem's timestamp granule (one clock tick
+/// on Linux before multigrain timestamps, a second on HFS+ or ext4 with small inodes): an in-place
+/// same-size rewrite in the same granule as the last change keeps the stamp, as with any stat key.
+pub(crate) fn stamp(path: &Path, st: &Stat) -> String {
     let mut hash = Sha256::new();
     hash.update(path.as_os_str().as_bytes());
     hash.update(format!(
-        "\0{}\0{}\0{}\0{}.{}",
-        st.st_dev, st.st_ino, st.st_size, st.st_mtime, st.st_mtime_nsec
+        "\0{}\0{}\0{}\0{}.{}\0{}.{}",
+        st.st_dev,
+        st.st_ino,
+        st.st_size,
+        st.st_mtime,
+        st.st_mtime_nsec,
+        st.st_ctime,
+        st.st_ctime_nsec
     ));
     let hex: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    format!("W/\"{}\"", &hex[..32])
+    hex[..32].to_owned()
+}
+
+pub(crate) fn etag(path: &Path, st: &Stat) -> String {
+    format!("W/\"{}\"", stamp(path, st))
 }

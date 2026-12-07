@@ -912,8 +912,26 @@ mod tests {
         assert!(provider_curated_models("mimo").contains(&"mimo-v2.5-pro"));
         assert!(provider_curated_models("tokenhub").contains(&"hy3-preview"));
         assert_eq!(provider_curated_models("zai")[0], "glm-5.2");
-        assert_eq!(provider_curated_models("minimax")[0], "MiniMax-M3");
-        assert_eq!(provider_curated_models("minimax-cn")[0], "MiniMax-M3");
+        assert_eq!(provider_curated_models("minimax")[0], "MiniMax-M4");
+        assert_eq!(provider_curated_models("minimax-cn")[0], "MiniMax-M4");
+    }
+
+    #[test]
+    fn minimax_curated_models_list_m4_and_m3_1_flash() {
+        for provider in ["minimax", "minimax-cn"] {
+            assert_eq!(
+                provider_curated_models(provider)[..3],
+                ["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash"]
+            );
+        }
+    }
+
+    #[test]
+    fn ergo_is_curated_for_openrouter_and_nous_and_mimo_v2_5_pro_is_not_on_nous() {
+        assert!(provider_curated_models("openrouter").contains(&"amazon/ergo-1.0"));
+        let nous = provider_curated_models("nous");
+        assert!(nous.contains(&"amazon/ergo-1.0"));
+        assert!(!nous.contains(&"xiaomi/mimo-v2.5-pro"));
     }
 
     #[test]
@@ -1112,8 +1130,8 @@ mod tests {
                 "nousresearch/hermes-3-llama-3.1-405b".to_string(),
                 "nousresearch/hermes-4-405b".to_string(),
                 "nousresearch/hermes-4-70b".to_string(),
-                "xiaomi/mimo-v2.5-pro".to_string(),
                 "tencent/hy3-preview".to_string(),
+                "amazon/ergo-1.0".to_string(),
                 "anthropic/claude-sonnet-4.5".to_string()
             ]),
             "nous list should keep curated models first"

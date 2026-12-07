@@ -271,10 +271,19 @@ struct NousTokenResponse {
     refresh_token: Option<String>,
     token_type: Option<String>,
     scope: Option<String>,
+    #[serde(default, deserialize_with = "integer_or_absent")]
     expires_in: Option<i64>,
     inference_base_url: Option<String>,
     error: Option<String>,
     error_description: Option<String>,
+}
+
+/// A lifetime that is not an integer reads as absent instead of failing the whole response,
+/// which may carry a rotated single-use refresh token.
+fn integer_or_absent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
+    Ok(Value::deserialize(deserializer)?.as_i64())
 }
 
 #[derive(Debug, Deserialize)]

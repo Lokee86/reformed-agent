@@ -2,14 +2,13 @@
 //!
 //! Smart model router, error classifier, usage/pricing tracker,
 //! title generator, insights, prompt builder, redaction,
-//! Anthropic adapter, display formatting, credential pool,
+//! Anthropic adapter, credential pool,
 //! model metadata, usage pricing, and context engine.
 
 pub mod anthropic_adapter;
 pub mod auxiliary;
 pub mod context_engine;
 pub mod credential_pool;
-pub mod display;
 pub mod error_classifier;
 pub mod future_kernel;
 pub mod insights;
@@ -60,11 +59,6 @@ pub use context_engine::{
     ContextEngine, ContextError, DefaultContextEngine, ImportanceBasedEngine,
 };
 pub use credential_pool::{CredentialPool, PoolManager, PoolStrategy, PooledCredential};
-pub use display::{
-    build_tool_preview, format_context_pressure, format_cost, format_duration_compact,
-    format_model_response, format_progress_bar, format_token_count, format_tool_call,
-    format_tool_result, format_usage_stats, get_cute_tool_message, render_inline_unified_diff,
-};
 pub use model_metadata::{
     build_model_switch_preflight_warning, estimate_messages_tokens_rough,
     estimate_request_tokens_rough, estimate_tokens_rough, get_model_context_length, get_model_info,
