@@ -96,8 +96,9 @@ static HARDLINE_REDIRECT_BLOCK_DEVICE: LazyLock<Regex> =
 static HARDLINE_KILL_ALL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bkill\s+(?:-9\s+)?-1\b").unwrap());
 
-static HARDLINE_STOP_SYSTEM: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
+/// Host shutdown, reboot or halt, with `verb_end` after the 4 bare verbs.
+fn stop_system(verb_end: &str) -> Regex {
+    Regex::new(&format!(
         r"(?ix)
         (?:^|;|&&|\|\||`|\$\()\s*
         (?:
@@ -106,14 +107,23 @@ static HARDLINE_STOP_SYSTEM: LazyLock<Regex> = LazyLock::new(|| {
             (?:(?:exec|nohup|setsid)\s+)?
         )
         (?:
-            shutdown\b|reboot\b|halt\b|poweroff\b|
+            (?:shutdown|reboot|halt|poweroff){verb_end}|
             (?:init|telinit)\s+(?:0|6)\b|
             systemctl\s+(?:poweroff|reboot|halt)\b
         )
-        ",
-    )
+        "
+    ))
     .unwrap()
-});
+}
+
+static HARDLINE_STOP_SYSTEM: LazyLock<Regex> = LazyLock::new(|| stop_system(r"\b"));
+
+/// For a command's own line, whose program has lost its directory, so a
+/// script such as `scripts/reboot-vm.sh` must not read as the verb (the
+/// raw text keeps `\b`, so nothing it blocked stops being blocked). This is
+/// upstream's `\b(?!-|\.(?!exe\b))` without lookahead.
+static HARDLINE_STOP_SYSTEM_LINE: LazyLock<Regex> =
+    LazyLock::new(|| stop_system(r"(?:\.exe\b|$|[^\w.-])"));
 
 static SUDO_STDIN_GUARD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:^|[;&|]\s*)\bsudo\b[^;&|\n]*(?:\s--stdin\b|\s--askpass\b|\s-[A-Za-z]*[SAas][A-Za-z]*\b)")

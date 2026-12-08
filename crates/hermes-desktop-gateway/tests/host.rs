@@ -399,7 +399,9 @@ mod local {
         let mut s1 = dial_on(&home, &runtime).await;
         let mut s2 = dial_on(&home, &runtime).await;
         let mut s3 = dial_on(&home, &runtime).await;
-        let work = tempfile::tempdir().unwrap();
+        // macOS `tempdir()` lives under `/var/folders/...`, which `approval::patterns` flags as a
+        // protected `/var/` write once shell quoting is unwrapped.
+        let work = tempfile::tempdir_in("/tmp").unwrap();
         let mut cleanup = Cleanup::new();
         // Fill all 4 PER_PROCESS slots across 2 connections (2 per connection).
         for (id, name) in [(11, "p1"), (12, "p2")] {

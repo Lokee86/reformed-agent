@@ -57,6 +57,7 @@
 //! that takes a value consumes it, so `sudo -u bash cat` reads `bash` as the
 //! user, not the shell.
 
+pub(super) mod command_lines;
 mod lexer;
 #[cfg(test)]
 mod regression;
