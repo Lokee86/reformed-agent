@@ -21,21 +21,23 @@ use hermes_cli::app::{
     build_standalone_cron_runner, provider_api_key_from_env, provider_oauth_token_from_auth_state,
     select_startup_model_with_fallback_and_auth_resolver,
 };
+#[cfg(test)]
+use hermes_cli::auth::save_nous_auth_state;
 use hermes_cli::auth::{
-    clear_provider_auth_state, discover_existing_anthropic_oauth, discover_existing_nous_oauth,
-    discover_existing_openai_codex_oauth, discover_existing_openai_oauth,
-    get_anthropic_oauth_status, get_gemini_oauth_auth_status, get_qwen_auth_status,
-    login_anthropic_oauth, login_google_gemini_cli_oauth, login_nous_device_code,
-    login_openai_codex_device_code, login_openai_device_code, nous_auth_state_from_runtime_token,
-    read_nous_auth_state, read_provider_auth_state, read_valid_nous_auth_state,
-    resolve_gemini_oauth_runtime_credentials, resolve_nous_runtime_credentials,
-    resolve_qwen_runtime_credentials, save_codex_auth_state, save_nous_auth_state,
-    save_openai_auth_state, save_provider_auth_state, AnthropicOAuthLoginOptions,
-    CodexDeviceCodeOptions, GeminiOAuthLoginOptions, NousAuthState, NousDeviceCodeOptions,
-    NousRuntimeCredentials, ANTHROPIC_OAUTH_CLIENT_ID, ANTHROPIC_OAUTH_TOKEN_URL,
-    CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL, DEFAULT_CODEX_BASE_URL,
-    DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS, DEFAULT_NOUS_CLIENT_ID, DEFAULT_NOUS_INFERENCE_URL,
-    DEFAULT_NOUS_PORTAL_URL, NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+    clear_provider_auth_state_async, discover_existing_anthropic_oauth,
+    discover_existing_nous_oauth, discover_existing_openai_codex_oauth,
+    discover_existing_openai_oauth, get_anthropic_oauth_status, get_gemini_oauth_auth_status,
+    get_qwen_auth_status, login_anthropic_oauth, login_google_gemini_cli_oauth,
+    login_nous_device_code, login_openai_codex_device_code, login_openai_device_code,
+    nous_auth_state_from_runtime_token, read_nous_auth_state, read_provider_auth_state,
+    read_valid_nous_auth_state, resolve_gemini_oauth_runtime_credentials,
+    resolve_nous_runtime_credentials, resolve_qwen_runtime_credentials, save_codex_auth_state,
+    save_nous_auth_state_async, save_openai_auth_state, save_provider_auth_state,
+    AnthropicOAuthLoginOptions, CodexDeviceCodeOptions, GeminiOAuthLoginOptions, NousAuthState,
+    NousDeviceCodeOptions, NousRuntimeCredentials, ANTHROPIC_OAUTH_CLIENT_ID,
+    ANTHROPIC_OAUTH_TOKEN_URL, CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL,
+    DEFAULT_CODEX_BASE_URL, DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS, DEFAULT_NOUS_CLIENT_ID,
+    DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_PORTAL_URL, NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, QWEN_OAUTH_CLIENT_ID, QWEN_OAUTH_TOKEN_URL,
 };
 use hermes_cli::cli::{

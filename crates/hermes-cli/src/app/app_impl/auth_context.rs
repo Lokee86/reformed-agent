@@ -180,7 +180,7 @@ impl App {
             format!("Nous OAuth re-auth required ({reason}); launching portal login flow"),
         );
         match login_nous_device_code(NousDeviceCodeOptions::default()).await {
-            Ok(state) => match save_nous_auth_state(&state) {
+            Ok(state) => match save_nous_auth_state_async(&state).await {
                 Ok(path) => {
                     Self::emit_lifecycle_event(
                         &self.stream_handle_shared,

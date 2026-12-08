@@ -262,7 +262,9 @@ async fn disconnect_provider_credentials(provider: &str) -> Result<(bool, bool),
             .any(|p| p.eq_ignore_ascii_case(&normalized));
         let _ = store.remove(&normalized).await;
     }
-    let removed_oauth = crate::auth::clear_provider_auth_state(&normalized).unwrap_or(false);
+    let removed_oauth = crate::auth::clear_provider_auth_state_async(&normalized)
+        .await
+        .unwrap_or(false);
     Ok((removed_vault, removed_oauth))
 }
 

@@ -80,10 +80,11 @@ mod tests {
     use crate::managed_gateway::test_lock;
     use serde_json::json;
 
-    /// Combined HERMES_HOME + env-flag + token-override guard.
+    /// Combined HERMES_HOME + HERMES_AUTH_FILE + env-flag + token-override guard.
     struct Guard {
         _tmp: tempfile::TempDir,
         original_home: Option<String>,
+        original_auth_file: Option<String>,
         original_flag: Option<String>,
         original_token: Option<String>,
         original_domain: Option<String>,
@@ -97,6 +98,7 @@ mod tests {
             let g = test_lock::lock();
             let tmp = tempfile::tempdir().unwrap();
             let original_home = std::env::var("HERMES_HOME").ok();
+            let original_auth_file = std::env::var("HERMES_AUTH_FILE").ok();
             let original_flag = std::env::var("HERMES_ENABLE_NOUS_MANAGED_TOOLS").ok();
             let original_token = std::env::var("TOOL_GATEWAY_USER_TOKEN").ok();
             let original_domain = std::env::var("TOOL_GATEWAY_DOMAIN").ok();
@@ -104,6 +106,7 @@ mod tests {
             let original_vendor = std::env::var("FIRECRAWL_GATEWAY_URL").ok();
 
             std::env::set_var("HERMES_HOME", tmp.path());
+            std::env::remove_var("HERMES_AUTH_FILE");
             std::env::remove_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS");
             std::env::remove_var("TOOL_GATEWAY_USER_TOKEN");
             std::env::remove_var("TOOL_GATEWAY_DOMAIN");
@@ -118,6 +121,7 @@ mod tests {
             Self {
                 _tmp: tmp,
                 original_home,
+                original_auth_file,
                 original_flag,
                 original_token,
                 original_domain,
@@ -132,6 +136,7 @@ mod tests {
         fn drop(&mut self) {
             for (k, v) in [
                 ("HERMES_HOME", self.original_home.take()),
+                ("HERMES_AUTH_FILE", self.original_auth_file.take()),
                 (
                     "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
                     self.original_flag.take(),

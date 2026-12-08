@@ -24,7 +24,7 @@ mod tests {
     }
 
     struct EnvSnapshot {
-        vars: Vec<(&'static str, Option<String>)>,
+        vars: Vec<(&'static str, Option<std::ffi::OsString>)>,
     }
 
     impl EnvSnapshot {
@@ -32,7 +32,7 @@ mod tests {
             Self {
                 vars: keys
                     .iter()
-                    .map(|key| (*key, std::env::var(key).ok()))
+                    .map(|key| (*key, std::env::var_os(key)))
                     .collect(),
             }
         }
@@ -2149,4 +2149,65 @@ mod tests {
     include!("tests/session_runtime.rs");
     include!("tests/tool_scope.rs");
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn attempt_interactive_nous_login_saves_device_code_tokens() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine as _;
+
+        let _guard = test_env_lock::lock_async().await;
+        let _env = EnvSnapshot::capture(&[
+            "HERMES_PORTAL_BASE_URL",
+            "HERMES_AUTH_FILE",
+            "HERMES_AUTO_NOUS_REAUTH",
+            "PATH",
+        ]);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let auth_path = tmp.path().join("auth.json");
+        let header = serde_json::json!({ "alg": "none", "typ": "JWT" });
+        let claims = serde_json::json!({
+            "exp": jiff::Timestamp::now().as_second() + 900,
+            "scope": "inference:invoke",
+        });
+        let jwt = format!(
+            "{}.{}.sig",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).expect("header")),
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims"))
+        );
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/device/code"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "device_code": "dc-app",
+                "user_code": "UC-APP",
+                "verification_uri": "https://portal.nousresearch.com/verify",
+                "expires_in": 60,
+                "interval": 1,
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": jwt,
+                "refresh_token": "rt-app",
+                "token_type": "Bearer",
+                "scope": "inference:invoke",
+                "expires_in": 900,
+            })))
+            .mount(&server)
+            .await;
+        std::env::set_var("HERMES_PORTAL_BASE_URL", server.uri());
+        std::env::set_var("HERMES_AUTH_FILE", &auth_path);
+        std::env::remove_var("HERMES_AUTO_NOUS_REAUTH");
+        // Keep `xdg-open`/`open` from spawning a browser under `xvfb-run` or macOS CI whilst
+        // `test_env_lock` is held.
+        std::env::set_var("PATH", tmp.path());
+
+        let mut app = build_minimal_test_app();
+        assert!(app.attempt_interactive_nous_login("expired").await);
+        assert!(crate::auth::read_provider_auth_state("nous")
+            .expect("read auth store")
+            .is_some());
+    }
 }

@@ -1510,3 +1510,121 @@
             vec!["deepinfra", "deep-infra", "deepinfra-ai"]
         );
     }
+
+    #[tokio::test]
+    async fn auth_verify_nous_clears_temp_state_when_vault_token_is_unusable() {
+        let _guard = env_lock_async().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let auth_path = tmp.path().join("auth.json");
+        let vault_path = tmp.path().join("tokens.json");
+        let store = FileTokenStore::new(&vault_path).await.expect("vault store");
+        let manager = AuthManager::new(store.clone());
+        manager
+            .save_credential(OAuthCredential {
+                provider: "nous".to_string(),
+                access_token: "not-a-jwt".to_string(),
+                refresh_token: None,
+                token_type: "Bearer".to_string(),
+                scope: Some("inference:invoke".to_string()),
+                expires_at: None,
+            })
+            .await
+            .expect("save vault credential");
+
+        struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                for (k, v) in self.0.drain(..) {
+                    v.map_or_else(|| std::env::remove_var(k), |val| std::env::set_var(k, val));
+                }
+            }
+        }
+        let _restore = EnvRestore(
+            [
+                "HOME",
+                "HERMES_HOME",
+                "HERMES_AUTH_FILE",
+                "HERMES_NOUS_OAUTH_FILE",
+                "PATH",
+            ]
+            .into_iter()
+            .map(|k| (k, std::env::var_os(k)))
+            .collect(),
+        );
+        std::env::set_var("HOME", tmp.path());
+        std::env::remove_var("HERMES_HOME");
+        std::env::set_var("HERMES_AUTH_FILE", &auth_path);
+        std::env::remove_var("HERMES_NOUS_OAUTH_FILE");
+        std::env::set_var("PATH", tmp.path());
+
+        let result = verify_single_oauth_provider("nous", &store, &manager, &vault_path)
+            .await
+            .expect("verify nous");
+        let persisted = read_provider_auth_state("nous").expect("read provider state");
+
+        assert_eq!(result.outcome, AuthVerifyOutcome::RefreshFailed);
+        assert!(persisted.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fresh_nous_login_and_save_persists_device_code_tokens() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = env_lock_async().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let auth_path = tmp.path().join("auth.json");
+        let vault_path = tmp.path().join("tokens.json");
+        let store = FileTokenStore::new(&vault_path).await.expect("vault store");
+        let manager = AuthManager::new(store);
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/device/code"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "device_code": "dc-1",
+                "user_code": "UC-1",
+                "verification_uri": "https://portal.nousresearch.com/verify",
+                "expires_in": 60,
+                "interval": 1,
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/oauth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": test_nous_invoke_jwt(900),
+                "refresh_token": "rt-fresh",
+                "token_type": "Bearer",
+                "scope": "inference:invoke",
+                "expires_in": 900,
+            })))
+            .mount(&server)
+            .await;
+
+        struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                for (k, v) in self.0.drain(..) {
+                    v.map_or_else(|| std::env::remove_var(k), |val| std::env::set_var(k, val));
+                }
+            }
+        }
+        let _restore = EnvRestore(
+            ["HERMES_PORTAL_BASE_URL", "HERMES_AUTH_FILE", "PATH"]
+                .into_iter()
+                .map(|k| (k, std::env::var_os(k)))
+                .collect(),
+        );
+        std::env::set_var("HERMES_PORTAL_BASE_URL", server.uri());
+        std::env::set_var("HERMES_AUTH_FILE", &auth_path);
+        // Keep `xdg-open`/`open` from spawning a browser under `xvfb-run` or macOS CI whilst
+        // `env_lock_async` is held.
+        std::env::set_var("PATH", tmp.path());
+
+        let (resolved, saved_path, _state) = fresh_nous_login_and_save(&manager)
+            .await
+            .expect("fresh nous login");
+        assert_eq!(saved_path, auth_path);
+        assert_eq!(resolved.refresh_token.as_deref(), Some("rt-fresh"));
+    }

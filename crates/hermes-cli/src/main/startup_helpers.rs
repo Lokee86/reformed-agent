@@ -80,7 +80,7 @@ async fn run_fresh_openai_oneshot_login(cli: &Cli, provider: &str) -> Result<(),
     let provider = normalize_auth_provider(provider);
     let token_store = FileTokenStore::new(secret_vault_path_for_cli(cli)).await?;
     token_store.remove(&provider).await?;
-    let _ = clear_provider_auth_state(&provider)?;
+    let _ = clear_provider_auth_state_async(&provider).await?;
     let manager = AuthManager::new(token_store);
     match provider.as_str() {
         "openai" => {

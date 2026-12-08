@@ -489,7 +489,7 @@ async fn run_auth_with_gemini_login(
                 pool_store.providers.remove(&provider);
                 token_store.remove(&provider).await?;
                 if provider_supports_oauth(&provider) {
-                    let _ = clear_provider_auth_state(&provider)?;
+                    let _ = clear_provider_auth_state_async(&provider).await?;
                 }
             } else if let Some(next) = entries.first() {
                 manager
@@ -986,7 +986,7 @@ async fn run_auth_with_gemini_login(
             let msg = hermes_cli::auth::logout(&provider).await?;
             token_store.remove(&provider).await?;
             if provider_supports_oauth(&provider) {
-                let _ = clear_provider_auth_state(&provider)?;
+                let _ = clear_provider_auth_state_async(&provider).await?;
             }
             println!("{} (removed credential for provider: {})", msg, provider);
         }

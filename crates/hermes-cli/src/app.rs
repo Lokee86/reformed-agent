@@ -46,7 +46,7 @@ use crate::alpha_runtime::{
 };
 use crate::auth::{
     login_nous_device_code, resolve_gemini_oauth_runtime_credentials,
-    resolve_nous_runtime_credentials, resolve_qwen_runtime_credentials, save_nous_auth_state,
+    resolve_nous_runtime_credentials, resolve_qwen_runtime_credentials, save_nous_auth_state_async,
     NousDeviceCodeOptions, NousRuntimeCredentials, DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
     NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
 };

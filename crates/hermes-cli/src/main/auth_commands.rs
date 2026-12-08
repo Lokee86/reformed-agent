@@ -370,9 +370,9 @@ async fn verify_nous_runtime_credentials_live(
 async fn fresh_nous_login_and_save(
     manager: &AuthManager,
 ) -> Result<(NousRuntimeCredentials, std::path::PathBuf, NousAuthState), AgentError> {
-    let _ = clear_provider_auth_state("nous")?;
+    let _ = clear_provider_auth_state_async("nous").await?;
     let state = login_nous_device_code(NousDeviceCodeOptions::default()).await?;
-    let auth_path = save_nous_auth_state(&state)?;
+    let auth_path = save_nous_auth_state_async(&state).await?;
     let resolved = resolve_nous_runtime_credentials(
         false,
         true,
@@ -403,7 +403,7 @@ async fn resolve_or_fresh_login_nous(
                 imported.source_path.display()
             );
             let imported_state = imported.state.clone();
-            let auth_path = save_nous_auth_state(&imported.state)?;
+            let auth_path = save_nous_auth_state_async(&imported.state).await?;
             match resolve_nous_runtime_credentials(
                 true,
                 true,
@@ -514,7 +514,7 @@ async fn verify_single_oauth_provider(
                         credential.scope.clone(),
                         expires_at,
                     ) {
-                        let _ = save_nous_auth_state(&state)?;
+                        let _ = save_nous_auth_state_async(&state).await?;
                         if let Ok(creds) = resolve_nous_runtime_credentials(
                             false,
                             true,
@@ -524,33 +524,33 @@ async fn verify_single_oauth_provider(
                         .await
                         {
                             let expires_at = parse_rfc3339_utc(creds.expires_at.as_deref());
-                            if let Err(detail) = verify_nous_runtime_credentials_live(&creds).await
-                            {
-                                let _ = clear_provider_auth_state("nous");
-                                result.outcome = AuthVerifyOutcome::RefreshFailed;
-                                result.source = "vault_invoke_jwt".to_string();
-                                result.expires_at = expires_at.map(hermes_core::time::rfc3339);
-                                result.credential_present = true;
-                                result.detail = Some(detail);
-                                return Ok(result);
+                            match verify_nous_runtime_credentials_live(&creds).await {
+                                Ok(()) => {
+                                    manager
+                                        .save_credential(OAuthCredential {
+                                            provider: "nous".to_string(),
+                                            access_token: creds.api_key.clone(),
+                                            refresh_token: creds.refresh_token.clone(),
+                                            token_type: creds.token_type.clone(),
+                                            scope: creds.scope.clone(),
+                                            expires_at,
+                                        })
+                                        .await?;
+                                    result.outcome = AuthVerifyOutcome::ValidRefreshed;
+                                    result.source = "vault_invoke_jwt".to_string();
+                                    result.expires_at = expires_at.map(hermes_core::time::rfc3339);
+                                    result.credential_present = true;
+                                    return Ok(result);
+                                }
+                                Err(detail) => {
+                                    result.source = "vault_invoke_jwt".to_string();
+                                    result.expires_at = expires_at.map(hermes_core::time::rfc3339);
+                                    result.credential_present = true;
+                                    result.detail = Some(detail);
+                                }
                             }
-                            manager
-                                .save_credential(OAuthCredential {
-                                    provider: "nous".to_string(),
-                                    access_token: creds.api_key.clone(),
-                                    refresh_token: creds.refresh_token.clone(),
-                                    token_type: creds.token_type.clone(),
-                                    scope: creds.scope.clone(),
-                                    expires_at,
-                                })
-                                .await?;
-                            result.outcome = AuthVerifyOutcome::ValidRefreshed;
-                            result.source = "vault_invoke_jwt".to_string();
-                            result.expires_at = expires_at.map(hermes_core::time::rfc3339);
-                            result.credential_present = true;
-                            return Ok(result);
                         }
-                        let _ = clear_provider_auth_state("nous");
+                        let _ = clear_provider_auth_state_async("nous").await;
                     }
                 }
                 result.outcome = if env_present || stored_present || auth_state_present {
@@ -558,7 +558,9 @@ async fn verify_single_oauth_provider(
                 } else {
                     AuthVerifyOutcome::Missing
                 };
-                result.detail = Some(auth_verify_error_detail(&err).to_string());
+                result
+                    .detail
+                    .get_or_insert_with(|| auth_verify_error_detail(&err).to_string());
                 return Ok(result);
             }
         },

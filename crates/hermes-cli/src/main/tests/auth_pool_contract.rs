@@ -381,3 +381,13 @@ fn a_pool_that_cannot_be_narrowed_is_still_read() {
         "{warnings}"
     );
 }
+
+#[tokio::test]
+async fn auth_logout_clears_oauth_provider_auth_store() {
+    if !crate::isolated_test_profile::enter("tests::auth_logout_clears_oauth_provider_auth_store") {
+        return;
+    }
+    save_provider_auth_state("nous", serde_json::json!({"access_token": "fixture-tok"})).unwrap();
+    invoke_auth_fixture(&["logout", "nous"]).await.unwrap();
+    assert!(read_provider_auth_state("nous").unwrap().is_none());
+}
