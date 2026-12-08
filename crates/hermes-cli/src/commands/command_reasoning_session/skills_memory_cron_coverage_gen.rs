@@ -117,6 +117,65 @@ fn mcp_status_reports_parallel_yaml_server_and_keepalive() {
 }
 
 #[test]
+fn mcp_status_masks_config_yaml_credentials_but_keeps_addresses() {
+    let root = tempdir().unwrap();
+    let servers: Vec<hermes_config::McpServerEntry> = serde_yaml::from_str(
+        "- name: local\n  url: http://127.0.0.1:8080/mcp?token=yamlsecret111\n- name: remote\n  command: npx server --api-key yamlsecret222\n",
+    )
+    .unwrap();
+    let status = render_mcp_runtime_status(&servers, None, &root.path().join("mcp_servers.json"));
+
+    assert!(
+        status.contains("http://127.0.0.1:8080/mcp?token=***  [source:config.yaml"),
+        "{status}"
+    );
+    assert!(
+        status.contains("npx server --api-key ***  [source:config.yaml"),
+        "{status}"
+    );
+    assert!(!status.contains("yamlsecret"), "{status}");
+}
+
+#[test]
+fn mcp_status_masks_servers_named_after_their_urls() {
+    let root = tempdir().unwrap();
+    // The legacy `add --server <url>` form names the entry after its URL.
+    let yaml_servers: Vec<hermes_config::McpServerEntry> = serde_yaml::from_str(
+        "- name: 'https://tok@legacy.invalid/mcp?token=abc'\n  url: 'https://tok@legacy.invalid/mcp?token=abc'\n",
+    )
+    .unwrap();
+    // A `command` beside the `url` adds a warning that names the server too.
+    let json = crate::mcp_config::parse_mcp_config_json(
+        r#"{"https://tok@json.invalid/mcp?token=def": {"url": "http://127.0.0.1:1/mcp", "command": "./server"}}"#,
+    )
+    .unwrap();
+    let path = root.path().join("mcp_servers.json");
+    let status = render_mcp_runtime_status(&yaml_servers, Some(&json), &path);
+
+    let (yaml_name, json_name) = (
+        "https://***@legacy.invalid/mcp?token=***",
+        "https://***@json.invalid/mcp?token=***",
+    );
+    assert!(status.contains(&format!("  - {yaml_name} {yaml_name}  [source:config.yaml")));
+    assert!(status.contains(&format!(
+        "  - {json_name} http://127.0.0.1:1/mcp  [source:mcp_servers.json"
+    )));
+    assert!(
+        status.contains(&format!("warning: MCP server '{json_name}'")),
+        "{status}"
+    );
+    assert!(
+        status.ends_with(&format!(
+            "Drift: config_only=[{yaml_name}] json_only=[{json_name}]"
+        )),
+        "{status}"
+    );
+    for secret in ["tok@", "token=abc", "token=def"] {
+        assert!(!status.contains(secret), "a URL secret leaked:\n{status}");
+    }
+}
+
+#[test]
 fn memory_status_distinguishes_legacy_files_and_disabled_precedence() {
     let root = tempdir().unwrap();
     let home = root.path();

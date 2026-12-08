@@ -259,3 +259,123 @@ fn mcp_path_check_handles_blank_and_explicit_paths() {
     fs::write(&candidate, "").unwrap();
     assert!(command_on_path(candidate.to_str().unwrap()));
 }
+
+#[test]
+fn mcp_list_test_configure_and_add_redact_credentials() {
+    let sandbox = McpSandbox::new();
+    let secrets = [
+        "sk-live-supersecret999",
+        "sk-live-cmdsecret888",
+        "argsecret777",
+        "flagsecret666",
+        "envsecret555",
+        "legacysecret444",
+    ];
+    sandbox.write_json(
+        SERVERS_FILE,
+        &json!({
+            // Port 1 refuses, so `test` reports the request error.
+            "secret_srv": { "url": "http://127.0.0.1:1/mcp?token=sk-live-supersecret999" },
+            "secret_cmd": {
+                "command": "env MCP_TOKEN=sk-live-cmdsecret888 ./server",
+                "args": ["https://api.example.com/mcp?token=argsecret777", "--token", "flagsecret666"],
+                "env": { "SERVER_API_KEY": "envsecret555" }
+            }
+        }),
+    );
+    let mut stdout = String::new();
+    for command in [
+        sandbox.cli(Some("list")),
+        {
+            let mut command = sandbox.cli(Some("test"));
+            command.env(SERVER, "secret_srv");
+            command
+        },
+        {
+            let mut command = sandbox.cli(Some("configure"));
+            command.env(NAME, "secret_cmd");
+            command
+        },
+        {
+            let mut command = sandbox.cli(Some("add"));
+            command.env(SERVER, "https://legacysecret444@legacy.invalid/mcp");
+            command
+        },
+    ]
+    .iter_mut()
+    {
+        stdout.push_str(&String::from_utf8_lossy(&ok_output(command).stdout));
+    }
+    assert!(stdout.contains("Status: unreachable"), "{stdout}");
+    assert!(stdout.contains("\"SERVER_API_KEY\": \"***\""), "{stdout}");
+    for secret in secrets {
+        assert!(!stdout.contains(secret), "{secret} leaked:\n{stdout}");
+    }
+}
+
+#[test]
+fn mcp_commands_redact_a_server_named_after_its_url() {
+    let sandbox = McpSandbox::new();
+    // The legacy `add --server <url>` form names the entry after its URL; a
+    // `command` beside the `url` adds a warning that names it too.
+    let name = "https://tok@legacy.invalid/mcp?token=abc";
+    sandbox.write_json(
+        SERVERS_FILE,
+        &json!({ name: { "url": "http://127.0.0.1:1/mcp", "command": "./server" } }),
+    );
+    let mut stdout = String::new();
+    for action in ["list", "test", "configure"] {
+        let mut command = sandbox.cli(Some(action));
+        command.env(NAME, name);
+        stdout.push_str(&String::from_utf8_lossy(&ok_output(&mut command).stdout));
+    }
+    assert!(stdout.contains("Testing MCP server: https://***@legacy.invalid/mcp?token=***..."));
+    assert!(stdout.contains("Warning: MCP server 'https://***@legacy.invalid/mcp?token=***'"));
+    assert!(stdout.contains("Status: unreachable"), "{stdout}");
+    // `login` prompts for the token, then fails on the empty one; `remove` then finds
+    // the server, and a second `remove` does not.
+    let mut login = sandbox.cli(Some("login"));
+    let output = run_child(login.env(NAME, name));
+    stdout.push_str(&String::from_utf8_lossy(&output.stdout));
+    for _ in 0..2 {
+        let mut command = sandbox.cli(Some("remove"));
+        command.env(NAME, name);
+        stdout.push_str(&String::from_utf8_lossy(&ok_output(&mut command).stdout));
+    }
+    assert!(stdout.contains("Token for 'https://***@legacy.invalid/mcp?token=***':"));
+    assert!(stdout.contains("MCP server 'https://***@legacy.invalid/mcp?token=***' removed."));
+    assert!(stdout.contains("MCP server 'https://***@legacy.invalid/mcp?token=***' not found."));
+    assert!(!stdout.contains("tok@"), "{stdout}");
+    assert!(!stdout.contains("token=abc"), "{stdout}");
+}
+
+#[test]
+fn mcp_login_names_a_server_redacted() {
+    let sandbox = McpSandbox::new();
+    let name = "https://tok@legacy.invalid/mcp?token=abc";
+    sandbox.write_json(
+        SERVERS_FILE,
+        &json!({ name: { "url": "http://127.0.0.1:1/mcp" } }),
+    );
+    let mut unknown = sandbox.cli(Some("login"));
+    let refused = run_child(unknown.env(NAME, "https://tok@other.invalid/mcp?token=abc"));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("MCP server 'https://***@other.invalid/mcp?token=***' is not configured"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("token=abc"), "{stderr}");
+
+    let input = sandbox.path("token-input");
+    fs::write(&input, b"fixture-stdin-token\n").unwrap();
+    let mut login = sandbox.cli(Some("login"));
+    login
+        .env(NAME, name)
+        .stdin(Stdio::from(fs::File::open(input).unwrap()));
+    let stdout = String::from_utf8_lossy(&ok_output(&mut login).stdout).into_owned();
+    assert!(
+        stdout.contains("Stored MCP auth token for 'https://***@legacy.invalid/mcp?token=***' in"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("token=abc"), "{stdout}");
+}

@@ -216,16 +216,18 @@ fn render_mcp_runtime_status(
     out.push_str("Configured MCP servers:\n");
     for name in sorted {
         if let Some(server) = yaml_servers.iter().find(|server| server.name == name) {
-            let endpoint = server
-                .url
-                .as_deref()
-                .filter(|u| !u.is_empty())
-                .or(server.command.as_deref())
-                .unwrap_or("<stdio>");
+            // config.yaml may carry keys in the URL or on the command line.
+            let endpoint = match server.url.as_deref().filter(|u| !u.is_empty()) {
+                Some(url) => crate::mcp_config::redact_display(url),
+                None => {
+                    let command = server.command.as_deref().unwrap_or("<stdio>");
+                    crate::mcp_config::redact_words(command.split_whitespace()).join(" ")
+                }
+            };
             let _ = writeln!(
                 out,
                 "  - {:<18} {}  [source:config.yaml; parallel_tool_calls:{}; keepalive:{}]",
-                server.name,
+                crate::mcp_config::redact_display(&server.name),
                 endpoint,
                 if server.supports_parallel_tool_calls {
                     "on"
@@ -242,7 +244,7 @@ fn render_mcp_runtime_status(
             let _ = writeln!(
                 out,
                 "  - {:<18} {}  [source:mcp_servers.json; {}; enabled:{}; parallel_tool_calls:{}; keepalive:{}]",
-                server.name,
+                crate::mcp_config::redact_display(&server.name),
                 server.transport_display(),
                 server.transport_kind().as_str(),
                 if server.enabled { "on" } else { "off" },
@@ -264,11 +266,18 @@ fn render_mcp_runtime_status(
     yaml_only.sort();
     json_only.sort();
     if !yaml_only.is_empty() || !json_only.is_empty() {
+        let shown = |names: Vec<&str>| {
+            let names: Vec<_> = names
+                .into_iter()
+                .map(crate::mcp_config::redact_display)
+                .collect();
+            names.join(",")
+        };
         let _ = writeln!(
             out,
             "Drift: config_only=[{}] json_only=[{}]",
-            yaml_only.join(","),
-            json_only.join(",")
+            shown(yaml_only),
+            shown(json_only)
         );
     }
 

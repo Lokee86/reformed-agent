@@ -1185,7 +1185,8 @@ fn build_doctor_support_bundle_with_options(
         deterministic,
     )?;
 
-    let report = collect_debug_report(cli, 200)?;
+    // The bundle is made to be handed to someone else, as a shared report is.
+    let report = debug_redaction::redact_debug_report(&collect_debug_report(cli, 200)?);
     append_bundle_bytes(
         &mut tar,
         "doctor/debug-report.md",
@@ -1208,7 +1209,9 @@ fn build_doctor_support_bundle_with_options(
         if path.exists() {
             let bytes = std::fs::read(&path)
                 .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?;
-            append_bundle_bytes(&mut tar, &format!("doctor/{name}"), &bytes, deterministic)?;
+            let redacted = debug_redaction::redact_debug_report(&String::from_utf8_lossy(&bytes));
+            let entry = format!("doctor/{name}");
+            append_bundle_bytes(&mut tar, &entry, redacted.as_bytes(), deterministic)?;
         }
     }
 

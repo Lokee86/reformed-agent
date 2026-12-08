@@ -504,6 +504,9 @@ fn debug_paste_upload_request() -> reqwest::RequestBuilder {
     reqwest::Client::new().post("https://paste.rs")
 }
 
+#[path = "debug_redaction.rs"]
+mod debug_redaction;
+
 async fn share_debug_report(
     reports_dir: &Path,
     report: String,
@@ -511,6 +514,9 @@ async fn share_debug_report(
     local: bool,
     build_upload: impl FnOnce() -> reqwest::RequestBuilder,
 ) -> Result<(), AgentError> {
+    // Every copy (file, stdout, upload) passes through here, so whatever the report
+    // gains later is redacted too.
+    let report = debug_redaction::redact_debug_report(&report);
     let filename = format!(
         "{}-debug-report.md",
         jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ")
