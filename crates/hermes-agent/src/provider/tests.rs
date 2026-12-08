@@ -110,3 +110,15 @@ async fn a_silent_stream_fails_once_the_idle_timeout_passes() {
         .expect("the idle timeout ends the read");
     assert!(next.is_some_and(|read| read.is_err()));
 }
+
+#[test]
+fn build_restricted_http_client_fails_closed_and_supports_no_redirect_no_proxy() {
+    let err = build_restricted_http_client(Client::builder().user_agent("\r\n"))
+        .expect_err("invalid client builder must fail closed instead of falling back");
+    assert!(matches!(err, AgentError::Config(_)));
+    assert!(build_provider_http_client_with_policy(
+        Some(Duration::from_secs(5)),
+        HttpTransportPolicy::NoRedirectNoProxy,
+    )
+    .is_ok());
+}

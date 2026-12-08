@@ -17,7 +17,7 @@ use serde_json::Value;
 use hermes_core::{AgentError, LlmProvider, LlmResponse, Message, StreamChunk, ToolSchema};
 
 use crate::api_bridge::CodexProvider;
-use crate::provider::{is_openai_dynamic_model_alias, GenericProvider};
+use crate::provider::{is_openai_dynamic_model_alias, GenericProvider, HttpTransportPolicy};
 use crate::provider_profiles;
 
 fn openrouter_compatible_extra_body(extra_body: Option<&Value>) -> Option<Value> {
@@ -85,6 +85,12 @@ impl QwenProvider {
         Self {
             inner: self.inner.with_optional_request_timeout_seconds(seconds),
         }
+    }
+
+    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
+        Ok(Self {
+            inner: self.inner.with_transport_policy(policy)?,
+        })
     }
 }
 
@@ -166,6 +172,12 @@ impl KimiProvider {
             inner: self.inner.with_optional_request_timeout_seconds(seconds),
         }
     }
+
+    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
+        Ok(Self {
+            inner: self.inner.with_transport_policy(policy)?,
+        })
+    }
 }
 
 #[async_trait]
@@ -241,6 +253,12 @@ impl MiniMaxProvider {
         Self {
             inner: self.inner.with_optional_request_timeout_seconds(seconds),
         }
+    }
+
+    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
+        Ok(Self {
+            inner: self.inner.with_transport_policy(policy)?,
+        })
     }
 }
 
@@ -321,6 +339,12 @@ impl NousProvider {
         Self {
             inner: self.inner.with_optional_request_timeout_seconds(seconds),
         }
+    }
+
+    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
+        Ok(Self {
+            inner: self.inner.with_transport_policy(policy)?,
+        })
     }
 }
 
@@ -439,6 +463,13 @@ impl CopilotProvider {
                 .with_optional_request_timeout_seconds(seconds),
             ..self
         }
+    }
+
+    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
+        Ok(Self {
+            inner: self.inner.with_transport_policy(policy)?,
+            ..self
+        })
     }
 
     /// Whether the request's wire model answers only on the Responses API.

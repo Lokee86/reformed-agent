@@ -63,6 +63,13 @@ impl OpenAiProvider {
             inner: self.inner.with_credential_pool(pool),
         }
     }
+
+    /// Apply a transport-level isolation policy (e.g. `LocalOnly` or `NoRedirect`).
+    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
+        Ok(Self {
+            inner: self.inner.with_transport_policy(policy)?,
+        })
+    }
 }
 
 #[async_trait]

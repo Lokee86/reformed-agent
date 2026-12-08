@@ -1353,4 +1353,534 @@ mod tests {
             server.verify().await;
         }
     }
+
+    #[test]
+    fn cloud_escalation_policy_parse_env_and_precedence() {
+        let _lock = env_test_lock();
+        let _snap = EnvSnapshot::capture(&[CLOUD_ESCALATION_ENV]);
+
+        assert_eq!(
+            CloudEscalationPolicy::parse_value(""),
+            CloudEscalationPolicy::Allow
+        );
+        assert_eq!(
+            CloudEscalationPolicy::parse_value("  ALLOW "),
+            CloudEscalationPolicy::Allow
+        );
+        assert_eq!(
+            CloudEscalationPolicy::parse_value("never"),
+            CloudEscalationPolicy::Never
+        );
+        // Fail closed on any unknown/invalid value
+        assert_eq!(
+            CloudEscalationPolicy::parse_value("invalid-policy"),
+            CloudEscalationPolicy::Never
+        );
+        assert_eq!(
+            CloudEscalationPolicy::parse_value("0"),
+            CloudEscalationPolicy::Never
+        );
+
+        std::env::remove_var(CLOUD_ESCALATION_ENV);
+        assert_eq!(
+            CloudEscalationPolicy::from_env(),
+            CloudEscalationPolicy::Allow
+        );
+        assert_eq!(
+            CloudEscalationPolicy::effective(CloudEscalationPolicy::Allow),
+            CloudEscalationPolicy::Allow
+        );
+        assert_eq!(
+            CloudEscalationPolicy::effective(CloudEscalationPolicy::Never),
+            CloudEscalationPolicy::Never
+        );
+
+        // HERMES_CLOUD_ESCALATION=never is a hard upper bound that explicit Allow cannot override
+        std::env::set_var(CLOUD_ESCALATION_ENV, "never");
+        assert_eq!(
+            CloudEscalationPolicy::from_env(),
+            CloudEscalationPolicy::Never
+        );
+        assert_eq!(
+            CloudEscalationPolicy::effective(CloudEscalationPolicy::Allow),
+            CloudEscalationPolicy::Never
+        );
+        assert_eq!(
+            effective_cloud_escalation_policy(CloudEscalationPolicy::Allow),
+            CloudEscalationPolicy::Never
+        );
+
+        // Unknown env value fails closed
+        std::env::set_var(CLOUD_ESCALATION_ENV, "sometimes");
+        assert_eq!(
+            CloudEscalationPolicy::from_env(),
+            CloudEscalationPolicy::Never
+        );
+    }
+
+    #[test]
+    fn strict_loopback_url_and_provider_capability_validation() {
+        for valid in [
+            "http://127.0.0.1:11434/v1",
+            "https://127.0.0.2/v1",
+            "http://localhost:8000/v1",
+            "HTTP://LOCALHOST/v1?x=1",
+            "http://[::1]:11434/v1",
+            "https://[::1]/v1",
+        ] {
+            assert!(is_strict_loopback_url(valid), "expected valid: {valid}");
+        }
+
+        for invalid in [
+            "",
+            "127.0.0.1:11434",
+            "ftp://127.0.0.1:11434/v1",
+            "http://",
+            "http://user@127.0.0.1:11434/v1",
+            "http://127.0.0.1@evil.com/v1",
+            "http://127.0.0.1\\evil.com/v1",
+            "http://127.0.0.1 /v1",
+            "http://[::1",
+            "http://[::1]extra/v1",
+            "http://[::1]:/v1",
+            "http://[::1]:abc/v1",
+            "http://[::1]:99999/v1",
+            "http://[fe80::1]:8080/v1",
+            "http://[::]:8080/v1",
+            "http://127.0.0.1:/v1",
+            "http://127.0.0.1:abc/v1",
+            "http://127.0.0.1:70000/v1",
+            "http://0.0.0.0:11434/v1",
+            "http://192.168.1.10:11434/v1",
+            "http://10.0.0.1:11434/v1",
+            "http://172.16.0.1:11434/v1",
+            "http://169.254.169.254/latest/meta-data",
+            "http://localhost.evil.com/v1",
+            "http://127.1/v1",
+            "https://api.openai.com/v1",
+        ] {
+            assert!(
+                !is_strict_loopback_url(invalid),
+                "expected invalid: {invalid}"
+            );
+        }
+
+        assert_eq!(
+            classify_provider_capability("moa"),
+            ProviderEndpointCapability::Virtual
+        );
+        for cloud in ["vertex", "openrouter", "bedrock", "codex", "openai-codex"] {
+            assert_eq!(
+                classify_provider_capability(cloud),
+                ProviderEndpointCapability::CloudOnly,
+                "{cloud}"
+            );
+            assert!(
+                validate_cloud_escalation(
+                    CloudEscalationPolicy::Never,
+                    cloud,
+                    cloud,
+                    Some("http://127.0.0.1:11434/v1"),
+                )
+                .is_err(),
+                "{cloud} must be rejected even with loopback base_url"
+            );
+        }
+        for non_key in ["moa", "vertex", "bedrock", "codex", "openai-codex"] {
+            assert!(!supports_api_key_verification(non_key), "{non_key}");
+        }
+        assert!(supports_api_key_verification("openai"));
+        assert!(supports_api_key_verification("anthropic"));
+        assert!(supports_api_key_verification("openrouter"));
+
+        assert!(validate_cloud_escalation(
+            CloudEscalationPolicy::Never,
+            "moa",
+            "moa",
+            None
+        )
+        .is_ok());
+        assert!(validate_cloud_escalation(
+            CloudEscalationPolicy::Never,
+            "openai",
+            "openai",
+            Some("http://127.0.0.1:8080/v1")
+        )
+        .is_ok());
+        assert!(validate_cloud_escalation(
+            CloudEscalationPolicy::Never,
+            "openai",
+            "openai",
+            None
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn build_provider_with_policy_blocks_before_vertex_and_oauth_resolver() {
+        let oauth_called = std::sync::atomic::AtomicBool::new(false);
+        let resolver = |_: &str| -> Option<String> {
+            oauth_called.store(true, std::sync::atomic::Ordering::SeqCst);
+            Some("should-never-be-called".to_string())
+        };
+
+        let config = GatewayConfig::default();
+
+        // Vertex early-return path must be blocked BEFORE VertexProvider::new
+        let (vertex_provider, openai_provider) = {
+            let _lock = env_test_lock();
+            let _snap = EnvSnapshot::capture(&[CLOUD_ESCALATION_ENV]);
+            std::env::remove_var(CLOUD_ESCALATION_ENV);
+            (
+                build_provider_with_policy(
+                    &config,
+                    "vertex:gemini-2.5-pro",
+                    Some(&resolver),
+                    CloudEscalationPolicy::Never,
+                ),
+                build_provider_with_policy(
+                    &config,
+                    "openai:gpt-5.5",
+                    Some(&resolver),
+                    CloudEscalationPolicy::Never,
+                ),
+            )
+        };
+        let err = vertex_provider
+            .chat_completion(&[hermes_core::Message::user("hi")], &[], None, None, None, None)
+            .await
+            .expect_err("vertex must be blocked");
+        assert!(matches!(err, AgentError::Config(ref msg) if msg.contains("Cloud escalation blocked")));
+
+        let mut stream = vertex_provider.chat_completion_stream(
+            &[hermes_core::Message::user("hi")],
+            &[],
+            None,
+            None,
+            None,
+            None,
+        );
+        let stream_err = stream
+            .next()
+            .await
+            .expect("stream item")
+            .expect_err("stream must fail with Config error");
+        assert!(matches!(stream_err, AgentError::Config(_)));
+        assert!(
+            !oauth_called.load(std::sync::atomic::Ordering::SeqCst),
+            "oauth resolver must not be invoked when blocked"
+        );
+
+        // Cloud openai without loopback must also block before oauth resolver
+        let err = openai_provider
+            .chat_completion(&[hermes_core::Message::user("hi")], &[], None, None, None, None)
+            .await
+            .expect_err("cloud openai must be blocked");
+        assert!(matches!(err, AgentError::Config(_)));
+        assert!(!oauth_called.load(std::sync::atomic::Ordering::SeqCst));
+
+        // Local ollama default loopback is permitted under Never
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "chatcmpl-local",
+                "object": "chat.completion",
+                "model": "llama3",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "local-ok"},
+                    "finish_reason": "stop"
+                }]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let local_provider = {
+            let _lock = env_test_lock();
+            let _snap = EnvSnapshot::capture(&[CLOUD_ESCALATION_ENV]);
+            std::env::remove_var(CLOUD_ESCALATION_ENV);
+            let mut local_cfg = GatewayConfig::default();
+            local_cfg.llm_providers.insert(
+                "ollama".to_string(),
+                LlmProviderConfig {
+                    base_url: Some(server.uri()),
+                    ..LlmProviderConfig::default()
+                },
+            );
+            build_provider_with_policy(
+                &local_cfg,
+                "ollama:llama3",
+                None,
+                CloudEscalationPolicy::Never,
+            )
+        };
+        let resp = local_provider
+            .chat_completion(&[hermes_core::Message::user("hi")], &[], None, None, None, None)
+            .await
+            .expect("loopback ollama allowed under Never");
+        assert_eq!(resp.message.content.as_deref(), Some("local-ok"));
+        server.verify().await;
+    }
+
+    #[test]
+    fn select_startup_model_with_policy_never_falls_back_to_cloud() {
+        let _lock = env_test_lock();
+        let _snap = EnvSnapshot::capture(&[
+            CLOUD_ESCALATION_ENV,
+            "HERMES_FALLBACK_MODELS",
+            "HERMES_FALLBACK_MODEL",
+        ]);
+        std::env::remove_var(CLOUD_ESCALATION_ENV);
+        std::env::remove_var("HERMES_FALLBACK_MODELS");
+        std::env::remove_var("HERMES_FALLBACK_MODEL");
+
+        let mut config = GatewayConfig::default();
+        config.llm_providers.insert(
+            "openai".to_string(),
+            LlmProviderConfig {
+                api_key: Some("sk-cloud-key".to_string()),
+                ..LlmProviderConfig::default()
+            },
+        );
+        config.fallback_models = vec!["openai:gpt-5.5".to_string()];
+
+        // Requesting a cloud model with a cloud fallback under Never must NOT fall back to cloud
+        let sel = select_startup_model_with_policy(
+            &config,
+            "openrouter:anthropic/claude-sonnet-4.6",
+            None,
+            CloudEscalationPolicy::Never,
+        );
+        assert!(!sel.fallback_used);
+        assert_eq!(sel.selected_model, "openrouter:anthropic/claude-sonnet-4.6");
+
+        // Adding a local fallback lets it fall back to local whilst skipping cloud
+        config
+            .fallback_models
+            .push("ollama:llama3.2".to_string());
+        let sel2 = select_startup_model_with_policy(
+            &config,
+            "openrouter:anthropic/claude-sonnet-4.6",
+            None,
+            CloudEscalationPolicy::Never,
+        );
+        assert!(sel2.fallback_used);
+        assert_eq!(sel2.selected_model, "ollama:llama3.2");
+        assert!(sel2
+            .skipped_unavailable_models
+            .iter()
+            .any(|m| m == "openai:gpt-5.5"));
+    }
+
+    #[tokio::test]
+    async fn verify_api_key_redacts_debug_enforces_policy_and_classifies_statuses() {
+        let secret = "sk-super-secret-verify-token-999";
+        let req = ApiKeyVerificationRequest {
+            provider: "openai".to_string(),
+            api_key: secret.to_string(),
+            model: Some("gpt-4o-mini".to_string()),
+            base_url: None,
+            allow_custom_base_url: false,
+            timeout_seconds: Some(5),
+            cloud_escalation: CloudEscalationPolicy::Never,
+        };
+        let dbg = format!("{req:?}");
+        assert!(!dbg.contains(secret), "Debug must redact raw api_key");
+        assert!(dbg.contains("[REDACTED]"));
+
+        // Blocked by cloud_escalation = Never before network/client creation
+        let blocked = verify_api_key(&req).await;
+        assert_eq!(blocked.status, ApiKeyVerificationStatus::BlockedByPolicy);
+        assert!(!blocked.is_valid());
+        assert!(!blocked.message.contains(secret));
+
+        // Empty input -> InvalidInput
+        let empty = verify_api_key(&ApiKeyVerificationRequest {
+            provider: "openai".to_string(),
+            api_key: "   ".to_string(),
+            model: None,
+            base_url: None,
+            allow_custom_base_url: false,
+            timeout_seconds: None,
+            cloud_escalation: CloudEscalationPolicy::Allow,
+        })
+        .await;
+        assert_eq!(empty.status, ApiKeyVerificationStatus::InvalidInput);
+
+        // Non-API-key providers -> InvalidInput
+        for unsupported in ["moa", "vertex", "bedrock", "codex"] {
+            let res = verify_api_key(&ApiKeyVerificationRequest {
+                provider: unsupported.to_string(),
+                api_key: secret.to_string(),
+                model: None,
+                base_url: None,
+                allow_custom_base_url: false,
+                timeout_seconds: None,
+                cloud_escalation: CloudEscalationPolicy::Allow,
+            })
+            .await;
+            assert_eq!(res.status, ApiKeyVerificationStatus::InvalidInput, "{unsupported}");
+        }
+
+        // Mock HTTP status classification (200, 401, 403, 429, 500)
+        for (code, expected_status, raw_body) in [
+            (
+                200u16,
+                ApiKeyVerificationStatus::Valid,
+                r#"{"id":"1","object":"chat.completion","model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}]}"#,
+            ),
+            (
+                401,
+                ApiKeyVerificationStatus::Unauthorized,
+                r#"{"error":"invalid api key sk-super-secret-verify-token-999"}"#,
+            ),
+            (
+                403,
+                ApiKeyVerificationStatus::Forbidden,
+                r#"{"error":"model access denied for sk-super-secret-verify-token-999"}"#,
+            ),
+            (
+                429,
+                ApiKeyVerificationStatus::RateLimited,
+                r#"{"error":"rate limit exceeded"}"#,
+            ),
+            (
+                500,
+                ApiKeyVerificationStatus::ProviderError,
+                r#"{"error":"internal server failure secret-body"}"#,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(code)
+                        .insert_header("content-type", "application/json")
+                        .set_body_string(raw_body),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let res = verify_api_key(&ApiKeyVerificationRequest {
+                provider: "openai".to_string(),
+                api_key: secret.to_string(),
+                model: None,
+                base_url: Some(server.uri()),
+                allow_custom_base_url: true,
+                timeout_seconds: Some(5),
+                cloud_escalation: CloudEscalationPolicy::Never,
+            })
+            .await;
+            assert_eq!(res.status, expected_status, "HTTP {code}");
+            assert_eq!(res.is_valid(), code == 200);
+            assert!(!res.message.contains(secret));
+            assert!(!res.message.contains("secret-body"));
+            server.verify().await;
+        }
+
+        // Anthropic, openrouter (with loopback base_url under Allow), and other providers
+        for provider_id in [
+            "anthropic",
+            "openrouter",
+            "qwen",
+            "kimi",
+            "minimax",
+            "gemini",
+            "stepfun",
+            "nous",
+            "copilot",
+            "ollama",
+        ] {
+            let server = MockServer::start().await;
+            let body = if provider_id == "anthropic" {
+                r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"pong"}],"model":"claude-haiku-4-5-20251001","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#
+            } else {
+                r#"{"id":"1","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"pong"},"finish_reason":"stop"}]}"#
+            };
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "application/json")
+                        .set_body_string(body),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let res = verify_api_key(&ApiKeyVerificationRequest {
+                provider: provider_id.to_string(),
+                api_key: secret.to_string(),
+                model: None,
+                base_url: Some(server.uri()),
+                allow_custom_base_url: true,
+                timeout_seconds: Some(5),
+                cloud_escalation: CloudEscalationPolicy::Allow,
+            })
+            .await;
+            assert_eq!(res.status, ApiKeyVerificationStatus::Valid, "{provider_id}");
+            server.verify().await;
+        }
+
+        // Network error (closed loopback port)
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("ephemeral port");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let net_res = verify_api_key(&ApiKeyVerificationRequest {
+            provider: "openai".to_string(),
+            api_key: secret.to_string(),
+            model: Some("gpt-4o-mini".to_string()),
+            base_url: Some(format!("http://127.0.0.1:{port}/v1")),
+            allow_custom_base_url: true,
+            timeout_seconds: Some(2),
+            cloud_escalation: CloudEscalationPolicy::Never,
+        })
+        .await;
+        assert_eq!(net_res.status, ApiKeyVerificationStatus::NetworkError);
+
+        // Direct unit coverage for error classifier variants
+        assert_eq!(
+            key_verify::classify_verification_error(&AgentError::RateLimited {
+                retry_after_secs: Some(12),
+            })
+            .0,
+            ApiKeyVerificationStatus::RateLimited
+        );
+        assert_eq!(
+            key_verify::classify_verification_error(&AgentError::Timeout("t".into())).0,
+            ApiKeyVerificationStatus::NetworkError
+        );
+        assert_eq!(
+            key_verify::classify_verification_error(&AgentError::Config("c".into())).0,
+            ApiKeyVerificationStatus::BlockedByPolicy
+        );
+        assert_eq!(
+            key_verify::classify_verification_error(&AgentError::AuthFailed("403 forbidden".into()))
+                .0,
+            ApiKeyVerificationStatus::Forbidden
+        );
+        assert_eq!(
+            key_verify::classify_verification_error(&AgentError::AuthFailed("bad key".into())).0,
+            ApiKeyVerificationStatus::Unauthorized
+        );
+        assert_eq!(
+            key_verify::classify_verification_error(&AgentError::LlmApi("weird".into())).0,
+            ApiKeyVerificationStatus::ProviderError
+        );
+        assert_eq!(
+            key_verify::classify_verification_error(&AgentError::MaxTurnsExceeded).0,
+            ApiKeyVerificationStatus::ProviderError
+        );
+        // OpenRouter without explicit base_url, non-3-digit status code, blank scrub key
+        let _or_provider = key_verify::build_explicit_api_key_provider(
+            "openrouter",
+            secret,
+            "openai/gpt-4o-mini",
+            None,
+            5,
+            hermes_agent::provider::HttpTransportPolicy::NoRedirect,
+        );
+        assert_eq!(key_verify::extract_http_status_code("API error 42"), None);
+        assert_eq!(key_verify::scrub_secret("plain msg", "   "), "plain msg");
+    }
 }

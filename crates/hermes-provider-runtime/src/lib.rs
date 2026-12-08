@@ -11,8 +11,8 @@ use futures::StreamExt;
 use hermes_agent::bedrock::{bedrock_runtime_base_url, resolve_bedrock_region, BedrockProvider};
 use hermes_agent::local_backends;
 use hermes_agent::provider::{
-    is_codex_chatgpt_token, AnthropicProvider, GenericProvider, OpenAiProvider, OpenRouterProvider,
-    OPENAI_CODEX_BASE_URL,
+    is_codex_chatgpt_token, AnthropicProvider, GenericProvider, HttpTransportPolicy,
+    OpenAiProvider, OpenRouterProvider, OPENAI_CODEX_BASE_URL,
 };
 use hermes_agent::provider_profiles;
 use hermes_agent::providers_extra::{
@@ -27,6 +27,9 @@ use hermes_core::{AgentError, LlmProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod key_verify;
+pub mod local_policy;
+
 pub use hermes_agent::local_backends::LocalBackendSpec;
 pub use hermes_agent::provider_profiles::{
     normalize_runtime_provider_name, provider_api_key_from_env, provider_base_url_from_env,
@@ -40,6 +43,15 @@ pub use hermes_agent::provider_profiles::{
 };
 use hermes_agent::provider_profiles::{
     resolve_api_key_literal_or_env_ref, resolve_provider_api_key_with_env_source,
+};
+pub use key_verify::{
+    effective_cloud_escalation_policy, verify_api_key, ApiKeyVerificationRequest,
+    ApiKeyVerificationResult, ApiKeyVerificationStatus, DEFAULT_VERIFY_TIMEOUT_SECONDS,
+};
+pub use local_policy::{
+    classify_provider_capability, is_strict_loopback_url, supports_api_key_verification,
+    validate_cloud_escalation, CloudEscalationBlockedProvider, CloudEscalationPolicy,
+    ProviderEndpointCapability, CLOUD_ESCALATION_ENV,
 };
 
 pub const GEMINI_BASE_URL: &str = provider_profiles::GEMINI_OPENAI_BASE_URL;
@@ -502,13 +514,50 @@ fn provider_runtime_api_key_source(
     (false, None)
 }
 
-fn model_has_startup_backend(
+fn model_has_startup_backend_with_policy(
     config: &GatewayConfig,
     model: &str,
     oauth_token_resolver: Option<&OAuthTokenResolver<'_>>,
+    effective_policy: CloudEscalationPolicy,
 ) -> bool {
+    let (provider_name, _model_name) = resolve_provider_and_model(config, model);
+    let runtime_provider = normalize_runtime_provider_name(provider_name.as_str());
+    let provider_config =
+        active_llm_provider_config(config, provider_name.as_str(), runtime_provider.as_str());
+    let effective_base_url = resolve_effective_base_url(
+        provider_config,
+        provider_name.as_str(),
+        runtime_provider.as_str(),
+    );
+    if validate_cloud_escalation(
+        effective_policy,
+        provider_name.as_str(),
+        runtime_provider.as_str(),
+        effective_base_url.as_deref(),
+    )
+    .is_err()
+    {
+        return false;
+    }
     let diag = provider_runtime_diagnostic_with_auth_resolver(config, model, oauth_token_resolver);
     diag.api_key_present || diag.local_no_key_allowed
+}
+
+fn resolve_effective_base_url(
+    provider_config: Option<&LlmProviderConfig>,
+    provider_name: &str,
+    runtime_provider: &str,
+) -> Option<String> {
+    let default_base_url = provider_default_base_url(provider_name)
+        .or_else(|| provider_default_base_url(runtime_provider))
+        .or_else(|| {
+            local_backends::local_backend_spec(runtime_provider).map(|spec| spec.default_base_url)
+        });
+    provider_config
+        .and_then(|c| c.base_url.clone())
+        .or_else(|| provider_base_url_from_env(provider_name))
+        .or_else(|| provider_base_url_from_env(runtime_provider))
+        .or_else(|| default_base_url.map(ToString::to_string))
 }
 
 pub fn configured_model_fallback_chain(config: &GatewayConfig) -> Vec<String> {
@@ -565,6 +614,21 @@ pub fn select_startup_model_with_fallback_and_auth_resolver(
     requested_model: &str,
     oauth_token_resolver: Option<&OAuthTokenResolver<'_>>,
 ) -> StartupModelSelection {
+    select_startup_model_with_policy(
+        config,
+        requested_model,
+        oauth_token_resolver,
+        CloudEscalationPolicy::Allow,
+    )
+}
+
+pub fn select_startup_model_with_policy(
+    config: &GatewayConfig,
+    requested_model: &str,
+    oauth_token_resolver: Option<&OAuthTokenResolver<'_>>,
+    policy: CloudEscalationPolicy,
+) -> StartupModelSelection {
+    let effective_policy = CloudEscalationPolicy::effective(policy);
     let requested = requested_model.trim();
     let requested = if requested.is_empty() {
         "gpt-5.5"
@@ -572,7 +636,12 @@ pub fn select_startup_model_with_fallback_and_auth_resolver(
         requested
     };
 
-    if model_has_startup_backend(config, requested, oauth_token_resolver) {
+    if model_has_startup_backend_with_policy(
+        config,
+        requested,
+        oauth_token_resolver,
+        effective_policy,
+    ) {
         return StartupModelSelection::primary(requested.to_string());
     }
 
@@ -581,7 +650,12 @@ pub fn select_startup_model_with_fallback_and_auth_resolver(
         if fallback.eq_ignore_ascii_case(requested) {
             continue;
         }
-        if model_has_startup_backend(config, &fallback, oauth_token_resolver) {
+        if model_has_startup_backend_with_policy(
+            config,
+            &fallback,
+            oauth_token_resolver,
+            effective_policy,
+        ) {
             tracing::warn!(
                 "startup provider for '{}' has no configured credentials; using fallback model '{}'",
                 requested,
@@ -687,6 +761,20 @@ pub fn build_provider_with_auth_resolver(
     model: &str,
     oauth_token_resolver: Option<&OAuthTokenResolver<'_>>,
 ) -> Arc<dyn LlmProvider> {
+    build_provider_with_policy(
+        config,
+        model,
+        oauth_token_resolver,
+        CloudEscalationPolicy::Allow,
+    )
+}
+
+pub fn build_provider_with_policy(
+    config: &GatewayConfig,
+    model: &str,
+    oauth_token_resolver: Option<&OAuthTokenResolver<'_>>,
+    policy: CloudEscalationPolicy,
+) -> Arc<dyn LlmProvider> {
     let (provider_name, model_name) = resolve_provider_and_model(config, model);
     let runtime_provider = normalize_runtime_provider_name(provider_name.as_str());
     if runtime_provider == "moa" {
@@ -694,14 +782,40 @@ pub fn build_provider_with_auth_resolver(
             model: model.to_string(),
         });
     }
-    let model_name = hermes_agent::model_normalize::normalize_model_for_provider(
-        model_name.as_str(),
-        runtime_provider.as_str(),
-    );
 
     let provider_config =
         active_llm_provider_config(config, provider_name.as_str(), runtime_provider.as_str());
     let request_timeout_seconds = provider_config.and_then(|c| c.request_timeout_seconds);
+
+    let default_base_url = provider_default_base_url(provider_name.as_str())
+        .or_else(|| provider_default_base_url(runtime_provider.as_str()));
+    let base_url = provider_config
+        .and_then(|c| c.base_url.clone())
+        .or_else(|| provider_base_url_from_env(provider_name.as_str()))
+        .or_else(|| provider_base_url_from_env(runtime_provider.as_str()))
+        .or_else(|| default_base_url.map(ToString::to_string));
+
+    let effective_policy = CloudEscalationPolicy::effective(policy);
+    let effective_base_url = base_url.as_deref().or_else(|| {
+        local_backends::local_backend_spec(runtime_provider.as_str())
+            .map(|spec| spec.default_base_url)
+    });
+    if let Err(reason) = validate_cloud_escalation(
+        effective_policy,
+        provider_name.as_str(),
+        runtime_provider.as_str(),
+        effective_base_url,
+    ) {
+        return Arc::new(CloudEscalationBlockedProvider {
+            model: model.to_string(),
+            reason,
+        });
+    }
+
+    let model_name = hermes_agent::model_normalize::normalize_model_for_provider(
+        model_name.as_str(),
+        runtime_provider.as_str(),
+    );
 
     if runtime_provider == VERTEX_PROVIDER_ID {
         // Resolved before any api_key or base_url lookup, as upstream does: the
@@ -712,14 +826,6 @@ pub fn build_provider_with_auth_resolver(
                 .with_optional_request_timeout_seconds(request_timeout_seconds),
         );
     }
-
-    let default_base_url = provider_default_base_url(provider_name.as_str())
-        .or_else(|| provider_default_base_url(runtime_provider.as_str()));
-    let base_url = provider_config
-        .and_then(|c| c.base_url.clone())
-        .or_else(|| provider_base_url_from_env(provider_name.as_str()))
-        .or_else(|| provider_base_url_from_env(runtime_provider.as_str()))
-        .or_else(|| default_base_url.map(ToString::to_string));
 
     let resolved = resolve_provider_api_key_with_env_source(
         &[provider_name.as_str(), runtime_provider.as_str()],
@@ -752,6 +858,30 @@ pub fn build_provider_with_auth_resolver(
 
     let use_openai_pro_backend = matches!(runtime_provider.as_str(), "openai-codex" | "codex")
         || (runtime_provider == "openai" && is_codex_chatgpt_token(&api_key));
+    if effective_policy.is_never() && use_openai_pro_backend {
+        return Arc::new(CloudEscalationBlockedProvider {
+            model: model.to_string(),
+            reason: "cloud escalation blocked by policy (cloud_escalation=never): OpenAI Codex token routes to cloud-only backend".to_string(),
+        });
+    }
+    if effective_policy.is_never() {
+        let local_url = effective_base_url
+            .expect("validate_cloud_escalation verified strict loopback base_url")
+            .to_string();
+        if runtime_provider == "anthropic" {
+            let built = AnthropicProvider::new(&api_key)
+                .with_model(model_name.as_str())
+                .with_optional_request_timeout_seconds(request_timeout_seconds)
+                .with_base_url(local_url)
+                .with_transport_policy(HttpTransportPolicy::LocalOnly);
+            return finish_local_provider(built, model_name);
+        }
+        let built = GenericProvider::new(local_url, &api_key, model_name.as_str())
+            .with_optional_request_timeout_seconds(request_timeout_seconds)
+            .with_provider_profile(runtime_provider.as_str())
+            .with_transport_policy(HttpTransportPolicy::LocalOnly);
+        return finish_local_provider(built, model_name);
+    }
     let base_url = if use_openai_pro_backend {
         Some(base_url.unwrap_or_else(|| OPENAI_CODEX_BASE_URL.to_string()))
     } else {
@@ -936,6 +1066,19 @@ impl LlmProvider for NoBackendProvider {
             ))
         })
         .boxed()
+    }
+}
+
+pub(crate) fn finish_local_provider<P: LlmProvider + 'static>(
+    built: Result<P, AgentError>,
+    model: String,
+) -> Arc<dyn LlmProvider> {
+    match built {
+        Ok(p) => Arc::new(p),
+        Err(e) => Arc::new(CloudEscalationBlockedProvider {
+            model,
+            reason: e.to_string(),
+        }),
     }
 }
 

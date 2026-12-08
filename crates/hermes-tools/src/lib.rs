@@ -12,6 +12,7 @@
 pub mod ansi_strip;
 pub mod approval;
 pub mod backends;
+pub mod circuit_breaker;
 pub mod dispatch;
 mod file_state;
 pub mod gateway_approval;
@@ -36,7 +37,13 @@ pub mod website_policy;
 pub(crate) mod test_env;
 
 // Re-export registry types
-pub use registry::{ToolEntry, ToolEntryInfo, ToolOverrides, ToolRegistry, WeakToolRegistry};
+pub use circuit_breaker::{
+    AdmissionGuard, BreakerState, CircuitBreaker, CircuitBreakerConfig, CircuitBreakerTripped,
+    TripKind,
+};
+pub use registry::{
+    ToolEntry, ToolEntryInfo, ToolExecutionOutcome, ToolOverrides, ToolRegistry, WeakToolRegistry,
+};
 pub use rtk_filter::RawModeState;
 pub use tool_policy::{
     default_tool_policy_counters_path, load_tool_policy_counters, persist_tool_policy_counters,

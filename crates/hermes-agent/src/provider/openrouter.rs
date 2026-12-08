@@ -82,6 +82,22 @@ impl OpenRouterProvider {
         }
     }
 
+    /// Apply a transport-level isolation policy (e.g. `LocalOnly` or `NoRedirect`).
+    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
+        Ok(Self {
+            inner: self.inner.with_transport_policy(policy)?,
+            ..self
+        })
+    }
+
+    /// Set a custom base URL.
+    pub fn with_base_url(self, url: impl Into<String>) -> Self {
+        Self {
+            inner: self.inner.with_base_url(url),
+            ..self
+        }
+    }
+
     /// Build the extra headers including OpenRouter-specific ones.
     fn build_headers(&self) -> Vec<(String, String)> {
         let mut headers = self.inner.extra_headers.clone();

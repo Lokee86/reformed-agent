@@ -14,6 +14,7 @@ use hermes_core::{ToolError, ToolHandler, ToolSchema};
 use serde_json::Value;
 use tracing::warn;
 
+use crate::circuit_breaker::CircuitBreaker;
 use crate::rtk_filter::{RawModeState, RtkFilterEngine};
 use crate::tool_policy::{
     annotate_policy_audit, annotate_policy_simulation, default_tool_policy_counters_path,
@@ -57,6 +58,36 @@ pub struct ToolEntry {
 /// registered tools of the same name.
 pub type ToolOverrides = HashMap<String, Arc<dyn ToolHandler>>;
 
+/// Typed outcome of a tool dispatch, distinguishing success from error without
+/// string-sniffing serialized JSON payloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolExecutionOutcome {
+    Success(String),
+    Error(String),
+}
+
+impl ToolExecutionOutcome {
+    pub fn is_error(&self) -> bool {
+        matches!(self, Self::Error(_))
+    }
+
+    pub fn into_content(self) -> String {
+        match self {
+            Self::Success(s) | Self::Error(s) => s,
+        }
+    }
+
+    pub fn content(&self) -> &str {
+        match self {
+            Self::Success(s) | Self::Error(s) => s.as_str(),
+        }
+    }
+}
+
+fn is_operational_tool_error(err: &ToolError) -> bool {
+    matches!(err, ToolError::ExecutionFailed(_) | ToolError::Timeout(_))
+}
+
 /// Thread-safe registry of all available tools.
 pub struct ToolRegistryInner {
     /// Registered tools keyed by name.
@@ -68,6 +99,8 @@ pub struct ToolRegistryInner {
     pub global_max_result_size_chars: usize,
     /// Centralized policy engine for tool-call governance.
     pub policy: ToolPolicyEngine,
+    /// BeforeToolCall operational circuit breaker.
+    pub circuit_breaker: CircuitBreaker,
     /// Runtime counters for policy outcomes (allow/deny/audit/simulate).
     pub policy_counters: ToolPolicyCounters,
     /// RTK-style filter engine for rewrite/filter/log handling.
@@ -138,6 +171,7 @@ impl ToolRegistry {
                 toolset_aliases: HashMap::new(),
                 global_max_result_size_chars: 50_000,
                 policy: ToolPolicyEngine::from_env(),
+                circuit_breaker: CircuitBreaker::from_env(),
                 policy_counters: ToolPolicyCounters::default(),
                 rtk_filter: RtkFilterEngine::from_env(),
                 rtk_raw_mode: false,
@@ -156,6 +190,7 @@ impl ToolRegistry {
                 toolset_aliases: HashMap::new(),
                 global_max_result_size_chars: max,
                 policy: ToolPolicyEngine::from_env(),
+                circuit_breaker: CircuitBreaker::from_env(),
                 policy_counters: ToolPolicyCounters::default(),
                 rtk_filter: RtkFilterEngine::from_env(),
                 rtk_raw_mode: false,
@@ -176,6 +211,28 @@ impl ToolRegistry {
     pub fn set_policy(&self, policy: ToolPolicyEngine) {
         let mut inner = self.inner.lock().unwrap();
         inner.policy = policy;
+    }
+
+    /// Override active `BeforeToolCall` circuit breaker.
+    pub fn set_circuit_breaker(&self, circuit_breaker: CircuitBreaker) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.circuit_breaker = circuit_breaker;
+    }
+
+    /// Return a handle to the active `BeforeToolCall` circuit breaker.
+    pub fn circuit_breaker(&self) -> CircuitBreaker {
+        let inner = self.inner.lock().unwrap();
+        inner.circuit_breaker.clone()
+    }
+
+    /// Reset all circuit breaker states (global, per-tool, and identical-call loop tracking).
+    pub fn reset_circuit_breaker(&self) {
+        self.circuit_breaker().reset();
+    }
+
+    /// Reset a single tool's circuit breaker state.
+    pub fn reset_tool_circuit_breaker(&self, name: &str) {
+        self.circuit_breaker().reset_tool(name);
     }
 
     /// Snapshot current policy counters.
@@ -273,6 +330,7 @@ impl ToolRegistry {
         let Some(removed) = inner.tools.remove(name) else {
             return false;
         };
+        inner.circuit_breaker.reset_tool(name);
         let target_toolset = removed.toolset;
         if !inner
             .tools
@@ -312,6 +370,17 @@ impl ToolRegistry {
     /// registered, and policy, audit, rewriting and truncation apply as to
     /// the registered handler.
     pub fn dispatch_with(&self, name: &str, params: Value, overrides: &ToolOverrides) -> String {
+        self.dispatch_with_outcome(name, params, overrides)
+            .into_content()
+    }
+
+    /// Typed-outcome variant of [`Self::dispatch_with`].
+    pub fn dispatch_with_outcome(
+        &self,
+        name: &str,
+        params: Value,
+        overrides: &ToolOverrides,
+    ) -> ToolExecutionOutcome {
         let (
             handler,
             max_chars,
@@ -320,6 +389,7 @@ impl ToolRegistry {
             raw_bypassed,
             rewrite_applied,
             rtk_filter,
+            circuit_breaker,
         ) = {
             let mut inner = self.inner.lock().unwrap();
             let decision = evaluate_dispatch_policy(&inner.policy, name, &params);
@@ -332,7 +402,12 @@ impl ToolRegistry {
                 inner.rtk_filter.rewrite_params(name, &params, raw_bypassed);
             let entry = match inner.tools.get(name) {
                 Some(e) => e,
-                None => return Self::tool_error(&format!("Tool not found: {}", name)),
+                None => {
+                    return ToolExecutionOutcome::Error(Self::tool_error(&format!(
+                        "Tool not found: {}",
+                        name
+                    )))
+                }
             };
             (
                 Arc::clone(overrides.get(name).unwrap_or(&entry.handler)),
@@ -344,16 +419,21 @@ impl ToolRegistry {
                 raw_bypassed,
                 rewrite_applied,
                 inner.rtk_filter.clone(),
+                inner.circuit_breaker.clone(),
             )
         };
         self.record_policy_decision(&policy_decision);
         if !policy_decision.allow {
-            return Self::tool_policy_error(name, &policy_decision);
+            return ToolExecutionOutcome::Error(Self::tool_policy_error(name, &policy_decision));
         }
         maybe_log_audit(name, &policy_decision);
         if let Some(refusal) = redacted_secret_refusal(&effective_params) {
-            return refusal;
+            return ToolExecutionOutcome::Error(refusal);
         }
+        let guard = match circuit_breaker.before_call(name, &effective_params) {
+            Ok(guard) => guard,
+            Err(tripped) => return ToolExecutionOutcome::Error(tripped.to_error_json()),
+        };
         let mut effective_params = effective_params;
         let deferred = crate::file_state::prepare_call(name, &mut effective_params);
 
@@ -363,8 +443,9 @@ impl ToolRegistry {
                 .block_on(async { handler.execute(effective_params.clone()).await })
         });
 
-        let output = match result {
+        let (output, is_err) = match result {
             Ok(raw) => {
+                guard.complete_success();
                 let output = hermes_core::secret_values::mask(&raw);
                 self.disk_cleanup_auto
                     .post_tool_call_success(name, &effective_params, &output);
@@ -384,9 +465,14 @@ impl ToolRegistry {
                     &returned,
                     deferred,
                 );
-                returned
+                (returned, false)
             }
             Err(e) => {
+                if is_operational_tool_error(&e) {
+                    guard.complete_failure();
+                } else {
+                    guard.complete_non_operational();
+                }
                 crate::file_state::delivered(name, &effective_params, false, "", deferred);
                 let err_text = hermes_core::secret_values::mask(&e.to_string()).into_owned();
                 let filtered = rtk_filter.filter_and_log(
@@ -396,14 +482,29 @@ impl ToolRegistry {
                     raw_bypassed,
                     rewrite_applied,
                 );
-                Self::tool_error(&truncate_to_chars(&filtered, max_chars))
+                (
+                    Self::tool_error(&truncate_to_chars(&filtered, max_chars)),
+                    true,
+                )
             }
         };
-        maybe_annotate_audit(output, &policy_decision)
+        let annotated = maybe_annotate_audit(output, &policy_decision);
+        if is_err {
+            ToolExecutionOutcome::Error(annotated)
+        } else {
+            ToolExecutionOutcome::Success(annotated)
+        }
     }
 
     /// Dispatch a tool call asynchronously.
     pub async fn dispatch_async(&self, name: &str, params: Value) -> String {
+        self.dispatch_async_outcome(name, params)
+            .await
+            .into_content()
+    }
+
+    /// Typed-outcome variant of [`Self::dispatch_async`].
+    pub async fn dispatch_async_outcome(&self, name: &str, params: Value) -> ToolExecutionOutcome {
         let (
             handler,
             max_chars,
@@ -412,6 +513,7 @@ impl ToolRegistry {
             raw_bypassed,
             rewrite_applied,
             rtk_filter,
+            circuit_breaker,
         ) = {
             let mut inner = self.inner.lock().unwrap();
             let passthrough = passes_through(&inner, name);
@@ -432,23 +534,34 @@ impl ToolRegistry {
                     raw_bypassed,
                     rewrite_applied,
                     inner.rtk_filter.clone(),
+                    inner.circuit_breaker.clone(),
                 ),
-                None => return Self::tool_error(&format!("Tool not found: {}", name)),
+                None => {
+                    return ToolExecutionOutcome::Error(Self::tool_error(&format!(
+                        "Tool not found: {}",
+                        name
+                    )))
+                }
             }
         };
         self.record_policy_decision(&policy_decision);
         if !policy_decision.allow {
-            return Self::tool_policy_error(name, &policy_decision);
+            return ToolExecutionOutcome::Error(Self::tool_policy_error(name, &policy_decision));
         }
         maybe_log_audit(name, &policy_decision);
         if let Some(refusal) = redacted_secret_refusal(&effective_params) {
-            return refusal;
+            return ToolExecutionOutcome::Error(refusal);
         }
+        let guard = match circuit_breaker.before_call(name, &effective_params) {
+            Ok(guard) => guard,
+            Err(tripped) => return ToolExecutionOutcome::Error(tripped.to_error_json()),
+        };
         let mut effective_params = effective_params;
         let deferred = crate::file_state::prepare_call(name, &mut effective_params);
 
-        let output = match handler.execute(effective_params.clone()).await {
+        let (output, is_err) = match handler.execute(effective_params.clone()).await {
             Ok(raw) => {
+                guard.complete_success();
                 let output = hermes_core::secret_values::mask(&raw);
                 self.disk_cleanup_auto
                     .post_tool_call_success(name, &effective_params, &output);
@@ -468,9 +581,14 @@ impl ToolRegistry {
                     &returned,
                     deferred,
                 );
-                returned
+                (returned, false)
             }
             Err(e) => {
+                if is_operational_tool_error(&e) {
+                    guard.complete_failure();
+                } else {
+                    guard.complete_non_operational();
+                }
                 crate::file_state::delivered(name, &effective_params, false, "", deferred);
                 let err_text = hermes_core::secret_values::mask(&e.to_string()).into_owned();
                 let filtered = rtk_filter.filter_and_log(
@@ -480,10 +598,18 @@ impl ToolRegistry {
                     raw_bypassed,
                     rewrite_applied,
                 );
-                Self::tool_error(&truncate_to_chars(&filtered, max_chars))
+                (
+                    Self::tool_error(&truncate_to_chars(&filtered, max_chars)),
+                    true,
+                )
             }
         };
-        maybe_annotate_audit(output, &policy_decision)
+        let annotated = maybe_annotate_audit(output, &policy_decision);
+        if is_err {
+            ToolExecutionOutcome::Error(annotated)
+        } else {
+            ToolExecutionOutcome::Success(annotated)
+        }
     }
 
     /// Get a reference to a tool entry by name.
@@ -1442,5 +1568,323 @@ mod tests {
         );
         register(later);
         assert!(!passes_through(&registry.inner.lock().unwrap(), "mcp"));
+    }
+
+    type FlakyMode = Arc<Mutex<Result<String, fn() -> ToolError>>>;
+
+    struct FlakyHandler {
+        mode: FlakyMode,
+    }
+
+    #[async_trait]
+    impl ToolHandler for FlakyHandler {
+        async fn execute(&self, _params: Value) -> Result<String, ToolError> {
+            let guard = self.mode.lock().unwrap();
+            match &*guard {
+                Ok(s) => Ok(s.clone()),
+                Err(make_err) => Err(make_err()),
+            }
+        }
+
+        fn schema(&self) -> ToolSchema {
+            tool_schema("flaky", "flaky test tool", JsonSchema::new("object"))
+        }
+    }
+
+    #[test]
+    fn circuit_breaker_state_machine_half_open_drop_and_loops() {
+        use crate::circuit_breaker::{
+            BreakerState, CircuitBreaker, CircuitBreakerConfig, TripKind,
+        };
+        use std::time::{Duration, Instant};
+
+        // Config validation: invalid env falls back to safe defaults; extreme values capped; 0 disables
+        crate::test_env::with_env(
+            &[
+                (
+                    "HERMES_CIRCUIT_BREAKER_TOOL_FAILURES",
+                    Some(std::path::Path::new("not-a-number")),
+                ),
+                (
+                    "HERMES_CIRCUIT_BREAKER_GLOBAL_FAILURES",
+                    Some(std::path::Path::new("999999")),
+                ),
+                (
+                    "HERMES_CIRCUIT_BREAKER_IDENTICAL_CALLS",
+                    Some(std::path::Path::new("0")),
+                ),
+                (
+                    "HERMES_CIRCUIT_BREAKER_IDENTICAL_WINDOW_SECS",
+                    Some(std::path::Path::new("bad")),
+                ),
+                (
+                    "HERMES_CIRCUIT_BREAKER_RECOVERY_SECS",
+                    Some(std::path::Path::new("999999")),
+                ),
+            ],
+            || {
+                let cfg = CircuitBreakerConfig::from_env();
+                assert_eq!(cfg.max_consecutive_tool_failures, 5);
+                assert_eq!(cfg.max_consecutive_global_failures, 1_000);
+                assert_eq!(cfg.max_identical_calls, 0);
+                assert_eq!(cfg.identical_call_window, Duration::from_secs(60));
+                assert_eq!(cfg.recovery_timeout, Duration::from_secs(3_600));
+            },
+        );
+
+        // Per-tool breaker: Closed -> Open -> HalfOpen probe -> Closed / Open
+        let base = Instant::now();
+        let cb = CircuitBreaker::new(CircuitBreakerConfig {
+            max_consecutive_tool_failures: 2,
+            max_consecutive_global_failures: 5,
+            max_identical_calls: 0,
+            identical_call_window: Duration::from_secs(60),
+            recovery_timeout: Duration::from_secs(10),
+            max_param_bytes: 512,
+            max_tracked_keys: 2,
+            ..CircuitBreakerConfig::default()
+        });
+        assert_eq!(cb.global_state(), BreakerState::Closed);
+        assert_eq!(cb.tool_state("alpha"), BreakerState::Closed);
+
+        let g1 = cb
+            .before_call_at("alpha", &serde_json::json!({}), base)
+            .unwrap();
+        g1.complete_failure_at(base);
+        assert_eq!(cb.tool_state("alpha"), BreakerState::Closed);
+
+        // Dropping guard without explicit completion records operational failure
+        let g2 = cb
+            .before_call_at("alpha", &serde_json::json!({}), base)
+            .unwrap();
+        drop(g2);
+        assert!(matches!(cb.tool_state("alpha"), BreakerState::Open { .. }));
+
+        // Rejected while Open (and does not count as execution failure); other tool still admitted
+        let err = cb
+            .before_call_at(
+                "alpha",
+                &serde_json::json!({}),
+                base + Duration::from_secs(1),
+            )
+            .err()
+            .expect("open tool must reject");
+        assert_eq!(err.kind, TripKind::ToolOpen);
+        assert!(err.to_error_json().contains("\"tripped\":true"));
+        assert!(cb
+            .before_call_at("beta", &serde_json::json!({}), base)
+            .is_ok());
+
+        // After recovery_timeout: single HalfOpen probe admitted; concurrent call rejected
+        let t_recover = Instant::now() + Duration::from_secs(11);
+        let probe = cb
+            .before_call_at("alpha", &serde_json::json!({}), t_recover)
+            .expect("single half-open probe");
+        assert_eq!(
+            cb.tool_state("alpha"),
+            BreakerState::HalfOpen {
+                probe_in_flight: true
+            }
+        );
+        assert!(cb
+            .before_call_at("alpha", &serde_json::json!({}), t_recover)
+            .is_err());
+
+        // Non-operational completion releases probe without reopening
+        probe.complete_non_operational();
+        assert_eq!(
+            cb.tool_state("alpha"),
+            BreakerState::HalfOpen {
+                probe_in_flight: false
+            }
+        );
+
+        // Next probe fails -> reopens
+        let probe2 = cb
+            .before_call_at("alpha", &serde_json::json!({}), t_recover)
+            .expect("second half-open probe");
+        probe2.complete_failure_at(t_recover);
+        assert!(matches!(cb.tool_state("alpha"), BreakerState::Open { .. }));
+
+        // Next probe succeeds -> closes
+        let t_recover2 = t_recover + Duration::from_secs(11);
+        let probe3 = cb
+            .before_call_at("alpha", &serde_json::json!({}), t_recover2)
+            .expect("third half-open probe");
+        probe3.complete_success();
+        assert_eq!(cb.tool_state("alpha"), BreakerState::Closed);
+
+        // Global breaker trips across different tools
+        let gcb = CircuitBreaker::new(CircuitBreakerConfig {
+            max_consecutive_tool_failures: 0,
+            max_consecutive_global_failures: 2,
+            max_identical_calls: 0,
+            identical_call_window: Duration::from_secs(60),
+            recovery_timeout: std::time::Duration::from_secs(30),
+            ..CircuitBreakerConfig::default()
+        });
+        gcb.before_call_at("t1", &serde_json::json!({}), base)
+            .unwrap()
+            .complete_failure_at(base);
+        gcb.before_call_at("t2", &serde_json::json!({}), base)
+            .unwrap()
+            .complete_failure_at(base);
+        let gerr = gcb
+            .before_call_at("t3", &serde_json::json!({}), base)
+            .err()
+            .expect("global breaker must trip");
+        assert_eq!(gerr.kind, TripKind::GlobalOpen);
+        gcb.reset();
+        assert_eq!(gcb.global_state(), BreakerState::Closed);
+
+        // Bounded time-windowed identical-call loop detection + canonical JSON key ordering + eviction
+        let lcb = CircuitBreaker::new(CircuitBreakerConfig {
+            max_consecutive_tool_failures: 0,
+            max_consecutive_global_failures: 0,
+            max_identical_calls: 2,
+            identical_call_window: Duration::from_secs(5),
+            recovery_timeout: Duration::ZERO,
+            max_param_bytes: 256,
+            max_tracked_keys: 1,
+            ..CircuitBreakerConfig::default()
+        });
+        let p1 = serde_json::json!({"b": [1, true, null, "x".repeat(40), "after"], "a": 1});
+        let p2 = serde_json::json!({"a": 1, "b": [1, true, null, "x".repeat(40), "after"]});
+        lcb.before_call_at("loop", &p1, base)
+            .unwrap()
+            .complete_success();
+        lcb.before_call_at("loop", &p2, base)
+            .unwrap()
+            .complete_success();
+        let lerr = lcb
+            .before_call_at("loop", &p1, base + Duration::from_secs(1))
+            .err()
+            .expect("3rd identical call in window must trip");
+        assert_eq!(lerr.kind, TripKind::IdenticalCallLoop);
+        // After window expires, allowed again
+        lcb.before_call_at("loop", &p1, base + Duration::from_secs(6))
+            .expect("window expired")
+            .complete_success();
+        // Different key evicts old key when max_tracked_keys == 1
+        lcb.before_call_at(
+            "other",
+            &serde_json::json!({"k": 2}),
+            base + Duration::from_secs(6),
+        )
+        .expect("evicts oldest key")
+        .complete_success();
+        lcb.reset_tool("other");
+    }
+
+    #[tokio::test]
+    async fn registry_circuit_breaker_ignores_non_operational_errors_and_trips_on_failures() {
+        use crate::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig};
+
+        let registry = ToolRegistry::new();
+        registry.set_circuit_breaker(CircuitBreaker::new(CircuitBreakerConfig {
+            max_consecutive_tool_failures: 2,
+            max_consecutive_global_failures: 5,
+            max_identical_calls: 0,
+            recovery_timeout: std::time::Duration::from_secs(30),
+            ..CircuitBreakerConfig::default()
+        }));
+
+        let mode: FlakyMode = Arc::new(Mutex::new(Err(|| ToolError::InvalidParams("bad".into()))));
+        let handler = Arc::new(FlakyHandler {
+            mode: Arc::clone(&mode),
+        });
+        registry.register(
+            "flaky",
+            "test",
+            handler.schema(),
+            handler,
+            Arc::new(|| true),
+            vec![],
+            false,
+            "flaky",
+            "",
+            None,
+        );
+
+        // InvalidParams does NOT trip the operational circuit breaker
+        for _ in 0..4 {
+            let out = registry
+                .dispatch_async_outcome("flaky", serde_json::json!({}))
+                .await;
+            assert!(out.is_error());
+            assert!(out.content().contains("Invalid tool parameters"));
+        }
+        assert_eq!(
+            registry.circuit_breaker().tool_state("flaky"),
+            crate::circuit_breaker::BreakerState::Closed
+        );
+
+        // Operational ExecutionFailed trips after 2 consecutive failures
+        *mode.lock().unwrap() = Err(|| ToolError::ExecutionFailed("boom".into()));
+        assert!(registry
+            .dispatch_async_outcome("flaky", serde_json::json!({}))
+            .await
+            .is_error());
+        assert!(registry
+            .dispatch_async_outcome("flaky", serde_json::json!({}))
+            .await
+            .is_error());
+
+        // 3rd call is rejected by circuit breaker with structured JSON (both async and sync)
+        let tripped = registry
+            .dispatch_async_outcome("flaky", serde_json::json!({}))
+            .await;
+        assert!(tripped.is_error());
+        let parsed: Value = serde_json::from_str(tripped.content()).expect("valid JSON");
+        assert_eq!(parsed["circuit_breaker"]["tripped"], true);
+        assert_eq!(parsed["circuit_breaker"]["kind"], "tool_open");
+
+        let sync_tripped = registry.dispatch_with("flaky", serde_json::json!({}), &HashMap::new());
+        assert!(sync_tripped.contains("\"tool_open\""));
+
+        // Exercise CircuitBreaker::default(), global half-open probe, and bounded-hash exhaustion
+        let default_cb = crate::circuit_breaker::CircuitBreaker::default();
+        assert_eq!(
+            default_cb.global_state(),
+            crate::circuit_breaker::BreakerState::Closed
+        );
+        let global_cb = crate::circuit_breaker::CircuitBreaker::new(
+            crate::circuit_breaker::CircuitBreakerConfig {
+                max_consecutive_global_failures: 1,
+                max_consecutive_tool_failures: 10,
+                recovery_timeout: std::time::Duration::from_millis(10),
+                max_identical_calls: 2,
+                max_param_bytes: 8,
+                ..Default::default()
+            },
+        );
+        let t0 = std::time::Instant::now();
+        let big_params = serde_json::json!(["abcdefghijkl", "second-element-past-rem-zero"]);
+        global_cb
+            .before_call_at("gtool", &big_params, t0)
+            .expect("initial admission")
+            .complete_failure_at(t0);
+        let probe = global_cb
+            .before_call_at(
+                "gtool",
+                &big_params,
+                t0 + std::time::Duration::from_millis(20),
+            )
+            .expect("global half-open probe admitted");
+        probe.complete_success();
+        assert_eq!(
+            global_cb.global_state(),
+            crate::circuit_breaker::BreakerState::Closed
+        );
+
+        // Resetting tool allows execution again
+        registry.reset_tool_circuit_breaker("flaky");
+        *mode.lock().unwrap() = Ok("recovered".to_string());
+        let ok = registry
+            .dispatch_async_outcome("flaky", serde_json::json!({}))
+            .await;
+        assert!(!ok.is_error());
+        assert!(ok.content().contains("recovered"));
+        registry.reset_circuit_breaker();
     }
 }

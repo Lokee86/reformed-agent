@@ -89,8 +89,8 @@ pub async fn dispatch_tools(
         let registry = registry.clone();
         join_set.spawn(async move {
             let start = Instant::now();
-            let result = registry
-                .dispatch_async(
+            let outcome = registry
+                .dispatch_async_outcome(
                     &call.function.name,
                     call.function
                         .arguments
@@ -99,14 +99,12 @@ pub async fn dispatch_tools(
                 )
                 .await;
             let duration_ms = start.elapsed().as_millis() as u64;
-
-            // Check if result is an error
-            let is_error = result.starts_with(r#"{"error"#);
+            let is_error = outcome.is_error();
 
             DispatchedResult {
                 tool_call_id: call.id,
                 tool_name: call.function.name,
-                content: result,
+                content: outcome.into_content(),
                 is_error,
                 duration_ms,
             }
@@ -135,8 +133,8 @@ pub async fn dispatch_single(
     registry: Arc<ToolRegistry>,
     max_result_size_chars: usize,
 ) -> ToolResult {
-    let result = registry
-        .dispatch_async(
+    let outcome = registry
+        .dispatch_async_outcome(
             &call.function.name,
             call.function
                 .arguments
@@ -145,7 +143,8 @@ pub async fn dispatch_single(
         )
         .await;
 
-    let is_error = result.starts_with(r#"{"error"#);
+    let is_error = outcome.is_error();
+    let result = outcome.into_content();
 
     let content = maybe_persist_tool_result(
         &result,
@@ -312,5 +311,105 @@ mod tests {
         assert!(persisted.contains(&"x".repeat(5_000)));
 
         std::env::remove_var("HERMES_TOOL_RESULT_STORAGE_DIR");
+    }
+
+    struct JsonErrorTextHandler;
+
+    #[async_trait]
+    impl ToolHandler for JsonErrorTextHandler {
+        async fn execute(&self, _params: Value) -> Result<String, ToolError> {
+            Ok(r#"{"error":"literal-payload-from-ok-handler"}"#.to_string())
+        }
+
+        fn schema(&self) -> ToolSchema {
+            tool_schema(
+                "json_err_ok",
+                "Returns JSON starting with error key as Ok",
+                JsonSchema::new("object"),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_uses_typed_outcome_instead_of_string_sniffing() {
+        let registry = Arc::new(ToolRegistry::new());
+        let handler = Arc::new(JsonErrorTextHandler);
+        registry.register(
+            "json_err_ok",
+            "test",
+            handler.schema(),
+            handler,
+            Arc::new(|| true),
+            vec![],
+            false,
+            "json ok",
+            "",
+            None,
+        );
+        let call = ToolCall {
+            id: "c1".into(),
+            function: FunctionCall {
+                name: "json_err_ok".into(),
+                arguments: "{}".into(),
+            },
+            extra_content: None,
+        };
+
+        let single = dispatch_single(call.clone(), registry.clone(), 10_000).await;
+        assert!(
+            !single.is_error,
+            "Ok handler returning JSON starting with error key must not be marked is_error"
+        );
+
+        let batch = dispatch_tools(vec![call], registry, BudgetConfig::default(), 2).await;
+        assert_eq!(batch.len(), 1);
+        assert!(!batch[0].is_error);
+    }
+
+    struct PanickingHandler;
+
+    #[async_trait]
+    impl ToolHandler for PanickingHandler {
+        async fn execute(&self, _params: Value) -> Result<String, ToolError> {
+            panic!("simulated tool panic");
+        }
+
+        fn schema(&self) -> ToolSchema {
+            tool_schema(
+                "panicking_tool",
+                "Panics on execute",
+                JsonSchema::new("object"),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_tools_maps_panicking_task_to_join_error_result() {
+        let registry = Arc::new(ToolRegistry::new());
+        let handler = Arc::new(PanickingHandler);
+        registry.register(
+            "panicking_tool",
+            "test",
+            handler.schema(),
+            handler,
+            Arc::new(|| true),
+            vec![],
+            false,
+            "panic",
+            "",
+            None,
+        );
+        let call = ToolCall {
+            id: "c-panic".into(),
+            function: FunctionCall {
+                name: "panicking_tool".into(),
+                arguments: "{}".into(),
+            },
+            extra_content: None,
+        };
+        let batch = dispatch_tools(vec![call], registry, BudgetConfig::default(), 2).await;
+        assert_eq!(batch.len(), 1);
+        assert!(batch[0].is_error);
+        assert!(batch[0].content.contains("Task join error"));
     }
 }
