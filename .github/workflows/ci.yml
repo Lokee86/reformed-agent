@@ -16,6 +16,93 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Classifies changed files on pull requests so scarce macOS runners can skip
+  # unrelated legs and use debug builds on ordinary PRs. Pushes, manual runs
+  # and diff failures fail open (all outputs 'true').
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.classify.outputs.rust }}
+      release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
+      desktop_gateway: ${{ steps.classify.outputs.desktop_gateway }}
+      desktop: ${{ steps.classify.outputs.desktop }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Classify changed paths
+        id: classify
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          emit_all_true() {
+            {
+              echo "rust=true"
+              echo "release_sensitive=true"
+              echo "desktop_gateway=true"
+              echo "desktop=true"
+            } >> "$GITHUB_OUTPUT"
+          }
+
+          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
+            emit_all_true
+            exit 0
+          fi
+
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          if ! git rev-parse --verify --quiet HEAD^2 >/dev/null || ! git diff --name-only --no-renames -z HEAD^1 HEAD > "$tmp"; then
+            emit_all_true
+            exit 0
+          fi
+
+          rust=false
+          release_sensitive=false
+          desktop_gateway=false
+          desktop=false
+
+          while IFS= read -r -d '' f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|.github/workflows/ci.yml|crates/*|tests/*|scripts/*)
+                rust=true
+                ;;
+            esac
+            case "$f" in
+              Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|build.rs|*/build.rs|.github/workflows/ci.yml)
+                release_sensitive=true
+                ;;
+            esac
+            case "$f" in
+              Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | third_party/* | .github/workflows/ci.yml | \
+              crates/hermes-desktop-gateway/* | crates/hermes-agent/* | crates/hermes-app-runtime/* | \
+              crates/hermes-auth/* | crates/hermes-config/* | crates/hermes-core/* | \
+              crates/hermes-environments/* | crates/hermes-intelligence/* | crates/hermes-provider-runtime/* | \
+              crates/hermes-skills/* | crates/hermes-tool-planning/* | crates/hermes-tools/*)
+                desktop_gateway=true
+                desktop=true
+                ;;
+              ui-tui/*)
+                desktop_gateway=true
+                ;;
+              packaging/desktop/* | crates/reformed-desktop/*)
+                desktop=true
+                ;;
+            esac
+          done < "$tmp"
+
+          {
+            echo "rust=$rust"
+            echo "release_sensitive=$release_sensitive"
+            echo "desktop_gateway=$desktop_gateway"
+            echo "desktop=$desktop"
+          } >> "$GITHUB_OUTPUT"
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -321,9 +408,13 @@ jobs:
         run: cross build --locked --release --target ${{ matrix.target }} -p hermes-cli
 
   macos-build:
-    # Hosted macOS runners are scarce: drafts skip them; ready PRs, pushes and
-    # manual runs do not.
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: [changes]
+    # Hosted macOS runners are scarce: drafts and non-Rust PRs skip them;
+    # ready Rust PRs, pushes, manual runs and classifier failures do not.
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+       (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true')))
     strategy:
       matrix:
         include:
@@ -346,9 +437,18 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Ordinary PRs run a debug build to validate linking without spending
+      # ~35 minutes on LTO; pushes, manual runs and release-sensitive PRs keep --release.
       - name: Build hermes
         if: matrix.target == 'aarch64-apple-darwin'
-        run: cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli
+        env:
+          BUILD_RELEASE: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
+        run: |
+          if [ "$BUILD_RELEASE" = "true" ]; then
+            cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli
+          else
+            cargo build --locked --target ${{ matrix.target }} -p hermes-cli
+          fi
       # The x86_64 leg cross-compiles on an arm64 runner and runs nothing, so a
       # type check catches its target-specific errors; release.yml builds the
       # shipped x86_64 binary.
@@ -442,11 +542,13 @@ jobs:
         run: cargo test --locked -p hermes-agent --lib plugin_provenance
 
   desktop-gateway:
+    needs: [changes]
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
-        # Drafts leave out the macOS leg, as for the macOS jobs above.
-        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        # Drafts and PRs outside the desktop-gateway dependency graph leave out the macOS leg.
+        runner: ${{ fromJSON((github.event_name != 'pull_request' || (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop_gateway == 'true'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -483,11 +585,13 @@ jobs:
           npm test -- src/__tests__/gatewayClient.test.ts
 
   desktop:
+    needs: [changes]
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
-        # Drafts leave out the macOS leg, as for the macOS jobs above.
-        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        # Drafts and PRs outside the desktop dependency graph leave out the macOS leg.
+        runner: ${{ fromJSON((github.event_name != 'pull_request' || (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
