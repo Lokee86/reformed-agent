@@ -45,7 +45,7 @@ pub mod update;
 pub mod webapp_launcher;
 pub mod webhook_delivery;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod isolated_test_profile;
 
 #[cfg(test)]

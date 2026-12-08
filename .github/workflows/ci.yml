@@ -693,3 +693,19 @@ jobs:
       - name: Plugin provenance tests
         if: ${{ !cancelled() }}
         run: cargo test --locked -p hermes-agent --lib plugin_provenance
+      # Compile the full hermes-cli binary test target on Windows and run the
+      # portable isolated-profile and redaction suites, failing if a filter matches 0 tests.
+      - name: Windows CLI binary unit tests
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p hermes-cli --bin reformed --no-run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($filter in @('isolated_test_profile', 'debug_redaction')) {
+            $out = cargo test --locked -p hermes-cli --bin reformed $filter
+            $rc = $LASTEXITCODE
+            $out | Write-Host
+            if ($rc -ne 0) { exit $rc }
+            if (-not (($out -join "`n") -match 'test result: ok\. [1-9]\d* passed;')) {
+              throw "Filter '$filter' matched 0 tests"
+            }
+          }
