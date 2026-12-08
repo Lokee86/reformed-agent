@@ -128,6 +128,74 @@ impl Gateway {
         ))
     }
 
+    /// `/yolo` bypasses approval for everyone in its session, so only an admin may turn it on,
+    /// and only in a chat nobody else shares or can inherit. Turning it off is never gated:
+    /// refusing would strand a bypass already on in a chat that is now refused.
+    async fn apply_yolo_command(
+        &self,
+        incoming: &IncomingMessage,
+        session_key: &str,
+        generation: Option<SessionGeneration>,
+    ) -> &'static str {
+        // Decided once, so the checks guard the state actually written even if another /yolo
+        // turns the bypass off in between.
+        let enable = !hermes_tools::approval::is_session_yolo_enabled(session_key);
+        if enable && !self.is_gateway_admin(incoming).await {
+            return "🚫 Turning /yolo on requires admin privileges.";
+        }
+        if enable && !Self::yolo_session_is_private(incoming) {
+            return "🚫 /yolo can't be turned on in a shared chat: others would inherit auto-approval. Use a direct message.";
+        }
+        let applied = self
+            .session_manager
+            .with_current_generation(session_key, generation, || {
+                if enable {
+                    hermes_tools::approval::enable_session_yolo(session_key);
+                } else {
+                    hermes_tools::approval::disable_session_yolo(session_key);
+                }
+            })
+            .await;
+        match applied.map(|()| enable) {
+            Some(true) => "🤠 YOLO mode: ON",
+            Some(false) => "🤠 YOLO mode: OFF",
+            None => "The conversation changed. Use /yolo again to change its approval mode.",
+        }
+    }
+
+    /// The gateway command loads configured `admin_users` per platform and leaves the global
+    /// admin set empty, so a check of the global set alone would admit no one.
+    async fn is_gateway_admin(&self, incoming: &IncomingMessage) -> bool {
+        let global = self.dm_manager.read().await.is_admin(&incoming.user_id);
+        global
+            || self
+                .platform_access_policy(&incoming.platform)
+                .await
+                .is_some_and(|policy| {
+                    PlatformAccessPolicy::user_matches_any(&incoming.user_id, &policy.admin_users)
+                })
+    }
+
+    /// Whether this chat's session belongs to its sender alone. Unknown means shared.
+    fn yolo_session_is_private(incoming: &IncomingMessage) -> bool {
+        let chat_id = incoming.chat_id.trim();
+        incoming.is_dm
+            && !chat_id.is_empty()
+            && match incoming.platform.trim().to_ascii_lowercase().as_str() {
+                // Only platforms whose DM flag denotes a verified one-to-one chat pass.
+                // Shared/unauthenticated transports (`ntfy`, `webhook`, `api_server`),
+                // `matrix` (unknown m.direct room size) and any unknown platform fail closed.
+                "telegram" | "discord" | "whatsapp" | "signal" | "bluebubbles" | "feishu"
+                | "dingtalk" | "wecom" | "weixin" | "qqbot" | "mattermost" | "sms" | "email"
+                | "homeassistant" => true,
+                // Slack group DMs (mpim) arrive as DMs too; only `D` channels are one-to-one.
+                "slack" => chat_id.starts_with('D'),
+                #[cfg(test)]
+                "test" => true,
+                _ => false,
+            }
+    }
+
     async fn execute_slash_command(
         &self,
         incoming: &IncomingMessage,
@@ -494,9 +562,7 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::ApproveUser { user_id } => {
-                let mut dm = self.dm_manager.write().await;
-                if !dm.is_admin(&incoming.user_id) {
-                    drop(dm);
+                if !self.is_gateway_admin(incoming).await {
                     self.send_message(
                         &incoming.platform,
                         &incoming.chat_id,
@@ -506,8 +572,7 @@ impl Gateway {
                     .await?;
                     return Ok(true);
                 }
-                dm.authorize_user(user_id.clone());
-                drop(dm);
+                self.dm_manager.write().await.authorize_user(user_id.clone());
                 self.send_message(
                     &incoming.platform,
                     &incoming.chat_id,
@@ -518,9 +583,7 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::DenyUser { user_id } => {
-                let mut dm = self.dm_manager.write().await;
-                if !dm.is_admin(&incoming.user_id) {
-                    drop(dm);
+                if !self.is_gateway_admin(incoming).await {
                     self.send_message(
                         &incoming.platform,
                         &incoming.chat_id,
@@ -530,8 +593,7 @@ impl Gateway {
                     .await?;
                     return Ok(true);
                 }
-                dm.deauthorize_user(&user_id);
-                drop(dm);
+                self.dm_manager.write().await.deauthorize_user(&user_id);
                 self.send_message(
                     &incoming.platform,
                     &incoming.chat_id,
@@ -657,19 +719,9 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::ToggleYolo(_) => {
-                let enabled = self
-                    .session_manager
-                    .with_current_generation(session_key, generation, || {
-                        hermes_tools::approval::toggle_session_yolo(session_key)
-                    })
+                let reply = self
+                    .apply_yolo_command(incoming, session_key, generation)
                     .await;
-                let reply = match enabled {
-                    Some(true) => "🤠 YOLO mode: ON",
-                    Some(false) => "🤠 YOLO mode: OFF",
-                    None => {
-                        "The conversation changed. Use /yolo again to change its approval mode."
-                    }
-                };
                 self.send_message(&incoming.platform, &incoming.chat_id, reply, None)
                     .await?;
                 Ok(true)

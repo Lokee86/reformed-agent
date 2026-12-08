@@ -843,7 +843,7 @@ async fn gateway_new_clears_yolo_only_for_target_session() {
 
     let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
     let mut dm_manager = DmManager::with_pair_behavior();
-    dm_manager.authorize_user("user1");
+    dm_manager.add_admin("user1");
     let gw = Gateway::new(session_mgr, dm_manager, GatewayConfig::default());
     gw.register_adapter("test", adapter).await;
 
@@ -1158,7 +1158,7 @@ async fn gateway_switch_session_clears_yolo_for_current_chat_context() {
 
     let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
     let mut dm_manager = DmManager::with_pair_behavior();
-    dm_manager.authorize_user("user1");
+    dm_manager.add_admin("user1");
     let gw = Gateway::new(session_mgr, dm_manager, GatewayConfig::default());
     gw.register_adapter("test", adapter).await;
 

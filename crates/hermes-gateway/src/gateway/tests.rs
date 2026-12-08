@@ -1290,3 +1290,4 @@ include!("tests/reply_recovery.rs");
 mod hook_lifecycle;
 mod routing_contract;
 mod runtime_controls;
+mod yolo_gate;

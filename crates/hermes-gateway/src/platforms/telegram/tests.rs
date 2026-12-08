@@ -1615,6 +1615,7 @@ fn telegram_approval_callback_parses_and_tracks_state() {
 
 include!("tests/update_media_config.rs");
 include!("tests/media_delivery_contract.rs");
+include!("tests/approval_tap_binding.rs");
 
 #[tokio::test]
 async fn approval_card_answers_only_the_request_it_showed() {
@@ -1676,7 +1677,12 @@ async fn approval_card_answers_only_the_request_it_showed() {
         .await
         .expect("stale card sent");
     assert!(adapter
-        .handle_approval_callback("cb-stale", &format!("approval:once:{stale_card}"))
+        .handle_approval_callback(&approval_tap(
+            "cb-stale",
+            &format!("approval:once:{stale_card}"),
+            Some(123),
+            123,
+        ))
         .await
         .expect("stale press handled"));
     assert!(
@@ -1692,7 +1698,12 @@ async fn approval_card_answers_only_the_request_it_showed() {
         .await
         .expect("card sent");
     assert!(adapter
-        .handle_approval_callback("cb-live", &format!("approval:once:{card}"))
+        .handle_approval_callback(&approval_tap(
+            "cb-live",
+            &format!("approval:once:{card}"),
+            Some(123),
+            123,
+        ))
         .await
         .expect("press handled"));
     let result = guard.join().expect("approval guard thread should join");
@@ -1764,7 +1775,12 @@ async fn approve_session_card_resolves_only_its_own_request() {
         .await
         .expect("card sent");
     assert!(adapter
-        .handle_approval_callback("cb-session", &format!("approval:session:{card}"))
+        .handle_approval_callback(&approval_tap(
+            "cb-session",
+            &format!("approval:session:{card}"),
+            Some(123),
+            123,
+        ))
         .await
         .expect("press handled"));
     let second = second.join().expect("second guard should join");
@@ -1780,7 +1796,12 @@ async fn approve_session_card_resolves_only_its_own_request() {
         .await
         .expect("card sent");
     assert!(adapter
-        .handle_approval_callback("cb-deny", &format!("approval:deny:{card}"))
+        .handle_approval_callback(&approval_tap(
+            "cb-deny",
+            &format!("approval:deny:{card}"),
+            Some(123),
+            123,
+        ))
         .await
         .expect("press handled"));
     assert!(!first.join().expect("first guard should join").approved);

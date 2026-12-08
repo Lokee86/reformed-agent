@@ -260,7 +260,7 @@ async fn delayed_yolo_cannot_restore_permissions_after_reset_or_switch() {
     ] {
         let manager = Arc::new(SessionManager::new(SessionConfig::default()));
         let mut dm = DmManager::with_pair_behavior();
-        dm.authorize_user("user1");
+        dm.add_admin("user1");
         let gateway = Gateway::new(manager.clone(), dm, GatewayConfig::default());
         let sent = Arc::new(Mutex::new(Vec::new()));
         gateway
@@ -564,7 +564,7 @@ async fn automatic_reset_clears_previous_approval_bypass() {
         ..SessionConfig::default()
     }));
     let mut dm = DmManager::with_pair_behavior();
-    dm.authorize_user("user1");
+    dm.add_admin("user1");
     let gateway = Gateway::new(manager.clone(), dm, GatewayConfig::default());
     gateway
         .register_adapter(

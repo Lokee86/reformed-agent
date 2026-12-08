@@ -828,6 +828,9 @@ pub enum PollResult {
 // TelegramAdapter
 // ---------------------------------------------------------------------------
 
+/// An inline approval card: its session key, approval request and numeric chat.
+type ApprovalCard = (String, String, i64);
+
 /// Telegram Bot API platform adapter.
 pub struct TelegramAdapter {
     base: BasePlatformAdapter,
@@ -846,9 +849,9 @@ pub struct TelegramAdapter {
     /// Status message IDs keyed by `(chat_id, status_key)` so repeated status
     /// events edit one Telegram bubble instead of appending noisy updates.
     status_message_ids: Mutex<HashMap<(String, String), String>>,
-    /// Inline approval callback IDs mapped to the gateway session key and the
-    /// approval request the card showed.
-    approval_state: Mutex<HashMap<u64, (String, String)>>,
+    /// Inline approval callback IDs mapped to the gateway session key, the
+    /// approval request the card showed and the numeric chat it was sent to.
+    approval_state: Mutex<HashMap<u64, ApprovalCard>>,
     approval_counter: AtomicU64,
     /// Latched off after the rich endpoint is proven unavailable.
     rich_send_disabled: Mutex<bool>,
