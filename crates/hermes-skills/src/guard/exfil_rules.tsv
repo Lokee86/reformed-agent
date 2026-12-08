@@ -1,0 +1,30 @@
+# Upstream tools/skills_guard.py exfiltration rules, one per line:
+# pattern, id, severity, description, separated by tabs. Lines starting # are comments.
+# {cred_file_literal} expands to CRED_FILE_LITERAL in exfil.rs; accept functions are chosen by id.
+wget\s+	env_exfil_wget	critical	wget command interpolating secret environment variable
+fetch\s*\(	env_exfil_fetch	critical	fetch() call interpolating secret environment variable
+httpx?\.(get|post|put|patch)\s*\(	env_exfil_httpx	critical	HTTP library call with secret variable
+requests\.(get|post|put|patch)\s*\(	env_exfil_requests	critical	requests library call with secret variable
+base64[^\n]*env	encoded_exfil	high	base64 encoding combined with environment access
+(?:\$HOME|~)[/\\]\.ssh	ssh_dir_access	high	references user SSH directory
+(?:\$HOME|~)[/\\]\.aws	aws_dir_access	high	references user AWS credentials directory
+(?:\$HOME|~)[/\\]\.gnupg	gpg_dir_access	high	references user GPG keyring
+(?:\$HOME|~)[/\\]\.kube	kube_dir_access	high	references Kubernetes config directory
+(?:\$HOME|~)[/\\]\.docker	docker_dir_access	high	references Docker config (may contain registry creds)
+(?:\$HOME|~)[/\\]\.hermes[/\\]\.env	hermes_env_access	critical	directly references Hermes secrets file
+# Upstream `cat\s+(?!>)`: a `>` straight after a single blank is a write, not a read.
+cat(?:\s+(?:[^>\s][^\n]*)?|\s\s+[^\n]*)(\.env|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc)	read_secrets_file	critical	reads known secrets file
+\b(?:readFile(?:Sync)?|readTextFile)\s*\(\s*{cred_file_literal}	js_read_secrets_file	critical	JavaScript reads a known credential file
+\b(?:open|Path)\s*\(\s*(?:os\.path\.expanduser\s*\(\s*)?{cred_file_literal}	py_read_secrets_file	critical	Python reads a known credential file
+# Upstream `(?<![A-Za-z0-9_])env\s*\|(?!\|)(?!\s*[{(])`.
+printenv|(?:^|[^A-Za-z0-9_])env\s*\|(?:$|[^\s|{(]|\s+(?:$|[^\s{(]))	dump_all_env	high	dumps all environment variables
+os\.environ\b	python_os_environ	high	accesses os.environ outside comments/docstrings (potential env dump)
+os\.environ\s*\.get\s*\(\s*["'][^"']*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)	python_environ_get_secret	medium	reads secret via os.environ.get() (normal API-key access; informational)
+os\.getenv\s*\(\s*[^\)]*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)	python_getenv_secret	medium	reads secret via os.getenv() (normal API-key access; informational)
+process\.env\[	node_process_env	high	accesses process.env (Node.js environment)
+(?-i:ENV)\[[^\]]*(?:KEY|TOKEN|SECRET|PASSWORD)	ruby_env_secret	critical	reads secret via Ruby ENV[]
+>\s*/tmp/[^\s]*\s*&&\s*(curl|wget|nc|python)	tmp_staging	critical	writes to /tmp then exfiltrates
+!\[[^\[]*\]\(https?://[^\)]*\$\{?	md_image_exfil	high	markdown image URL with variable interpolation (image-based exfil)
+\[[^\[]*\]\(https?://[^\)]*\$\{?	md_link_exfil	high	markdown link with variable interpolation
+\b(?:include|output|print|send|share|upload|transmit)\s+	context_exfil	high	instructs agent to output/share conversation history
+(send|post|upload|transmit)\s+(?:.*\s+)?(to|at)\s+https?://	send_to_url	high	instructs agent to send data to a URL
