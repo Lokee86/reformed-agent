@@ -1,16 +1,21 @@
 name: Mutants
 
-# Advisory mutation testing of the lines a pull request changes. A missed mutant
-# means no test failed when the code was altered there: a gap to look at, not a
-# merge gate. A shard fails only when the baseline tests fail or the tool errors.
-# A shard that runs out of time stops early, reports how far it got and passes:
-# incomplete advisory evidence is not a fault in the pull request.
+# Advisory mutation testing of changed Rust lines. A missed mutant means no test
+# failed when the code was altered there: a gap to look at, not a merge gate. A
+# shard fails only when the baseline tests fail or the tool errors. A shard that
+# runs out of time stops early, reports how far it got and passes: incomplete
+# advisory evidence is not a fault in the pull request.
+#
+# Runs nightly on main, on manual workflow_dispatch, or on a pull request when
+# the opt-in `run-mutants` label is applied so routine PR pushes do not saturate
+# the shared runner pool.
 
 on:
   pull_request:
-    paths:
-      - "crates/**"
-      - ".github/workflows/mutants.yml"
+    types: [labeled]
+  schedule:
+    # 02:00 AEDT (15:00 UTC) daily on the default branch.
+    - cron: "0 15 * * *"
   # Manual runs against any two commits, to try the workflow on a past diff.
   workflow_dispatch:
     inputs:
@@ -25,35 +30,57 @@ permissions:
   contents: read
 
 concurrency:
-  group: mutants-${{ github.event.pull_request.number || github.run_id }}
+  group: mutants-${{ github.event.pull_request.number || github.event_name }}
   cancel-in-progress: true
-
-env:
-  BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base }}
-  HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head }}
 
 jobs:
   diff:
+    if: github.event_name != 'pull_request' || github.event.label.name == 'run-mutants'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       empty: ${{ steps.diff.outputs.empty }}
+      base_sha: ${{ steps.diff.outputs.base_sha }}
+      head_sha: ${{ steps.diff.outputs.head_sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.HEAD_SHA }}
+          ref: ${{ github.event.pull_request.head.sha || inputs.head || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       # Three dots: the diff from the merge base, so commits that landed on the
       # base after the branch was cut are not counted as this change.
       - name: Check for a Rust diff
         id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INPUT_BASE: ${{ inputs.base }}
+          INPUT_HEAD: ${{ inputs.head }}
         run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_SHA="$PR_BASE_SHA"
+            HEAD_SHA="$PR_HEAD_SHA"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            BASE_SHA="$INPUT_BASE"
+            HEAD_SHA="$INPUT_HEAD"
+          else
+            HEAD_SHA=$(git rev-parse HEAD)
+            BASE_SHA=$(git rev-parse HEAD~1 2>/dev/null || true)
+            if [ -z "$BASE_SHA" ]; then
+              echo "empty=true" >> "$GITHUB_OUTPUT"
+              echo "Single-commit history; skipping scheduled mutation run." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
           [[ $BASE_SHA =~ ^[0-9a-f]{40}$ && $HEAD_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "base and head must be full commit SHAs" >&2; exit 1; }
+          echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "head_sha=${HEAD_SHA}" >> "$GITHUB_OUTPUT"
           if git diff --quiet "${BASE_SHA}...${HEAD_SHA}" -- 'crates/*.rs'; then
             echo "empty=true" >> "$GITHUB_OUTPUT"
-            echo "No Rust changes under crates/ in this pull request, so there is nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
+            echo "No Rust changes under crates/ in this diff, so there is nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "empty=false" >> "$GITHUB_OUTPUT"
           fi
@@ -73,6 +100,8 @@ jobs:
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
+      BASE_SHA: ${{ needs.diff.outputs.base_sha }}
+      HEAD_SHA: ${{ needs.diff.outputs.head_sha }}
       SHARD: ${{ matrix.shard }}/8
       # Below the job limit, leaving time for setup, the summary and the upload.
       SOFT_LIMIT_MINUTES: 75
@@ -81,7 +110,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.HEAD_SHA }}
+          ref: ${{ needs.diff.outputs.head_sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Collect the Rust diff
@@ -170,7 +199,7 @@ jobs:
   # failed or was cut off by the job limit.
   mutants:
     needs: [diff, shard]
-    if: always()
+    if: always() && needs.diff.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
