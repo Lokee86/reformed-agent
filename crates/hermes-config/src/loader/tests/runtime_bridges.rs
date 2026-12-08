@@ -311,6 +311,28 @@ web:
 }
 
 #[test]
+fn load_config_bridges_keenable_search_backend_yaml_to_env() {
+    use tempfile::tempdir;
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_web_env_bridge_vars();
+    let dir = tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        "web:\n  search_backend: keenable\n",
+    )
+    .unwrap();
+
+    let cfg = load_config(Some(dir.path().to_string_lossy().as_ref())).unwrap();
+    assert_eq!(cfg.web.search_backend, "keenable");
+    assert_eq!(
+        std::env::var("HERMES_WEB_SEARCH_BACKEND").unwrap(),
+        "keenable"
+    );
+    clear_web_env_bridge_vars();
+}
+
+#[test]
 fn load_config_bridges_terminal_yaml_to_env_without_overriding_existing_env() {
     use tempfile::tempdir;
 

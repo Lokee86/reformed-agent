@@ -23,6 +23,7 @@ Both are configured through a single backend selection. Providers are chosen via
 | **Tavily** | `TAVILY_API_KEY` | ✔ | ✔ | ✔ | 1 000 searches/mo |
 | **Exa** | `EXA_API_KEY` | ✔ | ✔ | — | 1 000 searches/mo |
 | **Parallel** | `PARALLEL_API_KEY` | ✔ | ✔ | — | Paid |
+| **Keenable** (opt-in) | `KEENABLE_API_KEY` (optional) | ✔ | — | — | Rate-limited public endpoint |
 
 **Per-capability split:** you can use different providers for search and extract independently — for example SearXNG (free) for search and Firecrawl for extract. See [Per-capability configuration](#per-capability-configuration) below.
 
@@ -228,6 +229,14 @@ PARALLEL_API_KEY=your-parallel-key-here
 ```
 
 Get access at [parallel.ai](https://parallel.ai).
+
+---
+
+### Keenable (opt-in search)
+
+Set `HERMES_WEB_SEARCH_BACKEND=keenable` in `~/.hermes/.env` or set `search_backend: keenable` under `web` in `config.yaml`. Add `KEENABLE_API_KEY` to use the authenticated endpoint. With an unset or blank key, Reformed Agent uses Keenable's rate-limited public search endpoint.
+
+Keenable logs search queries sent to either endpoint under its default data policy. [Keenable data and privacy](https://docs.keenable.ai/data-privacy)
 
 ---
 
