@@ -1,0 +1,38 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Reformed Agent Desktop"
+           Manufacturer="yungSNAT"
+           Version="$(var.Version)"
+           UpgradeCode="b6b28d1e-5c49-47f4-9b7a-81f73b0a4d2c"
+           Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Reformed Agent Desktop">
+        <Component Id="DesktopBinary" Guid="e4c83091-1f5a-4b18-9d2c-7a3f5c019e41">
+          <File Id="ReformedDesktopExe" Source="$(var.StageDir)\reformed-desktop.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="EngineBinary" Guid="4c2f7b18-9e3a-4d61-b509-2f81d6c4a912">
+          <File Id="ReformedEngineExe" Source="$(var.StageDir)\reformed.exe" KeyPath="yes" />
+        </Component>
+        <Component Id="LicenseFile" Guid="7d90e3a2-5b41-48c7-8f12-6b3a91c0e457">
+          <File Id="LicenseTxt" Source="$(var.StageDir)\LICENSE" KeyPath="yes" />
+        </Component>
+        <Component Id="NoticeFile" Guid="2a61c8f4-8d19-4e35-a742-9c5b10e8d364">
+          <File Id="NoticeTxt" Source="$(var.StageDir)\NOTICE" KeyPath="yes" />
+        </Component>
+        <Component Id="AttributionFile" Guid="f184b2d9-3c76-4a50-9e83-1d4f62a7b508">
+          <File Id="AttributionMd" Source="$(var.StageDir)\UPSTREAM_ATTRIBUTION.md" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Reformed Agent Desktop" Level="1">
+      <ComponentRef Id="DesktopBinary" />
+      <ComponentRef Id="EngineBinary" />
+      <ComponentRef Id="LicenseFile" />
+      <ComponentRef Id="NoticeFile" />
+      <ComponentRef Id="AttributionFile" />
+    </Feature>
+  </Package>
+</Wix>

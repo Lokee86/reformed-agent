@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Reformed Agent Desktop
+Comment=Local-first desktop interface for Reformed Agent
+Exec=reformed-desktop
+Icon=reformed-desktop
+Categories=Development;Utility;
+Terminal=false

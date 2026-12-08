@@ -17,6 +17,7 @@ on:
       - scripts/smoke-release-artifact.sh
       - scripts/smoke-linux-package.sh
       - scripts/generate-homebrew-formula.sh
+      - packaging/desktop/**
 
 permissions:
   contents: read
@@ -126,14 +127,104 @@ jobs:
           cargo cyclonedx --manifest-path crates/hermes-cli/Cargo.toml --format json --override-filename release-sbom
           cp crates/hermes-cli/release-sbom.json release-sbom.cdx.json
           test -s release-sbom.cdx.json
+          cargo cyclonedx --manifest-path crates/reformed-desktop/Cargo.toml --format json --override-filename release-desktop-only-sbom
+          python3 - <<'PY'
+          import copy, json
+
+          def merge_sbom(desk_doc, cli_doc, extra_components=()):
+              merged = copy.deepcopy(desk_doc)
+              comps = merged.setdefault("components", [])
+              seen = set()
+              root_comp = merged.get("metadata", {}).get("component")
+              root_ref = root_comp.get("bom-ref") if isinstance(root_comp, dict) else None
+              if root_ref:
+                  seen.add(root_ref)
+              for c in comps:
+                  if c.get("bom-ref"):
+                      seen.add(c["bom-ref"])
+
+              cli_root = cli_doc.get("metadata", {}).get("component")
+              cli_root_ref = cli_root.get("bom-ref") if isinstance(cli_root, dict) else None
+              if isinstance(cli_root, dict) and cli_root_ref and cli_root_ref not in seen:
+                  comps.append(copy.deepcopy(cli_root))
+                  seen.add(cli_root_ref)
+              for c in cli_doc.get("components", []):
+                  ref = c.get("bom-ref")
+                  if ref and ref not in seen:
+                      comps.append(copy.deepcopy(c))
+                      seen.add(ref)
+              for c in extra_components:
+                  ref = c.get("bom-ref")
+                  if ref and ref not in seen:
+                      comps.append(copy.deepcopy(c))
+                      seen.add(ref)
+
+              dep_map = {
+                  d["ref"]: set(d.get("dependsOn", []))
+                  for d in merged.get("dependencies", [])
+                  if "ref" in d
+              }
+              for d in cli_doc.get("dependencies", []):
+                  ref = d.get("ref")
+                  if ref:
+                      dep_map.setdefault(ref, set()).update(d.get("dependsOn", []))
+              if root_ref:
+                  root_deps = dep_map.setdefault(root_ref, set())
+                  if cli_root_ref and cli_root_ref != root_ref:
+                      root_deps.add(cli_root_ref)
+                  for c in extra_components:
+                      if c.get("bom-ref"):
+                          root_deps.add(c["bom-ref"])
+              for c in extra_components:
+                  if c.get("bom-ref"):
+                      dep_map.setdefault(c["bom-ref"], set())
+
+              merged["dependencies"] = [
+                  {"ref": ref, "dependsOn": sorted(deps)} for ref, deps in sorted(dep_map.items())
+              ]
+              # Verify dependency-reference integrity before attestation.
+              for entry in merged["dependencies"]:
+                  assert entry["ref"] in seen, f"dangling dependency ref: {entry['ref']}"
+                  for dep in entry["dependsOn"]:
+                      assert dep in seen, f"dangling dependsOn ref: {dep}"
+              return merged
+
+          with open("crates/hermes-cli/release-sbom.json", encoding="utf-8") as f:
+              cli = json.load(f)
+          with open("crates/reformed-desktop/release-desktop-only-sbom.json", encoding="utf-8") as f:
+              desk = json.load(f)
+
+          desktop_sbom = merge_sbom(desk, cli)
+          with open("release-desktop-sbom.cdx.json", "w", encoding="utf-8") as f:
+              json.dump(desktop_sbom, f, indent=2)
+
+          appimage_runtime = {
+              "type": "application",
+              "bom-ref": "appimage-type2-runtime-20251108",
+              "name": "AppImage type2-runtime (x86_64)",
+              "version": "20251108",
+              "hashes": [{
+                  "alg": "SHA-256",
+                  "content": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
+              }],
+          }
+          appimage_sbom = merge_sbom(desk, cli, extra_components=(appimage_runtime,))
+          with open("release-desktop-appimage-sbom.cdx.json", "w", encoding="utf-8") as f:
+              json.dump(appimage_sbom, f, indent=2)
+          PY
+          test -s release-desktop-sbom.cdx.json
+          test -s release-desktop-appimage-sbom.cdx.json
       - name: Upload security gate artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom-and-secret-scan
+          if-no-files-found: error
           path: |
             .sync-reports/release-secret-scan.json
             .sync-reports/release-betterleaks.json
             release-sbom.cdx.json
+            release-desktop-sbom.cdx.json
+            release-desktop-appimage-sbom.cdx.json
 
   cross-build:
     needs: security-release-gate
@@ -255,9 +346,189 @@ jobs:
           name: release-${{ matrix.target }}
           path: ${{ matrix.artifact }}
 
+  # Packages Reformed Agent Desktop alongside the matching reformed engine binary
+  # as native installers (.msi, .dmg, .AppImage). These artifacts receive Cosign
+  # keyless signatures and SLSA build/SBOM attestations in the sign job; they are
+  # NOT natively Windows Authenticode or macOS Developer ID signed/notarised.
+  desktop-package:
+    needs: [qualify, security-release-gate]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: windows
+            artifact: reformed-desktop-windows-x86_64.msi
+          - runner: macos-latest
+            platform: macos
+            artifact: reformed-desktop-macos-aarch64.dmg
+          - runner: ubuntu-latest
+            platform: linux
+            artifact: reformed-desktop-linux-x86_64.AppImage
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Install Linux desktop build and smoke dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+      - name: Build release desktop and engine binaries
+        env:
+          AWS_LC_SYS_PREBUILT_NASM: "1"
+        run: |
+          cargo build --locked --release -p reformed-desktop --bin reformed-desktop
+          cargo build --locked --release -p hermes-cli --bin reformed
+      - name: Package and smoke Windows MSI (WiX 6.0.2)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.qualify.outputs.version }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = $env:VERSION -replace '^v', ''
+          if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "Native desktop packages require a stable major.minor.patch version, got '$ver'"
+          }
+          $wixDir = Join-Path $env:RUNNER_TEMP 'wix-tools'
+          $nugetCfg = Join-Path $env:RUNNER_TEMP 'wix-nuget.config'
+          $nugetXml = '<?xml version="1.0" encoding="utf-8"?><configuration><packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources></configuration>'
+          Set-Content -Path $nugetCfg -Value $nugetXml -Encoding Ascii
+          dotnet tool install --tool-path $wixDir --configfile $nugetCfg wix --version 6.0.2
+          if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed ($LASTEXITCODE)" }
+          $wixExe = Join-Path $wixDir 'wix.exe'
+          New-Item -ItemType Directory -Force -Path dist, stage-win | Out-Null
+          Copy-Item target\release\reformed-desktop.exe stage-win\reformed-desktop.exe
+          Copy-Item target\release\reformed.exe stage-win\reformed.exe
+          Copy-Item LICENSE, NOTICE, UPSTREAM_ATTRIBUTION.md stage-win\
+          & $wixExe build packaging\desktop\windows\reformed-desktop.wxs `
+            -arch x64 `
+            -d "Version=$ver" `
+            -d "StageDir=stage-win" `
+            -o "dist\$env:ARTIFACT"
+          if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
+          $msiPath = (Resolve-Path "dist\$env:ARTIFACT").Path
+          $installLog = Join-Path $env:RUNNER_TEMP 'msi-install.log'
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msiPath`"", '/qn', '/norestart', '/l*v', "`"$installLog`"") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec install failed ($($p.ExitCode))" }
+          $installDir = Join-Path $env:ProgramFiles 'Reformed Agent Desktop'
+          foreach ($f in @('reformed-desktop.exe', 'reformed.exe', 'LICENSE', 'NOTICE', 'UPSTREAM_ATTRIBUTION.md')) {
+            if (-not (Test-Path (Join-Path $installDir $f))) { throw "Missing installed file: $f" }
+          }
+          $env:HERMES_HOME = Join-Path $env:RUNNER_TEMP 'desktop-smoke-home'
+          $deskVer = & (Join-Path $installDir 'reformed-desktop.exe') --version
+          if ($LASTEXITCODE -ne 0 -or $deskVer -notmatch [regex]::Escape($ver)) { throw "Unexpected desktop version: $deskVer" }
+          $engVer = & (Join-Path $installDir 'reformed.exe') --version
+          if ($LASTEXITCODE -ne 0 -or $engVer -notmatch [regex]::Escape($ver)) { throw "Unexpected engine version: $engVer" }
+          $u = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msiPath`"", '/qn', '/norestart') -Wait -PassThru
+          if ($u.ExitCode -ne 0) { throw "msiexec uninstall failed ($($u.ExitCode))" }
+          foreach ($f in @('reformed-desktop.exe', 'reformed.exe', 'LICENSE', 'NOTICE', 'UPSTREAM_ATTRIBUTION.md')) {
+            if (Test-Path (Join-Path $installDir $f)) { throw "Uninstall left $f behind" }
+          }
+      - name: Package and smoke macOS DMG (hdiutil)
+        if: matrix.platform == 'macos'
+        env:
+          VERSION: ${{ needs.qualify.outputs.version }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          ver="${VERSION#v}"
+          if [[ ! "${ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Native desktop packages require a stable major.minor.patch version, got '${ver}'"
+            exit 1
+          fi
+          app="dmg-root/Reformed Agent Desktop.app"
+          mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources" dist
+          cp target/release/reformed-desktop "${app}/Contents/MacOS/reformed-desktop"
+          cp target/release/reformed "${app}/Contents/MacOS/reformed"
+          cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md "${app}/Contents/Resources/"
+          chmod 0755 "${app}/Contents/MacOS/reformed-desktop" "${app}/Contents/MacOS/reformed"
+          sed "s/@VERSION@/${ver}/g" packaging/desktop/macos/Info.plist.in > "${app}/Contents/Info.plist"
+          plutil -lint "${app}/Contents/Info.plist"
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname "Reformed Agent Desktop" -srcfolder dmg-root -ov -format UDZO "dist/${ARTIFACT}"
+          hdiutil verify "dist/${ARTIFACT}"
+          mnt="${RUNNER_TEMP}/dmg-smoke"
+          mkdir -p "${mnt}"
+          hdiutil attach -readonly -nobrowse -mountpoint "${mnt}" "dist/${ARTIFACT}"
+          trap 'hdiutil detach "${mnt}" -quiet || true' EXIT
+          mounted_app="${mnt}/Reformed Agent Desktop.app"
+          plutil -lint "${mounted_app}/Contents/Info.plist"
+          for bin in reformed-desktop reformed; do
+            lipo -archs "${mounted_app}/Contents/MacOS/${bin}" | grep -Fw arm64
+          done
+          for doc in LICENSE NOTICE UPSTREAM_ATTRIBUTION.md; do
+            test -s "${mounted_app}/Contents/Resources/${doc}"
+          done
+          HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed-desktop" --version | grep -F "${ver}"
+          HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed" --version | grep -F "${ver}"
+          HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" "${mounted_app}/Contents/MacOS/reformed-desktop" --exit-after-first-frame
+      - name: Package and smoke Linux AppImage (appimagetool 1.9.1 + pinned runtime 20251108)
+        if: matrix.platform == 'linux'
+        env:
+          VERSION: ${{ needs.qualify.outputs.version }}
+          APPIMAGETOOL_VERSION: "1.9.1"
+          APPIMAGETOOL_SHA256: "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+          APPIMAGE_RUNTIME_VERSION: "20251108"
+          APPIMAGE_RUNTIME_SHA256: "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          ver="${VERSION#v}"
+          if [[ ! "${ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Native desktop packages require a stable major.minor.patch version, got '${ver}'"
+            exit 1
+          fi
+          tool="${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+            --output "${tool}" \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+          echo "${APPIMAGETOOL_SHA256}  ${tool}" | sha256sum --check --strict -
+          chmod 0755 "${tool}"
+          runtime="${RUNNER_TEMP}/runtime-x86_64"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+            --output "${runtime}" \
+            "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-x86_64"
+          echo "${APPIMAGE_RUNTIME_SHA256}  ${runtime}" | sha256sum --check --strict -
+          mkdir -p AppDir/usr/bin AppDir/usr/share/doc/reformed-desktop dist
+          cp target/release/reformed-desktop AppDir/usr/bin/reformed-desktop
+          cp target/release/reformed AppDir/usr/bin/reformed
+          cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md AppDir/usr/share/doc/reformed-desktop/
+          chmod 0755 AppDir/usr/bin/reformed-desktop AppDir/usr/bin/reformed
+          cp packaging/desktop/linux/reformed-desktop.desktop AppDir/reformed-desktop.desktop
+          cp packaging/desktop/linux/reformed-desktop.svg AppDir/reformed-desktop.svg
+          cat <<'EOF' > AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "${HERE}/usr/bin/reformed-desktop" "$@"
+          EOF
+          chmod 0755 AppDir/AppRun
+          ARCH=x86_64 VERSION="${ver}" APPIMAGE_EXTRACT_AND_RUN=1 "${tool}" --runtime-file "${runtime}" AppDir "dist/${ARTIFACT}"
+          chmod 0755 "dist/${ARTIFACT}"
+          # Smoke extract and execute AppRun + bundled engine without FUSE.
+          mkdir -p smoke-extract
+          (cd smoke-extract && "../dist/${ARTIFACT}" --appimage-extract >/dev/null)
+          for doc in LICENSE NOTICE UPSTREAM_ATTRIBUTION.md; do
+            test -s "smoke-extract/squashfs-root/usr/share/doc/reformed-desktop/${doc}"
+          done
+          HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" smoke-extract/squashfs-root/AppRun --version | grep -F "${ver}"
+          HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" smoke-extract/squashfs-root/usr/bin/reformed --version | grep -F "${ver}"
+          HERMES_HOME="${RUNNER_TEMP}/desktop-smoke-home" timeout 60 xvfb-run -a smoke-extract/squashfs-root/AppRun --exit-after-first-frame
+      - name: Upload desktop package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-desktop-${{ matrix.platform }}
+          if-no-files-found: error
+          path: dist/${{ matrix.artifact }}
+
   # Gathers every asset with its checksums. Nothing is signed or published here.
   stage:
-    needs: [qualify, security-release-gate, cross-build, macos-build]
+    needs: [qualify, security-release-gate, cross-build, macos-build, desktop-package]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -300,7 +571,21 @@ jobs:
             echo "::error::Expected 4 Linux packages, found ${count}."
             exit 1
           fi
-          cp scripts/install.sh scripts/install.ps1 Formula/reformed-agent.rb security/release-sbom.cdx.json dist/
+          for expected in \
+            reformed-desktop-windows-x86_64.msi \
+            reformed-desktop-macos-aarch64.dmg \
+            reformed-desktop-linux-x86_64.AppImage; do
+            if [ ! -f "dist/${expected}" ] || [ ! -s "dist/${expected}" ]; then
+              echo "::error::Expected non-empty desktop package dist/${expected} is missing."
+              exit 1
+            fi
+          done
+          count="$(find dist -maxdepth 1 \( -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' \) | wc -l)"
+          if [ "${count}" -ne 3 ]; then
+            echo "::error::Expected exactly 3 desktop packages, found ${count}."
+            exit 1
+          fi
+          cp scripts/install.sh scripts/install.ps1 Formula/reformed-agent.rb security/release-sbom.cdx.json security/release-desktop-sbom.cdx.json security/release-desktop-appimage-sbom.cdx.json dist/
           (cd dist && sha256sum -- * > ../SHA256SUMS) && mv SHA256SUMS dist/
           cat dist/SHA256SUMS
       - name: Upload staged assets
@@ -471,12 +756,17 @@ jobs:
           path: dist
       - name: Install Cosign
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - name: Verify staged checksums before signing
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS
       - name: Sign release assets (keyless)
         run: |
           cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
-          # Cosign 3 writes signatures only as bundles: each archive gets one
-          # holding its signature and certificate, as SHA256SUMS does.
-          for artifact in dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm; do
+          # Cosign 3 writes signatures only as bundles: each archive and desktop
+          # package gets one holding its signature and certificate, as SHA256SUMS
+          # does. Note: Cosign keyless signatures do NOT replace native Windows
+          # Authenticode or macOS Developer ID signing/notarisation.
+          for artifact in dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/*.msi dist/*.dmg dist/*.AppImage; do
             cosign sign-blob --yes --bundle "${artifact}.sigstore.json" "${artifact}"
           done
       - name: Attest build provenance
@@ -487,7 +777,10 @@ jobs:
             dist/*.zip
             dist/*.deb
             dist/*.rpm
-      - name: Attest the SBOM to each archive
+            dist/*.msi
+            dist/*.dmg
+            dist/*.AppImage
+      - name: Attest the CLI SBOM to each CLI archive and Linux package
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-path: |
@@ -496,6 +789,19 @@ jobs:
             dist/*.deb
             dist/*.rpm
           sbom-path: dist/release-sbom.cdx.json
+      - name: Attest the desktop SBOM to Windows MSI and macOS DMG
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: |
+            dist/*.msi
+            dist/*.dmg
+          sbom-path: dist/release-desktop-sbom.cdx.json
+      - name: Attest the AppImage desktop SBOM to Linux AppImage
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: |
+            dist/*.AppImage
+          sbom-path: dist/release-desktop-appimage-sbom.cdx.json
       - name: Install the signed release, requiring its signature
         env:
           HERMES_REQUIRE_SIGNATURE: "true"
