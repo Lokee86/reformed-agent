@@ -20,7 +20,7 @@ reformed memory status
 
 Enrollment creates `reliquary/general.rel` and `reliquary/active.phy` under the profile. To enroll an existing pair, add `--rel PATH --phy PATH`. Use both flags with `--dry-run` to see the registration location without opening the owners. Existing owners retain their IDs and file lifecycle.
 
-Set up the compatible embedding and model routes in a Reliquary Switchboard configuration at `reliquary.cfg` in the same profile. Select General Decision for Perception. `memory status` reports available routes and Core work status. Turns saved before routes are ready stay queued. Reopening an enrolled turn resumes queued work and `memory resume` drains it from the CLI. [Reliquary runtime configuration](https://github.com/Lokee86/Reliquary/blob/421953348dc879e7a4cdf9b46f31caaf69bf18f9/docs/configured-runtime.md)
+Set up the compatible embedding and model routes in a Reliquary Switchboard configuration at `reliquary.cfg` in the same profile. Select General Decision for Perception. `memory status` reports available routes and Core work status. Turns saved before routes are ready stay queued. Reopening an enrolled turn resumes queued work and `memory resume` drains it from the CLI. [Reliquary runtime configuration](https://github.com/Lokee86/Reliquary/blob/e9fefc5e3d525aba4de6cf1179351962bf6a440e/docs/configured-runtime.md)
 
 ## Scope and model requests
 
