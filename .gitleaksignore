@@ -70,3 +70,8 @@ fd76830cc553625030df46400f012575cf905d9e:hermes_cli/copilot_auth.py:generic-api-
 # Test fixtures in the redaction port (PR 945): fake userinfo credentials on reserved or private hosts that the redactor must mask.
 55ebd9b0aa3c842244c37dd8187eb67873b41d48:crates/hermes-cli/src/mcp_config/redact_tests.rs:generic-credential-uri:32
 55ebd9b0aa3c842244c37dd8187eb67873b41d48:crates/hermes-cli/src/main/debug_redaction.rs:generic-credential-uri:225
+
+# Half-key placeholders (PR 944) ("sk-1234567890" plus a marker a hunk replaces) in V4A per-file secret tests; a later commit renamed the marker.
+adc820354a9258a7242fb6ea1597b9def269f99d:crates/hermes-tools/src/backends/file/v4a_apply/tests/hardening.rs:generic-api-key:61
+adc820354a9258a7242fb6ea1597b9def269f99d:crates/hermes-tools/src/backends/file/v4a_apply/tests/hardening.rs:generic-api-key:73
+adc820354a9258a7242fb6ea1597b9def269f99d:crates/hermes-tools/src/backends/file/v4a_apply/tests/hardening.rs:generic-api-key:87
