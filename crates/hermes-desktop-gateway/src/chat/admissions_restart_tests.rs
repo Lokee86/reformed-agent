@@ -110,7 +110,9 @@ fn a_recovered_prompt_runs_on_the_model_its_session_chose() {
     let (models, api) = recording_model();
     let model = runtime().block_on(async {
         let _chat = gateway(home.path(), &api);
-        tokio::task::spawn_blocking(move || models.recv_timeout(Duration::from_secs(10)))
+        // Under parallel Windows CI load, SQLite `synchronous = EXTRA` fsyncs and cold runner
+        // startup can exceed 10 s before the recovered prompt posts to `recording_model`.
+        tokio::task::spawn_blocking(move || models.recv_timeout(Duration::from_secs(30)))
             .await
             .unwrap()
     });
