@@ -260,5 +260,12 @@ fn callback_timeout_returns_no_code() {
     );
 }
 
+#[test]
+fn maybe_open_browser_short_circuits_when_hermes_no_browser_set() {
+    crate::with_no_browser_env(Some("1"), || {
+        maybe_open_browser("https://example.test", true);
+    });
+}
+
 include!("gemini_part2_coverage_gen.rs");
 include!("gemini_part3_coverage_gen.rs");

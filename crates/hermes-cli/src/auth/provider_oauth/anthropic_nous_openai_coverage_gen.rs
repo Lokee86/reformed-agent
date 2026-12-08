@@ -205,3 +205,9 @@ async fn nous_device_poll_stops_on_terminal_replies() {
         server.verify().await;
     }
 }
+
+#[test]
+fn try_open_url_short_circuits_when_hermes_no_browser_set() {
+    let res = crate::with_no_browser_env(Some("true"), || try_open_url("https://example.test"));
+    assert!(res.is_ok());
+}

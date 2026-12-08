@@ -63,7 +63,7 @@ use hermes_cli::runtime_tool_wiring::{
     wire_cron_scheduler_backend, wire_gateway_clarify_backend, wire_gateway_messaging_backend,
 };
 use hermes_cli::terminal_backend::build_terminal_backend;
-use hermes_cli::App;
+use hermes_cli::{try_open_url, App};
 use hermes_cli_ui::tool_preview::{
     build_gateway_tool_progress_message_with_labels, build_tool_label_from_value, tool_emoji,
 };

@@ -533,3 +533,8 @@ async fn interactive_setup_persists_only_a_successful_exchange() {
         );
     }
 }
+
+#[test]
+fn open_url_short_circuits_when_hermes_no_browser_set() {
+    crate::with_no_browser_env(Some("yes"), || open_url("https://example.test"));
+}

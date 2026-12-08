@@ -524,20 +524,7 @@ fn write_http_response(
 
 /// Open a URL in the default browser.
 fn open_url(url: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("cmd")
-            .args(["/c", "start", "", url])
-            .spawn();
-    }
+    crate::spawn_open_url(url);
 }
 
 /// Generate a random u128 (simple, no external crate needed).

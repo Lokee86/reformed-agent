@@ -19,6 +19,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      HERMES_NO_BROWSER: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,6 +147,8 @@ jobs:
       CARGO_INCREMENTAL: 0
       # Coverage comes from instrumentation, not DWARF; debuginfo is most of target/.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # Prevent browser-open helpers from spawning xdg-open under xvfb-run.
+      HERMES_NO_BROWSER: "1"
       # Write one raw profile per process and build. Merge them after the tests finish.
       LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%b.profraw
     steps:
@@ -369,6 +373,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     env:
+      HERMES_NO_BROWSER: "1"
       # Write one raw profile per process and build so parallel tests cannot corrupt .profraw files.
       LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
     steps:
@@ -531,6 +536,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: "0"
+      HERMES_NO_BROWSER: "1"
       # Write one raw profile per process and build so parallel tests cannot corrupt .profraw files.
       LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
     steps:

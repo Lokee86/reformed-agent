@@ -213,7 +213,7 @@ fn build_oauth_state_token() -> String {
 }
 
 fn maybe_open_browser(url: &str, enabled: bool) {
-    if !enabled {
+    if !enabled || crate::browser_open_disabled() {
         return;
     }
     match try_open_url(url) {
