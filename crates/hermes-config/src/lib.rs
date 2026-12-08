@@ -45,11 +45,12 @@ pub use config::{
 pub use file_identity::{file_identity, file_identity_from_file, FileIdentity};
 pub use loader::{
     apply_user_config_patch, atomic_json_write, atomic_json_write_pretty, atomic_write_bytes,
-    atomic_write_bytes_no_follow, atomic_write_owner_only, atomic_yaml_write, dotenv_assignment,
-    load_config, load_config_keeping_env, load_effective_config_yaml_value, load_prefill_messages,
-    load_prefill_messages_file, load_user_config_file, managed_scope_dir,
-    read_regular_file_no_follow, resolve_credential_link_target, resolve_prefill_messages_file,
-    resolve_prefill_messages_path, resolve_symlink_target, save_config_yaml, set_user_config_value,
+    atomic_write_bytes_no_follow, atomic_write_owner_only, atomic_yaml_write,
+    check_owner_only_hard_links, dotenv_assignment, load_config, load_config_keeping_env,
+    load_effective_config_yaml_value, load_prefill_messages, load_prefill_messages_file,
+    load_user_config_file, managed_scope_dir, read_regular_file_no_follow,
+    resolve_credential_link_target, resolve_prefill_messages_file, resolve_prefill_messages_path,
+    resolve_symlink_target, save_config_yaml, set_user_config_value,
     try_load_effective_config_yaml_value, user_config_field_display, user_config_ignored,
     validate_config, ConfigError, ConfigSetResult, NoFollowRead,
 };

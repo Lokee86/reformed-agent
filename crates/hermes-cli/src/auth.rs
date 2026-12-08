@@ -60,27 +60,7 @@ fn write_owner_only_atomic(path: &Path, raw: &str) -> Result<(), AgentError> {
     })
 }
 
-/// Fails with the error a save of `path` would hit (unwritable directory, full disk) by staging
-/// the current file's size plus room for new tokens beside it, so a single-use refresh token is
-/// never spent without room to save its replacement. A preflight, not a guarantee: the disk can
-/// still fill before the save. A missing directory passes, as the save creates it. A linked
-/// store is probed where the save writes: beside the link's target.
-pub fn probe_auth_store_write(path: &Path) -> Result<(), AgentError> {
-    let refused = |e: std::io::Error| {
-        AgentError::Io(format!("cannot stage a write for {}: {e}", path.display()))
-    };
-    let target = hermes_config::resolve_credential_link_target(path).map_err(refused)?;
-    let Some(dir) = target.parent().filter(|dir| dir.exists()) else {
-        return Ok(());
-    };
-    let len = std::fs::metadata(&target).map_or(0, |meta| meta.len()) + 4096;
-    tempfile::NamedTempFile::new_in(dir)
-        .and_then(|mut staged| {
-            staged.write_all(&vec![0; len as usize])?;
-            staged.as_file().sync_all()
-        })
-        .map_err(refused)
-}
+pub use hermes_auth::probe_auth_store_write;
 
 fn save_auth_store(path: &Path, store: &AuthStore) -> Result<(), AgentError> {
     if let Ok(value) = serde_json::to_value(store) {

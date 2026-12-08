@@ -511,12 +511,12 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
         }
         return Ok(());
     }
-    let store = FileTokenStore::new(path).await?;
+    let store = FileTokenStore::new(&path).await?;
     let manager = AuthManager::new(store.clone());
 
     if !prefer_nous_runtime_credentials {
         if let Some((_provider, token)) = lookup_secret_from_vault(&store, "nous").await {
-            std::env::set_var("NOUS_API_KEY", token);
+            hydrate_vault_env_var("NOUS_API_KEY", &path, "nous", &token);
         }
     } else {
         match resolve_nous_runtime_credentials(
@@ -528,7 +528,7 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
         .await
         {
             Ok(creds) => {
-                std::env::set_var("NOUS_API_KEY", creds.api_key.clone());
+                hydrate_vault_env_var("NOUS_API_KEY", &path, "nous", &creds.api_key);
                 if !creds.base_url.trim().is_empty() {
                     std::env::set_var("NOUS_INFERENCE_BASE_URL", creds.base_url.clone());
                 }
@@ -551,7 +551,7 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
                 } else if let Some((_provider, token)) =
                     lookup_secret_from_vault(&store, "nous").await
                 {
-                    std::env::set_var("NOUS_API_KEY", token);
+                    hydrate_vault_env_var("NOUS_API_KEY", &path, "nous", &token);
                 }
             }
         }
@@ -625,17 +625,29 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
                 if let Some((_provider, secret)) = lookup_secret_from_vault(&store, provider).await
                 {
                     if secret.trim() != current.trim() {
-                        std::env::set_var(env_var, secret);
+                        hydrate_vault_env_var(env_var, &path, provider, &secret);
                     }
                 }
             }
             continue;
         }
         if let Some((_provider, secret)) = lookup_secret_from_vault(&store, provider).await {
-            std::env::set_var(env_var, secret);
+            hydrate_vault_env_var(env_var, &path, provider, &secret);
         }
     }
     Ok(())
+}
+
+fn hydrate_vault_env_var(env_var: &str, store_path: &Path, provider: &str, secret: &str) {
+    let already_same = std::env::var(env_var)
+        .ok()
+        .is_some_and(|current| current.trim() == secret.trim());
+    std::env::set_var(env_var, secret);
+    if !already_same && provider_supports_oauth(provider) {
+        hermes_agent::provider_profiles::record_hydrated_oauth_env_token_for_store(
+            env_var, store_path, provider, secret,
+        );
+    }
 }
 
 fn mask_secret(secret: &str) -> String {
@@ -1376,3 +1388,94 @@ async fn weixin_qr_login_flow(
 #[cfg(test)]
 #[path = "auth_providers_coverage_gen.rs"]
 mod coverage_gen_main_auth_providers;
+
+#[cfg(test)]
+mod vault_hydration_tests {
+    use super::{hydrate_provider_env_from_vault_for_cli_with_options, hydrate_vault_env_var, Cli};
+    use clap::Parser;
+    use std::path::PathBuf;
+
+    fn no_oauth_fallback(_: &str) -> Option<String> {
+        None
+    }
+
+    fn resolve_env_key(provider: &str, env_var: &str) -> Option<(String, bool)> {
+        hermes_agent::provider_profiles::resolve_provider_api_key_with_source(
+            &[provider],
+            None,
+            Some(env_var),
+            no_oauth_fallback,
+        )
+    }
+
+    #[test]
+    fn hydrate_vault_env_var_records_oauth_providers_only() {
+        const OAUTH_VAR: &str = "HERMES_TEST_CLI_HYDRATED_ANTHROPIC_KEY";
+        const STATIC_VAR: &str = "HERMES_TEST_CLI_HYDRATED_OPENROUTER_KEY";
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("tokens.json");
+        std::fs::write(&store, "{}").unwrap();
+        assert!(no_oauth_fallback("anthropic").is_none());
+        hydrate_vault_env_var(OAUTH_VAR, &store, "anthropic", "cli-oauth-secret");
+        hydrate_vault_env_var(STATIC_VAR, &store, "openrouter", "cli-static-secret");
+        let oauth = resolve_env_key("anthropic", OAUTH_VAR);
+        let static_key = resolve_env_key("openrouter", STATIC_VAR);
+        std::env::remove_var(OAUTH_VAR);
+        std::env::remove_var(STATIC_VAR);
+        assert_eq!(oauth, Some(("cli-oauth-secret".to_string(), true)));
+        assert_eq!(static_key, Some(("cli-static-secret".to_string(), false)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hydrate_provider_env_marks_oauth_provenance_for_nous_and_anthropic() {
+        if !crate::isolated_test_profile::enter(
+            "vault_hydration_tests::hydrate_provider_env_marks_oauth_provenance_for_nous_and_anthropic",
+        ) {
+            return;
+        }
+        let home = PathBuf::from(std::env::var_os("HERMES_HOME").expect("isolated HERMES_HOME"));
+        let auth_dir = home.join("auth");
+        std::fs::create_dir_all(&auth_dir).unwrap();
+        std::fs::write(
+            auth_dir.join("tokens.json"),
+            serde_json::json!({
+                "anthropic": { "provider": "anthropic", "access_token": "vault-anthropic-token", "token_type": "Bearer" },
+                "nous": { "provider": "nous", "access_token": "vault-nous-token", "token_type": "Bearer" }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::env::set_var("ANTHROPIC_API_KEY", "stale-anthropic-token");
+        std::env::remove_var("ANTHROPIC_TOKEN");
+        std::env::remove_var("NOUS_API_KEY");
+
+        let cli = Cli::parse_from(["reformed"]);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(hydrate_provider_env_from_vault_for_cli_with_options(&cli, false))
+            .unwrap();
+        assert_eq!(
+            resolve_env_key("anthropic", "ANTHROPIC_API_KEY"),
+            Some(("vault-anthropic-token".to_string(), true))
+        );
+        assert_eq!(
+            resolve_env_key("anthropic", "ANTHROPIC_TOKEN"),
+            Some(("vault-anthropic-token".to_string(), true))
+        );
+        assert_eq!(
+            resolve_env_key("nous", "NOUS_API_KEY"),
+            Some(("vault-nous-token".to_string(), true))
+        );
+
+        std::env::remove_var("NOUS_API_KEY");
+        rt.block_on(hydrate_provider_env_from_vault_for_cli_with_options(&cli, true))
+            .unwrap();
+        assert_eq!(
+            resolve_env_key("nous", "NOUS_API_KEY"),
+            Some(("vault-nous-token".to_string(), true))
+        );
+    }
+}

@@ -39,7 +39,7 @@ pub use hermes_agent::provider_profiles::{
     ZAI_BASE_URL,
 };
 use hermes_agent::provider_profiles::{
-    resolve_api_key_literal_or_env_ref, resolve_provider_api_key,
+    resolve_api_key_literal_or_env_ref, resolve_provider_api_key_with_env_source,
 };
 
 pub const GEMINI_BASE_URL: &str = provider_profiles::GEMINI_OPENAI_BASE_URL;
@@ -721,9 +721,10 @@ pub fn build_provider_with_auth_resolver(
         .or_else(|| provider_base_url_from_env(runtime_provider.as_str()))
         .or_else(|| default_base_url.map(ToString::to_string));
 
-    let api_key = resolve_provider_api_key(
+    let resolved = resolve_provider_api_key_with_env_source(
         &[provider_name.as_str(), runtime_provider.as_str()],
         provider_config.and_then(|c| c.api_key.as_deref()),
+        provider_config.and_then(|c| c.api_key_env_source.as_deref()),
         provider_config.and_then(|c| c.api_key_env.as_deref()),
         |name| oauth_token_resolver.and_then(|resolver| resolver(name)),
     );
@@ -734,9 +735,9 @@ pub fn build_provider_with_auth_resolver(
         base_url.as_deref(),
     );
 
-    let api_key = match api_key {
-        Some(k) => k,
-        None if local_no_key_ok => "local-no-key".to_string(),
+    let (api_key, from_oauth_store) = match resolved {
+        Some(pair) => pair,
+        None if local_no_key_ok => ("local-no-key".to_string(), false),
         None => {
             tracing::warn!(
                 "No API key for provider '{}'(runtime '{}'); using NoBackendProvider",
@@ -761,6 +762,7 @@ pub fn build_provider_with_auth_resolver(
         "openai" => {
             if use_openai_pro_backend {
                 let mut p = CodexProvider::openai_pro(&api_key, model_name.as_str())
+                    .with_oauth_store_credential(from_oauth_store)
                     .with_optional_request_timeout_seconds(request_timeout_seconds);
                 if let Some(url) = base_url {
                     p = p.with_base_url(url);
@@ -778,6 +780,7 @@ pub fn build_provider_with_auth_resolver(
         }
         "openai-codex" | "codex" => {
             let mut p = CodexProvider::openai_pro(&api_key, model_name.as_str())
+                .with_oauth_store_credential(from_oauth_store)
                 .with_optional_request_timeout_seconds(request_timeout_seconds);
             if let Some(url) = base_url {
                 p = p.with_base_url(url);
@@ -786,6 +789,7 @@ pub fn build_provider_with_auth_resolver(
         }
         "anthropic" => {
             let mut p = AnthropicProvider::new(&api_key)
+                .with_oauth_store_credential(from_oauth_store)
                 .with_model(model_name.as_str())
                 .with_optional_request_timeout_seconds(request_timeout_seconds);
             if let Some(url) = base_url {

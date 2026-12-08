@@ -96,6 +96,7 @@ fn set_key(config: &mut GatewayConfig, name: String, key: String) {
         serde_json::from_value(json!({})).expect("every provider field has a default")
     });
     slot.api_key = Some(key);
+    slot.api_key_env_source = None;
 }
 
 /// Drops `route` from `config`'s fallbacks, or the cheap model when `route` is `None`.

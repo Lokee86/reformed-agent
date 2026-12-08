@@ -933,6 +933,7 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
                     hermes_agent::agent_loop::RuntimeProviderConfig {
                         api_key: cfg.api_key.clone(),
                         api_key_env: cfg.api_key_env.clone(),
+                        api_key_env_source: cfg.api_key_env_source.clone(),
                         base_url: cfg.base_url.clone(),
                         request_timeout_seconds: cfg.request_timeout_seconds,
                         api_mode: cfg.api_mode.as_deref().and_then(parse_provider_api_mode),

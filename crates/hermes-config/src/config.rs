@@ -843,6 +843,12 @@ pub struct LlmProviderConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
 
+    /// Environment variable that populated `api_key` during config loading or
+    /// env-bridging (not serialized), preserving OAuth provenance across
+    /// `${ENV_VAR}` expansion and env-bridge copies.
+    #[serde(skip)]
+    pub api_key_env_source: Option<String>,
+
     /// Base URL for the provider API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
@@ -931,6 +937,7 @@ impl Default for LlmProviderConfig {
         Self {
             api_key: None,
             api_key_env: None,
+            api_key_env_source: None,
             base_url: None,
             request_timeout_seconds: None,
             command: None,

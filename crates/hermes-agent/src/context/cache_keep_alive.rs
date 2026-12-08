@@ -249,25 +249,8 @@ pub(crate) async fn warm(
         }
         tokio::time::sleep_until(at).await;
         let sent = tokio::time::Instant::now();
-        let key = request.provider.active_credential();
-        let mut response = replay(&request).await;
-        // A credential that expired whilst the session idled gets the turn
-        // loop's renewal and one resend, both within the idle cap.
-        let refused = response
-            .as_ref()
-            .is_err_and(|e| is_unauthorized_error(&e.to_string()));
-        if refused
-            && idle_from.elapsed() <= plan.max_idle
-            && renewed(&request, key).await
-            && idle_from.elapsed() <= plan.max_idle
-        {
-            tracing::info!(
-                session = %session_id,
-                ping,
-                "prompt cache keep-alive resending on a renewed credential"
-            );
-            response = replay(&request).await;
-        }
+        let response =
+            replay_with_oauth_retry(session_id, ping, &request, idle_from, plan.max_idle).await;
         let Some(usage) = response.ok().and_then(|r| r.usage) else {
             return KeepAliveStop::RequestFailed;
         };
@@ -292,6 +275,39 @@ pub(crate) async fn warm(
     KeepAliveStop::PingsSpent
 }
 
+/// Sends `request` and, on 401 within `max_idle`, applies at most one
+/// adoption plus one OAuth refresh before giving up.
+async fn replay_with_oauth_retry(
+    session_id: &str,
+    ping: u32,
+    request: &CachedRequest,
+    idle_from: tokio::time::Instant,
+    max_idle: Duration,
+) -> Result<LlmResponse, AgentError> {
+    let mut key = request.provider.active_credential();
+    let mut response = replay(request).await;
+    let mut unauthorized_retry = crate::agent_loop::OAuthUnauthorizedRetry::default();
+    while unauthorized_retry.can_attempt()
+        && response
+            .as_ref()
+            .is_err_and(|e| is_unauthorized_error(&e.to_string()))
+        && idle_from.elapsed() <= max_idle
+    {
+        let action = renewed(request, key.take()).await;
+        if !unauthorized_retry.record(action) || idle_from.elapsed() > max_idle {
+            break;
+        }
+        tracing::info!(
+            session = %session_id,
+            ping,
+            "prompt cache keep-alive resending on a renewed credential"
+        );
+        key = request.provider.active_credential();
+        response = replay(request).await;
+    }
+    response
+}
+
 /// `request` sent again with a 1-token output cap.
 async fn replay(request: &CachedRequest) -> Result<LlmResponse, AgentError> {
     request
@@ -311,8 +327,11 @@ async fn replay(request: &CachedRequest) -> Result<LlmResponse, AgentError> {
 /// credential, or adoption of one another caller already renewed. It runs as
 /// a task of its own, so a new run cancelling the keep-alive cannot drop it
 /// between spending a single-use refresh token and storing its successor;
-/// the cancel still stops the resend. Returns whether to resend.
-async fn renewed(request: &CachedRequest, key: Option<String>) -> bool {
+/// the cancel still stops the resend. Returns the recovery action taken.
+async fn renewed(
+    request: &CachedRequest,
+    key: Option<String>,
+) -> crate::agent_loop::OAuthUnauthorizedAction {
     let (name, oauth, provider) = (
         request.provider_name.clone(),
         request.oauth.clone(),
@@ -324,7 +343,7 @@ async fn renewed(request: &CachedRequest, key: Option<String>) -> bool {
             .await
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or(crate::agent_loop::OAuthUnauthorizedAction::None)
 }
 
 #[cfg(test)]

@@ -71,6 +71,16 @@ pub fn merge_configs(yaml_config: &GatewayConfig, json_config: &GatewayConfig) -
 
     // Validate session reset policies
     let mut merged = merged;
+    // Preserve non-serialized `api_key_env_source` provenance across JSON round-trip.
+    for (name, provider) in &mut merged.llm_providers {
+        let yaml_src = yaml_config.llm_providers.get(name);
+        let source = if yaml_src.and_then(|p| p.api_key.as_ref()).is_some() {
+            yaml_src
+        } else {
+            json_config.llm_providers.get(name)
+        };
+        provider.api_key_env_source = source.and_then(|p| p.api_key_env_source.clone());
+    }
     merged.session.reset_policy = merged.session.reset_policy.validate();
     for policy in merged.session.platform_overrides.values_mut() {
         *policy = policy.validate();
@@ -153,6 +163,40 @@ mod tests {
         assert_eq!(merged.model.as_deref(), Some("gpt-4o"));
         // yaml's default max_turns (250) overrides json's 10 since yaml is primary
         assert_eq!(merged.max_turns, 250);
+    }
+
+    #[test]
+    fn merge_configs_preserves_api_key_env_source_from_yaml_and_json() {
+        use crate::config::LlmProviderConfig;
+        let mut json_cfg = GatewayConfig::default();
+        json_cfg.llm_providers.insert(
+            "openai".into(),
+            LlmProviderConfig {
+                api_key: Some("json-key".into()),
+                api_key_env_source: Some("OPENAI_API_KEY".into()),
+                ..LlmProviderConfig::default()
+            },
+        );
+        let mut yaml_cfg = GatewayConfig::default();
+        yaml_cfg.llm_providers.insert(
+            "anthropic".into(),
+            LlmProviderConfig {
+                api_key: Some("yaml-key".into()),
+                api_key_env_source: Some("ANTHROPIC_API_KEY".into()),
+                ..LlmProviderConfig::default()
+            },
+        );
+        let merged = merge_configs(&yaml_cfg, &json_cfg);
+        assert_eq!(
+            merged.llm_providers["anthropic"]
+                .api_key_env_source
+                .as_deref(),
+            Some("ANTHROPIC_API_KEY")
+        );
+        assert_eq!(
+            merged.llm_providers["openai"].api_key_env_source.as_deref(),
+            Some("OPENAI_API_KEY")
+        );
     }
 
     #[test]

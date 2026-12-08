@@ -22,6 +22,7 @@ tracing = { workspace = true }
 futures = { workspace = true }
 reqwest = { workspace = true }
 url = { workspace = true }
+tempfile = "3"
 
 # The sealing key lives in Credential Manager on Windows and, when the setting turns it on,
 # in the login keychain on macOS.
@@ -36,5 +37,4 @@ windows-native-keyring-store = { version = "1.1.0", default-features = false }
 
 [dev-dependencies]
 wiremock = "0.6"
-tempfile = "3"
 tracing-subscriber = { workspace = true }

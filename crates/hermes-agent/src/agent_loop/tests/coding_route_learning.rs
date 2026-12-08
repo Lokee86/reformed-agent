@@ -879,6 +879,7 @@ fn test_smart_model_routing_cheap_route_for_simple_turn() {
         RuntimeProviderConfig {
             api_key: Some("sk-test-key".to_string()),
             api_key_env: None,
+            api_key_env_source: None,
             base_url: None,
             request_timeout_seconds: None,
             api_mode: None,
@@ -927,6 +928,7 @@ fn test_smart_model_routing_online_learning_prefers_primary_when_cheap_unstable(
         RuntimeProviderConfig {
             api_key: Some("sk-test-key".to_string()),
             api_key_env: None,
+            api_key_env_source: None,
             base_url: None,
             request_timeout_seconds: None,
             api_mode: None,

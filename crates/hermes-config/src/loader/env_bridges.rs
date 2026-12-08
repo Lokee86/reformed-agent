@@ -497,6 +497,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         if !v.trim().is_empty() {
             for provider in config.llm_providers.values_mut() {
                 provider.api_key = Some(v.clone());
+                provider.api_key_env_source = None;
             }
         }
     }
@@ -512,20 +513,18 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
     }
 
     // Provider-specific API keys (prefer HERMES_OPENAI_API_KEY over legacy OPENAI_API_KEY).
-    let openai_env = std::env::var("HERMES_OPENAI_API_KEY")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| {
-            std::env::var("OPENAI_API_KEY")
+    let openai_env = ["HERMES_OPENAI_API_KEY", "OPENAI_API_KEY"]
+        .into_iter()
+        .find_map(|env_var| {
+            std::env::var(env_var)
                 .ok()
                 .filter(|v| !v.trim().is_empty())
+                .map(|v| (env_var, v))
         });
-    if let Some(v) = openai_env {
-        config
-            .llm_providers
-            .entry("openai".to_string())
-            .or_default()
-            .api_key = Some(v);
+    if let Some((env_var, v)) = openai_env {
+        let entry = config.llm_providers.entry("openai".to_string()).or_default();
+        entry.api_key = Some(v);
+        entry.api_key_env_source = Some(env_var.to_string());
     }
     let mut env_overridden_providers = std::collections::HashSet::new();
     for (env_var, provider_name) in [
@@ -568,11 +567,12 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
             if !env_overridden_providers.insert(provider_name) {
                 continue;
             }
-            config
+            let entry = config
                 .llm_providers
                 .entry(provider_name.to_string())
-                .or_default()
-                .api_key = Some(v);
+                .or_default();
+            entry.api_key = Some(v);
+            entry.api_key_env_source = Some(env_var.to_string());
         }
     }
     for (env_var, provider_name) in [

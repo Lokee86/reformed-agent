@@ -41,6 +41,12 @@ pub trait LlmProvider: Send + Sync {
         None
     }
 
+    /// Whether `active_credential()` originated from the OAuth token store
+    /// rather than an explicit config or environment key.
+    fn credential_from_oauth_store(&self) -> bool {
+        false
+    }
+
     /// Makes every later request, from this provider and its clones, send
     /// `credential` in place of the active one. Returns `false`, changing
     /// nothing, when the provider has no single credential to replace.

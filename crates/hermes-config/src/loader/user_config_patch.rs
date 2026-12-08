@@ -299,7 +299,10 @@ fn apply_user_config_patch_dotted(
                 .entry((*provider).to_string())
                 .or_default();
             match *field {
-                "api_key" => entry.api_key = Some(value.to_string()),
+                "api_key" => {
+                    entry.api_key = Some(value.to_string());
+                    entry.api_key_env_source = None;
+                }
                 "api_key_env" => entry.api_key_env = Some(value.to_string()),
                 "base_url" => entry.base_url = Some(value.to_string()),
                 "model" => entry.model = Some(value.to_string()),

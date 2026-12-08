@@ -16,7 +16,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use hermes_auth::{exchange_refresh_token, write_file_private, OAuth2Endpoints};
+use hermes_auth::{
+    exchange_refresh_token, lock_resolved_store, probe_auth_store_write, write_file_private,
+    OAuth2Endpoints,
+};
 use hermes_intelligence::get_model_context_length;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};

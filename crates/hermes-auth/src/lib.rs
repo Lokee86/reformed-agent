@@ -1,6 +1,7 @@
 //! Unified auth module: PKCE helpers, token store, and refresh manager.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -160,7 +161,16 @@ pub async fn lock_store_file(path: &Path) -> Result<std::fs::File, AgentError> {
     let target = tokio::fs::canonicalize(path)
         .await
         .unwrap_or_else(|_| path.to_path_buf());
-    let mut lock_path = target.into_os_string();
+    lock_resolved_store(&target)
+        .await
+        .map_err(|e| AgentError::Io(format!("cannot lock the token store: {e}")))
+}
+
+/// Waits for an exclusive lock on `<store>.lock`, where `store` is the token
+/// store's resolved path, and holds it until the file drops. The CLI login
+/// and the agent's OAuth refresh both lock here.
+pub async fn lock_resolved_store(store: &Path) -> std::io::Result<std::fs::File> {
+    let mut lock_path = store.as_os_str().to_os_string();
     lock_path.push(".lock");
     tokio::task::spawn_blocking(move || {
         let file = std::fs::OpenOptions::new()
@@ -170,11 +180,51 @@ pub async fn lock_store_file(path: &Path) -> Result<std::fs::File, AgentError> {
             .truncate(false)
             .open(&lock_path)?;
         file.lock()?;
-        Ok(file)
+        Ok::<_, std::io::Error>(file)
     })
     .await
-    .map_err(|e| AgentError::Io(e.to_string()))?
-    .map_err(|e: std::io::Error| AgentError::Io(format!("cannot lock the token store: {e}")))
+    .map_err(std::io::Error::other)?
+}
+
+/// Fails with the error a save of `path` would hit (unwritable folder, full
+/// disk) by staging the current file's size plus room for new tokens beside
+/// it, so a single-use refresh token is never spent without room to save its
+/// successor. A preflight, not a guarantee: the disk can still fill before
+/// the save. A missing folder passes, as the save creates it. A linked store
+/// is probed where the save writes: beside the link's target.
+fn probe_target_dir(target: &Path) -> Option<&Path> {
+    let parent = target.parent()?;
+    let dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    dir.exists().then_some(dir)
+}
+
+pub fn probe_auth_store_write(path: &Path) -> Result<(), AgentError> {
+    let refused = |e: std::io::Error| {
+        AgentError::Io(format!("cannot stage a write for {}: {e}", path.display()))
+    };
+    let target = hermes_config::resolve_credential_link_target(path).map_err(refused)?;
+    hermes_config::check_owner_only_hard_links(path, &target).map_err(refused)?;
+    let Some(dir) = probe_target_dir(&target) else {
+        return Ok(());
+    };
+    const CHUNK: [u8; 8192] = [0; 8192];
+    let mut remaining = std::fs::metadata(&target)
+        .map_or(0, |meta| meta.len())
+        .saturating_add(4096);
+    tempfile::NamedTempFile::new_in(dir)
+        .and_then(|mut staged| {
+            while remaining > 0 {
+                let n = remaining.min(CHUNK.len() as u64) as usize;
+                staged.write_all(&CHUNK[..n])?;
+                remaining -= n as u64;
+            }
+            staged.as_file().sync_all()
+        })
+        .map_err(refused)
 }
 
 async fn load_token_cache(
@@ -775,10 +825,10 @@ mod tests {
             .upsert(sample_credential("openai", "first"))
             .await
             .unwrap();
-        let mut lock_path = std::fs::canonicalize(&path).unwrap().into_os_string();
-        lock_path.push(".lock");
-        let refresh = std::fs::File::open(&lock_path).unwrap();
-        refresh.lock().unwrap();
+        // As the agent's refresh takes it.
+        let refresh = lock_resolved_store(&std::fs::canonicalize(&path).unwrap())
+            .await
+            .unwrap();
 
         let login = store.upsert(sample_credential("openai", "second"));
         tokio::pin!(login);
@@ -791,6 +841,114 @@ mod tests {
         assert_eq!(
             reopened.get("openai").await.map(|c| c.access_token),
             Some("second".to_string())
+        );
+    }
+
+    #[test]
+    fn probe_auth_store_write_stages_beside_the_store_and_leaves_nothing() {
+        let tmp = tempdir().unwrap();
+        let store = tmp.path().join("tokens.json");
+        std::fs::write(&store, vec![b'x'; 12 * 1024]).unwrap();
+
+        probe_auth_store_write(&store).unwrap();
+
+        let left: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(left, vec![store]);
+    }
+
+    #[test]
+    fn probe_auth_store_write_probes_current_dir_for_bare_relative_path() {
+        assert_eq!(
+            probe_target_dir(Path::new("probe-bare-relative-tokens.json")),
+            Some(Path::new("."))
+        );
+        assert_eq!(probe_target_dir(Path::new("")), None);
+        probe_auth_store_write(Path::new("probe-bare-relative-tokens.json")).unwrap();
+        probe_auth_store_write(Path::new("")).unwrap();
+    }
+
+    #[test]
+    fn probe_auth_store_write_refuses_an_exposed_hard_linked_store() {
+        let tmp = tempdir().unwrap();
+        let store = tmp.path().join("tokens.json");
+        let alias = tmp.path().join("tokens-alias.json");
+        std::fs::write(&store, "{}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        std::fs::hard_link(&store, &alias).unwrap();
+
+        let err = probe_auth_store_write(&store).unwrap_err();
+        assert!(
+            matches!(&err, AgentError::Io(message) if message.contains("2 hard links")),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn probe_auth_store_write_passes_a_folder_the_save_will_create() {
+        let tmp = tempdir().unwrap();
+        let missing = tmp.path().join("auth");
+
+        probe_auth_store_write(&missing.join("tokens.json")).unwrap();
+
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn probe_auth_store_write_refuses_a_location_it_cannot_write() {
+        let tmp = tempdir().unwrap();
+        let blocker = tmp.path().join("not-a-folder");
+        std::fs::write(&blocker, "").unwrap();
+        let store = blocker.join("tokens.json");
+
+        let err = probe_auth_store_write(&store).unwrap_err();
+
+        assert!(
+            matches!(&err, AgentError::Io(message) if message.contains("cannot stage a write")),
+            "{err:?}"
+        );
+    }
+
+    // The save writes beside a linked store's target, so the probe looks there too.
+    #[cfg(unix)]
+    #[test]
+    fn probe_auth_store_write_refuses_a_link_whose_target_folder_is_missing() {
+        let tmp = tempdir().unwrap();
+        let store = tmp.path().join("tokens.json");
+        let target = tmp.path().join("missing").join("tokens.json");
+        std::os::unix::fs::symlink(target, &store).unwrap();
+
+        let err = probe_auth_store_write(&store).unwrap_err();
+
+        assert!(
+            matches!(&err, AgentError::Io(message) if message.contains("cannot stage a write")),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn file_token_store_write_fails_when_its_lock_file_cannot_be_opened() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let store = FileTokenStore::new(&path).await.unwrap();
+        let lock = dir.path().join("tokens.json.lock");
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir(&lock).unwrap();
+
+        let err = store
+            .upsert(sample_credential("openai", "unlocked"))
+            .await
+            .unwrap_err();
+
+        assert!(
+            err.to_string().contains("cannot lock the token store"),
+            "{err}"
         );
     }
 

@@ -50,6 +50,8 @@ pub struct RuntimeProviderConfig {
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
+    #[serde(skip)]
+    pub api_key_env_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// Per-request timeout in seconds for this provider transport.
@@ -96,6 +98,16 @@ type UnsavedOAuthCredentials =
 /// `tokens.json`. A rotating exchange spends the stored refresh token, so
 /// these are the only copy until a write succeeds.
 static UNSAVED_OAUTH_CREDENTIALS: Mutex<UnsavedOAuthCredentials> = Mutex::new(BTreeMap::new());
+
+/// By store path and provider key: SHA-256 digests of access tokens this
+/// process has read from or minted for that store.
+type StoreIssuedOAuthTokens = BTreeMap<(PathBuf, String), HashSet<[u8; 32]>>;
+
+/// Access-token digests read from or minted for each store. After a 401, only
+/// a credential listed here is swapped for a newer token another process
+/// stored. Digests keep memory small and avoid retaining old plaintext tokens
+/// whilst never evicting a live provider's credential across rotations.
+static STORE_ISSUED_OAUTH_TOKENS: Mutex<StoreIssuedOAuthTokens> = Mutex::new(BTreeMap::new());
 
 /// Held across each read, exchange and write of `tokens.json`, with the
 /// `tokens.json.lock` file lock for other processes, so that one refresh

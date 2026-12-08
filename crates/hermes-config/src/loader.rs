@@ -128,6 +128,34 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> 
     atomic_write_bytes_with_mode(path, bytes, AtomicWriteMode::PreserveExisting, None)
 }
 
+/// Refuses to overwrite an existing regular file that has another hard link
+/// (and on Unix is accessible beyond its owner), matching
+/// `atomic_write_owner_only`'s hard-link guard.
+pub fn check_owner_only_hard_links(path: &Path, target: &Path) -> std::io::Result<()> {
+    // Another account can hard-link a Unix file it cannot read, and a
+    // file already 0600 shows nothing under its other names.
+    #[cfg(unix)]
+    let exposed = |meta: &std::fs::Metadata| {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o077 != 0
+    };
+    #[cfg(not(unix))]
+    let exposed = |_: &std::fs::Metadata| true;
+    if let Some(links) = crate::file_identity(target)
+        .map(|id| id.links)
+        // A folder's link count counts its subfolders, not other names for it.
+        .filter(|&n| {
+            n > 1 && std::fs::metadata(target).is_ok_and(|meta| meta.is_file() && exposed(&meta))
+        })
+    {
+        return Err(std::io::Error::other(format!(
+            "{} has {links} hard links, so the others would keep the old content and access; not writing it",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Atomically write private bytes to `path`, keeping a symlinked store linked
 /// whilst refusing a link whose target folder is missing. The file is
 /// owner-only from creation (`0o600` on Unix; on Windows the DACL of
@@ -357,28 +385,8 @@ fn atomic_write_bytes_with_mode(
     };
     let target = target_buf.as_path();
     if matches!(mode, AtomicWriteMode::OwnerOnly) {
-        // Another account can hard-link a Unix file it cannot read, and a
-        // file already 0600 shows nothing under its other names.
-        #[cfg(unix)]
-        let exposed = |meta: &std::fs::Metadata| {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o077 != 0
-        };
-        #[cfg(not(unix))]
-        let exposed = |_: &std::fs::Metadata| true;
-        if let Some(links) = crate::file_identity(target)
-            .map(|id| id.links)
-            // A folder's link count counts its subfolders, not other names for it.
-            .filter(|&n| {
-                n > 1
-                    && std::fs::metadata(target).is_ok_and(|meta| meta.is_file() && exposed(&meta))
-            })
-        {
-            return Err(ConfigError::ParseError(format!(
-                "{} has {links} hard links, so the others would keep the old content and access; not writing it",
-                path.display()
-            )));
-        }
+        check_owner_only_hard_links(path, target)
+            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
     }
     let parent = target_parent(target);
     if !matches!(mode, AtomicWriteMode::NoFollowExisting(_)) {
@@ -1062,7 +1070,8 @@ pub fn managed_scope_dir() -> Option<PathBuf> {
     None
 }
 
-fn load_managed_config_yaml_value() -> Option<serde_yaml::Value> {
+fn load_managed_config_yaml_value(
+) -> Option<(serde_yaml::Value, std::collections::HashMap<String, String>)> {
     let path = managed_scope_dir()?.join("config.yaml");
     let contents = match std::fs::read_to_string(&path) {
         Ok(contents) => contents,
@@ -1082,6 +1091,7 @@ fn load_managed_config_yaml_value() -> Option<serde_yaml::Value> {
             return None;
         }
     };
+    let env_sources = collect_normalized_provider_api_key_env_sources(&root);
     expand_env_vars_in_yaml(&mut root);
     let serde_yaml::Value::Mapping(ref mut map) = root else {
         tracing::warn!(
@@ -1093,19 +1103,24 @@ fn load_managed_config_yaml_value() -> Option<serde_yaml::Value> {
     crate::python_yaml_compat::normalize_config_yaml_root(map);
     mark_platform_enabled_explicit(&mut root, "slack");
     mark_platform_enabled_explicit(&mut root, "ntfy");
-    Some(root)
+    Some((root, env_sources))
 }
 
-fn load_managed_config_overlay_json() -> Option<serde_json::Value> {
-    let yaml = load_managed_config_yaml_value()?;
+fn load_managed_config_overlay_with_sources(
+) -> Option<(serde_json::Value, std::collections::HashMap<String, String>)> {
+    let (yaml, env_sources) = load_managed_config_yaml_value()?;
     match serde_json::to_value(yaml) {
-        Ok(value) if value.is_object() => Some(value),
+        Ok(value) if value.is_object() => Some((value, env_sources)),
         Ok(_) => None,
         Err(err) => {
             tracing::warn!("managed scope: failed to convert config overlay: {err}");
             None
         }
     }
+}
+
+fn load_managed_config_overlay_json() -> Option<serde_json::Value> {
+    load_managed_config_overlay_with_sources().map(|(value, _)| value)
 }
 
 /// The user's `config.yaml` as JSON: `None` when it is absent or holds a document that is not a
@@ -1259,13 +1274,15 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
     normalize_provider_secrets(&mut config);
 
     // Each path stores the record once, so no reader sees `false` for a file being skipped.
-    if let Some(overlay) = &load_managed_config_overlay_json() {
+    if let Some((overlay, overlay_env_sources)) = &load_managed_config_overlay_with_sources() {
         let mut managed_config = config.clone();
-        let applied = apply_managed_config_overlay(&mut managed_config, overlay).and_then(|()| {
-            normalize_platform_aliases(&mut managed_config);
-            normalize_provider_secrets(&mut managed_config);
-            validate_config(&managed_config).map_err(|err| err.to_string())
-        });
+        let applied =
+            apply_managed_config_overlay(&mut managed_config, overlay, overlay_env_sources)
+                .and_then(|()| {
+                    normalize_platform_aliases(&mut managed_config);
+                    normalize_provider_secrets(&mut managed_config);
+                    validate_config(&managed_config).map_err(|err| err.to_string())
+                });
         match applied {
             Ok(()) => {
                 MANAGED_CONFIG_SKIPPED.store(false, Ordering::Relaxed);
@@ -1306,12 +1323,28 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
 fn apply_managed_config_overlay(
     config: &mut GatewayConfig,
     overlay: &serde_json::Value,
+    overlay_env_sources: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
     let mut base = serde_json::to_value(&*config)
         .map_err(|err| format!("failed to serialize base config: {err}"))?;
     merge_managed_overlay(&mut base, overlay);
     let mut merged = serde_json::from_value::<GatewayConfig>(base)
         .map_err(|err| format!("failed to apply config overlay: {err}"))?;
+    for (name, provider) in &mut merged.llm_providers {
+        let overlay_sets_key = overlay
+            .get("llm_providers")
+            .and_then(|m| m.get(name))
+            .and_then(|p| p.get("api_key"))
+            .is_some_and(|v| !v.is_null());
+        provider.api_key_env_source = if overlay_sets_key {
+            overlay_env_sources.get(name).cloned()
+        } else {
+            config
+                .llm_providers
+                .get(name)
+                .and_then(|p| p.api_key_env_source.clone())
+        };
+    }
     merged.home_dir = config.home_dir.take();
     *config = merged;
     Ok(())
@@ -1521,20 +1554,96 @@ fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayCon
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
     let mut root: serde_yaml::Value =
         serde_yaml::from_str(&contents).map_err(yaml_to_config_error)?;
-    if expand_env_refs {
+    let api_key_env_sources = if expand_env_refs {
+        let sources = collect_normalized_provider_api_key_env_sources(&root);
         expand_env_vars_in_yaml(&mut root);
-    }
+        sources
+    } else {
+        std::collections::HashMap::new()
+    };
     if let serde_yaml::Value::Mapping(ref mut m) = root {
         crate::python_yaml_compat::normalize_config_yaml_root(m);
     }
     mark_platform_enabled_explicit(&mut root, "slack");
     mark_platform_enabled_explicit(&mut root, "ntfy");
     let mut config: GatewayConfig = serde_yaml::from_value(root).map_err(yaml_to_config_error)?;
+    for (provider_name, env_var) in api_key_env_sources {
+        if let Some(provider) = config.llm_providers.get_mut(&provider_name) {
+            provider.api_key_env_source = Some(env_var);
+        }
+    }
     crate::python_yaml_compat::drop_written_default_platform_toolsets(
         &mut config.platform_toolsets,
     );
     normalize_platform_aliases(&mut config);
     Ok(config)
+}
+
+fn expand_env_vars_keeping_api_key_refs(value: &mut serde_yaml::Value) {
+    match value {
+        serde_yaml::Value::String(s) => *s = expand_env_refs_in_str(s),
+        serde_yaml::Value::Sequence(items) => {
+            items
+                .iter_mut()
+                .for_each(expand_env_vars_keeping_api_key_refs);
+        }
+        serde_yaml::Value::Mapping(map) => {
+            for (k, v) in map.iter_mut() {
+                if k.as_str() == Some("api_key") {
+                    if let serde_yaml::Value::String(s) = v {
+                        let expanded = expand_env_refs_in_str(s);
+                        if expanded.trim().is_empty()
+                            || s.trim()
+                                .strip_prefix("${")
+                                .and_then(|r| r.strip_suffix('}'))
+                                .is_none()
+                        {
+                            *s = expanded;
+                        }
+                        continue;
+                    }
+                }
+                expand_env_vars_keeping_api_key_refs(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_normalized_provider_api_key_env_sources(
+    root: &serde_yaml::Value,
+) -> std::collections::HashMap<String, String> {
+    let mut normalized = root.clone();
+    expand_env_vars_keeping_api_key_refs(&mut normalized);
+    if let serde_yaml::Value::Mapping(ref mut m) = normalized {
+        crate::python_yaml_compat::normalize_config_yaml_root(m);
+    }
+    collect_provider_api_key_env_sources(&normalized)
+}
+
+fn collect_provider_api_key_env_sources(
+    root: &serde_yaml::Value,
+) -> std::collections::HashMap<String, String> {
+    let Some(providers) = root
+        .get("llm_providers")
+        .and_then(serde_yaml::Value::as_mapping)
+    else {
+        return std::collections::HashMap::new();
+    };
+    providers
+        .iter()
+        .filter_map(|(name, entry)| {
+            let provider_name = name.as_str()?;
+            let env_var = entry
+                .get("api_key")
+                .and_then(serde_yaml::Value::as_str)?
+                .trim()
+                .strip_prefix("${")?
+                .strip_suffix('}')?
+                .trim();
+            (!env_var.is_empty()).then(|| (provider_name.to_string(), env_var.to_string()))
+        })
+        .collect()
 }
 
 pub(crate) fn expand_env_vars_in_yaml(value: &mut serde_yaml::Value) {
@@ -1701,6 +1810,7 @@ fn normalize_provider_secrets(config: &mut GatewayConfig) {
             .is_some_and(|v| v.trim().is_empty())
         {
             provider.api_key = None;
+            provider.api_key_env_source = None;
         }
         if provider
             .api_key_env

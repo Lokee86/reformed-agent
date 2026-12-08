@@ -709,6 +709,7 @@
             RuntimeProviderConfig {
                 api_key: None,
                 api_key_env: None,
+                api_key_env_source: None,
                 base_url: Some("acp://copilot".to_string()),
                 request_timeout_seconds: None,
                 api_mode: None,
@@ -756,6 +757,7 @@
             RuntimeProviderConfig {
                 api_key: None,
                 api_key_env: None,
+                api_key_env_source: None,
                 base_url: Some("acp+tcp://127.0.0.1:8765".to_string()),
                 request_timeout_seconds: None,
                 api_mode: None,

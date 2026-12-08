@@ -610,8 +610,8 @@ impl AgentLoop {
         let default_extra_body = self.extra_body_for_api_mode(&self.config.api_mode);
         let effective_max_tokens = max_tokens_override.or(self.config.max_tokens);
 
-        // One OAuth refresh per call: a second 401 ends it.
-        let mut unauthorized_refresh_tried = false;
+        // At most one adoption and one OAuth refresh per call.
+        let mut unauthorized_retry = OAuthUnauthorizedRetry::default();
         for attempt in 0..=effective_max_retries {
             self.interrupt.check_interrupt()?;
             // Always try the requested model first. Some providers only reveal tool
@@ -650,16 +650,15 @@ impl AgentLoop {
                         target.extra_body.as_ref(),
                     )).await;
                 if let Err(ref e) = result {
-                    if !unauthorized_refresh_tried && is_unauthorized_error(&e.to_string()) {
-                        unauthorized_refresh_tried = true;
-                        if self
+                    if unauthorized_retry.can_attempt() && is_unauthorized_error(&e.to_string()) {
+                        let action = self
                             .refresh_oauth_store_after_unauthorized(
                                 &target.provider_name,
                                 target.provider.as_ref(),
                                 sent.as_deref(),
                             )
-                            .await
-                        {
+                            .await;
+                        if unauthorized_retry.record(action) {
                             continue;
                         }
                     }
@@ -1046,7 +1045,7 @@ impl AgentLoop {
             .map_err(|_| AgentError::Config("agent.stream_max_lifetime is too large".into()))?;
 
         // One OAuth refresh per call; the stream sent after it reuses the attempt.
-        let mut unauthorized_refresh_tried = false;
+        let mut unauthorized_retry = OAuthUnauthorizedRetry::default();
         let mut stream_attempt = 0;
         // The provider holding a refreshed token, for the replay that follows.
         let mut replay_target: Option<AttemptRuntime> = None;
@@ -1141,18 +1140,17 @@ impl AgentLoop {
                     Err(err) => {
                         if !chunk_received { self.settle_rejected_budget(&err)?; }
                         if !chunk_received
-                            && !unauthorized_refresh_tried
+                            && unauthorized_retry.can_attempt()
                             && is_unauthorized_error(&err.to_string())
                         {
-                            unauthorized_refresh_tried = true;
-                            if self
+                            let action = self
                                 .refresh_oauth_store_after_unauthorized(
                                     &target.provider_name,
                                     target.provider.as_ref(),
                                     sent.as_deref(),
                                 )
-                                .await
-                            {
+                                .await;
+                            if unauthorized_retry.record(action) {
                                 replay_target = Some(target);
                                 continue 'stream_attempt;
                             }

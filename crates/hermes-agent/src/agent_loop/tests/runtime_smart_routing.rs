@@ -6,6 +6,7 @@
             RuntimeProviderConfig {
                 api_key: Some("sk-test-key".to_string()),
                 api_key_env: None,
+                api_key_env_source: None,
                 base_url: Some("https://api.openai.com/v1".to_string()),
                 request_timeout_seconds: Some(45.0),
                 api_mode: None,
@@ -122,6 +123,7 @@
             RuntimeProviderConfig {
                 api_key: Some("sk-test-key".to_string()),
                 api_key_env: None,
+                api_key_env_source: None,
                 base_url: Some("https://api.openai.com/v1".to_string()),
                 request_timeout_seconds: None,
                 api_mode: None,
@@ -178,6 +180,7 @@
             RuntimeProviderConfig {
                 api_key: Some("sk-qwen-oauth".to_string()),
                 api_key_env: None,
+                api_key_env_source: None,
                 base_url: Some("https://dashscope.aliyuncs.com/compatible-mode/v1".to_string()),
                 request_timeout_seconds: None,
                 api_mode: None,
@@ -225,6 +228,7 @@
             RuntimeProviderConfig {
                 api_key: Some("stepfun-test-key".to_string()),
                 api_key_env: None,
+                api_key_env_source: None,
                 base_url: None,
                 request_timeout_seconds: None,
                 api_mode: None,
@@ -283,6 +287,7 @@
             RuntimeProviderConfig {
                 api_key: None,
                 api_key_env: None,
+                api_key_env_source: None,
                 base_url: None,
                 request_timeout_seconds: None,
                 api_mode: None,
@@ -361,6 +366,7 @@
             RuntimeProviderConfig {
                 api_key: None,
                 api_key_env: None,
+                api_key_env_source: None,
                 base_url: None,
                 request_timeout_seconds: None,
                 api_mode: None,
