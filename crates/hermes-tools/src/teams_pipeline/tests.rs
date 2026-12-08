@@ -392,6 +392,93 @@ async fn recording_fallback_uses_transcriber_and_sinks() {
 }
 
 #[tokio::test]
+async fn an_enabled_sink_without_a_writer_fails_instead_of_skipping() {
+    for (missing_sink, config, with_notion, with_linear, with_teams, unchecked_sink_key) in [
+        (
+            "teams",
+            TeamsPipelineConfig {
+                notion: Some(json!({"enabled": true, "database_id": "db-1"})),
+                teams_delivery: Some(json!({"enabled": true, "channel_id": "channel-1"})),
+                ..TeamsPipelineConfig::default()
+            },
+            true,
+            false,
+            false,
+            "notion:meeting-789",
+        ),
+        (
+            "notion",
+            TeamsPipelineConfig {
+                notion: Some(json!({"enabled": true, "database_id": "db-1"})),
+                linear: Some(json!({"enabled": true, "team_id": "team-1"})),
+                ..TeamsPipelineConfig::default()
+            },
+            false,
+            true,
+            false,
+            "linear:meeting-789",
+        ),
+        (
+            "linear",
+            TeamsPipelineConfig {
+                notion: Some(json!({"enabled": true, "database_id": "db-1"})),
+                linear: Some(json!({"enabled": true, "team_id": "team-1"})),
+                teams_delivery: Some(json!({"enabled": true, "channel_id": "channel-1"})),
+                ..TeamsPipelineConfig::default()
+            },
+            true,
+            false,
+            true,
+            "notion:meeting-789",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(TeamsPipelineStore::new(tmp.path().join("store.json")).unwrap());
+        let graph = Arc::new(MockGraph::default());
+        *graph.recordings.lock().unwrap() = vec![artifact("recording", "rec-1")];
+        *graph.recording_bytes.lock().unwrap() = b"recording bytes".to_vec();
+        let summarizer = Arc::new(CountingSummarizer {
+            count: AtomicUsize::new(0),
+        });
+        let mut runner = pipeline(graph, Arc::clone(&store), summarizer, config);
+        if with_notion {
+            runner = runner.with_notion_writer(Arc::new(MockSink));
+        }
+        if with_linear {
+            runner = runner.with_linear_writer(Arc::new(MockSink));
+        }
+        if with_teams {
+            runner = runner.with_teams_sender(Arc::new(MockSink));
+        }
+
+        let job = runner
+            .run_notification(json!({
+                "id": format!("notif-no-{missing_sink}"),
+                "changeType": "updated",
+                "resource": "communications/onlineMeetings/meeting-789",
+                "resourceData": {"id": "meeting-789"}
+            }))
+            .await
+            .unwrap();
+
+        assert_eq!(job.status, "failed");
+        assert_eq!(
+            job.error_info.get("message").and_then(Value::as_str),
+            Some(
+                format!(
+                    "Teams pipeline sink error: {missing_sink} delivery is enabled but no {missing_sink} writer is available"
+                )
+                .as_str()
+            )
+        );
+        assert!(
+            store.get_sink_record(unchecked_sink_key).unwrap().is_none(),
+            "no partial sink delivery should be recorded when {missing_sink} lacks a writer"
+        );
+    }
+}
+
+#[tokio::test]
 async fn missing_transcript_and_recording_schedules_retry() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Arc::new(TeamsPipelineStore::new(tmp.path().join("store.json")).unwrap());

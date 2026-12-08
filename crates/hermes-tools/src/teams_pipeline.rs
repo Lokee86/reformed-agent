@@ -735,41 +735,53 @@ impl TeamsMeetingPipeline {
         job: &mut TeamsMeetingPipelineJob,
         payload: &TeamsMeetingSummaryPayload,
     ) -> TeamsPipelineResult<()> {
-        if let (Some(config), Some(writer)) = (&self.config.notion, &self.notion_writer) {
-            if parse_bool(config.as_object().and_then(|o| o.get("enabled")), false) {
-                job.status = "writing_notion".into();
-                *job = self.persist_job(job.clone())?;
-                let sink_key = format!("notion:{}", payload.meeting_ref.meeting_id);
-                let existing = self.store.get_sink_record(&sink_key)?;
-                let result = writer
-                    .write_summary(TeamsSinkKind::Notion, payload, config, existing)
-                    .await?;
-                self.store.upsert_sink_record(&sink_key, result)?;
-            }
+        // An enabled sink with no writer would be skipped silently; validate all
+        // enabled sinks before writing any so no sink gets a partial delivery.
+        let mut active = Vec::new();
+        for (sink, status, config, writer) in [
+            (
+                TeamsSinkKind::Notion,
+                "writing_notion",
+                &self.config.notion,
+                &self.notion_writer,
+            ),
+            (
+                TeamsSinkKind::Linear,
+                "writing_linear",
+                &self.config.linear,
+                &self.linear_writer,
+            ),
+            (
+                TeamsSinkKind::Teams,
+                "sending_teams",
+                &self.config.teams_delivery,
+                &self.teams_sender,
+            ),
+        ] {
+            let Some(config) = config
+                .as_ref()
+                .filter(|cfg| parse_bool(cfg.as_object().and_then(|o| o.get("enabled")), false))
+            else {
+                continue;
+            };
+            let Some(writer) = writer.as_ref() else {
+                return Err(TeamsPipelineError::Sink(format!(
+                    "{} delivery is enabled but no {} writer is available",
+                    sink.as_str(),
+                    sink.as_str()
+                )));
+            };
+            active.push((sink, status, config, writer));
         }
-        if let (Some(config), Some(writer)) = (&self.config.linear, &self.linear_writer) {
-            if parse_bool(config.as_object().and_then(|o| o.get("enabled")), false) {
-                job.status = "writing_linear".into();
-                *job = self.persist_job(job.clone())?;
-                let sink_key = format!("linear:{}", payload.meeting_ref.meeting_id);
-                let existing = self.store.get_sink_record(&sink_key)?;
-                let result = writer
-                    .write_summary(TeamsSinkKind::Linear, payload, config, existing)
-                    .await?;
-                self.store.upsert_sink_record(&sink_key, result)?;
-            }
-        }
-        if let (Some(config), Some(writer)) = (&self.config.teams_delivery, &self.teams_sender) {
-            if parse_bool(config.as_object().and_then(|o| o.get("enabled")), false) {
-                job.status = "sending_teams".into();
-                *job = self.persist_job(job.clone())?;
-                let sink_key = format!("teams:{}", payload.meeting_ref.meeting_id);
-                let existing = self.store.get_sink_record(&sink_key)?;
-                let result = writer
-                    .write_summary(TeamsSinkKind::Teams, payload, config, existing)
-                    .await?;
-                self.store.upsert_sink_record(&sink_key, result)?;
-            }
+        for (sink, status, config, writer) in active {
+            job.status = status.into();
+            *job = self.persist_job(job.clone())?;
+            let sink_key = format!("{}:{}", sink.as_str(), payload.meeting_ref.meeting_id);
+            let existing = self.store.get_sink_record(&sink_key)?;
+            let result = writer
+                .write_summary(sink, payload, config, existing)
+                .await?;
+            self.store.upsert_sink_record(&sink_key, result)?;
         }
         Ok(())
     }
