@@ -202,10 +202,41 @@ pub type MessageHandler = Arc<
         + Sync,
 >;
 
+/// Parameters passed to a host [`SessionRewindHandler`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRewindRequest {
+    /// Optional profile home path associated with the admitted session.
+    pub home: Option<String>,
+    /// Generation-checked logical session identifier (never the reusable routing key).
+    pub logical_session_id: String,
+    /// Live active user-turn count before the rewind; durable storage should
+    /// verify equivalence inside its write transaction before mutating.
+    pub expected_active_user_turns: usize,
+    /// Content of the oldest rewound user turn in the live transcript so
+    /// durable storage can verify target identity alongside the turn count.
+    /// Callers using `rewind_active_user_turns_checked_with` should pass
+    /// `Some(req.expected_target_content.as_deref())` so `Some(None)` enforces
+    /// SQL `NULL` rather than disabling the check.
+    pub expected_target_content: Option<String>,
+    /// Number of complete user turns to rewind.
+    pub user_turns_back: usize,
+}
+
+/// Persist a removed gateway turn against its admitted profile and logical session.
+///
+/// Must return `Ok(true)` only when durable storage verified the precondition
+/// and applied the requested rewind, `Ok(false)` when no matching target or
+/// precondition matched (preventing live-transcript divergence), or `Err(...)`
+/// on storage failure.
+pub type SessionRewindHandler =
+    Arc<dyn Fn(SessionRewindRequest) -> Result<bool, String> + Send + Sync>;
+
 /// Structured runtime context passed to V2 handlers.
 #[derive(Debug, Clone, Default)]
 pub struct GatewayRuntimeContext {
     pub session_key: String,
+    /// Logical session behind the reusable routing key.
+    pub logical_session_id: Option<String>,
     /// Browser tools pinned to the session generation admitted for this turn.
     pub browser: Option<BrowserLease>,
     /// Permission scope of the conversation that admitted this turn.
@@ -433,6 +464,7 @@ pub struct Gateway {
     streaming_handler: RwLock<Option<StreamingMessageHandler>>,
     /// Optional context-aware streaming message handler.
     streaming_handler_with_context: RwLock<Option<StreamingMessageHandlerWithContext>>,
+    session_rewind_handler: RwLock<Option<SessionRewindHandler>>,
     /// Runtime command state for each session.
     runtime_state: RwLock<HashMap<String, SessionRuntimeState>>,
     /// Process-wide gateway default model updated by persistent `/model` switches.

@@ -1,6 +1,93 @@
 use super::*;
 
 #[tokio::test]
+async fn gateway_undo_and_rollback_invoke_session_rewind_handler() {
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let mut dm = DmManager::with_pair_behavior();
+    dm.authorize_user("rewind-user");
+    let gateway = Gateway::new(sessions.clone(), dm, GatewayConfig::default());
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: replies.clone(),
+            }),
+        )
+        .await;
+    gateway
+        .set_message_handler(Arc::new(|_| Box::pin(async { Ok("ok reply".into()) })))
+        .await;
+    let calls = Arc::new(Mutex::new(Vec::<SessionRewindRequest>::new()));
+    let calls_cb = calls.clone();
+    gateway
+        .set_session_rewind_handler(Arc::new(move |req| {
+            calls_cb.lock().unwrap().push(req);
+            Ok(true)
+        }))
+        .await;
+
+    let mut incoming = IncomingMessage {
+        platform: "test".into(),
+        chat_id: "rewind-chat".into(),
+        user_id: "rewind-user".into(),
+        text: "first turn".into(),
+        message_id: None,
+        thread_id: None,
+        is_dm: true,
+    };
+    gateway.route_message(&incoming).await.unwrap();
+    incoming.text = "second turn".into();
+    gateway.route_message(&incoming).await.unwrap();
+    incoming.text = "/undo".into();
+    gateway.route_message(&incoming).await.unwrap();
+    incoming.text = "/rollback 1".into();
+    gateway.route_message(&incoming).await.unwrap();
+    {
+        let seen = calls.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].expected_active_user_turns, 2);
+        assert_eq!(
+            seen[0].expected_target_content.as_deref(),
+            Some("second turn")
+        );
+        assert_eq!(seen[1].expected_active_user_turns, 1);
+        assert_eq!(
+            seen[1].expected_target_content.as_deref(),
+            Some("first turn")
+        );
+    }
+
+    // Stale generation on /rollback and /undo returns Ok(true) without invoking rewind.
+    let key = sessions.compose_session_key("test", "rewind-chat", "rewind-user");
+    let stale_gen = sessions
+        .admit_session("test", "stale-gen-chat", "rewind-user", None)
+        .await
+        .unwrap()
+        .generation;
+    assert!(gateway
+        .apply_command_result(
+            &incoming,
+            &key,
+            GatewayCommandResult::Rollback { steps: 1 },
+            None,
+            Some(stale_gen.clone()),
+        )
+        .await
+        .unwrap());
+    assert!(gateway
+        .apply_command_result(
+            &incoming,
+            &key,
+            GatewayCommandResult::Undo,
+            None,
+            Some(stale_gen),
+        )
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
 async fn gateway_retry_and_undo_preserve_earlier_turns() {
     let replies = Arc::new(Mutex::new(Vec::new()));
     let requests = Arc::new(Mutex::new(Vec::new()));

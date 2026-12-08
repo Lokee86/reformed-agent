@@ -19,6 +19,7 @@ impl Gateway {
             message_handler_with_context: RwLock::new(None),
             streaming_handler: RwLock::new(None),
             streaming_handler_with_context: RwLock::new(None),
+            session_rewind_handler: RwLock::new(None),
             runtime_state: RwLock::new(HashMap::new()),
             default_model: RwLock::new(default_model),
             tool_progress_modes: RwLock::new(BTreeMap::new()),
@@ -176,6 +177,11 @@ impl Gateway {
         handler: StreamingMessageHandlerWithContext,
     ) {
         *self.streaming_handler_with_context.write().await = Some(handler);
+    }
+
+    /// Install the host's durable rewind handler for gateway sessions.
+    pub async fn set_session_rewind_handler(&self, handler: SessionRewindHandler) {
+        *self.session_rewind_handler.write().await = Some(handler);
     }
 
     /// Attach gateway hook registry for emitting lifecycle/progress events.

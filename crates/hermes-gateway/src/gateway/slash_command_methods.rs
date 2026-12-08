@@ -1,4 +1,46 @@
 impl Gateway {
+    async fn rewind_gateway_messages(
+        &self,
+        key: &str,
+        generation: &SessionGeneration,
+        user_turns_back: usize,
+        no_handler_update: impl FnOnce(&mut Vec<Message>) -> usize,
+    ) -> Result<Option<usize>, GatewayError> {
+        let handler = self.session_rewind_handler.read().await.clone();
+        let Some(handler) = handler else {
+            return Ok(self
+                .session_manager
+                .update_turn_messages(key, generation, no_handler_update)
+                .await);
+        };
+        let home = self
+            .runtime_state
+            .read()
+            .await
+            .get(key)
+            .and_then(|state| state.home.clone());
+        self.session_manager
+            .rewind_turn_messages(
+                key,
+                generation,
+                user_turns_back,
+                move |logical_session_id,
+                      expected_active_user_turns,
+                      expected_target_content,
+                      count| {
+                    handler(crate::gateway::SessionRewindRequest {
+                        home: home.clone(),
+                        logical_session_id,
+                        expected_active_user_turns,
+                        expected_target_content,
+                        user_turns_back: count,
+                    })
+                },
+            )
+            .await
+            .map_err(GatewayError::Platform)
+    }
+
     fn normalize_tool_progress_mode(raw: &str) -> Option<String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "off" | "none" | "false" | "0" => Some("off".to_string()),
@@ -891,12 +933,16 @@ impl Gateway {
                 let Some(generation) = generation.as_ref() else {
                     return Ok(true);
                 };
-                let Some(removed) = self.session_manager
-                    .update_turn_messages(session_key, generation, |messages| {
+                let Some(removed) = self
+                    .rewind_gateway_messages(session_key, generation, steps, |messages| {
                         let count = steps.min(messages.len());
                         messages.truncate(messages.len() - count);
                         count
-                    }).await else { return Ok(true); };
+                    })
+                    .await?
+                else {
+                    return Ok(true);
+                };
                 self.send_message(
                     &incoming.platform,
                     &incoming.chat_id,
@@ -996,13 +1042,14 @@ impl Gateway {
                 let Some(generation) = generation.as_ref() else {
                     return Ok(true);
                 };
-                let Some(removed) = self.session_manager
-                    .update_turn_messages(session_key, generation, |messages| {
-                        let Some(last) = messages.pop() else { return 0; };
-                        let prior_user = last.role == MessageRole::Assistant
-                            && messages.pop().is_some_and(|prior| prior.role == MessageRole::User);
-                        1 + usize::from(prior_user)
-                    }).await else { return Ok(true); };
+                let Some(removed) = self
+                    .rewind_gateway_messages(session_key, generation, 1, |messages| {
+                        crate::session::rewind_complete_user_turns(messages, 1).0
+                    })
+                    .await?
+                else {
+                    return Ok(true);
+                };
                 let reply = if removed == 0 {
                     "Nothing to undo.".to_string()
                 } else {
