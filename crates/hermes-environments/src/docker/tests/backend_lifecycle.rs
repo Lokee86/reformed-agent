@@ -4,9 +4,10 @@ use std::process::Command;
 use super::*;
 
 const CHILD: &str = "HERMES_DOCKER_BACKEND_TEST_CHILD";
+const FAILED_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const STALLED_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-#[test]
-fn docker_backend_recreates_the_container_and_round_trips_files() {
+fn run_in_fixture(test: &str) -> bool {
     if std::env::var_os(CHILD).is_none() {
         let fixture = tempfile::tempdir().unwrap();
         let docker = fixture.path().join("docker");
@@ -30,7 +31,37 @@ case "$1" in
         printf 'true\n'
         ;;
     run)
+        if [ "$2" != "--cidfile" ]; then exit 79; fi
+        case "$*" in
+            *fail-before-create*)
+                printf 'fixture could not pull image\n' >&2
+                exit 125
+                ;;
+            *fail-after-create*)
+                if [ ! -e "$HOME/first-launch-failed" ]; then
+                    : > "$HOME/first-launch-failed"
+                    printf '%s' "$REFORMED_TEST_FAILED_CID" > "$3"
+                    printf 'fixture could not start container\n' >&2
+                    exit 125
+                fi
+                ;;
+            *stall-after-create*)
+                printf '%s' "$REFORMED_TEST_STALLED_CID" > "$3"
+                exec /bin/sleep 30
+                ;;
+            *empty-id*)
+                exit 0
+                ;;
+        esac
         printf 'fixture-container\n'
+        ;;
+    rm)
+        case "$*" in
+            *ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff*)
+                printf 'daemon busy\n' >&2
+                exit 1
+                ;;
+        esac
         ;;
     exec)
         shift
@@ -77,13 +108,10 @@ esac
             .env("HOME", fixture.path())
             .env("PATH", fixture.path())
             .env(CHILD, "1")
+            .env("REFORMED_TEST_FAILED_CID", FAILED_ID)
+            .env("REFORMED_TEST_STALLED_CID", STALLED_ID)
             .current_dir(fixture.path())
-            .args([
-                "--exact",
-                "docker::backend_lifecycle::docker_backend_recreates_the_container_and_round_trips_files",
-                "--color",
-                "never",
-            ]);
+            .args(["--exact", test, "--color", "never"]);
         if let Some(path) = std::env::var_os("LLVM_PROFILE_FILE") {
             command.env("LLVM_PROFILE_FILE", path);
         }
@@ -95,6 +123,16 @@ esac
             output.status,
             String::from_utf8_lossy(&output.stderr)
         );
+        return true;
+    }
+    false
+}
+
+#[test]
+fn docker_backend_recreates_the_container_and_round_trips_files() {
+    if run_in_fixture(
+        "docker::backend_lifecycle::docker_backend_recreates_the_container_and_round_trips_files",
+    ) {
         return;
     }
     tokio::runtime::Builder::new_current_thread()
@@ -102,6 +140,92 @@ esac
         .build()
         .unwrap()
         .block_on(verify_docker_backend());
+}
+
+#[test]
+fn failed_docker_launch_removes_only_its_created_container() {
+    if run_in_fixture(
+        "docker::backend_lifecycle::failed_docker_launch_removes_only_its_created_container",
+    ) {
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(verify_failed_start_cleanup());
+}
+
+async fn verify_failed_start_cleanup() {
+    let backend = DockerBackend::new(
+        None,
+        Some("fail-after-create".into()),
+        false,
+        false,
+        None,
+        None,
+        None,
+        true,
+        None,
+        Vec::new(),
+        Vec::new(),
+        5,
+        1024,
+    );
+    let error = backend
+        .execute_command("fixture-command", None, None, false, false)
+        .await
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("fixture could not start container"));
+    let retry = backend
+        .execute_command("fixture-command", None, None, false, false)
+        .await
+        .unwrap();
+    assert_eq!(retry.stdout.trim(), "café");
+
+    let timeout = backend.launch_container("stall-after-create", 1).await;
+    assert!(matches!(timeout, Err(AgentError::Timeout(_))));
+    let early_failure = backend.launch_container("fail-before-create", 5).await;
+    assert!(matches!(early_failure, Err(AgentError::Io(_))));
+
+    let calls = std::fs::read_to_string("docker-calls").unwrap();
+    let cleanup_calls: Vec<_> = calls
+        .split("call\n")
+        .filter(|call| call.starts_with("rm\n"))
+        .collect();
+    assert_eq!(
+        cleanup_calls,
+        [
+            format!("rm\n--force\n--volumes\n--\n{FAILED_ID}\n"),
+            format!("rm\n--force\n--volumes\n--\n{STALLED_ID}\n"),
+        ]
+    );
+
+    let missing_dir = std::env::current_dir().unwrap().join("no-such-dir");
+    let dir_err = backend
+        .launch_container_in(&missing_dir, "fixture-image", 5)
+        .await;
+    assert!(matches!(dir_err, Err(AgentError::Io(_))));
+
+    let empty_id = backend.launch_container("empty-id", 5).await;
+    assert!(matches!(empty_id, Err(AgentError::Io(_))));
+
+    let bad_cid = std::env::current_dir().unwrap().join("bad-cid");
+    std::fs::write(&bad_cid, "not-a-valid-64-hex-id").unwrap();
+    DockerBackend::cleanup_failed_launch(&bad_cid).await;
+
+    let fail_rm_cid = std::env::current_dir().unwrap().join("fail-rm-cid");
+    std::fs::write(&fail_rm_cid, "f".repeat(64)).unwrap();
+    DockerBackend::cleanup_failed_launch(&fail_rm_cid).await;
+
+    let docker_bin = std::env::current_dir().unwrap().join("docker");
+    let backup_bin = std::env::current_dir().unwrap().join("docker.bak");
+    std::fs::rename(&docker_bin, &backup_bin).unwrap();
+    let spawn_err = backend.launch_container("fixture-image", 5).await;
+    std::fs::rename(&backup_bin, &docker_bin).unwrap();
+    assert!(matches!(spawn_err, Err(AgentError::Io(_))));
 }
 
 async fn verify_docker_backend() {
@@ -133,6 +257,13 @@ async fn verify_docker_backend() {
     assert_eq!(failure.exit_code, 2);
     assert_eq!(failure.stderr, "A se");
     let calls = std::fs::read_to_string("docker-calls").unwrap();
+    let cid_file = calls
+        .lines()
+        .skip_while(|line| *line != "--cidfile")
+        .nth(1)
+        .unwrap();
+    assert!(!Path::new(cid_file).exists());
+    let calls = calls.replacen(&format!("--cidfile\n{cid_file}\n"), "", 1);
     assert_eq!(
         calls,
         concat!(
