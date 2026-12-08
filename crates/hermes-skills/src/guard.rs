@@ -479,13 +479,13 @@ pub fn scan_skill_file(path: &Path, root: &Path) -> Vec<SkillScanFinding> {
     let continued = dns_exfil::continued_argument_lines(&lines);
     for (line_idx, line) in lines.iter().enumerate() {
         for (regex, id, severity, category, detail) in SCAN_PATTERNS.iter() {
-            // A continued line's leading `host` may be an argument word, not the DNS command.
-            let regex = if continued[line_idx] && *id == "dns_exfil" {
-                &*dns_exfil::CONTINUED
+            // `dns_exfil` applies quote- and continuation-aware filtering before matching.
+            let matched = if *id == "dns_exfil" {
+                dns_exfil::matches_line(regex, line, continued[line_idx])
             } else {
-                regex
+                regex.is_match(line)
             };
-            if regex.is_match(line) {
+            if matched {
                 findings.push(finding(
                     id,
                     severity,
