@@ -274,8 +274,8 @@
                 "(empty QR data)",
             ],
         );
-        assert!(output.lines().any(|line| line == "  █▀▄ "));
-        assert!(output.lines().any(|line| line == "  ▀  "));
+        // A real QR code: the top-left finder pattern behind the quiet zone.
+        assert!(output.contains("████ ▄▄▄▄▄ █"));
         assert!(!output.contains("API Connectivity:"));
 
         for (input, message) in [
@@ -320,14 +320,12 @@
         assert_output(
             &output,
             &[
-                "\n  ▀\n",
-                "\n  ██\n",
-                "\n  ▄▀\n",
                 "Bridge returned HTTP 503",
                 "Could not connect to bridge at fixture://",
             ],
         );
         assert_eq!(output.matches("Scan this QR code").count(), 3);
+        assert!(output.matches("████ ▄▄▄▄▄ █").count() >= 3);
     }
 
     async fn whatsapp_qr_bridge(home: &Path) {

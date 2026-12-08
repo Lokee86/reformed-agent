@@ -170,6 +170,7 @@ flate2 = "1"
 tar = "0.4"
 serde_yaml = { workspace = true }
 regex = { workspace = true }
+qrcode = { workspace = true }
 urlencoding = "2"
 hmac = "0.12"
 sha2 = "0.10"

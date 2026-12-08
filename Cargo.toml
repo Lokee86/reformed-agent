@@ -98,6 +98,7 @@ jiff-cron = "0.3"
 
 # Utils
 regex = "1"
+qrcode = { version = "0.15", default-features = false, features = ["std"] }
 async-trait = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 base64 = "0.22"

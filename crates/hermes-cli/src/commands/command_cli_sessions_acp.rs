@@ -1764,54 +1764,61 @@ fn quote_shell_arg(path: &Path) -> String {
     }
 }
 
-/// Render QR data as Unicode block art in the terminal.
-///
-/// Uses a simple bit-encoding approach: each character in the input
-/// string controls whether a "module" is dark or light. Two rows are
-/// packed into one terminal line using half-block characters.
-fn render_qr_to_terminal(data: &str) {
-    // Determine a square side length from the data
-    let len = data.len();
-    let side = (len as f64).sqrt().ceil() as usize;
-    if side == 0 {
+/// Print `data` as a scannable QR code in Unicode half-blocks.
+pub fn render_qr_to_terminal(data: &str) {
+    if data.is_empty() {
         println!("(empty QR data)");
         return;
     }
+    match qr_terminal_art(data) {
+        Ok(art) => println!("{art}"),
+        Err(err) => println!("(cannot draw a QR code: {err})"),
+    }
+}
 
-    let bytes = data.as_bytes();
+/// Light modules on dark, so the code scans on dark terminal themes.
+fn qr_terminal_art(data: &str) -> Result<String, qrcode::types::QrError> {
+    use qrcode::render::unicode::Dense1x2;
+    Ok(qrcode::QrCode::new(data)?
+        .render::<Dense1x2>()
+        .dark_color(Dense1x2::Light)
+        .light_color(Dense1x2::Dark)
+        .build())
+}
 
-    // Dark module = odd byte value, light = even (simple heuristic)
-    let is_dark = |row: usize, col: usize| -> bool {
-        let idx = row * side + col;
-        if idx < bytes.len() {
-            bytes[idx] % 2 == 1
-        } else {
-            false
-        }
-    };
+#[cfg(test)]
+mod terminal_qr_tests {
+    use super::*;
 
-    // Print using half-block characters: each terminal row encodes two QR rows.
-    // ▀ = top dark, bottom light | ▄ = top light, bottom dark
-    // █ = both dark              | ' ' = both light
-    let mut row = 0;
-    while row < side {
-        let mut line = String::new();
-        for col in 0..side {
-            let top = is_dark(row, col);
-            let bottom = if row + 1 < side {
-                is_dark(row + 1, col)
-            } else {
-                false
-            };
-            line.push(match (top, bottom) {
-                (true, true) => '█',
-                (true, false) => '▀',
-                (false, true) => '▄',
-                (false, false) => ' ',
-            });
-        }
-        println!("  {}", line);
-        row += 2;
+    #[test]
+    fn qr_art_matches_the_qrcode_readme_fixture() {
+        // The qrcode crate's README output for "mow mow".
+        let expected = "\
+█████████████████████████████
+█████████████████████████████
+████ ▄▄▄▄▄ █ ▀▀▀▄█ ▄▄▄▄▄ ████
+████ █   █ █▀ ▀ ▀█ █   █ ████
+████ █▄▄▄█ ██▄  ▀█ █▄▄▄█ ████
+████▄▄▄▄▄▄▄█ ▀▄▀ █▄▄▄▄▄▄▄████
+████▄▀ ▄▀ ▄ █▄█  ▀ ▀█ █▄ ████
+████▄██▄▄▀▄▄▀█▄ ██▀▀█▀▄▄▄████
+█████▄▄▄█▄▄█  ▀▀▄█▀▀▀▄█▄▄████
+████ ▄▄▄▄▄ █   ▄▄██▄ ▄ ▀▀████
+████ █   █ █▀▄▄▀▄▄ ▄▄▄▄ ▄████
+████ █▄▄▄█ █▄  █▄▀▄▀██▄█▀████
+████▄▄▄▄▄▄▄█▄████▄█▄██▄██████
+█████████████████████████████
+▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀";
+        assert_eq!(qr_terminal_art("mow mow").unwrap(), expected);
+    }
+
+    #[test]
+    fn render_qr_reports_empty_and_oversized_data() {
+        let oversized = "x".repeat(8000);
+        assert!(qr_terminal_art(&oversized).is_err());
+        render_qr_to_terminal("");
+        render_qr_to_terminal("https://example.com/link");
+        render_qr_to_terminal(&oversized);
     }
 }
 

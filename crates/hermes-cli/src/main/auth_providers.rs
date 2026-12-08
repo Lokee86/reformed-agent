@@ -1222,44 +1222,6 @@ fn weixin_extract_string(v: &serde_json::Value, keys: &[&str]) -> Option<String>
     None
 }
 
-fn render_qr_to_terminal(data: &str) {
-    let len = data.len();
-    let side = (len as f64).sqrt().ceil() as usize;
-    if side == 0 {
-        println!("(empty QR data)");
-        return;
-    }
-    let bytes = data.as_bytes();
-    let is_dark = |row: usize, col: usize| -> bool {
-        let idx = row * side + col;
-        if idx < bytes.len() {
-            bytes[idx] % 2 == 1
-        } else {
-            false
-        }
-    };
-    let mut row = 0;
-    while row < side {
-        let mut line = String::new();
-        for col in 0..side {
-            let top = is_dark(row, col);
-            let bottom = if row + 1 < side {
-                is_dark(row + 1, col)
-            } else {
-                false
-            };
-            line.push(match (top, bottom) {
-                (true, true) => '█',
-                (true, false) => '▀',
-                (false, true) => '▄',
-                (false, false) => ' ',
-            });
-        }
-        println!("  {}", line);
-        row += 2;
-    }
-}
-
 async fn weixin_qr_login_flow(
     base_url: &str,
     start_ep: &str,

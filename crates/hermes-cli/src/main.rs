@@ -49,6 +49,7 @@ use hermes_cli::cli::{
     SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs, UpArgs, UpdateArgs,
     VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
 };
+use hermes_cli::commands::render_qr_to_terminal;
 use hermes_cli::config_env::hydrate_env_from_config;
 use hermes_cli::model_switch::{
     cached_provider_catalog_status, format_stale_auxiliary_warning, normalize_provider_model,
