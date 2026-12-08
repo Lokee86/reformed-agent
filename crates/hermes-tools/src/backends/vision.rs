@@ -1,6 +1,6 @@
 //! Real vision backend: call OpenAI-compatible multimodal API.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -13,7 +13,7 @@ use hermes_core::ToolError;
 
 /// Vision backend that calls an OpenAI-compatible vision endpoint.
 pub struct OpenAiVisionBackend {
-    client: Client,
+    client: Result<Client, String>,
     api_key: String,
     base_url: String,
     model: String,
@@ -27,10 +27,50 @@ struct VisionEndpointConfig {
     model: String,
 }
 
+fn build_vision_http_client(base_url: &str) -> Result<Client, ToolError> {
+    if !cloud_escalation_is_never() {
+        return Ok(Client::new());
+    }
+    if !is_strict_loopback_vision_url(base_url) {
+        return Err(ToolError::ExecutionFailed(
+            "Vision endpoint blocked by cloud_escalation=never: non-loopback base_url is not allowed"
+                .into(),
+        ));
+    }
+    let mut builder = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy();
+    let parsed =
+        reqwest::Url::parse(base_url.trim()).expect("strict loopback vision URL already validated");
+    if parsed
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
+    {
+        let port = parsed.port_or_known_default().unwrap_or(11434);
+        builder = builder.resolve(
+            "localhost",
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+        );
+    }
+    builder
+        .build()
+        .map_err(|e| ToolError::ExecutionFailed(format!("Vision client setup failed: {e}")))
+}
+
 impl OpenAiVisionBackend {
     pub fn new(api_key: String, base_url: String, model: String) -> Self {
+        let client = build_vision_http_client(&base_url).map_err(|e| e.to_string());
+        Self::with_client(client, api_key, base_url, model)
+    }
+
+    fn with_client(
+        client: Result<Client, String>,
+        api_key: String,
+        base_url: String,
+        model: String,
+    ) -> Self {
         Self {
-            client: Client::new(),
+            client,
             api_key,
             base_url,
             model,
@@ -39,7 +79,13 @@ impl OpenAiVisionBackend {
 
     pub fn from_env() -> Result<Self, ToolError> {
         let cfg = VisionEndpointConfig::from_env()?;
-        Ok(Self::new(cfg.api_key, cfg.base_url, cfg.model))
+        let client = build_vision_http_client(&cfg.base_url)?;
+        Ok(Self::with_client(
+            Ok(client),
+            cfg.api_key,
+            cfg.base_url,
+            cfg.model,
+        ))
     }
 
     async fn encode_image_if_local(&self, image_url: &str) -> Result<Value, ToolError> {
@@ -77,20 +123,32 @@ impl VisionEndpointConfig {
                 }
             });
         let provider = canonical_vision_provider(&provider);
-        let base_url = explicit_base_url
-            .or_else(|| {
-                if provider == "openai" {
-                    env_nonempty(&["OPENAI_BASE_URL"])
-                } else {
-                    None
-                }
-            })
-            .or_else(|| default_vision_base_url(&provider).map(str::to_string))
-            .ok_or_else(|| {
-                ToolError::ExecutionFailed(format!(
-                    "Unsupported vision provider `{provider}`; set AUXILIARY_VISION_BASE_URL for OpenAI-compatible custom endpoints"
-                ))
-            })?;
+        let base_url = if provider == "ollama" {
+            env_nonempty(&["OLLAMA_VISION_BASE_URL"])
+                .or(explicit_base_url)
+                .or_else(|| env_nonempty(&["OLLAMA_BASE_URL"]))
+                .or_else(|| default_vision_base_url(&provider).map(str::to_string))
+        } else {
+            explicit_base_url
+                .or_else(|| {
+                    if provider == "openai" {
+                        env_nonempty(&["OPENAI_BASE_URL"])
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| default_vision_base_url(&provider).map(str::to_string))
+        }
+        .ok_or_else(|| {
+            ToolError::ExecutionFailed(format!(
+                "Unsupported vision provider `{provider}`; set AUXILIARY_VISION_BASE_URL for OpenAI-compatible custom endpoints"
+            ))
+        })?;
+        if cloud_escalation_is_never() && !is_strict_loopback_vision_url(&base_url) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Vision endpoint for provider `{provider}` blocked by cloud_escalation=never: non-loopback base_url is not allowed"
+            )));
+        }
         let api_key = env_nonempty(&["AUXILIARY_VISION_API_KEY", "VISION_API_KEY"])
             .or_else(|| provider_vision_api_key(&provider))
             .ok_or_else(|| {
@@ -98,13 +156,19 @@ impl VisionEndpointConfig {
                     "No API key configured for vision provider `{provider}`; set AUXILIARY_VISION_API_KEY or the provider-specific key"
                 ))
             })?;
-        let model = env_nonempty(&["AUXILIARY_VISION_MODEL", "VISION_MODEL"])
-            .or_else(|| default_vision_model(&provider).map(str::to_string))
-            .ok_or_else(|| {
-                ToolError::ExecutionFailed(format!(
-                    "No vision model configured for provider `{provider}`; set AUXILIARY_VISION_MODEL"
-                ))
-            })?;
+        let model = if provider == "ollama" {
+            env_nonempty(&["OLLAMA_VISION_MODEL"])
+                .or_else(|| env_nonempty(&["AUXILIARY_VISION_MODEL", "VISION_MODEL"]))
+                .or_else(|| default_vision_model(&provider).map(str::to_string))
+        } else {
+            env_nonempty(&["AUXILIARY_VISION_MODEL", "VISION_MODEL"])
+                .or_else(|| default_vision_model(&provider).map(str::to_string))
+        }
+        .ok_or_else(|| {
+            ToolError::ExecutionFailed(format!(
+                "No vision model configured for provider `{provider}`; set AUXILIARY_VISION_MODEL"
+            ))
+        })?;
         Ok(Self {
             provider,
             api_key,
@@ -131,8 +195,37 @@ fn canonical_vision_provider(raw: &str) -> String {
         "custom" | "openai-compatible" | "openai-compatible-endpoint" => "custom".to_string(),
         "x-ai" | "grok" => "xai".to_string(),
         "z-ai" | "glm" => "zai".to_string(),
+        "ollama" | "ollama-local" => "ollama".to_string(),
         other => other.to_string(),
     }
+}
+
+fn cloud_escalation_is_never() -> bool {
+    env_nonempty(&["HERMES_CLOUD_ESCALATION"]).is_some_and(|raw| {
+        matches!(
+            raw.to_ascii_lowercase().as_str(),
+            "never" | "ask" | "off" | "disabled" | "false" | "0"
+        )
+    })
+}
+
+fn is_strict_loopback_vision_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return false;
+    }
+    parsed.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
 }
 
 fn default_vision_base_url(provider: &str) -> Option<&'static str> {
@@ -145,6 +238,7 @@ fn default_vision_base_url(provider: &str) -> Option<&'static str> {
         "zai" => Some("https://api.z.ai/api/paas/v4"),
         "gmi" => Some("https://api.gmi-serving.com/v1"),
         "huggingface" => Some("https://router.huggingface.co/v1"),
+        "ollama" => Some("http://127.0.0.1:11434/v1"),
         "custom" => None,
         _ => None,
     }
@@ -159,12 +253,16 @@ fn default_vision_model(provider: &str) -> Option<&'static str> {
         "xai" => Some("grok-2-vision-1212"),
         "zai" => Some("glm-4.5v"),
         "gmi" => Some("google/gemini-2.5-flash"),
+        "ollama" => Some("llava"),
         "huggingface" => None,
         _ => None,
     }
 }
 
 fn provider_vision_api_key(provider: &str) -> Option<String> {
+    if provider == "ollama" {
+        return env_nonempty(&["OLLAMA_API_KEY"]).or_else(|| Some("ollama".to_string()));
+    }
     let keys: &[&str] = match provider {
         "openai" | "custom" => &["HERMES_OPENAI_API_KEY", "OPENAI_API_KEY"],
         "openrouter" => &["OPENROUTER_API_KEY"],
@@ -233,6 +331,10 @@ pub(crate) fn vision_response_content(data: &Value) -> String {
 #[async_trait]
 impl VisionBackend for OpenAiVisionBackend {
     async fn analyze(&self, image_url: &str, question: &str) -> Result<String, ToolError> {
+        let client = self
+            .client
+            .as_ref()
+            .map_err(|msg| ToolError::ExecutionFailed(msg.clone()))?;
         let image_content = self.encode_image_if_local(image_url).await?;
 
         let body = json!({
@@ -247,8 +349,7 @@ impl VisionBackend for OpenAiVisionBackend {
             "max_tokens": 1024,
         });
 
-        let resp = self
-            .client
+        let resp = client
             .post(format!("{}/chat/completions", self.base_url))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
@@ -334,11 +435,11 @@ mod tests {
                 .await;
         }
         let backend = OpenAiVisionBackend {
-            client: Client::builder()
+            client: Ok(Client::builder()
                 .no_proxy()
                 .timeout(std::time::Duration::from_secs(3))
                 .build()
-                .unwrap(),
+                .unwrap()),
             api_key: "fixture".into(),
             base_url: api.uri(),
             model: "fixture-model".into(),
@@ -390,14 +491,14 @@ mod tests {
         assert!(!error.contains(key), "{error}");
     }
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    struct EnvGuard {
+    pub(super) struct EnvGuard {
         previous: Vec<(&'static str, Option<String>)>,
     }
 
     impl EnvGuard {
-        fn clear(keys: &[&'static str]) -> Self {
+        pub(super) fn clear(keys: &[&'static str]) -> Self {
             let previous = keys
                 .iter()
                 .map(|key| (*key, std::env::var(key).ok()))
@@ -521,6 +622,7 @@ mod tests {
             "HERMES_OPENAI_API_KEY",
             "OPENAI_API_KEY",
             "OPENAI_BASE_URL",
+            "HERMES_CLOUD_ESCALATION",
         ];
         let _guard = EnvGuard::clear(&keys);
         std::env::set_var("HERMES_OPENAI_API_KEY", "sk-openai");
@@ -543,6 +645,7 @@ mod tests {
             "AUXILIARY_VISION_API_KEY",
             "AUXILIARY_VISION_MODEL",
             "OPENROUTER_API_KEY",
+            "HERMES_CLOUD_ESCALATION",
         ];
         let _guard = EnvGuard::clear(&keys);
         std::env::set_var("AUXILIARY_VISION_PROVIDER", "openrouter");
@@ -567,6 +670,7 @@ mod tests {
             "AUXILIARY_VISION_MODEL",
             "HERMES_OPENAI_API_KEY",
             "OPENAI_API_KEY",
+            "HERMES_CLOUD_ESCALATION",
         ];
         let _guard = EnvGuard::clear(&keys);
         std::env::set_var("AUXILIARY_VISION_BASE_URL", "https://vision.local/v1/");
@@ -672,5 +776,10 @@ mod tests {
             OpenAiVisionBackend::from_env(),
             Err(ToolError::ExecutionFailed(message)) if message.contains("No vision model configured for provider `huggingface`")
         ));
+        assert!(build_vision_http_client("http://localhost:11434/v1").is_ok());
     }
 }
+
+#[cfg(test)]
+#[path = "vision_ollama_tests.rs"]
+mod ollama_tests;

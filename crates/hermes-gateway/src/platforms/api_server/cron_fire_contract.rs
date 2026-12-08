@@ -113,7 +113,11 @@ async fn cron_fire_verifies_claims_and_dispatches_only_a_current_job() {
         .set_completion_broadcast(completion);
     let job_id = state
         .cron_scheduler
-        .create_job(hermes_cron::CronJob::new("0 * * * *", "summarise fixture"))
+        .create_job(
+            hermes_cron::CronJob::new("0 * * * *", "summarise fixture").with_owner(
+                hermes_cron::CronJobOwner::local_cli(vec!["read_file".into()]),
+            ),
+        )
         .await
         .expect("create local job");
     let scheduled = state
@@ -125,7 +129,11 @@ async fn cron_fire_verifies_claims_and_dispatches_only_a_current_job() {
         .expect("scheduled time");
     let stale_job_id = state
         .cron_scheduler
-        .create_job(hermes_cron::CronJob::new("15 * * * *", "ignore stale fire"))
+        .create_job(
+            hermes_cron::CronJob::new("15 * * * *", "ignore stale fire").with_owner(
+                hermes_cron::CronJobOwner::local_cli(vec!["read_file".into()]),
+            ),
+        )
         .await
         .expect("create second local job");
 

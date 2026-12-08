@@ -12,6 +12,7 @@ pub mod chronos;
 pub mod cli_support;
 pub mod completion;
 pub mod job;
+pub mod owner;
 pub mod persistence;
 pub mod runner;
 pub mod scheduler;
@@ -30,8 +31,11 @@ pub use chronos::{
 pub use cli_support::{cron_scheduler_for_data_dir, MinimalCronLlm};
 pub use completion::CronCompletionEvent;
 pub use job::{CronJob, DeliverConfig, DeliverTarget, JobStatus, ModelConfig};
+pub use owner::{
+    validate_and_intersect_owner, validate_owner_update, CronJobOwner, LOCAL_CLI_OWNER_PLATFORM,
+};
 pub use persistence::{FileJobPersistence, JobPersistence, SqliteJobPersistence};
-pub use runner::{CronRunner, CRON_HARD_DISABLED_TOOLS};
+pub use runner::{configured_cron_tool_scope, CronRunner, CRON_HARD_DISABLED_TOOLS};
 pub use scheduler::{CronError, CronScheduler, ManagedCronProvider};
 pub use suggestions::{
     SuggestionError, SuggestionJobSpec, SuggestionRecord, SuggestionStatus, SuggestionStore,

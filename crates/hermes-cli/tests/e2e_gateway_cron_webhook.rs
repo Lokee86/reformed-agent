@@ -82,7 +82,9 @@ mod unix {
         let cron_dir = home.join("cron");
         fs::create_dir_all(&cron_dir).expect("cron dir");
 
-        let mut job = CronJob::new("0 * * * *", "e2e cron webhook probe");
+        let mut job = CronJob::new("0 * * * *", "e2e cron webhook probe").with_owner(
+            hermes_cron::CronJobOwner::local_cli(vec!["read_file".to_string()]),
+        );
         job.id = "e2e-gateway-webhook-job".to_string();
         job.next_run = Some(Timestamp::now() - SignedDuration::from_mins(5));
         job.repeat = Some(1);

@@ -688,9 +688,10 @@ impl CronScheduler {
         updated.validate().map_err(CronError::InvalidJob)?;
 
         let mut guard = self.jobs.lock().await;
-        if !guard.contains_key(id) {
-            return Err(CronError::JobNotFound(id.to_string()));
-        }
+        let existing = guard
+            .get(id)
+            .ok_or_else(|| CronError::JobNotFound(id.to_string()))?;
+        crate::owner::validate_owner_update(existing.owner.as_ref(), updated.owner.as_ref())?;
 
         // Ensure the ID stays consistent
         let mut job = updated;

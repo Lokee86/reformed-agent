@@ -132,7 +132,10 @@ async fn run_cron(
                     ));
                 }
             };
-            let mut job = hermes_cron::CronJob::new(schedule, prompt);
+            let cfg = load_config(cli.config_dir.as_deref())
+                .map_err(|e| AgentError::Config(e.to_string()))?;
+            let owner = resolve_cli_cron_owner(&cfg)?;
+            let mut job = hermes_cron::CronJob::new(schedule, prompt).with_owner(owner);
             if let Some(name) = name.filter(|s| !s.trim().is_empty()) {
                 job.name = Some(name);
             }
@@ -1111,6 +1114,35 @@ async fn run_lumio(action: Option<String>, model: Option<String>) -> Result<(), 
     Ok(())
 }
 
+fn resolve_cli_cron_owner(
+    cfg: &hermes_config::GatewayConfig,
+) -> Result<hermes_cron::CronJobOwner, AgentError> {
+    let tool_scope = hermes_cron::configured_cron_tool_scope(cfg);
+    if tool_scope.is_empty() {
+        return Err(AgentError::Config(
+            "cron create: no tools are authorised by the current cron platform configuration"
+                .into(),
+        ));
+    }
+    Ok(hermes_cron::CronJobOwner::local_cli(tool_scope))
+}
+
 #[cfg(test)]
 #[path = "cron_webhook_coverage_gen.rs"]
 mod coverage_gen;
+
+#[cfg(test)]
+mod cron_owner_cli_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_cli_cron_owner_fails_closed_on_empty_scope() {
+        let mut cfg = hermes_config::GatewayConfig::default();
+        cfg.platform_toolsets
+            .insert("cron".to_string(), vec!["cronjob".to_string()]);
+        assert!(resolve_cli_cron_owner(&cfg).is_err());
+        assert!(resolve_cli_cron_owner(&hermes_config::GatewayConfig::default())
+            .unwrap()
+            .is_local_cli());
+    }
+}

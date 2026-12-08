@@ -356,7 +356,9 @@ async fn script_only_jobs_report_a_timeout_and_a_missing_shell() {
 
     let temp = tempfile::tempdir().unwrap();
     let _timeout = TempEnv::remove("HERMES_CRON_SCRIPT_TIMEOUT");
-    let mut job = CronJob::new("* * * * *", "Prepare the daily summary");
+    let mut job = CronJob::new("* * * * *", "Prepare the daily summary").with_owner(
+        crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+    );
     job.no_agent = true;
     job.script = Some("exec sleep 2".into());
     job.script_shell = Some("/bin/sh".into());

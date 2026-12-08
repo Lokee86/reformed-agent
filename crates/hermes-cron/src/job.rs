@@ -181,6 +181,9 @@ pub struct CronJob {
     /// Last assistant output captured from this job's most recent successful run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_output: Option<String>,
+    /// Recorded creator ownership and concrete tool-scope snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<crate::owner::CronJobOwner>,
 }
 
 fn default_job_status() -> JobStatus {
@@ -218,7 +221,14 @@ impl CronJob {
             workdir: None,
             context_from: None,
             last_output: None,
+            owner: None,
         }
+    }
+
+    /// Attach a recorded creator owner to this cron job.
+    pub fn with_owner(mut self, owner: crate::owner::CronJobOwner) -> Self {
+        self.owner = Some(owner);
+        self
     }
 
     /// Validate the cron job definition.

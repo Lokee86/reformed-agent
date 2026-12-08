@@ -1003,10 +1003,12 @@
             &tools,
         );
         let job_id = scheduler
-            .create_job(hermes_cron::CronJob::new(
-                "0 * * * *",
-                "prove live cron provider wiring",
-            ))
+            .create_job(
+                hermes_cron::CronJob::new("0 * * * *", "prove live cron provider wiring")
+                    .with_owner(hermes_cron::CronJobOwner::local_cli(vec![
+                        "browser_navigate".into(),
+                    ])),
+            )
             .await
             .expect("create cron job");
         let result = scheduler.run_job(&job_id).await.expect("run cron job");
@@ -1262,7 +1264,14 @@
             &tools,
         );
         let job_id = scheduler
-            .create_job(hermes_cron::CronJob::new("0 * * * *", "trigger review"))
+            .create_job(
+                hermes_cron::CronJob::new("0 * * * *", "trigger review").with_owner(
+                    hermes_cron::CronJobOwner::local_cli(vec![
+                        "probe_allowed".into(),
+                        "skill_manage".into(),
+                    ]),
+                ),
+            )
             .await
             .expect("create job");
         scheduler.run_job(&job_id).await.expect("run job");
@@ -1391,7 +1400,10 @@
             &tools,
         );
         let job_id = scheduler
-            .create_job(hermes_cron::CronJob::new("0 * * * *", "check mcp scope"))
+            .create_job(
+                hermes_cron::CronJob::new("0 * * * *", "check mcp scope")
+                    .with_owner(hermes_cron::CronJobOwner::local_cli(vec!["mcp".into()])),
+            )
             .await
             .expect("create job");
         let result = scheduler.run_job(&job_id).await.expect("run job");

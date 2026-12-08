@@ -238,6 +238,27 @@ fn cron_error_to_http(error: CronError) -> (HttpStatus, serde_json::Value) {
     }
 }
 
+fn resolve_api_cron_owner<E: std::fmt::Display>(
+    config_result: Result<hermes_config::GatewayConfig, E>,
+) -> Result<hermes_cron::CronJobOwner, serde_json::Value> {
+    let cfg = config_result.map_err(|err| {
+        api_error(
+            format!("failed to load config for cron tool scope: {err}"),
+            "server_error",
+            500,
+        )
+    })?;
+    let tool_scope = hermes_cron::configured_cron_tool_scope(&cfg);
+    if tool_scope.is_empty() {
+        return Err(api_error(
+            "no tools are authorised by the current cron platform configuration",
+            "server_error",
+            500,
+        ));
+    }
+    Ok(hermes_cron::CronJobOwner::local_cli(tool_scope))
+}
+
 fn validate_api_cron_create(req: ApiCronJobCreateRequest) -> Result<CronJob, serde_json::Value> {
     let name = req
         .name
@@ -281,7 +302,8 @@ fn validate_api_cron_create(req: ApiCronJobCreateRequest) -> Result<CronJob, ser
         ));
     }
 
-    let mut job = CronJob::new(schedule, prompt);
+    let owner = resolve_api_cron_owner(hermes_config::load_config(None))?;
+    let mut job = CronJob::new(schedule, prompt).with_owner(owner);
     job.name = Some(name);
     job.deliver = match req.deliver.as_ref() {
         Some(raw) => parse_api_deliver_config(Some(raw))

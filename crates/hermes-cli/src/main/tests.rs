@@ -1394,7 +1394,15 @@ mod tests {
         std::fs::create_dir_all(&data_dir).expect("cron dir");
         let scheduler = build_live_cron_scheduler(&cli, &data_dir).expect("live cron scheduler");
         let job_id = scheduler
-            .create_job(hermes_cron::CronJob::new("0 * * * *", "live cron scope"))
+            .create_job(
+                hermes_cron::CronJob::new("0 * * * *", "live cron scope").with_owner(
+                    hermes_cron::CronJobOwner::local_cli(vec![
+                        "skill_manage".into(),
+                        "skill_view".into(),
+                        "skills_list".into(),
+                    ]),
+                ),
+            )
             .await
             .expect("create job");
         scheduler.run_job(&job_id).await.expect("run job");
@@ -1471,7 +1479,15 @@ mod tests {
         let scheduler = CronScheduler::new(persistence, runner);
 
         let job_id = scheduler
-            .create_job(hermes_cron::CronJob::new("0 * * * *", "gateway cron scope"))
+            .create_job(
+                hermes_cron::CronJob::new("0 * * * *", "gateway cron scope").with_owner(
+                    hermes_cron::CronJobOwner::local_cli(vec![
+                        "skill_manage".into(),
+                        "skill_view".into(),
+                        "skills_list".into(),
+                    ]),
+                ),
+            )
             .await
             .expect("create job");
         scheduler.run_job(&job_id).await.expect("run job");

@@ -61,7 +61,10 @@ async fn guard_decides_before_a_cron_script_runs() {
     )
     .unwrap();
     let runner = CronRunner::new(Arc::new(NoModel), Arc::new(ToolRegistry::new()));
-    let mut job = CronJob::new("* * * * *", "unused");
+    let mut job =
+        CronJob::new("* * * * *", "unused").with_owner(hermes_cron::CronJobOwner::local_cli(vec![
+            "read_file".into(),
+        ]));
     job.no_agent = true;
     job.script = Some("touch ran".into());
     job.script_shell = Some("sh".into());
