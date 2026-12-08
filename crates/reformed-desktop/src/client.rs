@@ -107,6 +107,10 @@ pub struct Notification {
     pub session_id: Option<String>,
     pub seq: Option<u64>,
     #[serde(default)]
+    pub replay_epoch: Option<String>,
+    #[serde(default)]
+    pub admission_id: Option<String>,
+    #[serde(default)]
     pub payload: Value,
 }
 
@@ -115,7 +119,11 @@ pub struct Notification {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// The version check passed and the gateway announced itself on the canonical wire.
-    Connected { run: u64, version: String },
+    Connected {
+        run: u64,
+        version: String,
+        replay_epoch: String,
+    },
     Gateway {
         run: u64,
         notification: Notification,

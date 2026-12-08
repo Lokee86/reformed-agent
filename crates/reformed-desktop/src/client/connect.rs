@@ -29,7 +29,7 @@ pub(super) async fn open(
     addr: SocketAddr,
     token: Token,
     options: &Options,
-) -> Result<(Socket, String), Error> {
+) -> Result<(Socket, String, String), Error> {
     if !addr.ip().is_loopback() {
         return Err(Error::NotLoopback);
     }
@@ -66,7 +66,10 @@ pub(super) async fn open(
     let (mut socket, _) = within(limit, upgrade).await?;
     let first = within(limit, async { socket.next().await.ok_or(Error::Closed) }).await?;
     match first.map_err(error)? {
-        Message::Text(text) if wire::is_ready(text.as_str()) => Ok((socket, version)),
+        Message::Text(text) => match wire::ready_epoch(text.as_str()) {
+            Some(replay_epoch) => Ok((socket, version, replay_epoch)),
+            None => Err(Error::Protocol("the engine did not announce itself")),
+        },
         _ => Err(Error::Protocol("the engine did not announce itself")),
     }
 }

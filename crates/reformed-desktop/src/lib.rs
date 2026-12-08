@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod bridge;
+pub mod chat;
 pub mod client;
 pub mod engine;
 pub mod fonts;

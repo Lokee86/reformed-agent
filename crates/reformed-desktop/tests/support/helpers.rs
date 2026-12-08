@@ -74,7 +74,7 @@ pub fn disconnected(events: &mut Events) -> Error {
 /// The next event, which must be `Connected`: the run it belongs to.
 pub fn connected_run(events: &mut Events) -> u64 {
     match next(events) {
-        Event::Connected { run, version } => {
+        Event::Connected { run, version, .. } => {
             assert_eq!(version, VERSION);
             run
         }

@@ -56,8 +56,20 @@ pub(super) fn parse(text: &str) -> Result<Frame, Error> {
     }
 }
 
-/// True for the first frame of the canonical wire: `gateway.ready` with `session_authority`.
-pub(super) fn is_ready(text: &str) -> bool {
-    matches!(parse(text), Ok(Frame::Event(event))
-        if event.kind == "gateway.ready" && event.payload["session_authority"] == true)
+/// Returns the gateway's `replay_epoch` for the first frame of the canonical wire:
+/// `gateway.ready` with `session_authority`.
+pub(super) fn ready_epoch(text: &str) -> Option<String> {
+    match parse(text) {
+        Ok(Frame::Event(event))
+            if event.kind == "gateway.ready" && event.payload["session_authority"] == true =>
+        {
+            Some(
+                event.payload["replay_epoch"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        }
+        _ => None,
+    }
 }

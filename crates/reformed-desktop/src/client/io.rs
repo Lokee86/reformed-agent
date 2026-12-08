@@ -112,8 +112,16 @@ pub(super) async fn run(
         };
         match connect::open(addr, token, &options).await {
             Err(error) => out.event(Event::Disconnected { run, error }, 0).await,
-            Ok((socket, version)) => {
-                out.event(Event::Connected { run, version }, 0).await;
+            Ok((socket, version, replay_epoch)) => {
+                out.event(
+                    Event::Connected {
+                        run,
+                        version,
+                        replay_epoch,
+                    },
+                    0,
+                )
+                .await;
                 let (error, again) = session(run, socket, &mut commands, &out, &options).await;
                 out.event(Event::Disconnected { run, error }, 0).await;
                 next = again;
