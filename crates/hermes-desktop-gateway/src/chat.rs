@@ -66,6 +66,9 @@ mod tools_approval_tests;
 mod tools_offered_tests;
 #[cfg(test)]
 mod tools_tests;
+mod verify_key;
+#[cfg(test)]
+mod verify_key_tests;
 use admissions::{Admissions, Row};
 use canonical::{Admission, STORAGE_UNAVAILABLE};
 pub(crate) use session::LiveSession;
@@ -204,6 +207,7 @@ const AREAS: &[&[(&str, Handler)]] = &[
     host::METHODS,
     session_list::METHODS,
     setup_status::METHODS,
+    verify_key::METHODS,
     crate::config_get::METHODS,
 ];
 
