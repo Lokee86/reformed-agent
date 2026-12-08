@@ -7,6 +7,33 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// How long a key sits out after HTTP 429 without a numeric `Retry-After`;
+/// the same TTL `hermes-intelligence` gives a 429-exhausted key.
+const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(3600);
+/// Upper bound on a parsed `Retry-After` header so an oversized server value
+/// cannot overflow `Instant` or bench a key indefinitely.
+const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
+
+/// Skip `key` in `pool` after an HTTP 429, for `Retry-After` seconds (capped)
+/// when the server gives them.
+pub(crate) fn mark_if_rate_limited(
+    pool: Option<&CredentialPool>,
+    key: &str,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) {
+    if let Some(pool) = pool.filter(|_| status == reqwest::StatusCode::TOO_MANY_REQUESTS) {
+        let cooldown = headers
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .map_or(RATE_LIMIT_COOLDOWN, |secs| {
+                Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS))
+            });
+        pool.mark_rate_limited(key, cooldown);
+    }
+}
+
 /// Manages multiple API keys with round-robin selection and rate-limit tracking.
 #[derive(Debug)]
 pub struct CredentialPool {
@@ -123,10 +150,14 @@ impl CredentialPool {
     /// Mark a key as rate-limited for the given duration.
     pub fn mark_rate_limited(&self, key: &str, duration: Duration) {
         if let Ok(mut inner) = self.inner.lock() {
-            let until = Instant::now() + duration;
+            let now = Instant::now();
+            let until = now
+                .checked_add(duration)
+                .unwrap_or(now + RATE_LIMIT_COOLDOWN);
             for entry in &mut inner.keys {
                 if entry.key == key {
-                    entry.rate_limited_until = Some(until);
+                    entry.rate_limited_until =
+                        Some(entry.rate_limited_until.map_or(until, |cur| cur.max(until)));
                     break;
                 }
             }
@@ -305,6 +336,86 @@ mod tests {
         assert_eq!(pooled.active(Some(&pool), "old-token"), None);
         assert!(!pooled.replace(Some(&pool), "new-token"));
         assert_eq!(pooled.effective(Some(&pool), "old-token"), "pool-key");
+    }
+
+    #[test]
+    fn a_429_benches_the_key_and_other_statuses_do_not() {
+        use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+        use reqwest::StatusCode;
+
+        let pool = CredentialPool::new(vec!["key-a".into(), "key-b".into()]);
+        let mut retry_now = HeaderMap::new();
+        retry_now.insert(RETRY_AFTER, HeaderValue::from_static("0"));
+        mark_if_rate_limited(
+            Some(&pool),
+            "key-a",
+            StatusCode::TOO_MANY_REQUESTS,
+            &retry_now,
+        );
+        mark_if_rate_limited(
+            Some(&pool),
+            "key-b",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &HeaderMap::new(),
+        );
+        // Full round-robin proves neither key is benched (Retry-After: 0 and HTTP 500).
+        assert_eq!(pool.get_key(), "key-a");
+        assert_eq!(pool.get_key(), "key-b");
+        assert_eq!(
+            pool.get_key(),
+            "key-a",
+            "Retry-After: 0 frees the key across rotation"
+        );
+
+        mark_if_rate_limited(
+            Some(&pool),
+            "key-b",
+            StatusCode::TOO_MANY_REQUESTS,
+            &HeaderMap::new(),
+        );
+        assert_eq!(pool.get_key(), "key-a");
+        assert_eq!(
+            pool.get_key(),
+            "key-a",
+            "key-b sits out the default cooldown"
+        );
+
+        let mut retry_positive = HeaderMap::new();
+        retry_positive.insert(RETRY_AFTER, HeaderValue::from_static("60"));
+        mark_if_rate_limited(
+            Some(&pool),
+            "key-a",
+            StatusCode::TOO_MANY_REQUESTS,
+            &retry_positive,
+        );
+        assert!(!pool.has_available(), "positive Retry-After benches key-a");
+
+        // Oversized Retry-After and Duration::MAX must cap/fallback without panicking or poisoning.
+        let mut retry_huge = HeaderMap::new();
+        retry_huge.insert(
+            RETRY_AFTER,
+            HeaderValue::from_static("18446744073709551615"),
+        );
+        mark_if_rate_limited(
+            Some(&pool),
+            "key-a",
+            StatusCode::TOO_MANY_REQUESTS,
+            &retry_huge,
+        );
+        pool.mark_rate_limited("key-b", Duration::MAX);
+        assert_eq!(pool.len(), 2, "pool mutex must remain unpoisoned");
+
+        // A shorter concurrent 429 cooldown must not shorten an existing longer cooldown.
+        mark_if_rate_limited(
+            Some(&pool),
+            "key-a",
+            StatusCode::TOO_MANY_REQUESTS,
+            &retry_now,
+        );
+        assert!(
+            !pool.has_available(),
+            "shorter cooldown must not overwrite existing longer cooldown"
+        );
     }
 
     #[test]

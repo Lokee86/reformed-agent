@@ -768,6 +768,7 @@ impl LlmProvider for AnthropicProvider {
             .await?;
 
         self.update_rate_limit(resp.headers());
+        mark_if_rate_limited(self.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -851,6 +852,7 @@ impl LlmProvider for AnthropicProvider {
             };
 
             provider.update_rate_limit(resp.headers());
+            mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
 
             let mut events = match SseEvents::open(resp).await {
                 Ok(events) => events,
