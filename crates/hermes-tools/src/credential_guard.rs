@@ -72,6 +72,13 @@ const WRITE_DENY_PREFIX_ABSOLUTE: &[&str] = &[
 /// resolved form of every temporary path would otherwise hit the
 /// `/private/var` deny.
 const WRITE_ALLOW_UNDER_DENIED_PREFIX: &[&str] = &["/private/var/folders", "/private/var/tmp"];
+/// Device and kernel pseudo-filesystems: a write there drives a device or the
+/// kernel rather than storing a file. Compared by `store_key`, so a case
+/// spelling cannot step around them.
+const WRITE_DENY_PSEUDO_FS: &[&str] = &["/dev", "/proc", "/sys"];
+/// Ordinary tmpfs scratch under `/dev`. Compared exactly, as folding case
+/// would widen an exemption; a link in it is judged by where it leads.
+const WRITE_ALLOW_PSEUDO_FS: &str = "/dev/shm";
 const WRITE_DENY_HOME_EXACT: &[&str] = &[
     ".netrc",
     ".bashrc",
@@ -303,6 +310,13 @@ impl CredentialGuard {
     /// Returns `Err(ToolError)` if the target is a protected file or if the
     /// content contains detectable secrets (when content scanning is enabled).
     pub fn check_write_access(&self, path: &Path, content: &str) -> Result<(), ToolError> {
+        if is_pseudo_fs_write(path) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Write denied: '{}' is a device or kernel pseudo-filesystem path. \
+                 Use the terminal tool if you need to write to a device or kernel file.",
+                path.display()
+            )));
+        }
         if is_write_denied(path) {
             return Err(ToolError::ExecutionFailed(format!(
                 "Write denied: '{}' is a protected system or credential path",
@@ -393,6 +407,76 @@ pub fn local_write_path(path: &Path) -> Option<PathBuf> {
         .map(PathBuf::from);
     let path = expand_home(&path, backend_home.as_deref())?;
     Some(std::path::absolute(&path).unwrap_or(path))
+}
+
+/// Whether the write to `path` lands under `/dev`, `/proc` or `/sys`, as
+/// written or as its links resolve, for a refusal that names the reason. A
+/// path that cannot be judged is left to `is_write_denied`, which refuses it.
+fn is_pseudo_fs_write(path: &Path) -> bool {
+    local_write_path(path)
+        .and_then(|path| path_forms(&path))
+        .is_some_and(|forms| forms.iter().any(|form| is_pseudo_fs_form(form)))
+}
+
+fn is_pseudo_fs_form(form: &Path) -> bool {
+    #[cfg(windows)]
+    if is_windows_device_form(form) {
+        return true;
+    }
+    let key = store_key(form);
+    WRITE_DENY_PSEUDO_FS
+        .iter()
+        .any(|root| key.starts_with(store_key(Path::new(root))))
+        && !form.starts_with(WRITE_ALLOW_PSEUDO_FS)
+}
+
+/// Windows device namespaces (`\\.\...`, `\\?\GLOBALROOT\...`, and other
+/// non-disk/non-UNC `\\?\` namespaces) and reserved DOS device names (`CON`,
+/// `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`..`9`, `LPT1`..`9`, with
+/// any case, extension or NTFS stream suffix).
+#[cfg(any(windows, test))]
+fn is_windows_device_form(form: &Path) -> bool {
+    let raw = form.to_string_lossy().replace('/', "\\");
+    if raw.starts_with(r"\\.\") || raw == r"\\." || raw == r"\\?" {
+        return true;
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        let is_disk = bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == 2 || bytes[2] == b'\\');
+        let is_unc = bytes
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"UNC\\"));
+        if !is_disk && !is_unc {
+            return true;
+        }
+    }
+    raw.split('\\').any(is_dos_device_name)
+}
+
+#[cfg(any(windows, test))]
+fn is_dos_device_name(component: &str) -> bool {
+    let without_stream = component.split(':').next().unwrap_or(component);
+    let stem = without_stream
+        .split('.')
+        .next()
+        .unwrap_or(without_stream)
+        .trim_end_matches(' ');
+    if matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let mut chars = stem.chars();
+    let prefix: String = chars.by_ref().take(3).collect();
+    matches!(prefix.to_ascii_uppercase().as_str(), "COM" | "LPT")
+        && matches!(
+            (chars.next(), chars.next()),
+            (Some('1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'), None)
+        )
 }
 
 fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
@@ -1027,9 +1111,10 @@ fn is_expanded_write_denied(
     };
 
     for form in &forms {
-        if WRITE_DENY_EXACT_ABSOLUTE
-            .iter()
-            .any(|candidate| form == Path::new(candidate))
+        if is_pseudo_fs_form(form)
+            || WRITE_DENY_EXACT_ABSOLUTE
+                .iter()
+                .any(|candidate| form == Path::new(candidate))
         {
             return true;
         }
@@ -2474,6 +2559,159 @@ mod tests {
             Some(&home),
             None
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_deny_refuses_device_and_kernel_pseudo_filesystems() {
+        let denied = |path: &str| is_write_denied_with_roots(Path::new(path), None, None);
+        for path in [
+            "/dev/null",
+            "/dev/zero",
+            "/proc/sysrq-trigger",
+            "/proc/sys/vm/drop_caches",
+            "/sys/kernel/debug",
+            "/dev",
+            "/DEV/sda",
+            // The `/dev/shm` exemption covers nothing else.
+            "/dev/shmx",
+            "/dev/shm/../null",
+            "//dev/shm/../../dev/sda",
+            "/dev/mqueue/q",
+        ] {
+            assert!(denied(path), "{path} should be denied");
+        }
+        // A relative path that climbs from the working folder into `/proc`.
+        assert!(denied(
+            format!("{}proc/sysrq-trigger", "../".repeat(64)).as_str()
+        ));
+        for path in ["/dev/shm/hermes-scratch.txt", "/devices/x", "/sysroot/x"] {
+            assert!(!denied(path), "{path} should be allowed");
+        }
+    }
+
+    #[test]
+    fn windows_device_namespaces_and_dos_device_names_are_detected() {
+        for path in [
+            r"\\.\PhysicalDrive0",
+            r"\\.\NUL",
+            r"\\.\pipe\hermes",
+            "//./NUL",
+            r"\\.",
+            r"\\?",
+            r"\\?\abé",
+            r"\\?\🦀x",
+            r"\\?\GLOBALROOT\Device\Harddisk0\Partition1",
+            r"\\?\globalroot\Device\Null",
+            "//?/GLOBALROOT/Device/Null",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\file.txt",
+            r"\\?\NUL",
+            r"C:\tmp\NUL",
+            r"C:\tmp\nul.txt",
+            r"C:\tmp\CON",
+            r"C:\tmp\con .log",
+            r"C:\tmp\CONIN$",
+            r"C:\tmp\conout$.txt",
+            r"C:\tmp\PRN",
+            r"C:\tmp\AUX:stream",
+            r"C:\tmp\COM1",
+            r"C:\tmp\com9.txt",
+            r"C:\tmp\COM¹.txt",
+            r"C:\tmp\com³",
+            r"C:\tmp\LPT1",
+            r"C:\tmp\lpt9.log",
+            r"C:\tmp\LPT².txt",
+            r"C:\tmp\NUL\child.txt",
+            r"\\?\C:\tmp\NUL.txt",
+        ] {
+            assert!(
+                is_windows_device_form(Path::new(path)),
+                "{path} should be detected as a Windows device path"
+            );
+        }
+        for path in [
+            r"C:\tmp\notes.txt",
+            r"C:\tmp\null.txt",
+            r"C:\tmp\console.rs",
+            r"C:\tmp\com0.txt",
+            r"C:\tmp\com10.txt",
+            r"C:\tmp\lpt0.txt",
+            r"C:\tmp\éa1",
+            r"\\?\C:\Users\demo\notes.txt",
+            r"\\?\UNC\server\share\notes.txt",
+        ] {
+            assert!(
+                !is_windows_device_form(Path::new(path)),
+                "{path} should be allowed"
+            );
+        }
+        #[cfg(windows)]
+        {
+            for path in [
+                r"\\.\NUL",
+                r"\\?\GLOBALROOT\Device\Null",
+                r"C:\tmp\NUL",
+                r"C:\tmp\COM1.txt",
+            ] {
+                assert!(
+                    is_write_denied_with_roots(Path::new(path), None, None),
+                    "{path} should be write-denied on Windows"
+                );
+                let err = CredentialGuard::path_only()
+                    .check_write_access(Path::new(path), "")
+                    .expect_err(path);
+                assert!(
+                    err.to_string()
+                        .contains("device or kernel pseudo-filesystem"),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_deny_follows_links_into_pseudo_filesystems() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (name, target) in [
+            ("alias", "/dev/null"),
+            ("devdir", "/dev"),
+            ("pts", "/dev/pts"),
+        ] {
+            std::os::unix::fs::symlink(target, tmp.path().join(name)).expect("symlink");
+        }
+        // `pts` dangles where there is no `/dev/pts` (macOS), and is refused as unjudgeable.
+        assert!(is_write_denied_with_roots(
+            &tmp.path().join("pts/../null"),
+            None,
+            None
+        ));
+        // `devdir/new` is a move or write into `/dev` through a linked folder.
+        for name in ["alias", "devdir/new"] {
+            let path = tmp.path().join(name);
+            assert!(is_write_denied_with_roots(&path, None, None), "{name}");
+            let err = CredentialGuard::path_only()
+                .check_write_access(&path, "")
+                .expect_err(name);
+            assert!(
+                err.to_string()
+                    .contains("device or kernel pseudo-filesystem"),
+                "{err}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn write_deny_keeps_dev_shm_writable_but_not_its_links_to_devices() {
+        let scratch = tempfile::tempdir_in("/dev/shm").expect("/dev/shm scratch");
+        std::os::unix::fs::symlink("/dev/null", scratch.path().join("nl")).expect("symlink");
+        std::os::unix::fs::symlink("/dev/pts", scratch.path().join("pts")).expect("symlink");
+        let denied =
+            |name: &str| is_write_denied_with_roots(&scratch.path().join(name), None, None);
+        assert!(!denied("notes.txt"));
+        assert!(denied("nl"));
+        assert!(denied("pts/../null"));
     }
 
     #[cfg(unix)]

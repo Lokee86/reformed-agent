@@ -101,16 +101,29 @@ impl PatchResult {
 ///
 /// Returns `(operations, error)`. On success, error is `None`.
 pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<String>) {
-    let lines: Vec<&str> = patch_content.split('\n').collect();
+    // A CRLF body would leave `\r` in every line and defeat the markers.
+    let lines: Vec<&str> = patch_content
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect();
 
-    // Find patch boundaries
+    // Markers must fill the whole line, so content that mentions the format
+    // ("+*** End Patch") cannot truncate or restart the patch.
+    let begin_re = Regex::new(r"^\*\*\*\s*Begin\s+Patch\s*$").unwrap();
+    let end_re = Regex::new(r"^\*\*\*\s*End\s+Patch\s*$").unwrap();
     let mut start_idx: Option<usize> = None;
     let mut end_idx: Option<usize> = None;
 
     for (i, line) in lines.iter().enumerate() {
-        if line.contains("*** Begin Patch") || line.contains("***Begin Patch") {
+        if begin_re.is_match(line) {
+            if start_idx.is_some() {
+                return (
+                    Vec::new(),
+                    Some("Parse error: duplicate '*** Begin Patch' marker".to_string()),
+                );
+            }
             start_idx = Some(i);
-        } else if line.contains("*** End Patch") || line.contains("***End Patch") {
+        } else if end_re.is_match(line) {
             end_idx = Some(i);
             break;
         }
@@ -120,10 +133,10 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
     let start = start_idx.map(|i| i + 1).unwrap_or(0);
     let end = end_idx.unwrap_or(lines.len());
 
-    let update_re = Regex::new(r"\*\*\*\s*Update\s+File:\s*(.+)").unwrap();
-    let add_re = Regex::new(r"\*\*\*\s*Add\s+File:\s*(.+)").unwrap();
-    let delete_re = Regex::new(r"\*\*\*\s*Delete\s+File:\s*(.+)").unwrap();
-    let move_re = Regex::new(r"\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)").unwrap();
+    let update_re = Regex::new(r"^\*\*\*\s*Update\s+File:\s*(.+)").unwrap();
+    let add_re = Regex::new(r"^\*\*\*\s*Add\s+File:\s*(.+)").unwrap();
+    let delete_re = Regex::new(r"^\*\*\*\s*Delete\s+File:\s*(.+)").unwrap();
+    let move_re = Regex::new(r"^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)").unwrap();
     let hint_re = Regex::new(r"@@\s*(.+?)\s*@@").unwrap();
 
     let mut operations: Vec<PatchOperation> = Vec::new();
@@ -228,7 +241,29 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
     // Finalize last operation
     finalize_op(&mut current_op, &mut current_hunk, &mut operations);
 
-    (operations, None)
+    let mut errors = Vec::new();
+    for op in &operations {
+        if op.file_path.is_empty() {
+            errors.push("Operation with empty file path".to_string());
+        }
+        if op.operation == OperationType::Update && op.hunks.is_empty() {
+            errors.push(format!("UPDATE '{}': no hunks found", op.file_path));
+        }
+        if op.new_path.as_deref() == Some("") {
+            errors.push(format!(
+                "MOVE '{}': missing destination path (expected 'src -> dst')",
+                op.file_path
+            ));
+        }
+    }
+    if errors.is_empty() {
+        (operations, None)
+    } else {
+        (
+            Vec::new(),
+            Some(format!("Parse error: {}", errors.join("; "))),
+        )
+    }
 }
 
 /// Helper to finalize the current operation and push it to the list.
@@ -442,5 +477,94 @@ Heading
         let (search, replace) = hunk_to_search_replace(&hunk);
         assert_eq!(search, "fn test() {\n    old();\n}");
         assert_eq!(replace, "fn test() {\n    new();\n}");
+    }
+
+    fn added(op: &PatchOperation) -> Vec<&str> {
+        op.hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.prefix == '+')
+            .map(|line| line.content.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn markers_inside_content_lines_are_content() {
+        let patch = "*** Begin Patch\n*** Add File: notes.md\n+doc line one\n+*** End Patch\n\
+                     +after the mention\n*** Add File: second.md\n+*** Begin Patch\n+second\n\
+                     *** End Patch";
+        let (ops, err) = parse_v4a_patch(patch);
+        assert!(err.is_none());
+        assert_eq!(ops.len(), 2);
+        assert_eq!(
+            added(&ops[0]),
+            ["doc line one", "*** End Patch", "after the mention"]
+        );
+        assert_eq!(added(&ops[1]), ["*** Begin Patch", "second"]);
+
+        let quoted =
+            "*** Begin Patch\n*** Update File: a.md\n *** End Patch\n+new line\n*** End Patch";
+        let (ops, err) = parse_v4a_patch(quoted);
+        assert!(err.is_none());
+        assert_eq!(
+            hunk_to_search_replace(&ops[0].hunks[0]),
+            (
+                "*** End Patch".to_owned(),
+                "*** End Patch\nnew line".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_header_mentioned_in_content_starts_no_operation() {
+        let patch =
+            "*** Begin Patch\n*** Add File: doc.md\n+*** Delete File: keep.rs\n*** End Patch";
+        let (ops, err) = parse_v4a_patch(patch);
+        assert!(err.is_none());
+        assert_eq!(ops.len(), 1);
+        assert_eq!(added(&ops[0]), ["*** Delete File: keep.rs"]);
+    }
+
+    #[test]
+    fn crlf_bodies_parse_like_lf_bodies() {
+        let patch =
+            "*** Begin Patch\r\n*** Update File: a.txt\r\n-old\r\n+new\r\n*** End Patch\r\n";
+        let (ops, err) = parse_v4a_patch(patch);
+        assert!(err.is_none());
+        assert_eq!(ops[0].file_path, "a.txt");
+        assert_eq!(
+            hunk_to_search_replace(&ops[0].hunks[0]),
+            ("old".to_owned(), "new".to_owned())
+        );
+    }
+
+    #[test]
+    fn malformed_operations_are_parse_errors() {
+        for (patch, expected) in [
+            (
+                "*** Begin Patch\n*** Update File: a.txt\n*** End Patch",
+                "UPDATE 'a.txt': no hunks found",
+            ),
+            (
+                "*** Begin Patch\n*** Delete File:   \n*** End Patch",
+                "Operation with empty file path",
+            ),
+            (
+                "*** Begin Patch\n*** Move File: a.txt -> \n*** End Patch",
+                "MOVE 'a.txt': missing destination path",
+            ),
+            (
+                "*** Begin Patch\n*** Delete File: a.txt\n*** Begin Patch\n*** Delete File: b.txt\n*** End Patch",
+                "duplicate '*** Begin Patch' marker",
+            ),
+        ] {
+            let (ops, err) = parse_v4a_patch(patch);
+            assert!(ops.is_empty(), "{patch}");
+            let err = err.expect(patch);
+            assert!(err.starts_with("Parse error: "), "{err}");
+            assert!(err.contains(expected), "{err}");
+        }
+        assert_eq!(parse_v4a_patch("").0.len(), 0);
+        assert!(parse_v4a_patch("").1.is_none());
     }
 }

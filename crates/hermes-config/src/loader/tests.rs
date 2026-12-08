@@ -1113,6 +1113,373 @@ fn write_no_follow_refuses_a_file_recreated_after_the_read() {
 }
 
 #[test]
+fn remove_no_follow_removes_only_the_file_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    std::fs::write(&path, "before").unwrap();
+    let names = || std::fs::read_dir(dir.path()).unwrap().count();
+
+    // A file swapped in after the read is rejected before rename, not removed.
+    let read = read_regular_file_no_follow(&path).unwrap();
+    std::fs::write(dir.path().join("swap"), "swapped").unwrap();
+    std::fs::rename(dir.path().join("swap"), &path).unwrap();
+    let err = remove_file_no_follow(&path, read).unwrap_err().to_string();
+    assert!(err.contains("changed concurrently"), "{err}");
+    assert!(!err.contains("it is now at"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "swapped");
+    assert_eq!(names(), 1);
+
+    // A folder swapped in before the call is also rejected without moving it aside.
+    let read = read_regular_file_no_follow(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let err = remove_file_no_follow(&path, read).unwrap_err().to_string();
+    assert!(err.contains("changed concurrently"), "{err}");
+    assert!(!err.contains("it is now at"), "{err}");
+    assert!(path.is_dir());
+    assert_eq!(names(), 1);
+    std::fs::remove_dir(&path).unwrap();
+
+    std::fs::write(&path, "read").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    remove_file_no_follow(&path, read).unwrap();
+    assert_eq!(names(), 0);
+    std::fs::write(&path, "gone").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        remove_file_no_follow(&path, read).is_err(),
+        "nothing to remove"
+    );
+}
+
+#[cfg(windows)]
+fn volume_supports_posix_delete(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfoEx, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
+    };
+    let probe = dir.join("posix-delete-probe.tmp");
+    std::fs::write(&probe, "probe").unwrap();
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .open(&probe)
+        .unwrap();
+    let ex = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    // SAFETY: `handle` is open with `DELETE` access and `ex` is valid for its size.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            handle.as_raw_handle(),
+            FileDispositionInfoEx,
+            (&raw const ex).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    } != 0;
+    let err = (!ok).then(std::io::Error::last_os_error);
+    drop(handle);
+    if let Some(err) = err {
+        let _ = std::fs::remove_file(&probe);
+        assert!(
+            matches!(
+                err.raw_os_error().map(|code| code as u32),
+                Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)
+            ),
+            "unexpected OS error probing POSIX delete support: {err}"
+        );
+        return false;
+    }
+    true
+}
+
+#[cfg(windows)]
+#[test]
+fn remove_no_follow_windows_posix_delete() {
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    let posix_capable = volume_supports_posix_delete(dir.path());
+
+    std::fs::write(&path, "held-open").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    let mut held = Some(
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&path)
+            .unwrap(),
+    );
+    remove_file_no_follow(&path, read).unwrap();
+    if !posix_capable {
+        // Legacy volumes without POSIX delete keep the pathname delete-pending
+        // until the last open handle closes.
+        held.take();
+    }
+    let mut fresh = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .expect("recreation via create_new must succeed (immediately on POSIX-capable volumes)");
+    fresh.write_all(b"recreated").unwrap();
+    drop(fresh);
+    drop(held);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "recreated");
+    std::fs::remove_file(&path).unwrap();
+
+    // A read-only file opens with DELETE | FILE_READ_ATTRIBUTES but rejects
+    // SetFileInformationByHandle(FileDispositionInfoEx) with access denied.
+    std::fs::write(&path, "readonly").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&path, perms).unwrap();
+    assert!(remove_file_no_follow(&path, read).is_err());
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&path, perms).unwrap();
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn remove_no_follow_windows_legacy_fallback() {
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{FileDispositionInfo, FileDispositionInfoEx};
+    for code in [
+        ERROR_NOT_SUPPORTED,
+        ERROR_INVALID_FUNCTION,
+        ERROR_INVALID_PARAMETER,
+    ] {
+        let mut classes = Vec::new();
+        set_delete_disposition_with(|class, _, _| {
+            classes.push(class);
+            if class == FileDispositionInfoEx {
+                Err(std::io::Error::from_raw_os_error(code as i32))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(classes, vec![FileDispositionInfoEx, FileDispositionInfo]);
+    }
+    let err = set_delete_disposition_with(|class, _, _| {
+        if class == FileDispositionInfoEx {
+            Err(std::io::Error::from_raw_os_error(
+                ERROR_NOT_SUPPORTED as i32,
+            ))
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "legacy fallback denied",
+            ))
+        }
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains("legacy fallback denied"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_no_follow_unix_helpers_and_mode_0300() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    assert!(unix_remove::c_bytes(b"a\0b").is_err());
+    assert!(unix_remove::cvt_rc(-1).is_err());
+    assert!(unix_remove::cvt_fd(-1).is_err());
+    assert!(unix_remove::check_parent_stat(1000, 1000, 0o40700).is_ok());
+    assert!(unix_remove::check_parent_stat(0, 1000, 0o41777).is_ok());
+    assert!(unix_remove::check_parent_stat(1000, 1000, 0o40777).is_err());
+    assert!(unix_remove::check_parent_stat(1001, 1000, 0o40755).is_err());
+    assert!(unix_remove::check_stage_stat(1000, 1000, 0o40700).is_ok());
+    assert!(unix_remove::check_stage_stat(1000, 1001, 0o40700).is_err());
+    assert!(unix_remove::check_stage_stat(1000, 1000, 0o40755).is_err());
+
+    std::fs::write(&path, "root-check").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    let err = remove_file_no_follow(Path::new("/"), read)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("invalid config path"), "{err}");
+    std::fs::remove_file(&path).unwrap();
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let write_only = dir.path().join("mode-0300");
+        std::fs::create_dir(&write_only).unwrap();
+        let target = write_only.join("secret.txt");
+        std::fs::write(&target, "in-0300").unwrap();
+        let read = read_regular_file_no_follow(&target).unwrap();
+        std::fs::set_permissions(&write_only, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let res = remove_file_no_follow(&target, read);
+        std::fs::set_permissions(&write_only, std::fs::Permissions::from_mode(0o700)).unwrap();
+        res.unwrap();
+        assert!(!target.exists());
+        std::fs::remove_dir(&write_only).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn remove_no_follow_linux_renameat2_fallback() {
+    use std::os::fd::AsRawFd;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("a.txt");
+    let dst = dir.path().join("b.txt");
+    std::fs::write(&src, "data").unwrap();
+    let dir_file = std::fs::File::open(dir.path()).unwrap();
+    let fd = dir_file.as_raw_fd();
+    let args = (fd, c"a.txt", fd, c"b.txt");
+
+    // Ok path does not invoke fallback.
+    unix_remove::renameat2_with(args, |_| Ok(()), |_| panic!("unexpected fallback")).unwrap();
+
+    // EEXIST must NOT fall back to plain renameat.
+    let err = unix_remove::renameat2_with(
+        args,
+        |_| Err(std::io::Error::from_raw_os_error(libc::EEXIST)),
+        |_| panic!("must not fall back on EEXIST"),
+    )
+    .unwrap_err();
+    assert_eq!(err.raw_os_error(), Some(libc::EEXIST));
+
+    // ENOSYS / EOPNOTSUPP / EINVAL fall back to plain_renameat.
+    for code in [libc::ENOSYS, libc::EOPNOTSUPP, libc::EINVAL] {
+        let mut fell_back = false;
+        unix_remove::renameat2_with(
+            args,
+            |_| Err(std::io::Error::from_raw_os_error(code)),
+            |_| {
+                fell_back = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(fell_back);
+    }
+    unix_remove::renameat2_with(
+        args,
+        |_| Err(std::io::Error::from_raw_os_error(libc::ENOSYS)),
+        unix_remove::plain_renameat,
+    )
+    .unwrap();
+    assert!(!src.exists() && dst.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_no_follow_unix_rename_and_race_recovery() {
+    use std::ffi::CStr;
+    use std::os::fd::RawFd;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    let names = || std::fs::read_dir(dir.path()).unwrap().count();
+
+    // A renameat failure cleans up the empty private staging directory.
+    std::fs::write(&path, "rename-fail").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    let ops = unix_remove::StageOps {
+        rename: |_: RawFd, _: &CStr, _: RawFd, _: &CStr| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated rename failure",
+            ))
+        },
+        remove: |_: RawFd, _: &CStr| Ok(()),
+    };
+    let err = unix_remove::remove_file_no_follow_with(&path, read, ops)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("simulated rename failure"), "{err}");
+    assert_eq!(names(), 1);
+    std::fs::remove_file(&path).unwrap();
+
+    // A folder swapped in between pre-check and renameat stays under its staging dir.
+    std::fs::write(&path, "raced").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    let ops = unix_remove::StageOps {
+        rename: |parent_fd: RawFd, from: &CStr, stage_fd: RawFd, to: &CStr| {
+            std::fs::remove_file(&path)?;
+            std::fs::create_dir(&path)?;
+            unix_remove::real_renameat(parent_fd, from, stage_fd, to)
+        },
+        remove: |_: RawFd, _: &CStr| Ok(()),
+    };
+    let err = unix_remove::remove_file_no_follow_with(&path, read, ops)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("it is now at"), "{err}");
+    let stage = std::fs::read_dir(dir.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(stage.path().join("target").is_dir());
+    std::fs::remove_dir_all(stage.path()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn remove_no_follow_unix_unlink_failure_recovery() {
+    use std::ffi::CStr;
+    use std::os::fd::RawFd;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    let names = || std::fs::read_dir(dir.path()).unwrap().count();
+
+    std::fs::write(&path, "keep-me").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    let ops = unix_remove::StageOps {
+        rename: unix_remove::real_renameat,
+        remove: |_: RawFd, _: &CStr| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated remove failure",
+            ))
+        },
+    };
+    let err = unix_remove::remove_file_no_follow_with(&path, read, ops)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("simulated remove failure"), "{err}");
+    assert!(!err.contains("it is now at"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep-me");
+    assert_eq!(names(), 1);
+
+    let read = read_regular_file_no_follow(&path).unwrap();
+    let ops = unix_remove::StageOps {
+        rename: unix_remove::real_renameat,
+        remove: |_: RawFd, _: &CStr| {
+            std::fs::write(&path, "new-occupant").unwrap();
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated remove failure",
+            ))
+        },
+    };
+    let err = unix_remove::remove_file_no_follow_with(&path, read, ops)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("it is now at"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new-occupant");
+    assert_eq!(names(), 2);
+}
+
+#[test]
 fn no_follow_read_and_write_refuse_a_directory() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();

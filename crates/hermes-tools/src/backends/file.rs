@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::tools::file::{file_edit_lock, PatchBackend, SearchBackend};
 use hermes_core::ToolError;
 
+pub(crate) mod v4a_apply;
+
 // ---------------------------------------------------------------------------
 // LocalPatchBackend
 // ---------------------------------------------------------------------------
@@ -467,6 +469,14 @@ impl PatchBackend for LocalPatchBackend {
         .map_err(|e| ToolError::ExecutionFailed(format!("Failed to write '{}': {}", path, e)))?;
 
         Ok(reply)
+    }
+
+    async fn apply_v4a(
+        &self,
+        operations: &[crate::v4a_patch::PatchOperation],
+        written: &mut Vec<String>,
+    ) -> Result<String, ToolError> {
+        v4a_apply::apply_local(operations, written).await
     }
 }
 
