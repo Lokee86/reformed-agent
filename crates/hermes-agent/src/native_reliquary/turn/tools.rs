@@ -549,6 +549,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_reliquary_context_receipt_reconciles_on_next_turn() {
+        assert_recovery_after_provider_ack(false).await;
+    }
+
+    #[tokio::test]
+    async fn native_reliquary_direct_receipt_reconciles_on_next_turn() {
+        assert_recovery_after_provider_ack(true).await;
+    }
+
+    async fn assert_recovery_after_provider_ack(direct: bool) {
+        use crate::native_reliquary::{capture, profile::Profile};
+        use hermes_core::Message;
+        use reliquary_memory::MemoryDeliveryStatus;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let rel = home.join("fixture.rel");
+        let phy = home.join("fixture.phy");
+        std::fs::write(&rel, include_bytes!("../fixtures/context.rel")).unwrap();
+        std::fs::write(&phy, include_bytes!("../fixtures/context.phy")).unwrap();
+        enroll(home, Some(rel), Some(phy)).unwrap();
+        let registry = home.join("reliquary.json");
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+        saved["memory_context_enabled"] = json!(!direct);
+        std::fs::write(&registry, saved.to_string()).unwrap();
+        let _profile =
+            Profile::load_with_runtime(home, true, Some(crate::native_reliquary::tests::runtime()))
+                .unwrap()
+                .unwrap();
+        let previous = turn(home);
+        let tool = if direct { DIRECT } else { CONTEXT };
+        let pending = previous
+            .invoke("recall", tool, json!({"question":"Quasar packet flag"}))
+            .unwrap();
+        let pending_content = pending.to_string();
+        let messages = [
+            Message::user("Quasar packet flag"),
+            Message::tool_result("recall", &pending_content),
+        ];
+        super::super::ACTIVE
+            .scope(Some(previous.clone()), async {
+                let prepared = super::super::project(&messages, &schemas(vec![]), 32_000)
+                    .await
+                    .unwrap();
+                assert!(prepared.receipt.is_some());
+            })
+            .await;
+        let db = capture::connection(home).unwrap();
+        let id: String = db
+            .query_row(
+                "SELECT operation_id FROM reliquary_model_receipts WHERE turn = ?1 AND received IS NULL",
+                [&previous.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            previous.history.status(&id).unwrap(),
+            MemoryDeliveryStatus::Pending
+        );
+        previous.history.settle(&id, &previous.id, true).unwrap();
+        assert_eq!(previous.history.recoverable().unwrap().len(), 1);
+        drop(previous);
+
+        let reopened = turn(home);
+        assert!(reopened.history.recoverable().unwrap().is_empty());
+        assert!(matches!(
+            reopened.history.status(&id).unwrap(),
+            MemoryDeliveryStatus::Confirmed(_)
+        ));
+        let applied: bool = db
+            .query_row(
+                "SELECT applied FROM reliquary_model_receipts WHERE operation_id = ?1",
+                [&id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(applied, "next turn must finish an acknowledged receipt");
+    }
+
+    #[tokio::test]
     async fn native_reliquary_exact_dispatch_opens_after_delivery_and_respects_budget() {
         use crate::native_reliquary::profile::Profile;
         use hermes_core::Message;
