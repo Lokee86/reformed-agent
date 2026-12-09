@@ -75,6 +75,7 @@ pkg-fmt = "zip"
 [features]
 default = ["gateway-adapters-all"]
 legacy-cli = []
+reliquary = ["hermes-agent/reliquary", "hermes-app-runtime/reliquary"]
 otlp = ["hermes-telemetry/otlp"]
 swarms = ["hermes-intelligence/swarms"]
 gateway-adapters-all = [

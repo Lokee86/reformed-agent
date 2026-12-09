@@ -57,7 +57,8 @@ impl SessionGeneration {
         *self.retired.lock().unwrap_or_else(|e| e.into_inner()) = true;
     }
 
-    pub(crate) fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
+    /// Run an operation only while this gateway admission is current.
+    pub fn while_current<T>(&self, action: impl FnOnce() -> T) -> Option<T> {
         let retired = self.retired.lock().unwrap_or_else(|e| e.into_inner());
         (!*retired).then(action)
     }

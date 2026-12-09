@@ -354,6 +354,10 @@ impl hermes_acp::AcpPromptExecutor for CliAcpPromptExecutor {
             )
             .with_callbacks(callbacks),
         );
+        #[cfg(feature = "reliquary")]
+        let agent = agent.with_native_reliquary_caller(
+            hermes_agent::native_reliquary::Caller::workspace(std::path::Path::new(&session.cwd)),
+        );
         let messages = acp_history_to_messages(history, user_text);
 
         // `run` asks the model for each turn without streaming, so nothing
@@ -371,6 +375,18 @@ impl hermes_acp::AcpPromptExecutor for CliAcpPromptExecutor {
         }
         requeue_leftover_steer(&interrupt, &self.session_manager, &session.session_id);
         let result = result.map_err(|e| e.to_string())?;
+        #[cfg(feature = "reliquary")]
+        if result.native_memory.is_some() {
+            let home = self
+                .config
+                .home_dir
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(hermes_config::hermes_home);
+            hermes_agent::session_persistence::SessionPersistence::new(&home)
+                .persist_agent_result(&session.session_id, &result, Some(&model), Some("acp"))
+                .map_err(|error| error.to_string())?;
+        }
         let response_text = result
             .messages
             .iter()

@@ -1,0 +1,12 @@
+# Reliquary's crate of this name at the revision in crates/hermes-agent/Cargo.toml, without Lore.
+# Update the sources with that revision.
+[package]
+name = "reliquary-project-environment"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[dependencies]
+reliquary-archive = { git = "https://github.com/Lokee86/Reliquary.git", rev = "421953348dc879e7a4cdf9b46f31caaf69bf18f9" }
+sha2 = "0.10"

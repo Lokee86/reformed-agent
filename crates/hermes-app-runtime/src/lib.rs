@@ -42,6 +42,8 @@ pub struct QueryModelRemediation {
 
 #[derive(Debug)]
 pub struct NoninteractiveQueryOutcome {
+    #[cfg(feature = "reliquary")]
+    pub session_id: String,
     pub active_model: String,
     pub result: AgentResult,
     pub reply: String,
@@ -722,14 +724,29 @@ pub async fn run_noninteractive_query(
     let active_model = active_model.trim().to_string();
     apply_cli_chat_runtime_env(&active_model);
     let agent_config = build_agent_config(config, &active_model);
+    #[cfg(feature = "reliquary")]
+    let (agent_config, session_id) = {
+        let session_id = format!("oneshot-{}", uuid::Uuid::new_v4());
+        let mut agent_config = agent_config;
+        agent_config.session_id = Some(session_id.clone());
+        (agent_config, session_id)
+    };
     let provider = provider_factory(config, &active_model);
     let agent =
         AgentLoop::new(agent_config, agent_tool_registry, provider).with_callbacks(callbacks);
+    #[cfg(feature = "reliquary")]
+    let agent = agent.with_native_reliquary_caller(
+        std::env::current_dir()
+            .map(|cwd| hermes_agent::native_reliquary::Caller::workspace(&cwd))
+            .unwrap_or(hermes_agent::native_reliquary::Caller::Local),
+    );
     let result = agent
         .run(vec![Message::user(query)], Some(tool_schemas))
         .await?;
     let reply = assistant_reply_from_result(&result);
     Ok(NoninteractiveQueryOutcome {
+        #[cfg(feature = "reliquary")]
+        session_id,
         active_model,
         result,
         reply,

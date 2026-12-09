@@ -87,6 +87,7 @@
             interrupted: false,
             session_cost_usd: Some(0.002),
             session_started_hooks_fired: false,
+            native_memory: None,
             compressed_transcripts: Vec::new(),
         };
         app.count_run_cost(&first_run);
@@ -100,6 +101,7 @@
             interrupted: false,
             session_cost_usd: None,
             session_started_hooks_fired: false,
+            native_memory: None,
             compressed_transcripts: Vec::new(),
         };
         app.count_run_cost(&second_run);

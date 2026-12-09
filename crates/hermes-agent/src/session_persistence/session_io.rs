@@ -69,6 +69,40 @@ impl SessionPersistence {
         })
     }
 
+    /// Save a native memory event with the transcript that authorized it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn persist_session_with_memory(
+        &self,
+        session_id: &str,
+        compressed: &[Vec<Message>],
+        messages: &[Message],
+        model: Option<&str>,
+        platform: Option<&str>,
+        system_prompt: Option<&str>,
+        memory: Option<&hermes_core::NativeMemoryCapture>,
+    ) -> Result<(), AgentError> {
+        #[cfg(not(feature = "reliquary"))]
+        let _ = memory;
+        self.persist_session_with_capture(
+            session_id, compressed, messages, model, platform, system_prompt, |tx, id| {
+                #[cfg(feature = "reliquary")]
+                if let Some(capture) = memory {
+                    crate::native_reliquary::capture::commit(tx, id, messages, capture)?;
+                }
+                #[cfg(not(feature = "reliquary"))]
+                let _ = (tx, id);
+                Ok(())
+            },
+        )?;
+        #[cfg(feature = "reliquary")]
+        if memory.is_some() {
+            if let Some(home) = self.db_path.parent() {
+                crate::native_reliquary::capture::wake(home.to_owned());
+            }
+        }
+        Ok(())
+    }
+
     /// Persist a finished agent run as session `session_id`, as the gateway
     /// and HTTP API do: the session keeps the run's leading system prompt for
     /// continuation, and the turns its compressions replaced stay searchable
@@ -80,13 +114,14 @@ impl SessionPersistence {
         model: Option<&str>,
         platform: Option<&str>,
     ) -> Result<(), AgentError> {
-        self.persist_session_after_compression(
+        self.persist_session_with_memory(
             session_id,
             &result.compressed_transcripts,
             &result.messages,
             model,
             platform,
             leading_system_prompt_for_persist(&result.messages).as_deref(),
+            result.native_memory.as_ref(),
         )
     }
 
@@ -139,7 +174,12 @@ impl SessionPersistence {
             ],
         )
         .map_err(|e| AgentError::Io(format!("Failed to upsert session: {e}")))?;
-        Self::flush_messages_to_session_db(conn, session_id, messages)
+        #[cfg(feature = "reliquary")]
+        let saved = crate::native_reliquary::capture::saved_keys(conn, session_id)?;
+        Self::flush_messages_to_session_db(conn, session_id, messages)?;
+        #[cfg(feature = "reliquary")]
+        crate::native_reliquary::capture::relink_keys(conn, session_id, saved)?;
+        Ok(())
     }
 
     /// Store `transcript` as a new row that ended with compression, between
@@ -438,7 +478,51 @@ impl SessionPersistence {
         session_id: &str,
         user_turns_back: usize,
     ) -> Result<Option<RewindOutcome>, AgentError> {
-        self.rewind_active_user_turns_with(session_id, user_turns_back, |_, _, _| Ok(()))
+        self.rewind_active_user_turns_matching(session_id, None, None, user_turns_back)
+    }
+
+    /// Persist a rewind only if the durable transcript matches the gateway snapshot.
+    #[cfg(feature = "reliquary")]
+    pub fn rewind_active_user_turns_matching_gateway(
+        &self,
+        session_id: &str,
+        expected_active_user_turns: usize,
+        expected_target_content: Option<&str>,
+        user_turns_back: usize,
+    ) -> Result<Option<RewindOutcome>, AgentError> {
+        self.rewind_active_user_turns_matching(
+            session_id,
+            Some(expected_active_user_turns),
+            Some(expected_target_content),
+            user_turns_back,
+        )
+    }
+
+    fn rewind_active_user_turns_matching(
+        &self,
+        session_id: &str,
+        expected_active_user_turns: Option<usize>,
+        expected_target_content: Option<Option<&str>>,
+        user_turns_back: usize,
+    ) -> Result<Option<RewindOutcome>, AgentError> {
+        let outcome = self.rewind_active_user_turns_checked_with(
+            session_id,
+            expected_active_user_turns,
+            expected_target_content,
+            user_turns_back,
+            |tx, id, target| {
+                #[cfg(feature = "reliquary")]
+                crate::native_reliquary::capture::note_removal(tx, id, Some(target))?;
+                #[cfg(not(feature = "reliquary"))]
+                let _ = (tx, id, target);
+                Ok(())
+            },
+        )?;
+        #[cfg(feature = "reliquary")]
+        if let (Some(_), Some(home)) = (&outcome, self.db_path.parent()) {
+            crate::native_reliquary::capture::wake(home.to_owned());
+        }
+        Ok(outcome)
     }
 
     /// Record the host's rewind alongside the transcript edit in a single

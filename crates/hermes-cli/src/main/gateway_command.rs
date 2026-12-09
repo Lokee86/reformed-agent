@@ -1,6 +1,57 @@
 type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
+#[cfg(feature = "reliquary")]
+fn persist_native_gateway_rewind(
+    request: hermes_gateway::SessionRewindRequest,
+    default_home: Option<&str>,
+) -> Result<bool, String> {
+    let home = request
+        .home
+        .as_deref()
+        .or(default_home)
+        .map(PathBuf::from)
+        .unwrap_or_else(hermes_config::hermes_home);
+    if !hermes_agent::native_reliquary::enabled_at(&home) {
+        // This handler owns durable memory only for enrolled profiles.
+        return Ok(true);
+    }
+    SessionPersistence::new(&home)
+        .rewind_active_user_turns_matching_gateway(
+            &request.logical_session_id,
+            request.expected_active_user_turns,
+            request.expected_target_content.as_deref(),
+            request.user_turns_back,
+        )
+        .map(|outcome| outcome.is_some())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(all(test, feature = "reliquary"))]
+#[test]
+fn native_gateway_rewind_skips_unenrolled_and_checks_enrolled_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = || hermes_gateway::SessionRewindRequest {
+        home: Some(dir.path().to_string_lossy().into_owned()),
+        logical_session_id: "missing-session".into(),
+        expected_active_user_turns: 1,
+        expected_target_content: Some("fixture".into()),
+        user_turns_back: 1,
+    };
+    assert!(persist_native_gateway_rewind(request(), None).unwrap());
+    hermes_agent::native_reliquary::enroll(dir.path(), None, None).unwrap();
+    assert!(!persist_native_gateway_rewind(request(), None).unwrap());
+
+    let mut fallback_request = request();
+    fallback_request.home = None;
+    let fallback = dir.path().to_string_lossy();
+    assert!(!persist_native_gateway_rewind(fallback_request, Some(&fallback)).unwrap());
+
+    let sessions = SessionPersistence::new(dir.path());
+    std::fs::create_dir(sessions.db_path()).unwrap();
+    assert!(persist_native_gateway_rewind(request(), None).is_err());
+}
+
 /// `reformed gateway ensure`: print the verdict for the home's local desktop runtime, starting a
 /// detached `gateway run` when none answers, and exit with upstream's code for it.
 fn run_gateway_ensure(timeout: &str) -> ! {
@@ -305,6 +356,15 @@ async fn run_gateway(
             let clarify_for_stream = clarify_dispatcher.clone();
             let config_arc = Arc::new(config.clone());
             let config_arc_stream = config_arc.clone();
+            #[cfg(feature = "reliquary")]
+            {
+                let default_home = config.home_dir.clone();
+                gateway
+                    .set_session_rewind_handler(Arc::new(move |request| {
+                        persist_native_gateway_rewind(request, default_home.as_deref())
+                    }))
+                    .await;
+            }
             let gateway_for_review = gateway.clone();
             let gateway_for_review_stream = gateway.clone();
             gateway
@@ -546,13 +606,7 @@ async fn run_gateway(
                             .await
                             .map_err(|e| hermes_gateway::GatewayError::Platform(e.to_string()))?;
                         ctx.add_session_spent_usd(result.session_cost_usd);
-                        persist_gateway_result(
-                            ctx.home.as_deref().or(config.home_dir.as_deref()),
-                            &ctx.session_key,
-                            &result,
-                            &effective_model,
-                            &ctx.platform,
-                        );
+                        persist_admitted_gateway_result(&ctx, &config, &result, &effective_model);
                         Ok(extract_last_assistant_reply(&result.messages))
                     })
                 }))
@@ -836,13 +890,7 @@ async fn run_gateway(
                             .await
                             .map_err(|e| hermes_gateway::GatewayError::Platform(e.to_string()))?;
                         ctx.add_session_spent_usd(result.session_cost_usd);
-                        persist_gateway_result(
-                            ctx.home.as_deref().or(config.home_dir.as_deref()),
-                            &ctx.session_key,
-                            &result,
-                            &effective_model,
-                            &ctx.platform,
-                        );
+                        persist_admitted_gateway_result(&ctx, &config, &result, &effective_model);
                         Ok(extract_last_assistant_reply(&result.messages))
                     })
                 }))

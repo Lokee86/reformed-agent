@@ -553,10 +553,12 @@ impl SessionPersistence {
     }
 
     /// Create a new persistence manager rooted at the given hermes home directory.
+    pub(crate) const DB_FILENAME: &'static str = "sessions.db";
+
     pub fn new(hermes_home: impl AsRef<Path>) -> Self {
         let home = hermes_home.as_ref();
         Self {
-            db_path: home.join("sessions.db"),
+            db_path: home.join(Self::DB_FILENAME),
             sessions_dir: home.join("sessions"),
             trajectories_dir: home.join("trajectories"),
         }
@@ -1370,6 +1372,8 @@ impl SessionPersistence {
                 .map_err(|e| AgentError::Io(format!("Failed to look up session: {e}")))?;
             // As upstream, a session the store does not hold changes nothing there.
             if deleted {
+                #[cfg(feature = "reliquary")]
+                crate::native_reliquary::capture::note_removal(&tx, session_id, None)?;
                 for sql in [
                     "UPDATE sessions SET parent_session_id = NULL WHERE parent_session_id = ?1",
                     "DELETE FROM messages WHERE session_id = ?1",
@@ -1382,6 +1386,12 @@ impl SessionPersistence {
                 }
                 tx.commit()
                     .map_err(|e| AgentError::Io(format!("Failed to commit session delete: {e}")))?;
+            }
+        }
+        #[cfg(feature = "reliquary")]
+        if deleted {
+            if let Some(home) = self.db_path.parent() {
+                crate::native_reliquary::capture::wake(home.to_owned());
             }
         }
         crate::context::cache_keep_alive::forget(session_id);

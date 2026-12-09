@@ -325,13 +325,25 @@ pub async fn handle_cli_chat(
             println!("{}", outcome.reply);
             // Scripts parse one-shot stdout and exit codes, so a failed save
             // only warns on stderr, and a failed warning is ignored.
-            let warning = match crate::app::save_oneshot_session(
+            #[cfg(not(feature = "reliquary"))]
+            let saved = crate::app::save_oneshot_session(
                 &hermes_config::hermes_home(),
                 &outcome.active_model,
                 config.personality.clone(),
                 &outcome.result.messages,
                 &outcome.result.compressed_transcripts,
-            ) {
+            );
+            #[cfg(feature = "reliquary")]
+            let saved = crate::app::save_oneshot_result(
+                &hermes_config::hermes_home(),
+                &outcome.session_id,
+                &outcome.active_model,
+                config.personality.clone(),
+                &outcome.result.messages,
+                &outcome.result.compressed_transcripts,
+                outcome.result.native_memory.as_ref(),
+            );
+            let warning = match saved {
                 Ok(true) => None,
                 Ok(false) => Some(
                     "Warning: one-shot session saved for session search but not kept in `sessions list`: the session snapshot limits are full."

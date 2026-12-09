@@ -78,8 +78,10 @@ impl App {
         mut result: hermes_core::AgentResult,
     ) -> Result<(), AgentError> {
         let compressed = std::mem::take(&mut result.compressed_transcripts);
+        let memory = result.native_memory.take();
         self.apply_agent_result(result);
-        self.persist_compressed_session_snapshot(&compressed).map(|_| ())
+        self.save_session(None, &compressed, memory.as_ref())
+            .map(|_| ())
     }
 
     /// Count background jobs currently queued/running.
@@ -255,7 +257,7 @@ impl App {
         &self,
         name_override: Option<&str>,
     ) -> Result<PathBuf, AgentError> {
-        self.save_session(name_override, &[])
+        self.save_session(name_override, &[], None)
     }
 
     /// Persist the session after compressions replaced the turns in
@@ -265,13 +267,14 @@ impl App {
         &self,
         compressed: &[Vec<hermes_core::Message>],
     ) -> Result<PathBuf, AgentError> {
-        self.save_session(None, compressed)
+        self.save_session(None, compressed, None)
     }
 
     fn save_session(
         &self,
         name_override: Option<&str>,
         compressed: &[Vec<hermes_core::Message>],
+        memory: Option<&hermes_core::NativeMemoryCapture>,
     ) -> Result<PathBuf, AgentError> {
         let stem = name_override
             .map(str::trim)
@@ -290,16 +293,15 @@ impl App {
             &self.messages,
         )?;
         if name_override.is_none() && !self.messages.is_empty() {
-            if let Err(err) = SessionPersistence::new(&self.state_root)
-                .persist_session_after_compression(
-                    &self.session_id,
-                    compressed,
-                    &self.messages,
-                    Some(&self.current_model),
-                    None,
-                    None,
-                )
-            {
+            if let Err(err) = SessionPersistence::new(&self.state_root).persist_session_with_memory(
+                &self.session_id,
+                compressed,
+                &self.messages,
+                Some(&self.current_model),
+                None,
+                None,
+                memory,
+            ) {
                 tracing::warn!(
                     "session {} not written to sessions.db: {}",
                     self.session_id,
@@ -397,16 +399,37 @@ pub fn save_oneshot_session(
     compressed: &[Vec<hermes_core::Message>],
 ) -> Result<bool, AgentError> {
     let session_id = format!("{ONESHOT_SESSION_ID_PREFIX}{}", Uuid::new_v4());
-    SessionPersistence::new(state_root).persist_session_after_compression(
+    save_oneshot_result(
+        state_root,
         &session_id,
+        model,
+        personality,
+        messages,
+        compressed,
+        None,
+    )
+}
+
+pub fn save_oneshot_result(
+    state_root: &Path,
+    session_id: &str,
+    model: &str,
+    personality: Option<String>,
+    messages: &[hermes_core::Message],
+    compressed: &[Vec<hermes_core::Message>],
+    capture: Option<&hermes_core::NativeMemoryCapture>,
+) -> Result<bool, AgentError> {
+    SessionPersistence::new(state_root).persist_session_with_memory(
+        session_id,
         compressed,
         messages,
         Some(model),
         Some("oneshot"),
         None,
+        capture,
     )?;
     let session_info = SessionInfo {
-        session_id: session_id.clone(),
+        session_id: session_id.to_owned(),
         model: model.to_string(),
         personality,
         message_count: messages.len(),
