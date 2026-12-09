@@ -25,7 +25,7 @@ jobs:
           fallback: none
       - name: Run scoped plugin tests and generate coverage
         run: |
-          cargo llvm-cov --locked -p hermes-agent --features reliquary --lib --no-report native_reliquary
+          cargo llvm-cov --locked -p hermes-agent --features reliquary --lib --no-report -- native_reliquary
           cargo llvm-cov report --lcov --output-path plugin.lcov
           grep -q '^SF:.*crates/hermes-agent/src/native_reliquary/' plugin.lcov
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
