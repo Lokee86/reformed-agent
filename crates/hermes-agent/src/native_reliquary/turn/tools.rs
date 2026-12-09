@@ -515,7 +515,13 @@ mod tests {
                 assert!(turn
                     .invoke("locked", "memory_read", json!({"reference":reference}))
                     .is_err());
-                output.receipt.take().unwrap().settle(true).await;
+                output.receipt.take().unwrap().settle(false).await;
+                assert!(!exact_tool_available("memory_read"));
+                assert!(turn
+                    .invoke("rejected", "memory_read", json!({"reference":reference}))
+                    .is_err());
+                let mut retried = project(&messages, &available, 32_000).await.unwrap();
+                retried.receipt.take().unwrap().settle(true).await;
                 assert!(exact_tool_available("memory_read"));
                 assert!(!exact_tool_available("not-a-tool"));
                 assert!(turn
