@@ -348,14 +348,11 @@ async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_rout
         assert!(capture::fenced(&tx, [owner]).unwrap());
         tx.rollback().unwrap();
         assert!(capture::can_retry(&profile, owner, "fixture-staged").unwrap());
-        db.execute(
-            "UPDATE reliquary_capture_events SET import_id = NULL WHERE event = ?1",
-            [&memory.turn],
-        )
-        .unwrap();
+        std::fs::write(home.join(".memory_disabled"), []).unwrap();
+        assert!(sessions.delete_session("offline-session").unwrap());
+        assert!(capture::fenced(&db, [owner]).unwrap());
+        assert!(!capture::can_retry(&profile, owner, "fixture-staged").unwrap());
     }
-    std::fs::write(home.join(".memory_disabled"), []).unwrap();
-    assert!(sessions.delete_session("offline-session").unwrap());
     capture::drain(&profile).unwrap();
     assert_eq!(queued(), (false, true, true));
     let removal_done = db
