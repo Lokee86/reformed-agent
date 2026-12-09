@@ -280,6 +280,8 @@ fn should_inject_tool_enforcement_for_model(_model: &str) -> bool {
     !disabled
 }
 
+pub use hermes_config::{PromptConfig, PromptProfile};
+
 /// Configuration for the agent loop.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentConfig {
@@ -311,6 +313,11 @@ pub struct AgentConfig {
     /// Optional system prompt prepended to every conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
+
+    /// System prompt verbosity profile (`standard` by default; `minimal` keeps
+    /// mandatory policy and identity under ~1k tokens).
+    #[serde(default)]
+    pub prompt_profile: PromptProfile,
 
     /// Optional personality overlay appended to the system prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -742,6 +749,7 @@ impl Default for AgentConfig {
             api_mode: ApiMode::default(),
             retry: RetryConfig::default(),
             system_prompt: None,
+            prompt_profile: PromptProfile::Standard,
             personality: None,
             extra_body: None,
             stream: false,

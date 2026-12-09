@@ -44,6 +44,15 @@ fn normalize_read_pagination(
     normalize_read_pagination_with_max_lines(offset_raw, limit_raw, configured_max_read_limit(None))
 }
 
+fn configured_hashline_edit_enabled(home_dir: Option<&str>) -> bool {
+    let home = home_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(hermes_config::paths::hermes_home);
+    load_tool_output_config_without_env_side_effects(&home)
+        .tools_config
+        .hashline_edit
+}
+
 fn configured_max_read_limit(home_dir: Option<&str>) -> i64 {
     let home = home_dir
         .map(PathBuf::from)
@@ -657,16 +666,67 @@ impl ReadFileHandler {
         .unwrap_or_else(|e| Err(ToolError::ExecutionFailed(e.to_string())))
     }
 
+    #[cfg(test)]
+    pub(crate) async fn execute_hashline_preflight_read(
+        path: &str,
+        is_hashline_local: bool,
+        enabled: bool,
+    ) -> Result<String, ToolError> {
+        Self::execute_hashline_preflight_read_with(
+            path,
+            is_hashline_local,
+            enabled,
+            local_directory_listing_for_guards,
+        )
+        .await
+    }
+
+    async fn execute_hashline_preflight_read_with(
+        path: &str,
+        is_hashline_local: bool,
+        enabled: bool,
+        lister: impl LocalDirLister,
+    ) -> Result<String, ToolError> {
+        crate::hashline::require_hashline_enabled_and_local(is_hashline_local, enabled)?;
+        let (effective_path, listing) =
+            Self::run_read_preflight(path, is_hashline_local, lister).await?;
+        if listing.is_some() {
+            return Err(ToolError::InvalidParams(format!(
+                "hashline addressing requires a regular file, not a directory: '{path}'"
+            )));
+        }
+        crate::hashline::execute_hashline_read(
+            &effective_path,
+            path,
+            is_hashline_local,
+            enabled,
+            DEFAULT_MAX_READ_CHARS,
+        )
+        .await
+    }
+
     async fn execute_with(
         &self,
         params: Value,
         lister: impl LocalDirLister,
     ) -> Result<String, ToolError> {
+        let addressing = crate::hashline::parse_addressing_mode(&params)?;
         let path = params
             .get("path")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidParams("Missing 'path' parameter".into()))?;
         let is_local = crate::terminal_requirements::non_local_terminal_backend().is_none();
+        if addressing == crate::hashline::AddressingMode::Hashline {
+            let is_hashline_local = self.backend.is_local_backend() && is_local;
+            let enabled = configured_hashline_edit_enabled(None);
+            return Self::execute_hashline_preflight_read_with(
+                path,
+                is_hashline_local,
+                enabled,
+                lister,
+            )
+            .await;
+        }
         let (effective_path, listing) = Self::run_read_preflight(path, is_local, lister).await?;
         if let Some(listing) = listing {
             return Ok(listing);
@@ -732,6 +792,14 @@ impl ToolHandler for ReadFileHandler {
             json!({
                 "type": "integer",
                 "description": "Maximum number of lines to read"
+            }),
+        );
+        props.insert(
+            "addressing".into(),
+            json!({
+                "type": "string",
+                "enum": ["default", "hashline"],
+                "description": "Optional addressing mode ('hashline' requires [tools] hashline_edit = true on the local backend)"
             }),
         );
 
@@ -842,6 +910,11 @@ impl ToolHandler for WriteFileHandler {
 /// Backend trait for file patching operations.
 #[async_trait]
 pub trait PatchBackend: Send + Sync {
+    /// Whether this backend operates directly on the local host filesystem.
+    fn is_local_backend(&self) -> bool {
+        false
+    }
+
     /// Apply a patch to a file using fuzzy matching.
     async fn patch_file(
         &self,
@@ -879,6 +952,13 @@ impl PatchHandler {
 #[async_trait]
 impl ToolHandler for PatchHandler {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        let addressing = crate::hashline::parse_addressing_mode(&params)?;
+        if addressing == crate::hashline::AddressingMode::Hashline {
+            let is_local = self.backend.is_local_backend()
+                && crate::terminal_requirements::non_local_terminal_backend().is_none();
+            let enabled = configured_hashline_edit_enabled(None);
+            return crate::hashline::execute_hashline_patch(&params, is_local, enabled).await;
+        }
         use crate::backends::file::v4a_apply;
         if let Some(body) = v4a_apply::v4a_body(&params)? {
             return v4a_apply::execute(self.backend.as_ref(), &params, body).await;
@@ -971,6 +1051,47 @@ impl ToolHandler for PatchHandler {
             "type": "string",
             "description": "V4A patch, sent instead of path, old_string and new_string. Format:\n*** Begin Patch\n*** Update File: path/to/file\n@@ context hint @@\n context line\n-removed line\n+added line\n*** End Patch"
         }));
+        for (name, schema) in [
+            (
+                "addressing",
+                json!({
+                    "type": "string",
+                    "enum": ["default", "hashline"],
+                    "description": "Optional addressing mode ('hashline' requires [tools] hashline_edit = true on the local backend)"
+                }),
+            ),
+            (
+                "file_revision",
+                json!({
+                    "type": "string",
+                    "description": "SHA-256 hex file_revision returned by a hashline read_file call"
+                }),
+            ),
+            (
+                "start",
+                json!({
+                    "type": "string",
+                    "description": "Inclusive start line anchor (L<1-based>:<4-hex>) for hashline mode"
+                }),
+            ),
+            (
+                "end",
+                json!({
+                    "type": "string",
+                    "description": "Inclusive end line anchor (L<1-based>:<4-hex>) for hashline mode"
+                }),
+            ),
+            (
+                "replacement_lines",
+                json!({
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Replacement lines for hashline mode (without embedded newlines)"
+                }),
+            ),
+        ] {
+            props.insert(name.into(), schema);
+        }
 
         // Neither shape's fields are required on their own: a V4A call sends only `patch`.
         tool_schema(

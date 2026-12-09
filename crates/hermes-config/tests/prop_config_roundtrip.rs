@@ -187,6 +187,7 @@ fn gateway_config(
         mcp_tool_mode: Default::default(),
         profile: ProfileConfig::default(),
         agent: AgentLoopBehaviorConfig::default(),
+        prompt: Default::default(),
         prompt_caching: Default::default(),
         home_dir: None,
     }

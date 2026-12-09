@@ -111,19 +111,41 @@ impl AgentLoop {
     /// - prefer `~/.hermes/SOUL.md` as identity
     /// - fallback to `DEFAULT_AGENT_IDENTITY`
     /// - then append optional configured `system_prompt`
+    ///
+    /// Shared mandatory system prompt path used by both `Standard` and `Minimal`
+    /// profiles: preserves SOUL/default identity, explicit `system_prompt`,
+    /// steering notice and tool-use enforcement policy.
+    fn build_mandatory_system_prompt(
+        &self,
+        tool_names: &HashSet<&str>,
+        model_for_prompt: &str,
+    ) -> SystemPromptBuilder {
+        let soul = load_soul_md_from_home(self.config.hermes_home.as_deref());
+        let mut builder = SystemPromptBuilder::new().with_personality(soul.as_deref());
+        if let Some(base) = self.config.system_prompt.as_deref() {
+            builder = builder.with_system_message(base);
+        }
+        if !tool_names.is_empty() {
+            builder = builder.with_block(STEER_CHANNEL_NOTE);
+        }
+        if !tool_names.is_empty() && self.should_inject_tool_enforcement(model_for_prompt) {
+            builder = builder.with_block(TOOL_USE_ENFORCEMENT_GUIDANCE);
+        }
+        builder
+    }
+
     fn build_system_prompt(
         &self,
         _task_hint: &str,
         tool_schemas: &[ToolSchema],
         model_for_prompt: &str,
     ) -> String {
-        let soul = load_soul_md_from_home(self.config.hermes_home.as_deref());
-        let mut builder = SystemPromptBuilder::new().with_personality(soul.as_deref());
-        if let Some(base) = self.config.system_prompt.as_deref() {
-            builder = builder.with_system_message(base);
+        let tool_names: HashSet<&str> = tool_schemas.iter().map(|t| t.name.as_str()).collect();
+        let mut builder = self.build_mandatory_system_prompt(&tool_names, model_for_prompt);
+        if self.config.prompt_profile == PromptProfile::Minimal {
+            return builder.build().to_string();
         }
         builder = builder.with_block(CONVERSATIONAL_SUPPORT_GUIDANCE);
-        let tool_names: HashSet<&str> = tool_schemas.iter().map(|t| t.name.as_str()).collect();
         let mut tool_guidance = Vec::new();
         if tool_names.contains("memory") {
             tool_guidance.push(MEMORY_GUIDANCE);
@@ -138,12 +160,7 @@ impl AgentLoop {
             builder = builder.with_tool_guidance(&tool_guidance.join(" "));
         }
 
-        if !tool_names.is_empty() {
-            builder = builder.with_block(STEER_CHANNEL_NOTE);
-        }
-
         if !tool_names.is_empty() && self.should_inject_tool_enforcement(model_for_prompt) {
-            builder = builder.with_block(TOOL_USE_ENFORCEMENT_GUIDANCE);
             let model_lower = model_for_prompt.to_lowercase();
             if model_lower.contains("gemini") || model_lower.contains("gemma") {
                 builder = builder.with_block(GOOGLE_MODEL_OPERATIONAL_GUIDANCE);

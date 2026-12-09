@@ -408,6 +408,31 @@ pub struct ToolsSettings {
     pub disabled: Vec<String>,
     #[serde(default)]
     pub per_tool: HashMap<String, serde_json::Value>,
+    /// Opt-in hashline addressing for `read_file` and `patch` (`false` by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hashline_edit: bool,
+}
+
+/// System prompt verbosity profile (`[prompt] profile = "standard" | "minimal"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptProfile {
+    #[default]
+    Standard,
+    Minimal,
+}
+
+/// System prompt construction settings (`[prompt]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PromptConfig {
+    #[serde(default)]
+    pub profile: PromptProfile,
+}
+
+impl PromptConfig {
+    pub fn is_default(&self) -> bool {
+        self.profile == PromptProfile::Standard
+    }
 }
 
 /// MCP server entry.

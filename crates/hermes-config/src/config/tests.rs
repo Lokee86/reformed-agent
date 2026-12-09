@@ -703,4 +703,26 @@ prompt_caching:
         };
         assert!(saved(&hour).contains("prompt_caching:") && saved(&hour).contains("1h"));
     }
+
+    #[test]
+    fn prompt_profile_and_hashline_edit_config_defaults_and_roundtrips() {
+        let def = GatewayConfig::default();
+        assert_eq!(def.prompt.profile, PromptProfile::Standard);
+        assert!(def.prompt.is_default());
+        assert!(!def.tools_config.hashline_edit);
+        let saved_def = serde_yaml::to_string(&def).expect("serialize default");
+        assert!(!saved_def.contains("prompt:"));
+
+        let cfg: GatewayConfig = serde_yaml::from_str(
+            "prompt:\n  profile: minimal\ntools_config:\n  hashline_edit: true\n",
+        )
+        .expect("deserialize prompt and tools_config");
+        assert_eq!(cfg.prompt.profile, PromptProfile::Minimal);
+        assert!(!cfg.prompt.is_default());
+        assert!(cfg.tools_config.hashline_edit);
+        let saved = serde_yaml::to_string(&cfg).expect("serialize");
+        assert!(saved.contains("profile: minimal"));
+        assert!(saved.contains("hashline_edit: true"));
+        assert!(serde_yaml::from_str::<GatewayConfig>("prompt:\n  profile: verbose\n").is_err());
+    }
 }

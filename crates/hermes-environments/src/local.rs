@@ -774,6 +774,10 @@ fn pty_command(script_body: &str) -> Result<TokioCommand, AgentError> {
 
 #[async_trait]
 impl TerminalBackend for LocalBackend {
+    fn is_local_backend(&self) -> bool {
+        true
+    }
+
     async fn execute_command(
         &self,
         command: &str,

@@ -178,6 +178,10 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub agent: AgentLoopBehaviorConfig,
 
+    /// System prompt construction settings (`[prompt]`).
+    #[serde(default, skip_serializing_if = "PromptConfig::is_default")]
+    pub prompt: PromptConfig,
+
     /// Prompt-cache lifetime, keep-alive and cold-return compaction.
     #[serde(default, skip_serializing_if = "PromptCachingConfig::is_default")]
     pub prompt_caching: PromptCachingConfig,
@@ -226,6 +230,7 @@ impl Default for GatewayConfig {
             mcp_tool_mode: McpToolMode::default(),
             profile: ProfileConfig::default(),
             agent: AgentLoopBehaviorConfig::default(),
+            prompt: PromptConfig::default(),
             prompt_caching: PromptCachingConfig::default(),
             home_dir: None,
         }

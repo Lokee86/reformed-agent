@@ -3137,6 +3137,7 @@ dependencies = [
  "hex",
  "indexmap",
  "jiff",
+ "libc",
  "rand 0.10.4",
  "regex",
  "reqwest",

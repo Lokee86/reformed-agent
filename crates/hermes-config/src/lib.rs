@@ -36,11 +36,12 @@ pub use config::{
     ApprovalConfig, AuxiliaryTaskConfig, CheapModelRouteConfig, DelegationConfig, DisplayConfig,
     GatewayConfig, LlmProviderConfig, McpServerEntry, McpToolMode, ModelSwitchConfig,
     PlatformDisplayConfig, ProfileConfig, PromptCacheKeepAliveConfig, PromptCacheTtl,
-    PromptCachingConfig, ProxyConfig, QuickCommandConfig, SecurityConfig,
-    SessionsMaintenanceConfig, SkillsSettings, SmartModelRoutingConfig, StaleAuxiliaryAssignment,
-    TerminalBackendType, TerminalConfig, TerminalHomeMode, ToolGuardConfig, ToolOutputConfig,
-    ToolsSettings, VertexConfig, WebConfig, WebsiteBlocklistConfig, DEFAULT_TOOL_OUTPUT_MAX_BYTES,
-    DEFAULT_TOOL_OUTPUT_MAX_LINES, DEFAULT_TOOL_OUTPUT_MAX_LINE_LENGTH,
+    PromptCachingConfig, PromptConfig, PromptProfile, ProxyConfig, QuickCommandConfig,
+    SecurityConfig, SessionsMaintenanceConfig, SkillsSettings, SmartModelRoutingConfig,
+    StaleAuxiliaryAssignment, TerminalBackendType, TerminalConfig, TerminalHomeMode,
+    ToolGuardConfig, ToolOutputConfig, ToolsSettings, VertexConfig, WebConfig,
+    WebsiteBlocklistConfig, DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES,
+    DEFAULT_TOOL_OUTPUT_MAX_LINE_LENGTH,
 };
 pub use file_identity::{file_identity, file_identity_from_file, FileIdentity};
 pub use loader::{

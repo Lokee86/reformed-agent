@@ -334,6 +334,11 @@ pub trait PlatformAdapter: Send + Sync {
 /// Trait for terminal / shell backend implementations.
 #[async_trait]
 pub trait TerminalBackend: Send + Sync {
+    /// Whether this backend operates directly on the local host filesystem.
+    fn is_local_backend(&self) -> bool {
+        false
+    }
+
     /// Execute a command in the terminal.
     async fn execute_command(
         &self,

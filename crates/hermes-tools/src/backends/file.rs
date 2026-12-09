@@ -367,6 +367,10 @@ impl Default for LocalPatchBackend {
 
 #[async_trait]
 impl PatchBackend for LocalPatchBackend {
+    fn is_local_backend(&self) -> bool {
+        true
+    }
+
     async fn patch_file(
         &self,
         path: &str,
