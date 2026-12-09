@@ -447,6 +447,7 @@ async fn native_reliquary_saves_and_withdraws_copied_turns() {
             .any(|tool| tool.name == "memory_context_retrieval"));
         assert!(!requests[0].1.iter().any(|tool| tool.name == "archive_read"));
     }
+    super::control(home, "pause", None).unwrap();
     persistence
         .persist_agent_result("disposable-session", &first, Some("fixture"), Some("cli"))
         .unwrap();
@@ -461,6 +462,17 @@ async fn native_reliquary_saves_and_withdraws_copied_turns() {
     };
     capture::drain(&profile).unwrap();
     let import = staged_id().expect("durable Core import id");
+    let staged_during_pause = owners
+        .instance
+        .native_import_status(owners.rel, &import)
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        staged_during_pause.state,
+        reliquary_memory::NativeImportState::Completed,
+        "pausing must block processing, not lose the staged turn"
+    );
+    super::control(home, "resume", None).unwrap();
     let request = event
         .retention
         .as_ref()
