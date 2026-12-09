@@ -549,6 +549,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_reliquary_pending_withdrawal_fences_projection_and_tools() {
+        use crate::native_reliquary::capture;
+        use hermes_core::Message;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        enroll(home, None, None).unwrap();
+        let turn = turn(home);
+        let db = capture::connection(home).unwrap();
+        capture::schema(&db).unwrap();
+        db.execute(
+            "INSERT INTO reliquary_capture_sources (source, host_session, profile, scope, rel)
+             VALUES (?1, 'tool-fixture', ?2, ?3, ?4)",
+            rusqlite::params![
+                turn.source,
+                turn.profile.settings.profile_id.to_string(),
+                turn.scope.key,
+                turn.scope.rel.to_string(),
+            ],
+        )
+        .unwrap();
+        // Simulate a committed withdrawal before the capture worker is woken.
+        capture::note_removal(&db, "tool-fixture", None).unwrap();
+        assert!(turn.check_authority().is_ok());
+        let denied = turn
+            .invoke("withdrawn", CONTEXT, json!({"question":"fixture"}))
+            .unwrap_err();
+        assert!(denied
+            .to_string()
+            .contains("copied-source change is awaiting acknowledgment"));
+        let messages = [Message::user("unchanged question")];
+        super::super::ACTIVE
+            .scope(Some(turn.clone()), async {
+                let request = super::super::project(&messages, &schemas(vec![]), 32_000)
+                    .await
+                    .unwrap();
+                assert_eq!(request.messages.len(), 1);
+                assert_eq!(request.messages[0].content, messages[0].content);
+                assert!(request.receipt.is_none());
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn native_reliquary_context_receipt_reconciles_on_next_turn() {
         assert_recovery_after_provider_ack(false).await;
     }
