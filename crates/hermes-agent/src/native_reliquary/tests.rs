@@ -330,6 +330,36 @@ async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_rout
         .unwrap()
     };
     assert_eq!(queued(), (false, false, false));
+
+    let original: String = db
+        .query_row(
+            "SELECT payload FROM reliquary_capture_events WHERE event = ?1",
+            [&memory.turn],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let payload: Value = serde_json::from_str(&original).unwrap();
+    for (field, wrong, diagnostic) in [
+        ("profile", "different-profile", "different profile"),
+        ("scope", "gateway:unbound", "original owners"),
+    ] {
+        let mut changed = payload.clone();
+        changed[field] = json!(wrong);
+        db.execute(
+            "UPDATE reliquary_capture_events SET payload = ?1 WHERE event = ?2",
+            rusqlite::params![changed.to_string(), &memory.turn],
+        )
+        .unwrap();
+        let error = capture::drain(&profile).unwrap_err().to_string();
+        assert!(error.contains(diagnostic), "{error}");
+        assert_eq!(queued(), (false, false, false));
+    }
+    db.execute(
+        "UPDATE reliquary_capture_events SET payload = ?1 WHERE event = ?2",
+        rusqlite::params![original, &memory.turn],
+    )
+    .unwrap();
+
     {
         // Reproduce an interrupted outbox handoff without launching inference. The
         // lock stops its background consumer while the receipt state is inspected.
@@ -348,10 +378,14 @@ async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_rout
         assert!(capture::fenced(&tx, [owner]).unwrap());
         tx.rollback().unwrap();
         assert!(capture::can_retry(&profile, owner, "fixture-staged").unwrap());
-        std::fs::write(home.join(".memory_disabled"), []).unwrap();
         assert!(sessions.delete_session("offline-session").unwrap());
         assert!(capture::fenced(&db, [owner]).unwrap());
+        assert!(super::archive_tree(home)
+            .unwrap_err()
+            .to_string()
+            .contains("Archive access is unavailable"));
         assert!(!capture::can_retry(&profile, owner, "fixture-staged").unwrap());
+        std::fs::write(home.join(".memory_disabled"), []).unwrap();
     }
     capture::drain(&profile).unwrap();
     assert_eq!(queued(), (false, true, true));
