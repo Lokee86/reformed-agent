@@ -309,8 +309,10 @@ mod tests {
         let backend =
             PerplexitySearchBackend::new(&format!("http://{address}"), Some("mock".into()))
                 .unwrap();
+        // Send enough data to force more than one read in the fixture above.
+        let query = "Rust ".repeat(150);
         let error = backend
-            .search("Rust", 1, None)
+            .search(&query, 1, None)
             .await
             .unwrap_err()
             .to_string();
