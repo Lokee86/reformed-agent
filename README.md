@@ -648,6 +648,15 @@ Reformed Agent loads project and persona context:
 
 Subdirectory discovery is enabled so context follows the code path being edited.
 
+### Perplexity web search
+
+Set `HERMES_WEB_SEARCH_BACKEND=perplexity` (or `web.search_backend: perplexity` in
+your profile configuration) and set `PERPLEXITY_API_KEY` in the profile's `.env`.
+A key alone does not select Perplexity. `PERPLEXITY_BASE_URL` is an optional
+HTTPS API base override (HTTP is allowed for loopback IPs for development).
+This uses the direct Search API only; `web_extract`, `web_crawl`, and managed
+Nous routing are unchanged.
+
 ### Skills and Registry Surface
 
 Skills commands support multi-registry search/install and local tap flows.
