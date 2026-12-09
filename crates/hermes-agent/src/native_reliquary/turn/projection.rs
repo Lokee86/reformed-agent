@@ -269,6 +269,61 @@ fn safe_projection(content: &str) -> bool {
 
 #[cfg(test)]
 mod projection_tests {
+    use super::*;
+    use crate::native_reliquary::{enroll, identity, Caller};
+
+    #[tokio::test]
+    async fn native_reliquary_projection_honors_identity_budget_and_retirement() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let messages = [
+            Message::system(
+                "Default persona
+keep this suffix",
+            ),
+            Message::user("hello"),
+        ];
+        assert!(project(&messages, &[], 4096).await.is_none());
+        enroll(home, None, None).unwrap();
+        let registry = home.join("reliquary.json");
+        let mut settings: Value =
+            serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+        settings["ego_enabled"] = json!(true);
+        std::fs::write(&registry, settings.to_string()).unwrap();
+        std::fs::write(home.join("SOUL.md"), "Default persona").unwrap();
+        let draft = home.join("identity-draft.json");
+        std::fs::write(
+            &draft,
+            json!({"name":"Fixture","text":"A longer approved replacement persona.","select":true})
+                .to_string(),
+        )
+        .unwrap();
+        identity(home, Some(&draft), true).unwrap();
+        let turn = Turn::open(
+            home,
+            "projection-fixture",
+            &Caller::Local,
+            "hello".into(),
+            (4096, true),
+        )
+        .unwrap()
+        .unwrap();
+
+        super::super::ACTIVE
+            .scope(Some(turn), async {
+                let small = project(&messages, &[], 0).await.unwrap();
+                assert_eq!(small.messages[0].content, messages[0].content);
+                let expanded = project(&messages, &[], 4096).await.unwrap();
+                let persona = expanded.messages[0].content.as_deref().unwrap();
+                assert!(persona.contains("A longer approved replacement persona."));
+                assert!(persona.ends_with("keep this suffix"));
+                assert!(expanded.receipt.is_none());
+                std::fs::write(home.join(".memory_disabled"), []).unwrap();
+                assert!(project(&messages, &[], 4096).await.is_none());
+            })
+            .await;
+    }
+
     #[test]
     fn native_reliquary_redaction_preserves_reference_ids() {
         let id = "012345678901234567890123456789ab";
@@ -285,5 +340,12 @@ mod projection_tests {
             })
             .to_string()
         ));
+        assert!(super::safe_projection(
+            r#"{"rank":1,"present":true,"metadata":null}"#
+        ));
+        assert!(!super::safe_projection(
+            r#"{"snippet":"data:application/octet-stream;base64,AAAA"}"#
+        ));
+        assert!(!super::safe_projection("not JSON"));
     }
 }

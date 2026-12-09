@@ -262,3 +262,104 @@ fn rejects_wrong_owner_bad_digest_and_paths_outside_nested_project() {
     .unwrap_err();
     assert!(mismatch.contains("content hash mismatch"));
 }
+
+#[test]
+fn rejects_unavailable_git_roots_revisions_and_blob_paths() {
+    let tmp = TestDirectory::new();
+    let root = tmp.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    let revision = initialize_repository(&root);
+    let read_file = |project: &Path, scope: &str, rev: &str, path: &str| {
+        read_git_revision_file(project, "git-test-owner", scope, rev, path, None)
+    };
+    assert!(
+        read_file(&root.join("not-a-directory"), ".", &revision, "x")
+            .unwrap_err()
+            .contains("not a directory")
+    );
+    let outside = tmp.path().join("not-a-repository");
+    fs::create_dir_all(&outside).unwrap();
+    assert!(
+        read_file(&outside, ".", &revision, "x")
+            .unwrap_err()
+            .contains("Git command failed")
+    );
+    assert!(
+        read_file(&root, "bad//scope", &revision, "x")
+            .unwrap_err()
+            .contains("not a normalized")
+    );
+    assert!(
+        read_file(&root, ".", "HEAD", "x")
+            .unwrap_err()
+            .contains("full object ID")
+    );
+    assert!(
+        read_file(&root, ".", &"0".repeat(40), "x")
+            .unwrap_err()
+            .contains("Git command failed")
+    );
+    assert!(
+        read_file(&root, ".", &revision, "missing.txt")
+            .unwrap_err()
+            .contains("Git command failed")
+    );
+
+    git(&root, &["config", "--local", "warlock.repositoryId", ""]);
+    assert!(
+        read_file(&root, ".", &revision, "x")
+            .unwrap_err()
+            .contains("identity is empty")
+    );
+}
+
+#[test]
+fn reports_details_for_invalid_local_config_and_handles_empty_stderr() {
+    let tmp = TestDirectory::new();
+    let root = tmp.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    initialize_repository(&root);
+    let config = root.join(".git/config");
+    let saved = fs::read(&config).unwrap();
+    fs::write(&config, b"[invalid section without close").unwrap();
+    assert!(
+        local_repository_id(&root)
+            .unwrap_err()
+            .contains("git config --local --get failed")
+    );
+    fs::write(&config, saved).unwrap();
+
+    fs::write(root.join("client/project/docs/history.bin"), b"changed").unwrap();
+    let quiet_failure = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["diff", "--quiet"])
+        .output()
+        .unwrap();
+    assert!(!quiet_failure.status.success());
+    assert_eq!(
+        git_error("Git command", &quiet_failure),
+        "Git command failed"
+    );
+}
+
+#[test]
+fn rejects_malformed_tree_responses_and_absolute_archive_paths() {
+    assert_eq!(
+        parse_tree_id(vec![0xff]).unwrap_err(),
+        "Git returned non-UTF-8 tree identity"
+    );
+    assert_eq!(
+        parse_tree_id(b"not an object ID".to_vec()).unwrap_err(),
+        "Git returned an invalid tree identity"
+    );
+    assert_eq!(
+        parse_tree_id(format!("{}\n", "f".repeat(64)).into_bytes()).unwrap(),
+        "f".repeat(64)
+    );
+    assert!(
+        validate_file_path(".", "/absolute")
+            .unwrap_err()
+            .contains("normalized")
+    );
+}

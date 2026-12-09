@@ -41,6 +41,36 @@ fn cli_parse_default() {
 }
 
 #[test]
+fn reliquary_setup_parses_explicit_rel_and_phy_paths() {
+    let cli = Cli::try_parse_from([
+        "hermes",
+        "memory",
+        "setup",
+        "reliquary",
+        "--rel",
+        "owners/project.rel",
+        "--phy",
+        "owners/personal.phy",
+        "--dry-run",
+    ])
+    .unwrap();
+    let Some(CliCommand::Memory(args)) = cli.command else {
+        panic!("expected memory setup");
+    };
+    assert_eq!(args.action.as_deref(), Some("setup"));
+    assert_eq!(args.target.as_deref(), Some("reliquary"));
+    assert_eq!(
+        args.rel.as_deref(),
+        Some(std::path::Path::new("owners/project.rel"))
+    );
+    assert_eq!(
+        args.phy.as_deref(),
+        Some(std::path::Path::new("owners/personal.phy"))
+    );
+    assert!(args.dry_run);
+}
+
+#[test]
 fn cli_parse_model() {
     let cli = Cli::try_parse_from(vec!["hermes", "model", "openai:gpt-4o"]).unwrap();
     match cli.command {

@@ -108,6 +108,71 @@ impl LlmProvider for ScriptedChat {
 }
 
 #[test]
+fn native_reliquary_gateway_scope_requires_live_exact_binding() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("profile");
+    let other = dir.path().join("scoped-owners");
+    enroll(&home, None, None).unwrap();
+    enroll(&other, None, None).unwrap();
+    let settings = home.join("reliquary.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    let other_settings: Value =
+        serde_json::from_slice(&std::fs::read(other.join("reliquary.json")).unwrap()).unwrap();
+    let workspace = format!("workspace:{}", other.canonicalize().unwrap().display());
+    let gateway_key = format!("gateway:{}", json!(["fixture", "chat", "thread", "user"]));
+    config["scopes"] = json!({
+        (workspace): other_settings["local"].clone(),
+        (gateway_key): other_settings["local"].clone()
+    });
+    std::fs::write(&settings, serde_json::to_vec(&config).unwrap()).unwrap();
+
+    let current = Arc::new(AtomicBool::new(true));
+    let gateway = |user: &str, logical_session: &str| {
+        let current = current.clone();
+        Caller::Gateway {
+            platform: "fixture".into(),
+            conversation: "chat".into(),
+            thread: Some("thread".into()),
+            user: user.into(),
+            logical_session: logical_session.into(),
+            is_current: Arc::new(move || current.load(Ordering::SeqCst)),
+        }
+    };
+    let admitted = gateway("user", "durable-session");
+    assert_eq!(admitted.source_session("routing-key"), "durable-session");
+    assert_eq!(Caller::Local.source_session("routing-key"), "routing-key");
+    let profile = Profile::load(&home, true).unwrap().unwrap();
+    let local = profile.admit(&Caller::Local).unwrap();
+    let scoped = profile.admit(&admitted).unwrap();
+    assert_ne!(local.rel, scoped.rel);
+    assert_ne!(local.phy, scoped.phy);
+    assert_eq!(
+        profile.admit(&Caller::workspace(&other)).unwrap().rel,
+        scoped.rel
+    );
+    assert_eq!(
+        profile
+            .admit(&Caller::workspace(&dir.path().join("missing")))
+            .unwrap()
+            .rel,
+        local.rel
+    );
+    assert!(profile
+        .admit(&gateway("different", "durable-session"))
+        .is_none());
+    assert!(profile.admit(&gateway("user", " ")).is_none());
+    assert!(profile.admit(&Caller::Ineligible).is_none());
+    current.store(false, Ordering::SeqCst);
+    assert!(profile.admit(&admitted).is_none());
+
+    std::fs::write(home.join(".memory_disabled"), []).unwrap();
+    assert!(!super::enabled_at(&home));
+    assert!(Profile::load(&home, true).unwrap().is_none());
+}
+
+#[test]
 fn native_reliquary_operator_controls_require_enrollment_and_review() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
@@ -181,6 +246,63 @@ fn native_reliquary_operator_controls_require_enrollment_and_review() {
     let updated = super::identity(home, Some(&draft), true).unwrap();
     assert_eq!(updated["id"], identity["id"]);
     assert_eq!(updated["name"], "Revised");
+}
+
+#[tokio::test]
+async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    let profile = Profile::load(home, true).unwrap().unwrap();
+    let provider = Arc::new(ScriptedChat::default());
+    let config = AgentConfig {
+        hermes_home: Some(home.to_string_lossy().into_owned()),
+        session_id: Some("offline-session".into()),
+        model: "fixture".into(),
+        skip_context_files: true,
+        ..Default::default()
+    };
+    let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider)
+        .with_native_reliquary_caller(Caller::Local);
+    let output = agent
+        .run(vec![Message::user("Queued only.")], None)
+        .await
+        .unwrap();
+    let memory = output.native_memory.as_ref().unwrap();
+    let sessions = SessionPersistence::new(home);
+    sessions
+        .persist_agent_result("offline-session", &output, Some("fixture"), Some("cli"))
+        .unwrap();
+    capture::drain(&profile).unwrap();
+    let db = capture::connection(home).unwrap();
+    let queued = || {
+        db.query_row(
+            "SELECT started, terminal, complete FROM reliquary_capture_events WHERE event = ?1",
+            [&memory.turn],
+            |row| {
+                Ok((
+                    row.get::<_, bool>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(queued(), (false, false, false));
+    std::fs::write(home.join(".memory_disabled"), []).unwrap();
+    assert!(sessions.delete_session("offline-session").unwrap());
+    capture::drain(&profile).unwrap();
+    assert_eq!(queued(), (false, true, true));
+    let removal_done = db
+        .query_row(
+            "SELECT complete FROM reliquary_capture_events WHERE is_removal = 1",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap();
+    assert!(removal_done);
+    assert!(!sessions.delete_session("offline-session").unwrap());
 }
 
 #[tokio::test]

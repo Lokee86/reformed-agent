@@ -36,6 +36,27 @@ struct Reference {
     reference: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PinPriority {
+    #[serde(alias = "High")]
+    High,
+    #[serde(alias = "Normal")]
+    Normal,
+    #[serde(alias = "Low")]
+    Low,
+}
+
+fn parse_pin_priority(value: &Value) -> Result<Option<EgoPinPriority>, AgentError> {
+    let priority =
+        serde_json::from_value::<Option<PinPriority>>(value.clone()).map_err(config_error)?;
+    Ok(priority.map(|priority| match priority {
+        PinPriority::High => EgoPinPriority::High,
+        PinPriority::Normal => EgoPinPriority::Normal,
+        PinPriority::Low => EgoPinPriority::Low,
+    }))
+}
+
 impl Turn {
     fn invoke(&self, call: &str, tool: &str, arguments: Value) -> Result<Value, AgentError> {
         self.check()?;
@@ -165,9 +186,7 @@ impl Turn {
                 Ok(Value::Array(pins.into_iter().map(pin_value).collect()))
             }
             "pin_anchor" => {
-                let priority =
-                    serde_json::from_value::<Option<EgoPinPriority>>(arguments["priority"].clone())
-                        .map_err(config_error)?;
+                let priority = parse_pin_priority(&arguments["priority"])?;
                 let text = arguments["text"]
                     .as_str()
                     .ok_or_else(|| config_error("Pin text is required"))?;
@@ -189,10 +208,10 @@ impl Turn {
                         .map_err(config_error)?;
                     return Ok(json!({"status":"deleted"}));
                 }
-                let patch = serde_json::from_value(
-                    json!({"text":arguments["text"], "priority":arguments["priority"]}),
-                )
-                .map_err(config_error)?;
+                let priority = parse_pin_priority(&arguments["priority"])?;
+                let patch =
+                    serde_json::from_value(json!({"text":arguments["text"], "priority":priority}))
+                        .map_err(config_error)?;
                 instance
                     .modify_anchor(scope, EgoPinId(id), revision, patch)
                     .map(pin_value)
@@ -305,4 +324,145 @@ pub(crate) fn exact_tool_available(name: &str) -> bool {
                 .lock()
                 .is_ok_and(|state| state.context.has_exact_tools())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_reliquary::{enroll, Caller};
+    use serde_json::json;
+
+    fn turn(home: &std::path::Path) -> Arc<Turn> {
+        Turn::open(
+            home,
+            "tool-fixture",
+            &Caller::Local,
+            "test".into(),
+            (0, false),
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn native_reliquary_pin_tools_enforce_enrollment_and_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let disabled = dir.path().join("disabled");
+        enroll(&disabled, None, None).unwrap();
+        {
+            let off = turn(&disabled);
+            assert!(off
+                .invoke("off", "list_pins", json!({"scope":"phy"}))
+                .is_err());
+        }
+        // Use a fresh enrollment; a background outbox worker may still own the first profile.
+        let enabled = dir.path().join("enabled");
+        let home = enabled.as_path();
+        enroll(home, None, None).unwrap();
+        let profile = home.join("reliquary.json");
+        let mut settings: Value =
+            serde_json::from_slice(&std::fs::read(&profile).unwrap()).unwrap();
+        settings["ego_enabled"] = json!(true);
+        std::fs::write(&profile, settings.to_string()).unwrap();
+        let on = turn(home);
+        super::super::ACTIVE
+            .scope(Some(on.clone()), async {
+                let schema = schemas(vec![]);
+                for name in PINS {
+                    assert!(schema.iter().any(|tool| tool.name == name));
+                }
+                assert!(!exact_tool_available("archive_read"));
+            })
+            .await;
+
+        let call = |name: &str, payload: Value| on.invoke("fixture", name, payload);
+        assert!(call("list_pins", json!({"scope":"unknown"})).is_err());
+        assert!(call("pin_anchor", json!({"scope":"phy"})).is_err());
+        assert!(call(
+            "pin_anchor",
+            json!({"scope":"phy", "text":"test", "priority":"invalid"})
+        )
+        .is_err());
+        assert_eq!(
+            call("list_pins", json!({"scope":"rel"})).unwrap(),
+            json!([])
+        );
+
+        let saved = call(
+            "pin_anchor",
+            json!({"scope":"phy","text":"Fixture","priority":"high"}),
+        )
+        .unwrap();
+        assert_eq!(saved["text"], "Fixture");
+        assert_eq!(saved["priority"], "High");
+        assert_eq!(
+            parse_pin_priority(&json!("low")).unwrap(),
+            Some(EgoPinPriority::Low)
+        );
+        assert_eq!(
+            parse_pin_priority(&json!("Normal")).unwrap(),
+            Some(EgoPinPriority::Normal)
+        );
+        assert_eq!(parse_pin_priority(&Value::Null).unwrap(), None);
+        assert_eq!(
+            call("list_pins", json!({"scope":"phy"})).unwrap(),
+            json!([saved])
+        );
+        assert!(call("modify_anchor", json!({"scope":"phy","id":"bad"})).is_err());
+        assert!(call("modify_anchor", json!({"scope":"phy","id":saved["id"]})).is_err());
+        let edited = call(
+            "modify_anchor",
+            json!({
+                "scope":"phy", "id":saved["id"], "revision":saved["revision"],
+                "text":"Revised", "priority":"normal"
+            }),
+        )
+        .unwrap();
+        assert_eq!(edited["text"], "Revised");
+        assert!(call(
+            "delete_anchor",
+            json!({
+                "scope":"phy", "id":saved["id"], "revision":saved["revision"]
+            })
+        )
+        .is_err());
+        assert_eq!(
+            call(
+                "delete_anchor",
+                json!({
+                    "scope":"phy", "id":edited["id"], "revision":edited["revision"]
+                })
+            )
+            .unwrap(),
+            json!({"status":"deleted"})
+        );
+        assert_eq!(
+            call("list_pins", json!({"scope":"phy"})).unwrap(),
+            json!([])
+        );
+    }
+
+    #[test]
+    fn native_reliquary_turn_tools_reject_bad_requests_before_model_io() {
+        let dir = tempfile::tempdir().unwrap();
+        enroll(dir.path(), None, None).unwrap();
+        let turn = turn(dir.path());
+        let call = |tool: &str, args: Value| turn.invoke("fixture", tool, args);
+        assert!(call(CONTEXT, json!({"question":"test", "extra":1})).is_err());
+        assert!(call(CONTEXT, json!({"question":"test"}))
+            .unwrap_err()
+            .to_string()
+            .contains("Switchboard"));
+        assert!(call(DIRECT, json!({"question":"test"})).is_err());
+        assert!(call("archive_read", json!({"reference":"out-of-scope"})).is_err());
+        assert!(call(CREATE, json!({"scope":"bad"})).is_err());
+        let saved = call(CREATE, json!({"scope":"rel"})).unwrap();
+        assert_eq!(saved["status"], "pending");
+        assert!(call(CREATE, json!({"scope":"phy"})).is_err());
+        assert!(call(STATUS, json!({"request_id":"bad"})).is_err());
+        assert_eq!(
+            call(STATUS, json!({"request_id":"00".repeat(32)})).unwrap(),
+            json!({"status":"pending_or_unavailable"})
+        );
+    }
 }

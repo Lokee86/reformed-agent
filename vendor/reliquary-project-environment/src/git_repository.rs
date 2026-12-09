@@ -25,10 +25,10 @@ pub fn current_git_revision(
         return Err("Project repository identity does not match the open association".into());
     }
     let project_path = project_relative_path(&root, project_dir)?;
-    let revision = git_text(&root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    if !full_object_id(&revision) {
-        return Err("Git returned an invalid current revision".into());
-    }
+    let revision = checked_object_id(
+        git_text(&root, &["rev-parse", "--verify", "HEAD^{commit}"])?,
+        "Git returned an invalid current revision",
+    )?;
     Ok(ProjectRevisionRef {
         repository: ProjectRepositoryRef {
             kind: ProjectRepositoryKind::Git,
@@ -52,10 +52,10 @@ pub fn snapshot_git_project_file(
     validate_project_path(&current.repository.project_path)?;
     validate_file_path(&current.repository.project_path, path)?;
     let root = git_root(project_dir)?;
-    let blob = git_with_input(&root, &["hash-object", "-w", "--stdin"], bytes)?;
-    if !full_object_id(&blob) {
-        return Err("Git returned an invalid file blob identity".into());
-    }
+    let blob = checked_object_id(
+        git_with_input(&root, &["hash-object", "-w", "--stdin"], bytes)?,
+        "Git returned an invalid file blob identity",
+    )?;
     let temp_index = temporary_index(&root)?;
     let result = snapshot_with_index(&root, &current.revision, path, &blob, &temp_index);
     let _ = fs::remove_file(&temp_index);
@@ -80,10 +80,10 @@ fn snapshot_with_index(
         &["update-index", "--add", "--cacheinfo", "100644", blob, path],
         index,
     )?;
-    let tree = git_text_with_index(root, &["write-tree"], index)?;
-    if !full_object_id(&tree) {
-        return Err("Git returned an invalid snapshot tree identity".into());
-    }
+    let tree = checked_object_id(
+        git_text_with_index(root, &["write-tree"], index)?,
+        "Git returned an invalid snapshot tree identity",
+    )?;
     git_text(
         root,
         &[
@@ -205,6 +205,14 @@ fn validate_relative_path(path: &str) -> Result<(), ()> {
         Err(())
     } else {
         Ok(())
+    }
+}
+
+fn checked_object_id(value: String, diagnostic: &str) -> Result<String, String> {
+    if full_object_id(&value) {
+        Ok(value)
+    } else {
+        Err(diagnostic.into())
     }
 }
 

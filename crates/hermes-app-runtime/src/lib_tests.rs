@@ -908,8 +908,15 @@ mod tests {
         ]);
         let calls = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let calls_for_factory = Arc::clone(&calls);
+        let home = tempfile::tempdir().expect("query profile");
+        #[cfg(feature = "reliquary")]
+        hermes_agent::native_reliquary::enroll(home.path(), None, None).expect("enroll query profile");
+        let config = GatewayConfig {
+            home_dir: Some(home.path().to_string_lossy().into_owned()),
+            ..Default::default()
+        };
         let outcome = run_noninteractive_query(
-            &GatewayConfig::default(),
+            &config,
             "openai:gpt-5.5",
             "hello",
             Arc::new(AgentToolRegistry::new()),
@@ -927,6 +934,12 @@ mod tests {
 
         assert_eq!(outcome.active_model, "openai:gpt-5.5");
         assert_eq!(outcome.reply, "runtime-ok");
+        #[cfg(feature = "reliquary")]
+        {
+            let uuid = outcome.session_id.strip_prefix("oneshot-").expect("one-shot session id");
+            assert!(uuid::Uuid::parse_str(uuid).is_ok());
+            assert!(outcome.result.native_memory.is_some(), "enrolled query was not captured");
+        }
         assert_eq!(
             calls.lock().unwrap().as_slice(),
             &["openai:gpt-5.5".to_string()]

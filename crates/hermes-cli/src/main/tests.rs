@@ -31,6 +31,9 @@ mod tests {
         assert!(gateway_memory_notifications_enabled(&cfg));
     }
 
+    #[cfg(feature = "reliquary")]
+    include!("reliquary_tests.rs");
+
     fn cli_for_temp_state_root(temp_root: &std::path::Path) -> Cli {
         use clap::Parser;
         Cli::parse_from([
