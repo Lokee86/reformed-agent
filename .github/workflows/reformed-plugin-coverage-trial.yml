@@ -25,10 +25,39 @@ jobs:
           fallback: none
       - name: Run scoped plugin tests and generate coverage
         run: |
-          cargo llvm-cov --locked -p hermes-agent --features reliquary --lib --no-report -- native_reliquary
+          status=0
+          cargo llvm-cov --locked -p hermes-agent --features reliquary --lib --no-report -- native_reliquary || status=$?
           cargo llvm-cov report --lcov --output-path plugin.lcov
           grep -q '^SF:.*crates/hermes-agent/src/native_reliquary/' plugin.lcov
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          from pathlib import Path
+          root = "crates/hermes-agent/src/native_reliquary/"
+          tails = {"history.rs": 210, "turn/projection.rs": 270, "turn/tools.rs": 329}
+          records = {}
+          current = None
+          for raw in Path("plugin.lcov").read_text().splitlines():
+              if raw.startswith("SF:"):
+                  current = raw.split(root, 1)[1] if root in raw and not raw.endswith("/tests.rs") else None
+              elif current and raw.startswith("DA:"):
+                  line, count, *_ = raw[3:].split(",")
+                  line = int(line)
+                  if line < tails.get(current, float("inf")):
+                      hits = records.setdefault(current, {})
+                      hits[line] = max(hits.get(line, 0), int(count))
+          print("### Reformed plugin production lines (LLVM LCOV)")
+          total = covered = 0
+          for path, lines in sorted(records.items()):
+              missed = [n for n, count in sorted(lines.items()) if not count]
+              total += len(lines)
+              covered += len(lines) - len(missed)
+              print(f"- {path}: {len(lines)-len(missed)}/{len(lines)}; missed: {','.join(map(str, missed))}")
+          if not total:
+              raise SystemExit("No plugin production counters found")
+          print(f"Total: {covered}/{total} ({100*covered/total:.2f}%).")
+          PY
+          exit "$status"
+      - if: ${{ always() && hashFiles('plugin.lcov') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: reformed-plugin-lcov
           path: plugin.lcov
