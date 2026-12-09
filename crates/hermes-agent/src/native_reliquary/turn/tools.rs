@@ -467,6 +467,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_reliquary_direct_receipt_retries_only_after_provider_refusal() {
+        use crate::native_reliquary::profile::Profile;
+        use hermes_core::Message;
+        use reliquary_memory::MemoryDeliveryStatus;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let rel = home.join("fixture.rel");
+        let phy = home.join("fixture.phy");
+        std::fs::write(&rel, include_bytes!("../fixtures/context.rel")).unwrap();
+        std::fs::write(&phy, include_bytes!("../fixtures/context.phy")).unwrap();
+        enroll(home, Some(rel), Some(phy)).unwrap();
+        let registry = home.join("reliquary.json");
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+        saved["memory_context_enabled"] = json!(false);
+        std::fs::write(&registry, saved.to_string()).unwrap();
+        let _profile =
+            Profile::load_with_runtime(home, true, Some(crate::native_reliquary::tests::runtime()))
+                .unwrap()
+                .unwrap();
+        let turn = turn(home);
+        let pending = turn
+            .invoke(
+                "recall",
+                "memory_recall",
+                json!({"question":"Quasar packet flag"}),
+            )
+            .unwrap();
+        let id = pending["memory_context_pending"].as_str().unwrap();
+        let content = pending.to_string();
+        let messages = [Message::tool_result("recall", &content)];
+        let project = super::super::project;
+        super::super::ACTIVE
+            .scope(Some(turn.clone()), async {
+                let available = schemas(vec![]);
+                {
+                    let state = turn.state.lock().unwrap();
+                    let direct = state.direct.as_ref().unwrap();
+                    assert!(direct.project(&turn.scope, "different-result").is_err());
+                }
+                let small = project(&messages, &available, 0).await.unwrap();
+                assert!(small.receipt.is_none());
+                assert_eq!(small.messages[0].content.as_deref(), Some(content.as_str()));
+                assert_eq!(
+                    turn.history.status(id).unwrap(),
+                    MemoryDeliveryStatus::NotFound
+                );
+
+                let mut first = project(&messages, &available, 32_000).await.unwrap();
+                let actual = first
+                    .messages
+                    .iter()
+                    .find(|message| message.tool_call_id.as_deref() == Some("recall"))
+                    .unwrap();
+                assert!(actual.content.as_deref().unwrap().contains("Quasar"));
+                assert_eq!(
+                    turn.history.status(id).unwrap(),
+                    MemoryDeliveryStatus::Pending
+                );
+                first.receipt.take().unwrap().settle(false).await;
+                assert_eq!(
+                    turn.history.status(id).unwrap(),
+                    MemoryDeliveryStatus::Rejected
+                );
+
+                let mut retried = project(&messages, &available, 32_000).await.unwrap();
+                assert_eq!(
+                    turn.history.status(id).unwrap(),
+                    MemoryDeliveryStatus::Pending
+                );
+                retried.receipt.take().unwrap().settle(true).await;
+                assert!(matches!(
+                    turn.history.status(id).unwrap(),
+                    MemoryDeliveryStatus::Confirmed(_)
+                ));
+                let repeated = project(&messages, &available, 32_000).await.unwrap();
+                assert!(repeated.receipt.is_none());
+            })
+            .await;
+    }
+
+    #[tokio::test]
     async fn native_reliquary_exact_dispatch_opens_after_delivery_and_respects_budget() {
         use crate::native_reliquary::profile::Profile;
         use hermes_core::Message;
