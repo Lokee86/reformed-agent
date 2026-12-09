@@ -531,6 +531,89 @@ async fn native_reliquary_saves_and_withdraws_copied_turns() {
     assert!(removed && applied);
 }
 
+#[tokio::test]
+async fn native_reliquary_captures_only_finished_authorized_replies() {
+    use super::turn::{admitted_run, selected};
+    use hermes_core::AgentResult;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    for (caller, session, natural, interrupted, has_reply, expect_admission, expect_capture) in [
+        (Caller::Ineligible, Some("normal"), true, false, true, false, false),
+        (Caller::Local, None, true, false, true, false, false),
+        (Caller::Local, Some("normal"), false, false, true, true, false),
+        (Caller::Local, Some("normal"), true, true, true, true, false),
+        (Caller::Local, Some("normal"), true, false, false, true, false),
+        (Caller::Local, Some("normal"), true, false, true, true, true),
+    ] {
+        let result = admitted_run(
+            home,
+            session,
+            caller,
+            Some("original prompt".into()),
+            (0, false),
+            async {
+                assert_eq!(selected(), expect_admission);
+                let mut messages = vec![Message::user("normalized prompt")];
+                if has_reply {
+                    messages.push(Message::assistant("completed reply"));
+                }
+                Ok(AgentResult {
+                    messages,
+                    finished_naturally: natural,
+                    interrupted,
+                    ..Default::default()
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.native_memory.is_some(), expect_capture);
+        if let Some(capture) = result.native_memory {
+            assert_eq!(capture.user_index, 0, "use the last real user turn after normalization");
+        }
+    }
+
+    let marker = home.join(".memory_disabled");
+    let result = admitted_run(
+        home,
+        Some("normal"),
+        Caller::Local,
+        Some("prompt".into()),
+        (0, false),
+        async {
+            assert!(selected());
+            std::fs::write(&marker, []).unwrap();
+            Ok(AgentResult {
+                messages: vec![Message::user("prompt"), Message::assistant("reply")],
+                finished_naturally: true,
+                ..Default::default()
+            })
+        },
+    )
+    .await
+    .unwrap();
+    assert!(result.native_memory.is_none());
+
+    std::fs::remove_file(marker).unwrap();
+    std::fs::write(home.join("reliquary.json"), b"invalid profile JSON").unwrap();
+    let result = admitted_run(
+        home,
+        Some("normal"),
+        Caller::Local,
+        Some("prompt".into()),
+        (0, false),
+        async {
+            assert!(!selected());
+            Ok(AgentResult::default())
+        },
+    )
+    .await
+    .unwrap();
+    assert!(result.native_memory.is_none());
+}
+
 #[test]
 fn native_reliquary_does_not_treat_unreadable_profile_inputs_as_missing() {
     let dir = tempfile::tempdir().unwrap();
