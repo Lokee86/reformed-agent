@@ -1,0 +1,36 @@
+name: Reformed plugin coverage trial
+on:
+  push:
+    branches: ['lokee86/reliquary-coverage-run']
+permissions:
+  contents: read
+jobs:
+  plugin:
+    if: ${{ github.repository_owner == 'Lokee86' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+      HERMES_NO_BROWSER: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --component llvm-tools
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c
+        with:
+          tool: cargo-llvm-cov@0.9.1
+          fallback: none
+      - name: Run scoped plugin tests and generate coverage
+        run: |
+          cargo llvm-cov --locked -p hermes-agent --features reliquary --lib --no-report native_reliquary
+          cargo llvm-cov report --lcov --output-path plugin.lcov
+          grep -q '^SF:.*crates/hermes-agent/src/native_reliquary/' plugin.lcov
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: reformed-plugin-lcov
+          path: plugin.lcov
+          if-no-files-found: error
+          retention-days: 2
