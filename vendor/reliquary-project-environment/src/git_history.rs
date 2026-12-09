@@ -118,11 +118,7 @@ fn resolve_tree(root: &Path, revision: &str) -> Result<String, String> {
         root,
         &["rev-parse", "--verify", "--end-of-options", &expression],
     )?;
-    parse_tree_id(output.stdout)
-}
-
-fn parse_tree_id(raw: Vec<u8>) -> Result<String, String> {
-    let tree = String::from_utf8(raw)
+    let tree = String::from_utf8(output.stdout)
         .map_err(|_| "Git returned non-UTF-8 tree identity".to_string())?
         .trim()
         .to_owned();
