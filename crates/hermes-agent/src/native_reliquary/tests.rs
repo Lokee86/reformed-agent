@@ -173,6 +173,46 @@ fn native_reliquary_gateway_scope_requires_live_exact_binding() {
 }
 
 #[test]
+fn native_reliquary_rejects_invalid_enrollment_and_revokes_changed_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("profile");
+    let owner = dir.path().join("same.owner");
+    assert!(enroll(&home, Some(owner.clone()), Some(owner))
+        .unwrap_err()
+        .to_string()
+        .contains("separate owner"));
+    enroll(&home, None, None).unwrap();
+    assert!(enroll(&home, None, None)
+        .unwrap_err()
+        .to_string()
+        .contains("already enrolled"));
+    assert!(super::selected_at(&home, &Caller::Local));
+    assert!(!super::selected_at(&home, &Caller::Ineligible));
+
+    let profile = Profile::load(&home, true).unwrap().unwrap();
+    let settings = home.join("reliquary.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    config["ego_enabled"] = json!(true);
+    std::fs::write(&settings, config.to_string()).unwrap();
+    assert!(profile.check_current().is_err());
+    let reload = Profile::load(&home, true);
+    assert!(matches!(reload, Err(error) if error.to_string().contains("changed while mounted")));
+    drop(profile);
+    assert!(
+        Profile::load(&home, true)
+            .unwrap()
+            .unwrap()
+            .settings
+            .ego_enabled
+    );
+
+    config["version"] = json!(0);
+    std::fs::write(&settings, config.to_string()).unwrap();
+    assert!(!super::enabled_at(&home));
+    assert!(Profile::load(&home, true).is_err());
+}
+
+#[test]
 fn native_reliquary_operator_controls_require_enrollment_and_review() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
@@ -290,6 +330,30 @@ async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_rout
         .unwrap()
     };
     assert_eq!(queued(), (false, false, false));
+    {
+        // Reproduce an interrupted outbox handoff without launching inference. The
+        // lock stops its background consumer while the receipt state is inspected.
+        let _writer = profile.writer.lock().unwrap();
+        let owner = profile.admit(&Caller::Local).unwrap().rel;
+        db.execute(
+            "UPDATE reliquary_capture_events SET import_id = 'fixture-staged' WHERE event = ?1",
+            [&memory.turn],
+        )
+        .unwrap();
+        assert!(capture::can_retry(&profile, owner, "fixture-staged").unwrap());
+        assert!(!capture::can_retry(&profile, owner, "foreign-receipt").unwrap());
+
+        let tx = db.unchecked_transaction().unwrap();
+        capture::note_removal(&tx, "offline-session", None).unwrap();
+        assert!(capture::fenced(&tx, [owner]).unwrap());
+        tx.rollback().unwrap();
+        assert!(capture::can_retry(&profile, owner, "fixture-staged").unwrap());
+        db.execute(
+            "UPDATE reliquary_capture_events SET import_id = NULL WHERE event = ?1",
+            [&memory.turn],
+        )
+        .unwrap();
+    }
     std::fs::write(home.join(".memory_disabled"), []).unwrap();
     assert!(sessions.delete_session("offline-session").unwrap());
     capture::drain(&profile).unwrap();
@@ -629,7 +693,7 @@ impl EmbeddingEndpoint for CoreScript {
     }
 }
 
-fn runtime() -> Arc<ConfiguredRuntime> {
+pub(super) fn runtime() -> Arc<ConfiguredRuntime> {
     let endpoint = Arc::new(CoreScript::default());
     Arc::new(
         ConfiguredRuntime::hosted(

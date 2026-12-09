@@ -206,3 +206,72 @@ impl History {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn native_reliquary_delivery_receipts_survive_retry_and_isolate_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = History::new(dir.path(), "workspace:one".into(), "conversation".into());
+        let sibling = History::new(dir.path(), "workspace:two".into(), "conversation".into());
+        let payload = b"fixture memory evidence".to_vec();
+        let operation = MemoryDeliveryOperation {
+            stable_id: "fixture-receipt".into(),
+            payload_digest: Sha256::digest(&payload).into(),
+            payload,
+        };
+        let id = &operation.stable_id;
+        let earlier = || vec!["fixture-package".to_owned()];
+        assert_eq!(history.status(id).unwrap(), MemoryDeliveryStatus::NotFound);
+        history
+            .prepare("turn-a", &operation, earlier(), "context")
+            .unwrap();
+        assert_eq!(history.status(id).unwrap(), MemoryDeliveryStatus::Pending);
+        assert!(history.earlier(earlier()).unwrap()[0]
+            .delivery_id
+            .is_empty());
+        assert_eq!(sibling.status(id).unwrap(), MemoryDeliveryStatus::NotFound);
+        assert!(sibling.settle(id, "turn-a", true).is_err());
+        assert!(history.settle(id, "wrong-turn", true).is_err());
+        assert!(history
+            .prepare("turn-b", &operation, earlier(), "context")
+            .is_err());
+
+        history.settle(id, "turn-a", false).unwrap();
+        assert_eq!(history.status(id).unwrap(), MemoryDeliveryStatus::Rejected);
+        assert!(history.recoverable().unwrap().is_empty());
+        assert!(history.settle(id, "turn-a", true).is_err());
+        history.rearm(id).unwrap();
+        assert_eq!(history.status(id).unwrap(), MemoryDeliveryStatus::Pending);
+        history.settle(id, "turn-a", true).unwrap();
+        history.settle(id, "turn-a", true).unwrap();
+        assert_eq!(
+            history.status(id).unwrap(),
+            MemoryDeliveryStatus::Confirmed(operation.clone())
+        );
+
+        let reopened = History::new(dir.path(), "workspace:one".into(), "conversation".into());
+        assert_eq!(
+            reopened.recoverable().unwrap(),
+            vec![(id.clone(), "turn-a".into(), "context".into())]
+        );
+        assert_eq!(&reopened.earlier(earlier()).unwrap()[0].delivery_id, id);
+        assert!(sibling.earlier(earlier()).unwrap()[0]
+            .delivery_id
+            .is_empty());
+        reopened.mark_applied(id).unwrap();
+        assert!(reopened.recoverable().unwrap().is_empty());
+
+        reopened.db().unwrap().execute(
+            "UPDATE reliquary_model_receipts SET operation = 'invalid JSON' WHERE operation_id = ?1",
+            [id],
+        ).unwrap();
+        assert_eq!(
+            reopened.status(id).unwrap_err(),
+            "Reformed model delivery history unavailable"
+        );
+    }
+}

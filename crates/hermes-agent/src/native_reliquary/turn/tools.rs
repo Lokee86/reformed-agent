@@ -465,4 +465,78 @@ mod tests {
             json!({"status":"pending_or_unavailable"})
         );
     }
+
+    #[tokio::test]
+    async fn native_reliquary_exact_dispatch_opens_after_delivery_and_respects_budget() {
+        use crate::native_reliquary::profile::Profile;
+        use hermes_core::Message;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let rel = home.join("fixture.rel");
+        let phy = home.join("fixture.phy");
+        std::fs::write(&rel, include_bytes!("../fixtures/context.rel")).unwrap();
+        std::fs::write(&phy, include_bytes!("../fixtures/context.phy")).unwrap();
+        enroll(home, Some(rel), Some(phy)).unwrap();
+        let _profile =
+            Profile::load_with_runtime(home, true, Some(crate::native_reliquary::tests::runtime()))
+                .unwrap()
+                .unwrap();
+        let turn = turn(home);
+        let controls = json!({"question":"What does Quasar set?"});
+        let pending = turn.invoke("context", CONTEXT, controls).unwrap();
+        let content = pending.to_string();
+        let messages = [
+            Message::user("What does Quasar set?"),
+            Message::tool_result("context", &content),
+        ];
+        let project = super::super::project;
+        super::super::ACTIVE
+            .scope(Some(turn.clone()), async {
+                let available = schemas(vec![]);
+                let small = project(&messages, &available, 0).await.unwrap();
+                assert_eq!(small.messages[1].content.as_deref(), Some(content.as_str()));
+                assert!(small.receipt.is_none());
+                assert!(!exact_tool_available("memory_read"));
+
+                let mut output = project(&messages, &available, 32_000).await.unwrap();
+                let projected: Value = serde_json::from_str(
+                    output
+                        .messages
+                        .iter()
+                        .find(|message| message.tool_call_id.as_deref() == Some("context"))
+                        .unwrap()
+                        .content
+                        .as_deref()
+                        .unwrap(),
+                )
+                .unwrap();
+                let reference = projected["claims"][0]["references"][0].as_str().unwrap();
+                assert!(turn
+                    .invoke("locked", "memory_read", json!({"reference":reference}))
+                    .is_err());
+                output.receipt.take().unwrap().settle(true).await;
+                assert!(exact_tool_available("memory_read"));
+                assert!(!exact_tool_available("not-a-tool"));
+                assert!(turn
+                    .invoke("wrong", "memory_read", json!({"reference":"unissued"}))
+                    .is_err());
+                let result = turn
+                    .invoke("follow-up", "memory_read", json!({"reference":reference}))
+                    .unwrap();
+                let follow_up = [
+                    Message::tool_result("context", &content),
+                    Message::tool_result("follow-up", result.to_string()),
+                ];
+                let mut output = project(&follow_up, &available, 32_000).await.unwrap();
+                let follow_up = output
+                    .messages
+                    .iter()
+                    .find(|message| message.tool_call_id.as_deref() == Some("follow-up"))
+                    .unwrap();
+                assert!(follow_up.content.as_deref().unwrap().contains("Quasar"));
+                output.receipt.take().unwrap().settle(true).await;
+            })
+            .await;
+    }
 }
