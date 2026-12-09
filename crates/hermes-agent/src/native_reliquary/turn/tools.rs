@@ -548,8 +548,8 @@ mod tests {
             .await;
     }
 
-    #[tokio::test]
-    async fn native_reliquary_pending_withdrawal_fences_projection_and_tools() {
+    #[test]
+    fn native_reliquary_pending_withdrawal_fences_projection_and_tools() {
         use crate::native_reliquary::capture;
         use hermes_core::Message;
 
@@ -557,6 +557,7 @@ mod tests {
         let home = dir.path();
         enroll(home, None, None).unwrap();
         let turn = turn(home);
+        let _writer = turn.profile.writer.lock().unwrap();
         let db = capture::connection(home).unwrap();
         capture::schema(&db).unwrap();
         db.execute(
@@ -580,16 +581,18 @@ mod tests {
             .to_string()
             .contains("copied-source change is awaiting acknowledgment"));
         let messages = [Message::user("unchanged question")];
-        super::super::ACTIVE
-            .scope(Some(turn.clone()), async {
-                let request = super::super::project(&messages, &schemas(vec![]), 32_000)
-                    .await
-                    .unwrap();
-                assert_eq!(request.messages.len(), 1);
-                assert_eq!(request.messages[0].content, messages[0].content);
-                assert!(request.receipt.is_none());
-            })
-            .await;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(super::super::ACTIVE.scope(Some(turn.clone()), async {
+            let request = super::super::project(&messages, &schemas(vec![]), 32_000)
+                .await
+                .unwrap();
+            assert_eq!(request.messages.len(), 1);
+            assert_eq!(request.messages[0].content, messages[0].content);
+            assert!(request.receipt.is_none());
+        }));
     }
 
     #[tokio::test]
