@@ -560,9 +560,10 @@ fn native_reliquary_operator_archive_search_respects_disabled_marker() {
     let response = super::archive(home, "Quasar launch").unwrap();
     assert!(
         response["hits"].as_array().unwrap().iter().any(|hit| {
-            hit["passage"]
-                .as_str()
-                .is_some_and(|passage| passage.contains("Quasar"))
+            hit["conversation_id"] == "history"
+                && hit["start_node_id"]
+                    .as_str()
+                    .is_some_and(|node| node.starts_with("source-"))
                 && hit["fragment_id"]
                     .as_str()
                     .is_some_and(|digest| digest.len() == 64)
@@ -574,6 +575,11 @@ fn native_reliquary_operator_archive_search_respects_disabled_marker() {
         .unwrap()
         .is_empty());
     assert!(super::archive(home, " ").is_err());
+    assert!(super::control(home, "retry", None)
+        .unwrap_err()
+        .to_string()
+        .contains("provide a retry target"));
+    assert!(super::control(home, "retry", Some("invalid JSON")).is_err());
 
     std::fs::write(home.join(".memory_disabled"), []).unwrap();
     assert!(super::archive(home, "Quasar launch")
