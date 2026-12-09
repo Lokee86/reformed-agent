@@ -39,7 +39,7 @@ fn drive(
 /// installed. Copied from the `run` lines of `scripts/run-repo-ci.sh` as it was
 /// before this command replaced it, not from this crate's source; the quiet
 /// remote and nextest probes sit where the script ran them.
-const SCRIPT_CALLS: [&str; 30] = [
+const SCRIPT_CALLS: [&str; 27] = [
     "git -C /repo remote get-url upstream",
     "git -C /repo fetch --no-tags --depth=1 upstream +abc123:refs/remotes/upstream/parity-reference",
     "bash scripts/run-python-parity-governance-tests.sh",
@@ -62,9 +62,6 @@ const SCRIPT_CALLS: [&str; 30] = [
     "cargo nextest run --locked --workspace --no-fail-fast",
     "cargo test --workspace --locked --doc",
     "cargo run --locked -q -p hermes-parity-tools -- check-fork-carry",
-    "cargo test -p hermes-parity-tests",
-    "cargo test -p hermes-source-parity-tests --test cli_command_contract",
-    "cargo test -p hermes-protocol-parity-tests --test protocol_differential_contracts",
     "cargo run --locked -q -p hermes-parity-tools -- run-upstream-slash-parity-gate --upstream-ref upstream/parity-reference",
     "cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref upstream/parity-reference --local-ref HEAD",
     "cargo test -p hermes-source-parity-tests --test global_parity_governance",
@@ -154,7 +151,7 @@ fn run_exits_with_the_refusal_on_windows() {
 }
 
 /// The gates of the hosted `test` job, each of which the runner must run whole.
-const HOSTED_GATES: [&str; 23] = [
+const HOSTED_GATES: [&str; 20] = [
     "bash scripts/run-python-parity-governance-tests.sh",
     "cargo run --locked -q -p hermes-parity-tools -- generate-parity-matrix --local-ref HEAD",
     "cargo run --locked -q -p hermes-parity-tools -- generate-workstream-status",
@@ -172,9 +169,6 @@ const HOSTED_GATES: [&str; 23] = [
     "cargo nextest run --locked --workspace --no-fail-fast",
     "cargo test --workspace --locked --doc",
     "cargo run --locked -q -p hermes-parity-tools -- check-fork-carry",
-    "cargo test -p hermes-parity-tests",
-    "cargo test -p hermes-source-parity-tests --test cli_command_contract",
-    "cargo test -p hermes-protocol-parity-tests --test protocol_differential_contracts",
     "cargo test -p hermes-source-parity-tests --test global_parity_governance",
     "cargo run --locked -q -p hermes-parity-tools -- run-upstream-slash-parity-gate --upstream-ref",
     "cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref",
@@ -282,7 +276,7 @@ fn gates_receive_the_upstream_ref_and_branch() {
     assert!(lines.contains(&"cargo run --locked -q -p hermes-parity-tools -- generate-workstream-status --upstream-ref fork/parity-reference --no-fetch".to_string()));
     assert!(lines.contains(&"cargo run --locked -q -p hermes-parity-tools -- generate-parity-matrix --local-ref HEAD --upstream-branch parity-reference --no-fetch".to_string()));
     assert!(lines.contains(&"cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref fork/parity-reference --local-ref HEAD".to_string()));
-    assert_eq!(plan.len(), 26);
+    assert_eq!(plan.len(), 23);
 }
 
 #[test]

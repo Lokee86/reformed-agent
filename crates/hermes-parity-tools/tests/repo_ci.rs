@@ -73,7 +73,7 @@ fn full_run_fetches_then_runs_every_gate_and_passes() {
     assert!(lines
         .iter()
         .any(|l| l == "cargo nextest run --locked --workspace --no-fail-fast"));
-    assert_eq!(lines.len(), 30);
+    assert_eq!(lines.len(), 27);
 }
 
 #[test]

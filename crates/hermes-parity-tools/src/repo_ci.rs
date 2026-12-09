@@ -203,23 +203,6 @@ fn steps(upstream_ref: &str) -> Vec<Argv> {
     plan.push(Vec::new());
     plan.extend([
         tool(&["check-fork-carry"]),
-        argv(&["cargo", "test", "-p", "hermes-parity-tests"]),
-        argv(&[
-            "cargo",
-            "test",
-            "-p",
-            "hermes-source-parity-tests",
-            "--test",
-            "cli_command_contract",
-        ]),
-        argv(&[
-            "cargo",
-            "test",
-            "-p",
-            "hermes-protocol-parity-tests",
-            "--test",
-            "protocol_differential_contracts",
-        ]),
         tool(&[
             "run-upstream-slash-parity-gate",
             "--upstream-ref",

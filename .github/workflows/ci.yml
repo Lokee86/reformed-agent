@@ -105,7 +105,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       HERMES_NO_BROWSER: "1"
     steps:
@@ -181,12 +181,6 @@ jobs:
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
         run: cargo run --locked -q -p hermes-parity-tools -- check-fork-carry
-      - name: Parity fixture tests
-        run: cargo test -p hermes-parity-tests
-      - name: CLI command/action parity contract
-        run: cargo test -p hermes-source-parity-tests --test cli_command_contract
-      - name: Protocol differential parity contract
-        run: cargo test -p hermes-protocol-parity-tests --test protocol_differential_contracts
       - name: Upstream slash-command parity gate
         run: cargo run --locked -q -p hermes-parity-tools -- run-upstream-slash-parity-gate --upstream-ref upstream/parity-reference
       - name: Upstream surface coverage gate
@@ -382,6 +376,13 @@ jobs:
         run: npm test
 
   cross-build:
+    needs: [changes]
+    # Drafts and non-Rust PRs skip heavy cross-compilation; ready_for_review re-triggers
+    # all 4 required contexts so ruleset 27255107 stays satisfied.
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+       (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -403,9 +404,21 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cross
-        run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
+        run: |
+          if ! command -v cross >/dev/null 2>&1; then
+            cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
+          fi
+      # Ordinary PRs disable full LTO to validate cross-linking faster; main, manual runs
+      # and release-sensitive PRs keep full release LTO.
       - name: Cross build hermes
-        run: cross build --locked --release --target ${{ matrix.target }} -p hermes-cli
+        env:
+          FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
+        run: |
+          if [ "$FULL_LTO" = "true" ]; then
+            cross build --locked --release --target ${{ matrix.target }} -p hermes-cli
+          else
+            cross build --locked --release --config profile.release.lto=false --target ${{ matrix.target }} -p hermes-cli
+          fi
 
   macos-build:
     needs: [changes]
