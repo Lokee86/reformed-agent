@@ -532,6 +532,25 @@ async fn native_reliquary_saves_and_withdraws_copied_turns() {
 }
 
 #[test]
+fn native_reliquary_does_not_treat_unreadable_profile_inputs_as_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let profile_path = home.join("reliquary.json");
+    std::fs::create_dir(&profile_path).unwrap();
+    assert!(Profile::load(home, true).is_err());
+    std::fs::remove_dir(&profile_path).unwrap();
+
+    enroll(home, None, None).unwrap();
+    assert!(super::archive(home, "fixture query")
+        .unwrap_err()
+        .to_string()
+        .contains("configure the embedding route"));
+    let switchboard_path = home.join("reliquary.cfg");
+    std::fs::create_dir(&switchboard_path).unwrap();
+    assert!(Profile::load(home, true).is_err());
+}
+
+#[test]
 fn native_reliquary_operator_archive_search_respects_disabled_marker() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
