@@ -27,6 +27,7 @@ jobs:
       release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
       desktop_gateway: ${{ steps.classify.outputs.desktop_gateway }}
       desktop: ${{ steps.classify.outputs.desktop }}
+      reliquary_coverage: ${{ steps.classify.outputs.reliquary_coverage }}
     steps:
       - name: Checkout
         if: github.event_name == 'pull_request'
@@ -46,6 +47,7 @@ jobs:
               echo "release_sensitive=true"
               echo "desktop_gateway=true"
               echo "desktop=true"
+              echo "reliquary_coverage=true"
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -65,6 +67,7 @@ jobs:
           release_sensitive=false
           desktop_gateway=false
           desktop=false
+          reliquary_coverage=false
 
           while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
@@ -94,6 +97,14 @@ jobs:
                 desktop=true
                 ;;
             esac
+            case "$f" in
+              Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | third_party/* | .github/workflows/ci.yml | \
+              crates/hermes-agent/* | crates/hermes-app-runtime/* | crates/hermes-cli/* | \
+              crates/hermes-core/* | crates/hermes-gateway/* | crates/hermes-tools/* | \
+              vendor/reliquary-project-environment/*)
+                reliquary_coverage=true
+                ;;
+            esac
           done < "$tmp"
 
           {
@@ -101,6 +112,7 @@ jobs:
             echo "release_sensitive=$release_sensitive"
             echo "desktop_gateway=$desktop_gateway"
             echo "desktop=$desktop"
+            echo "reliquary_coverage=$reliquary_coverage"
           } >> "$GITHUB_OUTPUT"
 
   test:
@@ -310,13 +322,68 @@ jobs:
           path: coverage-rust.lcov
           retention-days: 1
 
+  # Measure code that is not compiled by the stock coverage job.
+  reliquary-coverage:
+    name: Reliquary feature coverage
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (needs.changes.result != 'success' || needs.changes.outputs.reliquary_coverage == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      HERMES_NO_BROWSER: "1"
+      LLVM_PROFILE_FILE_NAME: reformed-reliquary-%p-%b.profraw
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --component llvm-tools
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov@0.9.1
+          fallback: none
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: reliquary-coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test and measure with Reliquary enabled
+        shell: bash
+        run: |
+          # The patched dependency is not a workspace member. Instrument it
+          # while running the host suites, then export one LCOV with both.
+          cargo llvm-cov --locked --no-fail-fast --features hermes-cli/reliquary \
+            -p hermes-agent -p hermes-app-runtime -p hermes-cli -p hermes-core -p hermes-tools \
+            --dep-coverage reliquary-project-environment --no-report
+          cargo llvm-cov report --lcov --output-path coverage-rust-reliquary.lcov
+          grep -q '^DA:' coverage-rust-reliquary.lcov
+          grep -q '^SF:.*vendor/reliquary-project-environment/' coverage-rust-reliquary.lcov
+      - name: Keep the Reliquary report for the Codecov upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rust-reliquary
+          path: coverage-rust-reliquary.lcov
+          if-no-files-found: error
+          retention-days: 1
+
   # The upload runs apart from the tests so the OIDC token is never available
   # whilst test code runs. A Codecov outage must not block merges.
   codecov:
     name: upload coverage to Codecov
-    needs: [coverage, windows-test, macos-test]
+    needs: [changes, coverage, windows-test, macos-test, reliquary-coverage]
     if: >-
       !cancelled() && needs.coverage.result == 'success' && needs.windows-test.result == 'success' &&
+      (needs.reliquary-coverage.result == 'success' ||
+       (needs.reliquary-coverage.result == 'skipped' && needs.changes.result == 'success' &&
+        needs.changes.outputs.reliquary_coverage == 'false')) &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -339,10 +406,14 @@ jobs:
         if: needs.macos-test.result == 'success'
         with:
           name: coverage-rust-macos
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.reliquary-coverage.result == 'success'
+        with:
+          name: coverage-rust-reliquary
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
-          files: coverage-rust.lcov,coverage-rust-windows.lcov${{ needs.macos-test.result == 'success' && ',coverage-rust-macos.lcov,coverage-rust-macos-reply.lcov' || '' }}
+          files: coverage-rust.lcov,coverage-rust-windows.lcov${{ needs.macos-test.result == 'success' && ',coverage-rust-macos.lcov,coverage-rust-macos-reply.lcov' || '' }}${{ needs.reliquary-coverage.result == 'success' && ',coverage-rust-reliquary.lcov' || '' }}
           disable_search: true
           fail_ci_if_error: true
 
