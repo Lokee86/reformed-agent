@@ -1,17 +1,6 @@
 use serde_json::Value;
 use std::process::{Command, ExitCode};
 
-fn contains_string(value: &Value, expected: &str) -> bool {
-    match value {
-        Value::String(text) => text == expected,
-        Value::Array(items) => items.iter().any(|item| contains_string(item, expected)),
-        Value::Object(fields) => fields
-            .values()
-            .any(|field| contains_string(field, expected)),
-        _ => false,
-    }
-}
-
 #[test]
 fn smoke_reports_selected_and_default_models() {
     const CHILD: &str = "HERMES_EVAL_SMOKE_COVERAGE_CHILD";
@@ -59,12 +48,12 @@ fn smoke_reports_selected_and_default_models() {
         }
 
         let output = command.output().expect("run smoke test in child");
+        let status = output.status;
         let stdout = String::from_utf8(output.stdout).expect("smoke stdout should be UTF-8");
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            output.status.success(),
-            "smoke run failed for {expected:?} ({}):\n{stdout}\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr),
+            status.success(),
+            "smoke run failed for {expected:?} ({status}):\n{stdout}\n{stderr}",
         );
 
         // Read one JSON value without consuming the test harness's trailing output.
@@ -76,9 +65,9 @@ fn smoke_reports_selected_and_default_models() {
                     .next()
                     .and_then(Result::ok)
             })
-            .unwrap_or_else(|| panic!("smoke run did not print a JSON record:\n{stdout}"));
-        assert!(
-            contains_string(&record, expected),
+            .expect("smoke run did not print a JSON record");
+        assert_eq!(
+            record["model"], expected,
             "smoke record did not report model {expected:?}: {record}",
         );
     }

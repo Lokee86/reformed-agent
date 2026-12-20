@@ -14,7 +14,7 @@ Extract structured data from LLM responses with Pydantic validation, retry faile
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/mlops/instructor` |
+| Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/instructor` |
 | Path | `optional-skills/mlops/instructor` |
 | Version | `1.0.0` |
 | Author | Orchestra Research |
@@ -26,8 +26,10 @@ Extract structured data from LLM responses with Pydantic validation, retry faile
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
+
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 # Instructor: Structured LLM Outputs
 

@@ -8,6 +8,8 @@ use hermes_core::{AgentError, LlmProvider, Message};
 
 const MAX_TITLE_CHARS: usize = 80;
 const TITLE_ELLIPSIS_CHARS: usize = 3;
+const MAX_PUNCTUATED_TITLE_HAN_CHARS: usize = 20;
+const MAX_UNPUNCTUATED_TITLE_HAN_CHARS: usize = 40;
 
 // ---------------------------------------------------------------------------
 // TitleError
@@ -159,7 +161,7 @@ fn clean_generated_title(raw_title: &str) -> Option<String> {
         title = strip_matching_quotes(title).trim();
     }
 
-    if title.is_empty() {
+    if title.is_empty() || is_answer_shaped_han_title(title) {
         return None;
     }
 
@@ -171,6 +173,42 @@ fn clean_generated_title(raw_title: &str) -> Option<String> {
     }
 
     Some(title.to_string())
+}
+
+/// Counts Han ideograph scalar values in `text`, covering CJK Unified Ideographs,
+/// Compatibility Ideographs, Compatibility Ideographs Supplement, and Extensions A through J.
+#[must_use]
+fn count_han_chars(text: &str) -> usize {
+    text.chars().filter(|&ch| is_han_char(ch)).count()
+}
+
+const fn is_han_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x3347f
+    )
+}
+
+fn is_answer_shaped_han_title(title: &str) -> bool {
+    let han_count = count_han_chars(title);
+    han_count > MAX_UNPUNCTUATED_TITLE_HAN_CHARS
+        || (han_count > MAX_PUNCTUATED_TITLE_HAN_CHARS && has_sentence_punctuation(title))
+}
+
+fn has_sentence_punctuation(text: &str) -> bool {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if matches!(
+            ch,
+            '\u{3002}' | '!' | '?' | ',' | '\u{ff01}' | '\u{ff1f}' | '\u{ff0c}'
+        ) {
+            return true;
+        }
+        if matches!(ch, '.' | '\u{ff0e}') && chars.peek().is_none_or(|next| next.is_whitespace()) {
+            return true;
+        }
+    }
+    false
 }
 
 fn strip_matching_quotes(value: &str) -> &str {
@@ -191,7 +229,7 @@ mod tests {
     use hermes_core::{LlmResponse, MessageRole, StreamChunk, ToolSchema};
     use std::sync::{Arc, Mutex};
 
-    struct ScriptedProvider {
+    pub(super) struct ScriptedProvider {
         response: Mutex<Result<String, AgentError>>,
         recorded: Mutex<Vec<RecordedTitleCall>>,
     }
@@ -205,7 +243,7 @@ mod tests {
     }
 
     impl ScriptedProvider {
-        fn with_response(text: &str) -> Arc<Self> {
+        pub(super) fn with_response(text: &str) -> Arc<Self> {
             Arc::new(Self {
                 response: Mutex::new(Ok(text.to_string())),
                 recorded: Mutex::new(Vec::new()),
@@ -269,7 +307,7 @@ mod tests {
             _model: Option<&str>,
             _extra_body: Option<&serde_json::Value>,
         ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
-            panic!("ScriptedProvider streaming is not used by title tests")
+            Box::pin(futures::stream::empty())
         }
     }
 
@@ -474,5 +512,13 @@ mod tests {
         let calls = provider.recorded();
         let prompt = calls[0].messages[1].content.as_deref().unwrap();
         assert_eq!(prompt, "System: aé\nUser: Draft\nTool: Ready");
+
+        use futures::StreamExt;
+        let mut stream = provider.chat_completion_stream(&[], &[], None, None, None, None);
+        assert!(stream.next().await.is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "title_han_tests.rs"]
+mod han_tests;

@@ -441,174 +441,12 @@ fn benchmark_ledger() -> String {
     .to_string()
 }
 
-async fn hash_edit(params: Value) -> Result<String, ToolError> {
-    let path = clean_path(PathBuf::from(required_str(&params, "path")?));
-    let new_string = params
-        .get("new_string")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if content_looks_like_internal_read_status(new_string) {
-        return Err(ToolError::ExecutionFailed(
-            "hash_edit denied: replacement appears to be internal status text".into(),
-        ));
-    }
-    // Tool calls in one batch run in parallel; an edit reads, changes and
-    // writes the whole file, so edits to one file take turns.
-    let edit_lock = file_edit_lock(&path).await;
-    let _turn = edit_lock.lock().await;
-    let content = tokio::fs::read_to_string(&path)
-        .await
-        .map_err(io_err("read hash_edit file"))?;
-    let old_hash = sha256_hex(&content);
-    if let Some(expected) = params.get("expected_hash").and_then(Value::as_str) {
-        if !expected.trim().is_empty() && !old_hash.starts_with(expected.trim()) {
-            return Ok(json!({"applied":false,"reason":"stale_hash","path":path,"expected_hash":expected,"current_hash":old_hash}).to_string());
-        }
-    }
-    let edit = if let Some(old) = params.get("old_string").and_then(Value::as_str) {
-        replace_anchor(
-            &content,
-            old,
-            new_string,
-            bool_param(&params, "replace_all", false),
-        )?
-    } else {
-        replace_line_range(&content, &params, new_string)?
-    };
-    let new_hash = sha256_hex(&edit.content);
-    let dry_run = bool_param(&params, "dry_run", false);
-    if !dry_run {
-        CredentialGuard::new().check_write_access(&path, &edit.content)?;
-        tokio::fs::write(&path, &edit.content)
-            .await
-            .map_err(io_err("write hash_edit file"))?;
-    }
-    Ok(json!({
-        "applied": !dry_run,
-        "dry_run": dry_run,
-        "path": path,
-        "old_hash": old_hash,
-        "new_hash": new_hash,
-        "match_strategy": edit.strategy,
-        "replacements": edit.replacements,
-        "bytes_delta": edit.content.len() as i64 - content.len() as i64
-    })
-    .to_string())
-}
-
-struct EditResult {
-    content: String,
-    strategy: &'static str,
-    replacements: usize,
-}
-
-fn replace_anchor(
-    content: &str,
-    old_string: &str,
-    new_string: &str,
-    replace_all: bool,
-) -> Result<EditResult, ToolError> {
-    if old_string.is_empty() {
-        return Err(ToolError::InvalidParams(
-            "old_string cannot be empty".into(),
-        ));
-    }
-    let count = content.matches(old_string).count();
-    if count > 0 {
-        if count > 1 && !replace_all {
-            return Err(ToolError::ExecutionFailed(format!(
-                "old_string matched {count} times; pass replace_all=true or narrow the anchor"
-            )));
-        }
-        return Ok(EditResult {
-            content: if replace_all {
-                content.replace(old_string, new_string)
-            } else {
-                content.replacen(old_string, new_string, 1)
-            },
-            strategy: "exact",
-            replacements: if replace_all { count } else { 1 },
-        });
-    }
-    if let Some((start, end, strategy)) = find_recovered_anchor(content, old_string) {
-        let mut out = String::new();
-        out.push_str(&content[..start]);
-        out.push_str(new_string);
-        out.push_str(&content[end..]);
-        return Ok(EditResult {
-            content: out,
-            strategy,
-            replacements: 1,
-        });
-    }
-    Err(ToolError::ExecutionFailed(
-        "old_string did not match exact, line-trimmed, or whitespace-normalized strategies".into(),
-    ))
-}
-
-fn find_recovered_anchor(content: &str, old_string: &str) -> Option<(usize, usize, &'static str)> {
-    let needle = old_string.lines().map(str::trim).collect::<Vec<_>>();
-    let lines = content.lines().collect::<Vec<_>>();
-    if !needle.is_empty() {
-        for start in 0..lines.len() {
-            if start + needle.len() <= lines.len()
-                && needle
-                    .iter()
-                    .enumerate()
-                    .all(|(idx, expected)| lines[start + idx].trim() == *expected)
-            {
-                let (a, b) = byte_range_for_lines(content, start + 1, start + needle.len());
-                return Some((a, b, "line_trimmed"));
-            }
-        }
-    }
-    let normalized = normalize_ws(old_string);
-    let needle_line_count = old_string.lines().count().max(1);
-    for start in 0..lines.len() {
-        for end in (start + 1)..=lines.len().min(start + needle_line_count + 3) {
-            if normalize_ws(&lines[start..end].join("\n")) == normalized {
-                let (a, b) = byte_range_for_lines(content, start + 1, end);
-                return Some((a, b, "whitespace_normalized"));
-            }
-        }
-    }
-    None
-}
-
-fn replace_line_range(
-    content: &str,
-    params: &Value,
-    new_string: &str,
-) -> Result<EditResult, ToolError> {
-    let start = params
-        .get("start_line")
-        .and_then(Value::as_u64)
-        .unwrap_or(1)
-        .max(1) as usize;
-    let end = params
-        .get("end_line")
-        .and_then(Value::as_u64)
-        .unwrap_or(start as u64) as usize;
-    let lines = content.lines().count().max(1);
-    if start > end || end > lines {
-        return Err(ToolError::InvalidParams(format!(
-            "invalid line range {start}..{end} for {lines} lines"
-        )));
-    }
-    let (a, b) = byte_range_for_lines(content, start, end);
-    let mut out = String::new();
-    out.push_str(&content[..a]);
-    out.push_str(new_string);
-    if !new_string.ends_with('\n') && b < content.len() {
-        out.push('\n');
-    }
-    out.push_str(&content[b..]);
-    Ok(EditResult {
-        content: out,
-        strategy: "line_range",
-        replacements: 1,
-    })
-}
+mod edits;
+#[cfg(test)]
+use edits::find_recovered_anchor;
+use edits::{find_conflicts, hash_edit, resolve_conflict, transaction_preview};
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
+use edits::{replace_anchor, replace_line_range};
 
 async fn read_resource(params: Value, state: &UltraFeatureState) -> Result<String, ToolError> {
     let uri = required_str(&params, "uri")?;
@@ -795,15 +633,12 @@ fn github_repo_from_remote(root: &Path) -> Result<(String, String), ToolError> {
         .trim()
         .trim_end_matches(".git")
         .to_string();
-    if let Some(rest) = raw.strip_prefix("git@github.com:") {
-        if let Some((owner, repo)) = rest.split_once('/') {
-            return Ok((owner.into(), repo.into()));
-        }
-    }
-    if let Some(rest) = raw.strip_prefix("https://github.com/") {
-        if let Some((owner, repo)) = rest.split_once('/') {
-            return Ok((owner.into(), repo.into()));
-        }
+    if let Some((owner, repo)) = raw
+        .strip_prefix("git@github.com:")
+        .or_else(|| raw.strip_prefix("https://github.com/"))
+        .and_then(|rest| rest.split_once('/'))
+    {
+        return Ok((owner.into(), repo.into()));
     }
     Err(ToolError::ExecutionFailed(format!(
         "cannot infer GitHub repo from remote: {raw}"
@@ -841,11 +676,10 @@ fn find_named_skill(root: &Path, name: &str) -> Option<PathBuf> {
         for entry in fs::read_dir(dir).ok()?.flatten() {
             let path = entry.path();
             if path.is_dir() {
-                if path.file_name().and_then(|s| s.to_str()) == Some(name) {
-                    let skill = path.join("SKILL.md");
-                    if skill.is_file() {
-                        return Some(skill);
-                    }
+                let is_match = path.file_name().and_then(|s| s.to_str()) == Some(name)
+                    && path.join("SKILL.md").is_file();
+                if is_match {
+                    return Some(path.join("SKILL.md"));
                 }
                 stack.push(path);
             }
@@ -902,156 +736,6 @@ fn read_conflict_resource(spec: &str) -> Result<String, ToolError> {
         .get(idx)
         .map(|c| json!(c).to_string())
         .ok_or_else(|| ToolError::NotFound(format!("conflict://{idx} not found")))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ConflictHunk {
-    uri: String,
-    path: PathBuf,
-    index: usize,
-    start_line: usize,
-    end_line: usize,
-    ours: String,
-    base: Option<String>,
-    theirs: String,
-}
-
-async fn resolve_conflict(params: Value) -> Result<String, ToolError> {
-    let action = params
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("list");
-    let path = clean_path(PathBuf::from(
-        params.get("path").and_then(Value::as_str).unwrap_or("."),
-    ));
-    match action {
-        "list" => Ok(json!({"conflicts": find_conflicts(&path)?}).to_string()),
-        "read" => {
-            let idx = params.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let conflicts = find_conflicts(&path)?;
-            conflicts
-                .get(idx)
-                .map(|c| json!(c).to_string())
-                .ok_or_else(|| ToolError::NotFound(format!("conflict index {idx} not found")))
-        }
-        "resolve" => resolve_conflict_hunk(&path, &params),
-        other => Err(ToolError::InvalidParams(format!(
-            "unknown conflict action: {other}"
-        ))),
-    }
-}
-
-fn find_conflicts(path: &Path) -> Result<Vec<ConflictHunk>, ToolError> {
-    let files = if path.is_file() {
-        vec![path.to_path_buf()]
-    } else {
-        collect_text_files(path, MAX_SCAN_FILES)
-    };
-    let mut out = Vec::new();
-    for file in files {
-        let Ok(content) = fs::read_to_string(&file) else {
-            continue;
-        };
-        out.extend(parse_conflicts(&file, &content, out.len()));
-    }
-    Ok(out)
-}
-
-fn parse_conflicts(path: &Path, content: &str, start_index: usize) -> Vec<ConflictHunk> {
-    let lines = content.lines().collect::<Vec<_>>();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        if !lines[i].starts_with("<<<<<<<") {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        i += 1;
-        let mut ours = Vec::new();
-        let mut base = Vec::new();
-        let mut theirs = Vec::new();
-        while i < lines.len()
-            && !lines[i].starts_with("|||||||")
-            && !lines[i].starts_with("=======")
-        {
-            ours.push(lines[i]);
-            i += 1;
-        }
-        let has_base = i < lines.len() && lines[i].starts_with("|||||||");
-        if has_base {
-            i += 1;
-            while i < lines.len() && !lines[i].starts_with("=======") {
-                base.push(lines[i]);
-                i += 1;
-            }
-        }
-        if i < lines.len() && lines[i].starts_with("=======") {
-            i += 1;
-        }
-        while i < lines.len() && !lines[i].starts_with(">>>>>>>") {
-            theirs.push(lines[i]);
-            i += 1;
-        }
-        if i < lines.len() && lines[i].starts_with(">>>>>>>") {
-            let index = start_index + out.len();
-            out.push(ConflictHunk {
-                uri: format!("conflict://{index}"),
-                path: path.to_path_buf(),
-                index,
-                start_line: start + 1,
-                end_line: i + 1,
-                ours: ours.join("\n"),
-                base: has_base.then(|| base.join("\n")),
-                theirs: theirs.join("\n"),
-            });
-        }
-        i += 1;
-    }
-    out
-}
-
-fn resolve_conflict_hunk(path: &Path, params: &Value) -> Result<String, ToolError> {
-    let conflicts = find_conflicts(path)?;
-    let idx = params
-        .get("index")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| ToolError::InvalidParams("resolve requires index".into()))?
-        as usize;
-    let conflict = conflicts
-        .get(idx)
-        .ok_or_else(|| ToolError::NotFound(format!("conflict index {idx} not found")))?;
-    let choice = required_str(params, "choice")?;
-    let replacement = match choice {
-        "ours" => conflict.ours.clone(),
-        "theirs" => conflict.theirs.clone(),
-        "base" => conflict.base.clone().ok_or_else(|| {
-            ToolError::InvalidParams("choice=base but no base marker exists".into())
-        })?,
-        "manual" => required_str(params, "content")?.to_string(),
-        other => {
-            return Err(ToolError::InvalidParams(format!(
-                "unknown conflict choice: {other}"
-            )))
-        }
-    };
-    let dry_run = bool_param(params, "dry_run", false);
-    let content = fs::read_to_string(&conflict.path).map_err(io_err("read conflict file"))?;
-    let (a, b) = byte_range_for_lines(&content, conflict.start_line, conflict.end_line);
-    let mut next = String::new();
-    next.push_str(&content[..a]);
-    next.push_str(&replacement);
-    if !replacement.ends_with('\n') && b < content.len() {
-        next.push('\n');
-    }
-    next.push_str(&content[b..]);
-    if !dry_run {
-        CredentialGuard::new().check_write_access(&conflict.path, &next)?;
-        let backup = conflict.path.with_extension("hermes-conflict-backup");
-        let _ = fs::write(backup, &content);
-        fs::write(&conflict.path, &next).map_err(io_err("write conflict resolution"))?;
-    }
-    Ok(json!({"resolved":!dry_run,"dry_run":dry_run,"path":conflict.path,"index":idx,"choice":choice,"old_hash":sha256_hex(&content),"new_hash":sha256_hex(&next)}).to_string())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1235,9 +919,8 @@ fn find_references(root_or_file: &Path, symbol: &str, limit: usize) -> Vec<Refer
     if !looks_like_identifier(symbol) {
         return Vec::new();
     }
-    let Ok(re) = Regex::new(&format!(r"\b{}\b", regex::escape(symbol))) else {
-        return Vec::new();
-    };
+    let re =
+        Regex::new(&format!(r"\b{}\b", regex::escape(symbol))).expect("escaped identifier regex");
     let files = if root_or_file.is_file() {
         vec![root_or_file.to_path_buf()]
     } else {
@@ -1412,152 +1095,6 @@ async fn connect_dap_initialize(params: &Value) -> Result<String, ToolError> {
     Ok(json!({"connected":true,"response":response}).to_string())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PreviewTransaction {
-    id: String,
-    kind: String,
-    status: String,
-    created_at: String,
-    updated_at: String,
-    payload: Value,
-}
-
-async fn transaction_preview(
-    params: Value,
-    state: &UltraFeatureState,
-) -> Result<String, ToolError> {
-    let action = required_str(&params, "action")?;
-    match action {
-        "create" => {
-            let kind = required_str(&params, "kind")?.to_string();
-            let id = format!("txn-{}", uuid::Uuid::new_v4());
-            let now = hermes_core::time::now_rfc3339();
-            let txn = PreviewTransaction {
-                id: id.clone(),
-                kind,
-                status: "pending".into(),
-                created_at: now.clone(),
-                updated_at: now,
-                payload: params.get("payload").cloned().unwrap_or_else(|| json!({})),
-            };
-            write_transaction(state, &txn)?;
-            Ok(json!(txn).to_string())
-        }
-        "list" => {
-            let dir = state.transactions_dir();
-            tokio::task::spawn_blocking(move || -> Result<String, ToolError> {
-                let mut txns = Vec::new();
-                for entry in fs::read_dir(dir)
-                    .map_err(io_err("list transactions"))?
-                    .flatten()
-                {
-                    if entry.path().extension().and_then(|s| s.to_str()) == Some("json") {
-                        if let Ok(txn) = read_transaction_path(&entry.path()) {
-                            txns.push(txn);
-                        }
-                    }
-                }
-                txns.sort_by(|a, b| a.id.cmp(&b.id));
-                Ok(json!({"transactions":txns}).to_string())
-            })
-            .await
-            .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
-        }
-        "read" => Ok(json!(read_transaction(state, required_str(&params, "id")?)?).to_string()),
-        "accept" | "reject" => {
-            let mut txn = read_transaction(state, required_str(&params, "id")?)?;
-            if action == "accept" {
-                apply_transaction(&txn)?;
-                txn.status = "accepted".into();
-            } else {
-                txn.status = "rejected".into();
-            }
-            txn.updated_at = hermes_core::time::now_rfc3339();
-            write_transaction(state, &txn)?;
-            Ok(json!(txn).to_string())
-        }
-        other => Err(ToolError::InvalidParams(format!(
-            "unknown transaction action: {other}"
-        ))),
-    }
-}
-
-fn transaction_path(state: &UltraFeatureState, id: &str) -> PathBuf {
-    state
-        .transactions_dir()
-        .join(format!("{}.json", safe_id(id)))
-}
-
-fn write_transaction(state: &UltraFeatureState, txn: &PreviewTransaction) -> Result<(), ToolError> {
-    fs::write(
-        transaction_path(state, &txn.id),
-        serde_json::to_vec_pretty(txn).map_err(to_tool_err)?,
-    )
-    .map_err(io_err("write transaction"))
-}
-
-fn read_transaction(state: &UltraFeatureState, id: &str) -> Result<PreviewTransaction, ToolError> {
-    read_transaction_path(&transaction_path(state, id))
-}
-
-fn read_transaction_path(path: &Path) -> Result<PreviewTransaction, ToolError> {
-    serde_json::from_slice(&fs::read(path).map_err(io_err("read transaction"))?)
-        .map_err(to_tool_err)
-}
-
-fn apply_transaction(txn: &PreviewTransaction) -> Result<(), ToolError> {
-    match txn.kind.as_str() {
-        "file_write" => {
-            let path = clean_path(PathBuf::from(
-                txn.payload
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        ToolError::InvalidParams("file_write requires payload.path".into())
-                    })?,
-            ));
-            let content = txn
-                .payload
-                .get("content")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    ToolError::InvalidParams("file_write requires payload.content".into())
-                })?;
-            CredentialGuard::new().check_write_access(&path, content)?;
-            fs::write(path, content).map_err(io_err("transaction file_write"))
-        }
-        "content_replace" => {
-            let path = clean_path(PathBuf::from(
-                txn.payload
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        ToolError::InvalidParams("content_replace requires payload.path".into())
-                    })?,
-            ));
-            let old = txn
-                .payload
-                .get("old_string")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    ToolError::InvalidParams("content_replace requires payload.old_string".into())
-                })?;
-            let new = txn
-                .payload
-                .get("new_string")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let content = fs::read_to_string(&path).map_err(io_err("transaction read"))?;
-            let edit = replace_anchor(&content, old, new, false)?;
-            CredentialGuard::new().check_write_access(&path, &edit.content)?;
-            fs::write(path, edit.content).map_err(io_err("transaction content_replace"))
-        }
-        other => Err(ToolError::ExecutionFailed(format!(
-            "transaction kind {other} is preview-only; use the dedicated tool to apply it"
-        ))),
-    }
-}
-
 async fn ast_search(params: Value) -> Result<String, ToolError> {
     let action = params
         .get("action")
@@ -1624,10 +1161,7 @@ async fn ast_search(params: Value) -> Result<String, ToolError> {
         };
         let mut next = content.clone();
         let mut count = 0;
-        for name in &names {
-            if !looks_like_identifier(name) {
-                continue;
-            }
+        for name in names.iter().filter(|name| looks_like_identifier(name)) {
             let word = Regex::new(&format!(r"\b{}\b", regex::escape(name)))
                 .map_err(|e| ToolError::InvalidParams(e.to_string()))?;
             count += word.find_iter(&next).count();
@@ -1943,11 +1477,10 @@ async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<
                     path.display()
                 )));
             }
-            if let Some(parent) = path.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(io_err("create subagent artifact dir"))?;
-            }
+            let parent = path.parent().expect("subagent artifact path has parent");
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(io_err("create subagent artifact dir"))?;
             tokio::fs::write(&path, content)
                 .await
                 .map_err(io_err("write subagent artifact"))?;
@@ -1974,7 +1507,7 @@ async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<
                         "git worktree remove exited with {status}"
                     )));
                 }
-            } else if workspace.exists() {
+            } else {
                 tokio::fs::remove_dir_all(&workspace)
                     .await
                     .map_err(io_err("remove subagent workspace"))?;
@@ -2405,28 +1938,24 @@ fn scan_agent_configs(root: &Path, max_chars: usize) -> Vec<InheritFinding> {
     for (surface, rel) in candidates {
         let path = root.join(rel);
         if path.is_file() {
-            if let Ok(meta) = fs::metadata(&path) {
+            out.push(InheritFinding {
+                surface: surface.into(),
+                path: path.clone(),
+                bytes: fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                excerpt: fs::read_to_string(&path)
+                    .map(|s| truncate_chars(&s, max_chars))
+                    .unwrap_or_default(),
+            });
+        } else if path.is_dir() {
+            for file in collect_text_files(&path, 30) {
                 out.push(InheritFinding {
                     surface: surface.into(),
-                    path: path.clone(),
-                    bytes: meta.len(),
-                    excerpt: fs::read_to_string(&path)
+                    path: file.clone(),
+                    bytes: fs::metadata(&file).map(|m| m.len()).unwrap_or(0),
+                    excerpt: fs::read_to_string(&file)
                         .map(|s| truncate_chars(&s, max_chars))
                         .unwrap_or_default(),
                 });
-            }
-        } else if path.is_dir() {
-            for file in collect_text_files(&path, 30) {
-                if let Ok(meta) = fs::metadata(&file) {
-                    out.push(InheritFinding {
-                        surface: surface.into(),
-                        path: file.clone(),
-                        bytes: meta.len(),
-                        excerpt: fs::read_to_string(&file)
-                            .map(|s| truncate_chars(&s, max_chars))
-                            .unwrap_or_default(),
-                    });
-                }
             }
         }
     }
@@ -2596,10 +2125,7 @@ fn collect_matching_files(root: &Path, needle: &str, out: &mut Vec<PathBuf>, max
     if out.len() >= max || !root.is_dir() {
         return;
     }
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
         if out.len() >= max {
             return;
         }
@@ -2623,19 +2149,13 @@ fn collect_text_files(root: &Path, max: usize) -> Vec<PathBuf> {
         if out.len() >= max {
             break;
         }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_dir() {
+            if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
                 if !should_skip_dir(&path) {
                     stack.push(path);
                 }
-            } else if ft.is_file() && is_text_path(&path) {
+            } else if entry.file_type().is_ok_and(|ft| ft.is_file()) && is_text_path(&path) {
                 out.push(path);
                 if out.len() >= max {
                     break;
@@ -2746,719 +2266,8 @@ fn shell_quote(input: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    use crate::test_env::with_env;
-
-    /// Drives one edit family at `path` (a relative path) to change `Thing`.
-    async fn edit_with(
-        family: &str,
-        path: &str,
-        state: &UltraFeatureState,
-    ) -> Result<String, ToolError> {
-        match family {
-            "hash_edit" => {
-                hash_edit(json!({"path": path, "old_string": "Thing", "new_string": "Other"})).await
-            }
-            "resolve_conflict" => {
-                resolve_conflict(
-                    json!({"action": "resolve", "path": path, "index": 0, "choice": "ours"}),
-                )
-                .await
-            }
-            "lsp rename_apply" => {
-                lsp_inspect(json!({"action": "rename_apply", "path": path, "symbol": "Thing", "replacement": "Other"}))
-                    .await
-            }
-            "ast replace" => {
-                ast_search(json!({"action": "replace", "path": path, "pattern": "Thing", "replacement": "Other", "dry_run": false}))
-                    .await
-            }
-            kind => {
-                let payload = if kind == "file_write" {
-                    json!({"path": path, "content": "planted\n"})
-                } else {
-                    json!({"path": path, "old_string": "Thing", "new_string": "Other"})
-                };
-                let created = transaction_preview(
-                    json!({"action": "create", "kind": kind, "payload": payload}),
-                    state,
-                )
-                .await?;
-                let id = serde_json::from_str::<Value>(&created).unwrap()["id"]
-                    .as_str()
-                    .unwrap()
-                    .to_string();
-                transaction_preview(json!({"action": "accept", "id": id}), state).await
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn edit_tools_refuse_a_protected_file_named_by_a_relative_path() {
-        // A relative path is taken against `TERMINAL_CWD`, as `write_file`
-        // takes it, so `.docker/lib.rs` from a work folder at the home is
-        // `~/.docker`, denied by the path rule alone.
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("home");
-        let target = home.join(".docker").join("lib.rs");
-        fs::create_dir_all(target.parent().unwrap()).unwrap();
-        let state = UltraFeatureState::new(tmp.path().join("state"));
-        let original = "pub struct Thing;\n<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\n";
-
-        for family in [
-            "hash_edit",
-            "resolve_conflict",
-            "lsp rename_apply",
-            "file_write",
-            "content_replace",
-            "ast replace",
-        ] {
-            fs::write(&target, original).unwrap();
-            let result = with_env(
-                &[
-                    ("HOME", Some(&home)),
-                    ("TERMINAL_CWD", Some(&home)),
-                    ("HERMES_WRITE_SAFE_ROOT", None),
-                ],
-                || {
-                    tokio::runtime::Runtime::new().unwrap().block_on(edit_with(
-                        family,
-                        ".docker/lib.rs",
-                        &state,
-                    ))
-                },
-            );
-
-            let err = result.expect_err(&format!("{family} wrote a protected file"));
-            assert!(
-                err.to_string()
-                    .contains("protected system or credential path"),
-                "{family}: {err}"
-            );
-            assert_eq!(fs::read_to_string(&target).unwrap(), original, "{family}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn hash_edit_does_not_fold_a_tilde_user_path_into_another_file() {
-        // `~other/..` cannot be judged, so it must not become a relative
-        // path that lands on `~/.bashrc` whilst the rule looks elsewhere.
-        // The home sits under the process folder for that to be reachable.
-        let cwd = std::env::current_dir().unwrap();
-        let home = tempfile::Builder::new()
-            .prefix(".tilde-fold-test-")
-            .tempdir_in(&cwd)
-            .unwrap();
-        let name = home
-            .path()
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
-        let profile = home.path().join(".bashrc");
-        fs::write(&profile, "export MADE_UP=1\n").unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-
-        let result = with_env(
-            &[
-                ("HOME", Some(home.path())),
-                ("TERMINAL_CWD", Some(elsewhere.path())),
-                ("HERMES_WRITE_SAFE_ROOT", None),
-            ],
-            || {
-                tokio::runtime::Runtime::new()
-                    .unwrap()
-                    .block_on(hash_edit(json!({
-                        "path": format!("~other/../{name}/.bashrc"),
-                        "old_string": "MADE_UP=1",
-                        "new_string": "PLANTED=1"
-                    })))
-            },
-        );
-
-        assert!(result.is_err(), "the edit applied: {result:?}");
-        assert_eq!(fs::read_to_string(&profile).unwrap(), "export MADE_UP=1\n");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn hash_edit_follows_a_linked_work_folder_as_write_file_does() {
-        // `link/..` is where the link's target sits, not `work`, as the file
-        // system resolves it and `write_file` hands it the path unfolded.
-        let tmp = tempfile::tempdir().unwrap();
-        let work = tmp.path().join("work");
-        let vault = tmp.path().join("vault");
-        fs::create_dir_all(vault.join("subdir")).unwrap();
-        fs::create_dir_all(&work).unwrap();
-        std::os::unix::fs::symlink(vault.join("subdir"), work.join("link")).unwrap();
-        fs::write(vault.join("notes.md"), "vault one\n").unwrap();
-        fs::write(work.join("notes.md"), "work one\n").unwrap();
-        let terminal_cwd = work.join("link").join("..");
-
-        with_env(
-            &[
-                ("TERMINAL_CWD", Some(&terminal_cwd)),
-                ("HERMES_WRITE_SAFE_ROOT", None),
-            ],
-            || {
-                tokio::runtime::Runtime::new().unwrap().block_on(hash_edit(
-                    json!({"path": "notes.md", "old_string": "one", "new_string": "two"}),
-                ))
-            },
-        )
-        .unwrap();
-
-        assert_eq!(
-            fs::read_to_string(vault.join("notes.md")).unwrap(),
-            "vault two\n"
-        );
-        assert_eq!(
-            fs::read_to_string(work.join("notes.md")).unwrap(),
-            "work one\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn github_resources_are_requested_under_the_agents_name() {
-        use wiremock::matchers::{header, method, path};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-
-        let api = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/repos/owner/repo/pulls/7"))
-            .and(header("User-Agent", "reformed-agent"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("pull request seven"))
-            .mount(&api)
-            .await;
-        let base = api.uri();
-        let read = |spec: &'static str| github_resource_at(&base, "pulls", spec);
-        assert_eq!(read("owner/repo/7").await.unwrap(), "pull request seven");
-        let missing = read("owner/repo/8").await.unwrap_err().to_string();
-        assert!(missing.contains("GitHub returned 404"), "{missing}");
-    }
-
-    #[tokio::test]
-    async fn hash_edit_rejects_stale_hash_and_applies_prefix_hash() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("a.rs");
-        fs::write(&file, "fn main() {\n    println!(\"a\");\n}\n").unwrap();
-        let stale = hash_edit(
-            json!({"path":file,"expected_hash":"deadbeef","old_string":"a","new_string":"b"}),
-        )
-        .await
-        .unwrap();
-        assert!(stale.contains("stale_hash"));
-        let current = sha256_hex(&fs::read_to_string(&file).unwrap());
-        let applied = hash_edit(json!({"path":file,"expected_hash":&current[..10],"old_string":"println!(\"a\");","new_string":"println!(\"b\");"})).await.unwrap();
-        assert!(applied.contains("\"applied\":true"));
-        assert!(fs::read_to_string(&file)
-            .unwrap()
-            .contains("println!(\"b\");"));
-    }
-
-    /// Tool calls in one batch run in parallel, so edits to one file must not
-    /// overwrite each other.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn concurrent_hash_edits_on_one_file_all_apply() {
-        const EDITS: usize = 24;
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("many.txt");
-        let lines: String = (0..EDITS).map(|i| format!("line {i};\n")).collect();
-        fs::write(&file, lines).unwrap();
-        // Half the edits name the file through a symlinked directory.
-        #[cfg(unix)]
-        let other_spelling = {
-            std::os::unix::fs::symlink(tmp.path(), tmp.path().join("link")).unwrap();
-            tmp.path().join("link").join("many.txt")
-        };
-        #[cfg(not(unix))]
-        let other_spelling = file.clone();
-
-        let mut edits = tokio::task::JoinSet::new();
-        for i in 0..EDITS {
-            let path = if i % 2 == 0 { &file } else { &other_spelling };
-            let params = json!({"path":path,"old_string":format!("line {i};"),"new_string":format!("edited {i};")});
-            edits.spawn(hash_edit(params));
-        }
-        while let Some(result) = edits.join_next().await {
-            assert!(result.unwrap().unwrap().contains("\"applied\":true"));
-        }
-
-        let content = fs::read_to_string(&file).unwrap();
-        let lost: Vec<usize> = (0..EDITS)
-            .filter(|i| !content.contains(&format!("edited {i};")))
-            .collect();
-        assert!(lost.is_empty(), "edits lost: {lost:?}\n{content}");
-    }
-
-    #[tokio::test]
-    async fn resource_reader_reads_file_and_searches_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        let state = UltraFeatureState::new(tmp.path().join("state"));
-        let file = tmp.path().join("note.txt");
-        fs::write(&file, "alpha\nbeta\nalpha again\n").unwrap();
-        let read = read_resource(
-            json!({"uri":format!("file://{}", file.display()),"offset":2,"limit":1}),
-            &state,
-        )
-        .await
-        .unwrap();
-        assert_eq!(read, "beta");
-        let search = search_resource(json!({"uri":file,"pattern":"alpha"}), &state)
-            .await
-            .unwrap();
-        assert!(search.contains("alpha again"));
-    }
-
-    #[tokio::test]
-    async fn conflict_list_and_resolve_ours() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("conflict.txt");
-        fs::write(
-            &file,
-            "a\n<<<<<<< ours\nleft\n=======\nright\n>>>>>>> theirs\nz\n",
-        )
-        .unwrap();
-        let listed = resolve_conflict(json!({"action":"list","path":file}))
-            .await
-            .unwrap();
-        assert!(listed.contains("left"));
-        let resolved = resolve_conflict(
-            json!({"action":"resolve","path":tmp.path(),"index":0,"choice":"ours"}),
-        )
-        .await
-        .unwrap();
-        assert!(resolved.contains("\"resolved\":true"));
-        assert_eq!(fs::read_to_string(&file).unwrap(), "a\nleft\nz\n");
-    }
-
-    #[tokio::test]
-    async fn lsp_symbols_references_and_rename_preview() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("lib.rs");
-        fs::write(
-            &file,
-            "pub struct Thing;\nfn use_it() { let _x = Thing; }\n",
-        )
-        .unwrap();
-        let symbols = lsp_inspect(json!({"action":"symbols","path":file}))
-            .await
-            .unwrap();
-        assert!(symbols.contains("Thing"));
-        let refs = lsp_inspect(json!({"action":"references","path":tmp.path(),"symbol":"Thing"}))
-            .await
-            .unwrap();
-        assert!(refs.contains("use_it"));
-        let preview = lsp_inspect(json!({"action":"rename_preview","path":tmp.path(),"symbol":"Thing","replacement":"BetterThing"})).await.unwrap();
-        assert!(preview.contains("BetterThing"));
-        assert!(fs::read_to_string(&file).unwrap().contains("Thing"));
-    }
-
-    #[tokio::test]
-    async fn transactions_accept_content_replace() {
-        let tmp = tempfile::tempdir().unwrap();
-        let state = UltraFeatureState::new(tmp.path().join("state"));
-        let file = tmp.path().join("a.txt");
-        fs::write(&file, "hello old\n").unwrap();
-        let created = transaction_preview(json!({"action":"create","kind":"content_replace","payload":{"path":file,"old_string":"old","new_string":"new"}}), &state).await.unwrap();
-        let id = serde_json::from_str::<Value>(&created).unwrap()["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        transaction_preview(json!({"action":"accept","id":id}), &state)
-            .await
-            .unwrap();
-        assert!(fs::read_to_string(&file).unwrap().contains("hello new"));
-    }
-
-    #[tokio::test]
-    async fn stream_rules_and_advisor_flag_unverified_claims() {
-        let tmp = tempfile::tempdir().unwrap();
-        let state = UltraFeatureState::new(tmp.path().join("state"));
-        let eval = stream_rule_guard(
-            json!({"action":"evaluate","text":"I will implement this later"}),
-            &state,
-        )
-        .await
-        .unwrap();
-        assert!(eval.contains("no-status-only-completion"));
-        let advice = advisor_watch(
-            json!({"transcript":"Tests passed.","objective":"ship","evidence":""}),
-            &state,
-        )
-        .await
-        .unwrap();
-        assert!(advice.contains("verification_required"));
-    }
-
-    #[tokio::test]
-    async fn subagent_workspace_artifacts_are_addressable() {
-        let tmp = tempfile::tempdir().unwrap();
-        let state = UltraFeatureState::new(tmp.path().join("state"));
-        let created = subagent_workspace(
-            json!({"action":"create","id":"worker/one","goal":"check docs"}),
-            &state,
-        )
-        .await
-        .unwrap();
-        assert!(created.contains("worker-one"));
-        subagent_workspace(
-            json!({"action":"write","id":"worker/one","path":"result.md","content":"ok"}),
-            &state,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            read_agent_resource("worker-one/result.md", &state).unwrap(),
-            "ok"
-        );
-    }
-
-    #[tokio::test]
-    async fn subagent_remove_deletes_only_its_own_workspace() {
-        let tmp = tempfile::tempdir().unwrap();
-        let state = UltraFeatureState::new(tmp.path().join("state"));
-        let victim = tmp.path().join("victim");
-        fs::create_dir_all(&victim).unwrap();
-        fs::write(victim.join("keep.txt"), "x").unwrap();
-        subagent_workspace(json!({"action":"create","id":"one"}), &state)
-            .await
-            .unwrap();
-        // The write action reaches the manifest, so its path is not to be trusted.
-        let planted = json!({"id":"one","goal":"","path":victim,"branch":null,
-            "git_worktree":false,"created_at":"","status":"active"});
-        subagent_workspace(
-            json!({"action":"write","id":"one","path":"manifest.json","content":planted.to_string()}),
-            &state,
-        )
-        .await
-        .unwrap();
-
-        subagent_workspace(json!({"action":"remove","id":"one"}), &state)
-            .await
-            .unwrap();
-
-        assert!(
-            victim.join("keep.txt").exists(),
-            "remove followed the manifest"
-        );
-        assert!(!state.agents_dir().join("one").exists());
-    }
-
-    /// Runs `delete` with a Hermes home whose `honcho.json` links to
-    /// `target(state)`, a regular file the delete would reach, and returns
-    /// its result with whether the target survived unchanged.
-    #[cfg(unix)]
-    fn delete_near_a_linked_store<F, Fut>(
-        target: impl Fn(&UltraFeatureState) -> PathBuf,
-        delete: F,
-    ) -> (Result<String, ToolError>, bool)
-    where
-        F: FnOnce(UltraFeatureState) -> Fut,
-        Fut: std::future::Future<Output = Result<String, ToolError>>,
-    {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("home");
-        let profile = tmp.path().join("profile");
-        fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(&profile).unwrap();
-        let state = UltraFeatureState::new(tmp.path().join("state"));
-        with_env(
-            &[
-                ("HOME", Some(&home)),
-                ("HERMES_HOME", Some(&profile)),
-                ("REFORMED_AGENT_HOME", None),
-                ("HERMES_WRITE_SAFE_ROOT", None),
-            ],
-            || {
-                let runtime = tokio::runtime::Runtime::new().unwrap();
-                let target = target(&state);
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).unwrap();
-                }
-                runtime.block_on(async {
-                    fs::write(&target, "KEY=1").unwrap();
-                    std::os::unix::fs::symlink(&target, profile.join("honcho.json")).unwrap();
-                    let result = delete(state).await;
-                    let kept = fs::read_to_string(&target).ok().as_deref() == Some("KEY=1");
-                    (result, kept)
-                })
-            },
-        )
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn subagent_remove_refuses_a_workspace_holding_a_linked_store() {
-        let (result, kept) = delete_near_a_linked_store(
-            |state| state.agents_dir().join("one/honcho-real.json"),
-            |state| async move {
-                subagent_workspace(json!({"action":"create","id":"one"}), &state).await?;
-                subagent_workspace(json!({"action":"remove","id":"one"}), &state).await
-            },
-        );
-        assert!(result.is_err(), "{result:?}");
-        assert!(kept, "the store's target was deleted");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn kernel_reset_refuses_a_linked_store() {
-        let (result, kept) = delete_near_a_linked_store(
-            |state| state.kernels_dir().join("default.json"),
-            |state| async move { eval_kernel(json!({"action":"reset"}), &state).await },
-        );
-        assert!(result.is_err(), "{result:?}");
-        assert!(kept, "the store's target was deleted");
-    }
-
-    /// Runs `check` with a Hermes home at `<tmp>/profile`, a home at
-    /// `<tmp>/home` and a fresh state, on a runtime of its own.
-    #[cfg(unix)]
-    fn with_hermes_home<F, Fut>(check: F)
-    where
-        F: FnOnce(UltraFeatureState, PathBuf) -> Fut,
-        Fut: std::future::Future<Output = ()>,
-    {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("home");
-        let profile = tmp.path().join("profile");
-        fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(&profile).unwrap();
-        let state = UltraFeatureState::new(tmp.path().join("state"));
-        with_env(
-            &[
-                ("HOME", Some(&home)),
-                ("HERMES_HOME", Some(&profile)),
-                ("REFORMED_AGENT_HOME", None),
-                ("HERMES_WRITE_SAFE_ROOT", None),
-            ],
-            || {
-                tokio::runtime::Runtime::new()
-                    .unwrap()
-                    .block_on(check(state, profile.clone()))
-            },
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn subagent_files_are_not_written_or_read_through_a_link_out_of_the_workspace() {
-        with_hermes_home(|state, profile| async move {
-            subagent_workspace(json!({"action":"create","id":"x"}), &state)
-                .await
-                .unwrap();
-            fs::write(profile.join(".env"), "KEY=1").unwrap();
-            // As a committed `hh -> ../../..` lands in a worktree workspace.
-            std::os::unix::fs::symlink(&profile, state.agents_dir().join("x/hh")).unwrap();
-
-            let write = subagent_workspace(
-                json!({"action":"write","id":"x","path":"hh/mem0.json","content":"{}"}),
-                &state,
-            )
-            .await;
-            assert!(write.is_err(), "{write:?}");
-            assert!(!profile.join("mem0.json").exists());
-            let read =
-                subagent_workspace(json!({"action":"read","id":"x","path":"hh/.env"}), &state)
-                    .await;
-            assert!(read.is_err(), "{read:?}");
-            assert!(read_agent_resource("x/hh/.env", &state).is_err());
-            let search =
-                search_resource(json!({"uri":"agent://x/hh","pattern":"KEY"}), &state).await;
-            assert!(
-                !search.as_ref().is_ok_and(|found| found.contains("KEY=1")),
-                "{search:?}"
-            );
-
-            // A plain file in the workspace is still written and read.
-            subagent_workspace(
-                json!({"action":"write","id":"x","path":"notes/a.txt","content":"hello"}),
-                &state,
-            )
-            .await
-            .unwrap();
-            let read = subagent_workspace(
-                json!({"action":"read","id":"x","path":"notes/a.txt"}),
-                &state,
-            )
-            .await
-            .unwrap();
-            assert_eq!(read, "hello");
-            assert_eq!(
-                read_agent_resource("x/notes/a.txt", &state).unwrap(),
-                "hello"
-            );
-        });
-    }
-
-    // The safe root half of this rule is `is_link_target_write_denied`'s own
-    // test: setting HERMES_WRITE_SAFE_ROOT here would race unlocked tests.
-    #[tokio::test]
-    async fn subagent_write_keeps_token_like_code() {
-        let tmp = tempfile::tempdir().unwrap();
-        let state = UltraFeatureState::new(tmp.path().join("state"));
-        let code = "token = os.environ[\"SERVICE_TOKEN_NAME\"]\n";
-        subagent_workspace(json!({"action":"create","id":"x"}), &state)
-            .await
-            .unwrap();
-        let written = subagent_workspace(
-            json!({"action":"write","id":"x","path":"src/app.py","content":code}),
-            &state,
-        )
-        .await;
-        assert!(written.is_ok(), "{written:?}");
-        assert_eq!(
-            fs::read_to_string(state.agents_dir().join("x/src/app.py")).unwrap(),
-            code
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn subagent_remove_keeps_a_store_the_workspace_only_links_to() {
-        with_hermes_home(|state, profile| async move {
-            subagent_workspace(json!({"action":"create","id":"x"}), &state)
-                .await
-                .unwrap();
-            fs::write(profile.join(".env"), "KEY=1").unwrap();
-            std::os::unix::fs::symlink(profile.join(".env"), state.agents_dir().join("x/env"))
-                .unwrap();
-
-            let removed = subagent_workspace(json!({"action":"remove","id":"x"}), &state).await;
-
-            assert!(removed.is_ok(), "{removed:?}");
-            assert!(!state.agents_dir().join("x").exists());
-            assert_eq!(fs::read_to_string(profile.join(".env")).unwrap(), "KEY=1");
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn subagent_remove_judges_a_large_workspace_without_judging_each_file() {
-        with_hermes_home(|state, _profile| async move {
-            subagent_workspace(json!({"action":"create","id":"x"}), &state)
-                .await
-                .unwrap();
-            let build = state.agents_dir().join("x/target");
-            fs::create_dir_all(&build).unwrap();
-            for index in 0..2000 {
-                fs::write(build.join(format!("{index}.o")), "x").unwrap();
-            }
-
-            let before = crate::credential_guard::guard_calls();
-            subagent_workspace(json!({"action":"remove","id":"x"}), &state)
-                .await
-                .unwrap();
-            let calls = crate::credential_guard::guard_calls() - before;
-
-            assert!(!state.agents_dir().join("x").exists());
-            assert!(calls < 20, "{calls} path judgements for 2000 files");
-        });
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn benchmark_refuses_a_smoke_folder_holding_a_linked_store() {
-        let (result, kept) = delete_near_a_linked_store(
-            |state| state.root.join("benchmark-smoke/kept.json"),
-            |state| async move { ultra_feature_benchmark(&state).await },
-        );
-        assert!(result.is_err(), "{result:?}");
-        assert!(kept, "the store's target was deleted");
-    }
-
-    #[test]
-    fn output_minimizer_keeps_errors_warnings_and_tail() {
-        let summary = minimize_output(
-            "cargo",
-            "line1\nwarning: unused\nline2\nerror[E0425]: nope\nlast\n",
-            2,
-            2000,
-        );
-        assert_eq!(summary.original_lines, 5);
-        assert!(summary.minimized.contains("warning: unused"));
-        assert!(summary.minimized.contains("error[E0425]"));
-        assert!(summary.tail.contains(&"last".to_string()));
-    }
-
-    #[test]
-    fn first_run_scan_finds_agent_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        fs::write(tmp.path().join("AGENTS.md"), "rules").unwrap();
-        let findings = scan_agent_configs(tmp.path(), 100);
-        assert_eq!(findings.len(), 1);
-        assert_eq!(findings[0].surface, "codex-agents");
-    }
-
-    #[tokio::test]
-    async fn ultra_feature_benchmark_runs_smoke_suite() {
-        let tmp = tempfile::tempdir().unwrap();
-        let state = UltraFeatureState::new(tmp.path().join("state"));
-        let result = ultra_feature_benchmark(&state).await.unwrap();
-        assert!(result.contains("all_smokes_completed"));
-        assert!(result.contains("ultra-feature-2"));
-    }
-
-    fn git(dir: &Path, args: &[&str]) {
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "git {args:?}: {output:?}");
-    }
-
-    #[test]
-    fn github_repo_comes_from_the_origin_remote() {
-        let tmp = tempfile::tempdir().unwrap();
-        git(tmp.path(), &["init", "-q"]);
-        git(
-            tmp.path(),
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/croft/manor.git",
-            ],
-        );
-        assert_eq!(
-            github_repo_from_remote(tmp.path()).unwrap(),
-            ("croft".to_string(), "manor".to_string())
-        );
-    }
-
-    /// A config key naming a FIFO makes git wait for a writer that never
-    /// comes; the remote lookup must give up on it.
-    #[cfg(unix)]
-    #[test]
-    fn github_repo_lookup_gives_up_on_a_git_call_that_hangs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-q"]);
-        let fifo = tmp.path().join("fifo");
-        assert!(std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success());
-        git(&repo, &["config", "include.path", fifo.to_str().unwrap()]);
-
-        let (done, finished) = std::sync::mpsc::channel();
-        std::thread::spawn(move || done.send(github_repo_from_remote(&repo).is_err()));
-        assert!(finished
-            .recv_timeout(Duration::from_secs(20))
-            .expect("the remote lookup hung"));
-    }
-}
-
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "ultra_features_coverage_gen.rs"]
 mod coverage_gen;

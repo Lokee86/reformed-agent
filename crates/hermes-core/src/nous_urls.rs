@@ -29,8 +29,9 @@ fn inference_url_allowed(url: &str, operator_override: Option<&str>) -> Option<S
     let cleaned = url.trim();
     let parsed = Url::parse(cleaned).ok()?;
     if parsed.scheme() != "https" {
+        let scheme = parsed.scheme();
         tracing::warn!(
-            scheme = parsed.scheme(),
+            scheme,
             "nous: refusing a non-https inference URL from the Portal or a stored credential"
         );
         return None;
@@ -43,8 +44,9 @@ fn inference_url_allowed(url: &str, operator_override: Option<&str>) -> Option<S
         NOUS_INFERENCE_HOSTS.contains(&host) || override_host.as_deref() == Some(host)
     });
     if !allowed {
+        let host = host.unwrap_or_default();
         tracing::warn!(
-            host = host.unwrap_or_default(),
+            host,
             "nous: refusing an inference URL host outside the allowlist; using the default"
         );
         return None;

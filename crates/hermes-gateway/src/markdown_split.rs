@@ -1,207 +1,426 @@
 //! Markdown-safe message splitting.
 //!
 //! Splits text at safe boundaries without breaking code blocks, links,
-//! or formatting marks. Closes unclosed formatting at split points and
-//! reopens them in the next chunk.
+//! tables, or formatting marks. Closes unclosed formatting at split points
+//! and reopens them in the next chunk.
+
+use std::{borrow::Cow, sync::LazyLock};
+
+use regex::Regex;
+
+#[path = "markdown_split_scan.rs"]
+mod scan;
+
+#[cfg(test)]
+use scan::{
+    find_crossing_link_start, gfm_table_header_matches_divider, has_unclosed_inline_code,
+    is_gfm_table_divider, is_in_code_block,
+};
+use scan::{
+    inline_close_len, is_closing_fence, is_gfm_table_row, parse_opening_fence, scan_markdown_state,
+    CodeFence, MarkdownState, TableHeader,
+};
+
+static LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").expect("valid link regex"));
+static CODE_BLOCK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"```[\s\S]*?```").expect("valid code block regex"));
+static HEADING_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^#{1,6}\s+").expect("valid heading regex"));
+static IMG_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\([^)]+\)").expect("valid image regex"));
 
 /// Split markdown text into chunks that fit within `max_len`, preserving
 /// formatting integrity.
 ///
 /// Rules:
-/// - Never split inside a code block (``` ... ```)
-/// - Never split inside a link `[text](url)`
-/// - Close unclosed formatting marks (**, *, `, etc.) at split point
-///   and reopen in next chunk
-/// - Prefer splitting at paragraph boundaries (\n\n), then line boundaries (\n)
+/// - Preserve code blocks (``` ... ``` or ~~~ ... ~~~), closing and reopening
+///   with the fence marker and info tag when a long block must split
+/// - Never split inside a link `[text](url)` when a safe split point exists before it
+/// - Repeat GFM pipe-table header and divider lines at the top of continuation chunks
+/// - Close unclosed formatting marks (**, *, ~~, `) at split points and reopen in the next chunk
+/// - Enforce `max_len` bytes after synthetic formatting; if a single source UTF-8 character
+///   exceeds `max_len`, that character is emitted alone without synthetic wrapping
+/// - Prefer splitting at paragraph boundaries (\n\n or \r\n\r\n), then line boundaries (\n)
 pub fn split_markdown(text: &str, max_len: usize) -> Vec<String> {
-    if text.len() <= max_len {
+    if max_len == 0 || text.len() <= max_len {
         return vec![text.to_string()];
     }
 
     let mut chunks = Vec::new();
     let mut remaining = text;
+    let mut prefix = String::new();
 
     while !remaining.is_empty() {
-        if remaining.len() <= max_len {
-            chunks.push(remaining.to_string());
+        if prefix.len().saturating_add(remaining.len()) <= max_len {
+            chunks.push(format!("{prefix}{remaining}"));
             break;
         }
-
-        let split_at = find_safe_split(remaining, max_len);
-        let (chunk, rest) = remaining.split_at(split_at);
-
-        // Check for unclosed formatting in this chunk
-        let (closed_chunk, reopen_prefix) = close_and_reopen_formatting(chunk);
-
-        chunks.push(closed_chunk);
-        remaining = rest.trim_start_matches('\n');
-
-        // Prepend reopened formatting to the next chunk.
-        if !reopen_prefix.is_empty() && !remaining.is_empty() {
-            let mut combined = reopen_prefix;
-            combined.push_str(remaining);
-            let sub_chunks = split_markdown(&combined, max_len);
-            chunks.extend(sub_chunks);
-            break;
-        }
+        let (closed, next_prefix, adjusted_rest) = step_markdown_chunk(&prefix, remaining, max_len);
+        assert!(
+            adjusted_rest.len() < remaining.len(),
+            "split_markdown must consume input"
+        );
+        chunks.push(closed);
+        prefix = next_prefix;
+        remaining = adjusted_rest;
     }
-
     chunks
 }
 
-/// Find a safe byte offset to split at, within `max_len` bytes.
-fn find_safe_split(text: &str, max_len: usize) -> usize {
-    // Cut on a character boundary; take at least one character.
-    let mut limit = text.floor_char_boundary(max_len);
-    if limit == 0 {
-        limit = text.ceil_char_boundary(1);
+fn step_markdown_chunk<'a>(
+    prefix: &str,
+    remaining: &'a str,
+    max_len: usize,
+) -> (String, String, &'a str) {
+    let (closed, next_prefix, rest) = split_with_prefix(prefix, remaining, max_len);
+    if closed.len() <= max_len {
+        return (closed, next_prefix, rest);
     }
-    let search_range = &text[..limit];
-
-    // Check if we're inside a code block at the split point
-    let in_code_block = is_in_code_block(search_range);
-
-    if in_code_block {
-        // Find the end of the code block
-        if let Some(end) = find_code_block_end(text, limit) {
-            if end <= max_len + 100 {
-                // Allow slight overflow to close the code block
-                return end;
-            }
+    if !prefix.is_empty() {
+        if remaining.len() <= max_len {
+            return (remaining.to_string(), String::new(), "");
         }
-        // If code block is too long, split at max_len anyway
-    }
-
-    // Try paragraph boundary (\n\n)
-    if let Some(pos) = search_range.rfind("\n\n") {
-        if pos > 0 {
-            return pos + 1; // Include one newline
+        let (retry, retry_prefix, retry_rest) = split_with_prefix("", remaining, max_len);
+        if retry.len() <= max_len {
+            return (retry, retry_prefix, retry_rest);
         }
     }
+    raw_fallback_chunk(remaining, max_len)
+}
 
-    // Try line boundary (\n)
-    if let Some(pos) = search_range.rfind('\n') {
-        if pos > 0 {
-            return pos + 1;
+fn split_with_prefix<'a>(
+    prefix: &str,
+    remaining: &'a str,
+    max_len: usize,
+) -> (String, String, &'a str) {
+    let split_at = find_safe_split(prefix, remaining, max_len);
+    assert!(
+        split_at > 0 && split_at <= remaining.len(),
+        "find_safe_split must advance within remaining"
+    );
+    let (chunk_body, rest) = remaining.split_at(split_at);
+    let raw_chunk = format!("{prefix}{chunk_body}");
+    finalize_chunk(&raw_chunk, rest, max_len)
+}
+
+fn raw_fallback_chunk(remaining: &str, max_len: usize) -> (String, String, &str) {
+    let split_at = remaining
+        .floor_char_boundary(max_len)
+        .max(remaining.ceil_char_boundary(1));
+    let (chunk, rest) = remaining.split_at(split_at);
+    (chunk.to_string(), String::new(), rest)
+}
+
+fn find_safe_split(prefix: &str, remaining: &str, max_len: usize) -> usize {
+    let budget = max_len.saturating_sub(prefix.len());
+    let limit = remaining
+        .floor_char_boundary(budget)
+        .max(remaining.ceil_char_boundary(1));
+    let probe: Cow<'_, str> = if prefix.is_empty() {
+        Cow::Borrowed(&remaining[..limit])
+    } else {
+        Cow::Owned(format!("{prefix}{}", &remaining[..limit]))
+    };
+    if let Some(fence) = scan_markdown_state(&probe).open_fence {
+        if inline_close_len(&scan_markdown_state(&probe[..fence.start])) > 0 {
+            let start = fence.start.saturating_sub(prefix.len());
+            return fit_inline_close(prefix, remaining, budget, start);
         }
+        return split_inside_code_block(prefix.len(), remaining, budget, limit, &fence);
     }
 
-    // Try space boundary
-    if let Some(pos) = search_range.rfind(' ') {
-        if pos > 0 {
-            return pos + 1;
-        }
-    }
+    let split_at = select_prose_split(prefix, remaining, limit);
+    fit_inline_close(prefix, remaining, budget, split_at)
+}
 
-    // Hard split at the limit
+fn select_prose_split(prefix: &str, remaining: &str, limit: usize) -> usize {
+    let split_at = find_prose_split(prefix, remaining, limit);
+    let split_at = avoid_link_split(remaining, split_at);
+    let split_at = avoid_delimiter_split(remaining, split_at);
+    avoid_orphan_table_header(prefix, remaining, split_at)
+}
+
+fn fit_inline_close(prefix: &str, remaining: &str, budget: usize, mut split_at: usize) -> usize {
+    for _ in 0..2 {
+        let chunk = format!("{prefix}{}", &remaining[..split_at]);
+        let close_len = inline_close_len(&scan_markdown_state(&chunk));
+        if close_len == 0 || split_at + close_len <= budget || budget <= close_len {
+            break;
+        }
+        let shrunk_limit = remaining.floor_char_boundary(budget - close_len);
+        if shrunk_limit == 0 {
+            break;
+        }
+        split_at = select_prose_split(prefix, remaining, shrunk_limit);
+    }
+    split_at
+}
+
+fn split_inside_code_block(
+    prefix_len: usize,
+    remaining: &str,
+    budget: usize,
+    limit: usize,
+    fence: &CodeFence,
+) -> usize {
+    let start = fence.start.saturating_sub(prefix_len);
+    let body_start = fence.body_start.saturating_sub(prefix_len);
+    let nl_limit = remaining
+        .floor_char_boundary(budget.saturating_sub(fence.len))
+        .min(limit);
+    if let Some(pos) = remaining
+        .get(body_start..nl_limit)
+        .and_then(|s| s.rfind('\n'))
+    {
+        return body_start + pos + 1;
+    }
+    if start > 0 {
+        return start;
+    }
+    let shrunk = remaining.floor_char_boundary(budget.saturating_sub(fence.len + 1));
+    if shrunk > body_start {
+        let cut = remaining[body_start..shrunk]
+            .rfind(' ')
+            .filter(|&p| p > 0)
+            .map_or(shrunk, |p| body_start + p + 1);
+        return avoid_midline_closing_fence(remaining, body_start, cut, fence);
+    }
     limit
 }
 
-/// Check if the text ends inside an unclosed code block.
-fn is_in_code_block(text: &str) -> bool {
-    let mut in_block = false;
-    let mut i = 0;
-    let bytes = text.as_bytes();
-
-    while i < bytes.len() {
-        if i + 2 < bytes.len() && bytes[i] == b'`' && bytes[i + 1] == b'`' && bytes[i + 2] == b'`' {
-            in_block = !in_block;
-            i += 3;
-            // Skip to end of line for opening fence
-            if in_block {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-        } else {
-            i += 1;
+fn avoid_midline_closing_fence(
+    remaining: &str,
+    body_start: usize,
+    cut: usize,
+    fence: &CodeFence,
+) -> usize {
+    let mut pos = cut;
+    while pos > body_start {
+        let rest = &remaining[pos..];
+        let first = rest.split_once('\n').map_or(rest, |(l, _)| l);
+        if !is_closing_fence(first.trim_end_matches('\r'), fence) {
+            return pos;
         }
+        let prev = remaining.floor_char_boundary(pos - 1);
+        assert!(prev < pos, "avoid_midline_closing_fence must retreat");
+        pos = prev;
     }
-
-    in_block
+    cut
 }
 
-/// Find the end of a code block that spans past `start_pos`.
-fn find_code_block_end(text: &str, start_pos: usize) -> Option<usize> {
-    // Look for closing ``` after start_pos
-    let search = &text[start_pos..];
-    if let Some((i, _)) = search.match_indices("```").next() {
-        let end = start_pos + i + 3;
-        // Include the rest of the line
-        let after = &text[end..];
-        let line_end = after.find('\n').map(|p| end + p + 1).unwrap_or(text.len());
-        return Some(line_end);
+fn find_prose_split(prefix: &str, remaining: &str, limit: usize) -> usize {
+    let search = &remaining[..limit];
+    if let Some(split) = find_paragraph_split(prefix, remaining, search) {
+        return split;
+    }
+    if let Some(pos) = search.rfind('\n').filter(|&p| p > 0) {
+        return pos + 1;
+    }
+    search
+        .rfind(' ')
+        .filter(|&p| p > 0)
+        .map_or(limit, |p| p + 1)
+}
+
+fn find_paragraph_split(prefix: &str, remaining: &str, search: &str) -> Option<usize> {
+    let split = [("\n\n", 1), ("\r\n\r\n", 2)]
+        .into_iter()
+        .filter_map(|(sep, keep)| search.rfind(sep).filter(|&p| p > 0).map(|p| p + keep))
+        .max()?;
+    (!scan::is_in_code_block(&format!("{prefix}{}", &remaining[..split]))).then_some(split)
+}
+
+fn avoid_link_split(text: &str, pos: usize) -> usize {
+    scan::find_crossing_link_start(text, pos)
+        .filter(|&start| start > 0)
+        .unwrap_or(pos)
+}
+
+fn avoid_delimiter_split(text: &str, pos: usize) -> usize {
+    let bytes = text.as_bytes();
+    let (Some(prev), Some(&next)) = (pos.checked_sub(1).map(|i| bytes[i]), bytes.get(pos)) else {
+        return pos;
+    };
+    if prev != next || !matches!(next, b'*' | b'~' | b'`') {
+        return pos;
+    }
+    let start = bytes[..pos]
+        .iter()
+        .rposition(|&b| b != next)
+        .map_or(0, |i| i + 1);
+    if start > 0 {
+        start
+    } else {
+        pos
+    }
+}
+
+fn avoid_orphan_table_header(prefix: &str, remaining: &str, split_at: usize) -> usize {
+    if !prefix.is_empty() {
+        return split_at;
+    }
+    let next_line = remaining[split_at..].lines().next().unwrap_or("");
+    orphan_table_start(&remaining[..split_at], next_line).unwrap_or(split_at)
+}
+
+fn orphan_table_start(chunk: &str, next_line: &str) -> Option<usize> {
+    let state = scan_markdown_state(chunk);
+    if let Some(t) = state
+        .active_table
+        .filter(|t| !t.has_data_row && t.start > 0 && is_gfm_table_row(next_line))
+    {
+        return Some(t.start);
+    }
+    if state.open_fence.is_none() {
+        let trimmed = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let last_start = trimmed.rfind('\n').map_or(0, |i| i + 1);
+        if last_start > 0
+            && scan::gfm_table_header_matches_divider(&trimmed[last_start..], next_line)
+        {
+            return Some(last_start);
+        }
     }
     None
 }
 
-/// Close unclosed formatting marks and return (closed_text, reopen_prefix).
-fn close_and_reopen_formatting(text: &str) -> (String, String) {
-    let mut open_marks: Vec<&str> = Vec::new();
-
-    // Track formatting marks: **, *, ~~.
-    // Backticks are handled separately so fenced code blocks (```) are reopened
-    // with a fence marker instead of a single inline backtick.
-    let marks = ["**", "~~", "*"];
-
-    for mark in &marks {
-        let count = text.matches(mark).count();
-        // For ** we need to be careful not to double-count with *
-        if mark == &"*" {
-            // Count single * that aren't part of **
-            let double_count = text.matches("**").count() * 2;
-            let single_count = text.matches('*').count() - double_count;
-            if !single_count.is_multiple_of(2) {
-                open_marks.push(mark);
-            }
-        } else if count % 2 != 0 {
-            open_marks.push(mark);
-        }
+fn finalize_chunk<'a>(raw_chunk: &str, rest: &'a str, max_len: usize) -> (String, String, &'a str) {
+    let state = scan_markdown_state(raw_chunk);
+    if let Some(fence) = state.open_fence {
+        return finalize_code_chunk(raw_chunk, rest, max_len, &fence);
     }
-
-    if is_in_code_block(text) {
-        open_marks.push("```");
-    } else if has_unclosed_inline_code(text) {
-        open_marks.push("`");
+    if inline_close_len(&state) > 0 {
+        return finalize_inline_chunk(raw_chunk, rest, max_len, &state);
     }
-
-    if open_marks.is_empty() {
-        return (text.to_string(), String::new());
+    match state
+        .active_table
+        .as_ref()
+        .and_then(|t| table_continuation_prefix(raw_chunk, rest, max_len, t))
+    {
+        Some(prefix) => (raw_chunk.to_string(), prefix, rest),
+        None => (
+            raw_chunk.to_string(),
+            String::new(),
+            trim_leading_newlines(rest),
+        ),
     }
-
-    // Close marks at end of chunk
-    let mut closed = text.to_string();
-    let mut reopen = String::new();
-
-    for mark in open_marks.iter().rev() {
-        closed.push_str(mark);
-    }
-    for mark in &open_marks {
-        reopen.push_str(mark);
-    }
-
-    (closed, reopen)
 }
 
-fn has_unclosed_inline_code(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    let mut in_fenced_code = false;
-    let mut in_inline_code = false;
-
-    while i < bytes.len() {
-        if i + 2 < bytes.len() && bytes[i] == b'`' && bytes[i + 1] == b'`' && bytes[i + 2] == b'`' {
-            in_fenced_code = !in_fenced_code;
-            i += 3;
-            continue;
-        }
-        if !in_fenced_code && bytes[i] == b'`' {
-            in_inline_code = !in_inline_code;
-        }
-        i += 1;
+fn trim_leading_newlines(mut s: &str) -> &str {
+    while let Some(next) = s.strip_prefix("\r\n").or_else(|| s.strip_prefix('\n')) {
+        s = next;
     }
+    s
+}
 
-    in_inline_code
+fn keep_if_fits(prefix: String, max_len: usize) -> String {
+    if prefix.len() < max_len {
+        prefix
+    } else {
+        String::new()
+    }
+}
+
+fn finalize_code_chunk<'a>(
+    raw_chunk: &str,
+    rest: &'a str,
+    max_len: usize,
+    fence: &CodeFence,
+) -> (String, String, &'a str) {
+    let mut closed = raw_chunk.to_string();
+    let (at_line_start, next_rest) = if closed.ends_with('\n') {
+        (true, rest)
+    } else {
+        closed.push('\n');
+        match rest
+            .strip_prefix("\r\n")
+            .or_else(|| rest.strip_prefix('\n'))
+        {
+            Some(after_nl) => (true, after_nl),
+            None => (false, rest),
+        }
+    };
+    let marker: String = std::iter::repeat_n(fence.ch, fence.len).collect();
+    closed.push_str(&marker);
+
+    let (first, after) = next_rest.split_once('\n').unwrap_or((next_rest, ""));
+    let first_is_close = is_closing_fence(first.trim_end_matches('\r'), fence);
+    if at_line_start && first_is_close {
+        return (closed, String::new(), trim_leading_newlines(after));
+    }
+    if !at_line_start && first_is_close {
+        return (raw_chunk.to_string(), String::new(), rest);
+    }
+    let reopen = format!("{marker}{}\n", fence.info);
+    (closed, keep_if_fits(reopen, max_len), next_rest)
+}
+
+fn should_carry_inline_prefix(raw_chunk: &str, rest: &str) -> bool {
+    let trailing_nls = raw_chunk
+        .bytes()
+        .rev()
+        .take_while(|&b| b == b'\r' || b == b'\n')
+        .filter(|&b| b == b'\n')
+        .count();
+    let leading_nls = rest
+        .bytes()
+        .take_while(|&b| b == b'\r' || b == b'\n')
+        .filter(|&b| b == b'\n')
+        .count();
+    if trailing_nls + leading_nls >= 2 {
+        return false;
+    }
+    let next_line = rest
+        .trim_start_matches(['\r', '\n'])
+        .lines()
+        .next()
+        .unwrap_or("");
+    parse_opening_fence(next_line, 0, 0).is_none()
+}
+
+fn finalize_inline_chunk<'a>(
+    raw_chunk: &str,
+    rest: &'a str,
+    max_len: usize,
+    state: &MarkdownState,
+) -> (String, String, &'a str) {
+    let ticks = "`".repeat(state.open_inline_code.unwrap_or(0));
+    let rev_marks: String = state.open_marks.iter().rev().copied().collect();
+    let close_suffix = format!("{ticks}{rev_marks}");
+    let reopen_prefix = format!("{}{ticks}", state.open_marks.concat());
+    let trim_end = if state.open_inline_code.is_some() {
+        raw_chunk.trim_end_matches(['\r', '\n']).len()
+    } else {
+        raw_chunk.trim_end_matches([' ', '\t', '\r', '\n']).len()
+    };
+    let (body, trailing) = raw_chunk.split_at(trim_end);
+    let closed = format!("{body}{close_suffix}{trailing}");
+    if let Some(after_close) = rest.strip_prefix(&close_suffix) {
+        return (closed, String::new(), trim_leading_newlines(after_close));
+    }
+    let next_prefix = if should_carry_inline_prefix(raw_chunk, rest) {
+        keep_if_fits(reopen_prefix, max_len)
+    } else {
+        String::new()
+    };
+    (closed, next_prefix, trim_leading_newlines(rest))
+}
+
+fn table_continuation_prefix(
+    raw_chunk: &str,
+    rest: &str,
+    max_len: usize,
+    table: &TableHeader,
+) -> Option<String> {
+    if !table.has_data_row || !raw_chunk.ends_with('\n') {
+        return None;
+    }
+    let next_row = rest
+        .split_inclusive('\n')
+        .next()
+        .filter(|l| is_gfm_table_row(l))?;
+    let table_prefix = format!("{}\n{}\n", table.header, table.divider);
+    (table_prefix.len() + next_row.len() <= max_len).then_some(table_prefix)
 }
 
 // ---------------------------------------------------------------------------
@@ -210,286 +429,85 @@ fn has_unclosed_inline_code(text: &str) -> bool {
 
 /// Escape special characters for Telegram MarkdownV2 format.
 pub fn to_telegram_markdown_v2(text: &str) -> String {
-    let special_chars = [
-        '_', '*', '[', ']', '(', ')', '~', '`', '>', '#', '+', '-', '=', '|', '{', '}', '.', '!',
-    ];
+    const SPECIAL: &str = "_*[]()~`>#+-=|{}.!";
     let mut result = String::with_capacity(text.len() * 2);
-
     let mut in_code_block = false;
     let mut in_inline_code = false;
     let mut chars = text.chars().peekable();
 
     while let Some(c) = chars.next() {
-        // Track code blocks (don't escape inside them)
         if c == '`' {
-            if chars.peek() == Some(&'`') {
-                chars.next();
-                if chars.peek() == Some(&'`') {
-                    chars.next();
-                    in_code_block = !in_code_block;
-                    result.push_str("```");
-                    continue;
-                } else {
-                    result.push_str("``");
-                    continue;
-                }
-            } else {
-                in_inline_code = !in_inline_code;
-                result.push('`');
-                continue;
-            }
+            let ticks = take_ticks(&mut chars);
+            in_code_block ^= ticks == 3;
+            in_inline_code ^= ticks == 1;
+            result.extend(std::iter::repeat_n('`', ticks));
+            continue;
         }
-
-        if in_code_block || in_inline_code {
-            result.push(c);
-        } else if special_chars.contains(&c) {
+        if !(in_code_block || in_inline_code) && SPECIAL.contains(c) {
             result.push('\\');
-            result.push(c);
-        } else {
-            result.push(c);
         }
+        result.push(c);
     }
-
     result
+}
+
+fn take_ticks(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> usize {
+    let mut ticks = 1;
+    while ticks < 3 && chars.peek() == Some(&'`') {
+        chars.next();
+        ticks += 1;
+    }
+    ticks
 }
 
 /// Convert standard Markdown to Slack mrkdwn format.
 pub fn to_slack_mrkdwn(text: &str) -> String {
-    let mut result = text.to_string();
-
-    // Bold: **text** → *text*
-    // But first handle bold-italic ***text*** → *_text_*
-    result = result.replace("***", "§BOLDITALIC§");
-    result = result.replace("**", "*");
-    result = result.replace("§BOLDITALIC§", "*_");
-
-    // Italic: *text* is already correct in Slack, but _text_ also works
-    // Links: [text](url) → <url|text>
-    let link_re = regex::Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").unwrap_or_else(|_| {
-        regex::Regex::new(r"$^").unwrap() // never matches
-    });
-    result = link_re.replace_all(&result, "<$2|$1>").to_string();
-
-    // Strikethrough: ~~text~~ → ~text~
-    result = result.replace("~~", "~");
-
-    result
+    let result = text
+        .replace("***", "§BOLDITALIC§")
+        .replace("**", "*")
+        .replace("§BOLDITALIC§", "*_");
+    LINK_RE.replace_all(&result, "<$2|$1>").replace("~~", "~")
 }
 
 /// Adjust Markdown for Discord (mostly compatible, minor tweaks).
 pub fn to_discord_markdown(text: &str) -> String {
-    // Discord supports standard Markdown mostly as-is.
-    // Main difference: headers don't render, use bold instead.
-    let mut result = String::new();
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("# ") {
-            result.push_str("**");
-            result.push_str(trimmed.trim_start_matches("# "));
-            result.push_str("**");
-        } else if trimmed.starts_with("## ") {
-            result.push_str("**");
-            result.push_str(trimmed.trim_start_matches("## "));
-            result.push_str("**");
-        } else if trimmed.starts_with("### ") {
-            result.push_str("**");
-            result.push_str(trimmed.trim_start_matches("### "));
-            result.push_str("**");
-        } else {
-            result.push_str(line);
-        }
-        result.push('\n');
-    }
-    // Remove trailing newline
-    if result.ends_with('\n') {
-        result.pop();
-    }
-    result
+    text.lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            trimmed
+                .strip_prefix("# ")
+                .or_else(|| trimmed.strip_prefix("## "))
+                .or_else(|| trimmed.strip_prefix("### "))
+                .map_or_else(|| line.to_string(), |rest| format!("**{rest}**"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Strip all Markdown formatting for plain-text platforms.
 pub fn strip_markdown(text: &str) -> String {
-    let mut result = text.to_string();
-
-    // Remove code blocks
-    let code_block_re =
-        regex::Regex::new(r"```[\s\S]*?```").unwrap_or_else(|_| regex::Regex::new(r"$^").unwrap());
-    result = code_block_re
-        .replace_all(&result, |caps: &regex::Captures| {
-            let block = caps[0].trim_start_matches("```").trim_end_matches("```");
-            // Remove language identifier from first line
-            let content = block
-                .split_once('\n')
-                .map(|(_, rest)| rest)
-                .unwrap_or(block);
-            content.to_string()
-        })
-        .to_string();
-
-    // Remove inline code backticks
-    result = result.replace('`', "");
-
-    // Remove bold/italic markers
-    result = result.replace("***", "");
-    result = result.replace("**", "");
-    result = result.replace("~~", "");
-
-    // Convert links: [text](url) → text (url)
-    let link_re = regex::Regex::new(r"\[([^\]]+)\]\(([^)]+)\)")
-        .unwrap_or_else(|_| regex::Regex::new(r"$^").unwrap());
-    result = link_re.replace_all(&result, "$1 ($2)").to_string();
-
-    // Remove heading markers
-    let heading_re =
-        regex::Regex::new(r"(?m)^#{1,6}\s+").unwrap_or_else(|_| regex::Regex::new(r"$^").unwrap());
-    result = heading_re.replace_all(&result, "").to_string();
-
-    // Remove image markers: ![alt](url) → alt
-    let img_re = regex::Regex::new(r"!\[([^\]]*)\]\([^)]+\)")
-        .unwrap_or_else(|_| regex::Regex::new(r"$^").unwrap());
-    result = img_re.replace_all(&result, "$1").to_string();
-
-    result
+    let result = CODE_BLOCK_RE.replace_all(text, |caps: &regex::Captures| {
+        let block = caps[0].trim_start_matches("```").trim_end_matches("```");
+        block.split_once('\n').map_or(block, |(_, r)| r).to_string()
+    });
+    let cleaned = result
+        .replace('`', "")
+        .replace("***", "")
+        .replace("**", "")
+        .replace("~~", "");
+    let no_img = IMG_RE.replace_all(&cleaned, "$1");
+    let no_link = LINK_RE.replace_all(&no_img, "$1 ($2)");
+    HEADING_RE.replace_all(&no_link, "").into_owned()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "markdown_split_tests.rs"]
+mod tests;
 
-    #[test]
-    fn split_cuts_multi_byte_text_on_character_boundaries() {
-        let text = "é".repeat(30);
-        for max_len in [1, 7, 20] {
-            let chunks = split_markdown(&text, max_len);
-            assert_eq!(chunks.concat(), text, "max_len {max_len}");
-        }
-        let fenced = format!("```\n{}\n```\nafter", "é".repeat(30));
-        assert_eq!(
-            split_markdown(&fenced, 21).concat().matches('é').count(),
-            30
-        );
-    }
+#[cfg(test)]
+#[path = "markdown_split_mutants_tests.rs"]
+mod mutants_tests;
 
-    #[test]
-    fn split_preserves_formatting_across_a_multibyte_character_boundary() {
-        for (text, limit, expected) in [
-            ("*ab🙂*", 6, ["*ab*", "*🙂*"]),
-            ("**abc🙂**", 8, ["**abc**", "**🙂**"]),
-            ("~~abc🙂~~", 8, ["~~abc~~", "~~🙂~~"]),
-            ("`ab🙂`", 6, ["`ab`", "`🙂`"]),
-        ] {
-            assert_eq!(split_markdown(text, limit), expected, "{text}");
-        }
-    }
-
-    #[test]
-    fn split_keeps_leading_whitespace_when_a_word_needs_a_hard_split() {
-        for text in ["\n\nabcdef", "\nabcdef", " abcdef"] {
-            let chunks = split_markdown(text, 4);
-            assert_eq!(chunks.concat(), text);
-            assert!(chunks.iter().all(|chunk| (1..=4).contains(&chunk.len())));
-        }
-    }
-
-    #[test]
-    fn test_split_short_text() {
-        let chunks = split_markdown("hello world", 100);
-        assert_eq!(chunks, vec!["hello world"]);
-    }
-
-    #[test]
-    fn test_split_at_paragraph() {
-        let text = "paragraph one\n\nparagraph two that is quite long";
-        let chunks = split_markdown(text, 20);
-        assert!(chunks.len() >= 2);
-        // Should split at paragraph boundary
-        assert!(chunks[0].contains("paragraph one"));
-    }
-
-    #[test]
-    fn test_is_in_code_block() {
-        assert!(!is_in_code_block("normal text"));
-        assert!(is_in_code_block("```\ncode here"));
-        assert!(!is_in_code_block("```\ncode\n```"));
-    }
-
-    #[test]
-    fn test_telegram_markdown_v2_escaping() {
-        let result = to_telegram_markdown_v2("Hello_world! Test.");
-        assert!(result.contains("\\_"));
-        assert!(result.contains("\\!"));
-        assert!(result.contains("\\."));
-    }
-
-    #[test]
-    fn test_telegram_preserves_code_blocks() {
-        let result = to_telegram_markdown_v2("```\ncode_here\n```");
-        // Inside code blocks, underscores should NOT be escaped
-        assert!(result.contains("code_here"));
-    }
-
-    #[test]
-    fn test_telegram_keeps_a_command_approval_request_exact() {
-        let command = "rm -rf ./build_*.tmp && git reset --hard HEAD~1 | tee [x](y) #!";
-        let others = r#"{"workdir":"/srv/a_b","timeout":30}"#;
-        let result = to_telegram_markdown_v2(&format!(
-            "Approval needed to run this command once.\nCommand:\n```\n{command}\n```\nOther parameters:\n```\n{others}\n```\nReply /approve to run it once, or /deny."
-        ));
-        assert_eq!(
-            result,
-            format!(
-                "Approval needed to run this command once\\.\nCommand:\n```\n{command}\n```\nOther parameters:\n```\n{others}\n```\nReply /approve to run it once, or /deny\\."
-            )
-        );
-    }
-
-    #[test]
-    fn test_slack_mrkdwn_conversion() {
-        let result = to_slack_mrkdwn("**bold** and [link](https://example.com)");
-        assert!(result.contains("*bold*"));
-        assert!(result.contains("<https://example.com|link>"));
-    }
-
-    #[test]
-    fn test_discord_markdown_headers() {
-        assert_eq!(
-            to_discord_markdown("# Title\n## Subtitle\n  ### Detail\nNormal text"),
-            "**Title**\n**Subtitle**\n**Detail**\nNormal text"
-        );
-    }
-
-    #[test]
-    fn test_strip_markdown() {
-        let result = strip_markdown("**bold** and `code` and [link](url)");
-        assert!(!result.contains("**"));
-        assert!(!result.contains('`'));
-        assert!(result.contains("bold"));
-        assert!(result.contains("code"));
-        assert!(result.contains("link (url)"));
-    }
-
-    #[test]
-    fn test_strip_markdown_code_block() {
-        let result = strip_markdown("```python\nprint('hello')\n```");
-        assert!(result.contains("print('hello')"));
-        assert!(!result.contains("```"));
-    }
-
-    #[test]
-    fn test_split_markdown_long_code_block_keeps_balanced_fences() {
-        let long_code = "line()\n".repeat(220);
-        let text = format!("```python\n{}```", long_code);
-        let chunks = split_markdown(&text, 120);
-
-        assert!(chunks.len() > 1);
-        for chunk in chunks {
-            assert_eq!(chunk.matches("```").count() % 2, 0);
-        }
-    }
-
-    #[test]
-    fn test_has_unclosed_inline_code_ignores_fenced_blocks() {
-        assert!(!has_unclosed_inline_code("```rust\nlet x = `ok`;\n```"));
-        assert!(has_unclosed_inline_code("prefix `inline"));
-    }
-}
+#[cfg(test)]
+#[path = "markdown_split_table_tests.rs"]
+mod table_tests;

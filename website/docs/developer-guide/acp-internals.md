@@ -41,7 +41,7 @@ Stdout is reserved for ACP JSON-RPC transport. Human-readable logs go to stderr.
 Responsibilities:
 
 - initialize / authenticate
-- new/load/resume/fork/list/cancel session methods
+- new/load/resume/fork/list/cancel/close session methods
 - prompt execution
 - session model switching
 - wiring sync AIAgent callbacks into ACP async notifications
@@ -132,6 +132,18 @@ prompt(..., session_id)
 - sets the session cancel event
 - calls `agent.interrupt()` when available
 - causes the prompt response to return `stop_reason="cancelled"`
+
+### Closing
+
+`session/close` (advertised as `sessionCapabilities.close: {}`) closes one session; the editor and the agent process keep running:
+
+- removes the session: it leaves `session/list`, a later prompt for it answers `stop_reason="refusal"`, `session/load` with its id answers error -32602, and `session/resume` with its id starts a new session with a different id
+- interrupts its running turn as `session/cancel` does; that prompt returns `stop_reason="cancelled"`, also when the interrupted turn ends in an error
+- answers `{}` once the turn has ended, with the session's updates written before the answer; a second close of the same session waits for the same turn
+- gives up waiting after 10 seconds and answers `{}`; a turn that ignores its interrupt can then still send updates for the closed session after that answer
+- runs off the request reader, as session starts do, so a turn that ignores its interrupt delays only the close's own answer, by at most those 10 seconds
+- answers `{}` for a session that does not exist or is already closed
+- leaves the MCP servers started for the session connected: the MCP manager is shared by every session and keyed by server name
 
 ### Forking
 

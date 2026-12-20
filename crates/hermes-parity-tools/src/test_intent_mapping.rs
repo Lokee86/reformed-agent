@@ -179,7 +179,11 @@ fn report_row(id: &str, scope: &Py, mapped: bool) -> String {
 }
 
 fn generate(root: &Path) -> Result<(String, String), String> {
-    let Py::List(domains) = py::loads(DOMAINS)? else {
+    generate_from(root, DOMAINS)
+}
+
+fn generate_from(root: &Path, domains_json: &str) -> Result<(String, String), String> {
+    let Py::List(domains) = py::loads(domains_json)? else {
         return Err("expected test-intent domains to be a list".into());
     };
     let mut rows = Vec::with_capacity(domains.len());
@@ -241,6 +245,25 @@ pub fn run(args: TestIntentMappingArgs) -> Result<i32, String> {
     let (report, markdown) = generate(&root)?;
     write_reports(&root, &args.out_json, &args.out_md, report, markdown)?;
     Ok(0)
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn generate_from_handles_empty_and_malformed_domain_specs() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(generate_from(dir.path(), "{}").is_err());
+        assert!(generate_from(dir.path(), "[{}]").is_err());
+        assert!(generate_from(
+            dir.path(),
+            r#"[{"id":"a","upstream_scope":[],"local_evidence_globs":[1]}]"#,
+        )
+        .is_err());
+        let (json, md) = generate_from(dir.path(), "[]").unwrap();
+        assert!(json.contains("\"intents\": []") && md.contains("0"));
+    }
 }
 
 #[cfg(test)]

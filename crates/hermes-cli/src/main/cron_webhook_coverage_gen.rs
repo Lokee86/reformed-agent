@@ -107,11 +107,11 @@ mod cron_webhook {
             }
             let output = child.output().unwrap();
             let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(
                 output.status.success() && stdout.contains("running 1 test"),
-                "isolated test {name} failed ({})\n{stdout}\n{}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
+                "isolated test {name} failed ({})\n{stdout}\n{stderr}",
+                output.status
             );
             check_stdout(&stdout);
             None
@@ -147,6 +147,7 @@ mod cron_webhook {
             for (raw, target, platform) in [
                 ("origin", Target::Origin, None),
                 ("local", Target::Local, None),
+                ("inbox", Target::Inbox, None),
                 ("telegram", Target::Telegram, Some("telegram")),
                 ("discord", Target::Discord, Some("discord")),
                 ("slack", Target::Slack, Some("slack")),
@@ -315,6 +316,133 @@ mod cron_webhook {
             let mut jobs = persisted_jobs(state).await;
             assert_eq!(jobs.len(), 1);
             jobs.pop().unwrap()
+        }
+
+        #[tokio::test]
+        async fn close_remaining_cron_webhook_and_lumio_branches() {
+            let Some(state) = isolated_state(&[], |_| {}) else {
+                return;
+            };
+            let cli = cli_for_state(&state);
+
+            // 1. cron list skips Completed jobs when all=false.
+            let data_dir = cron_data_dir(&state);
+            let sched = cron_scheduler_for_data_dir(data_dir.clone());
+            let mut job = hermes_cron::CronJob::new("0 * * * *", "done job");
+            job.status = hermes_cron::JobStatus::Completed;
+            sched.create_job(job).await.unwrap();
+            CronArgs {
+                action: Some("list"),
+                ..Default::default()
+            }
+            .run(&state)
+            .await
+            .unwrap();
+
+            // 2. save_webhook_subscriptions with bare relative filename (parent == "").
+            let subs = std::collections::BTreeMap::new();
+            save_webhook_subscriptions(Path::new("bare-webhooks.json"), &subs).unwrap();
+            assert!(Path::new("bare-webhooks.json").is_file());
+
+            // 3. resolve_llm_login_token: vault hit, config llm_providers hit, and pasted prompt hit.
+            let vault_path = secret_vault_path_for_cli(&cli);
+            let store = FileTokenStore::new(&vault_path).await.unwrap();
+            AuthManager::new(store)
+                .save_credential(OAuthCredential {
+                    provider: "deepseek".to_string(),
+                    access_token: "sk-vault-deepseek".to_string(),
+                    refresh_token: None,
+                    token_type: "bearer".to_string(),
+                    scope: None,
+                    expires_at: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                resolve_llm_login_token(&cli, "deepseek").await.unwrap(),
+                "sk-vault-deepseek"
+            );
+
+            let cfg_path = hermes_state_root(&cli).join("config.yaml");
+            fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+            fs::write(
+                &cfg_path,
+                "llm_providers:\n  groq:\n    api_key: sk-cfg-groq\n",
+            )
+            .unwrap();
+            assert_eq!(
+                resolve_llm_login_token(&cli, "groq").await.unwrap(),
+                "sk-cfg-groq"
+            );
+
+            assert_eq!(
+                resolve_llm_login_token_with_prompt(&cli, "custom-prov", |_| async {
+                    Ok("sk-pasted-prov".to_string())
+                })
+                .await
+                .unwrap(),
+                "sk-pasted-prov"
+            );
+
+            // 4. run_cron_webhook_delivery_loop: client build error + delivery error.
+            let (tx, rx) = broadcast::channel(4);
+            run_cron_webhook_delivery_loop_with_client(
+                rx,
+                state.join("bad-webhooks.json"),
+                Err(AgentError::Io("fixture client error".into())),
+            )
+            .await;
+
+            let bad_webhooks = state.join("bad-webhooks.json");
+            fs::write(&bad_webhooks, "{not-valid-json").unwrap();
+            let rx = tx.subscribe();
+            let event = CronCompletionEvent {
+                event: "cron_job_finished",
+                trigger: "manual",
+                job_id: "j1".to_string(),
+                job_name: None,
+                schedule: "0 * * * *".to_string(),
+                prompt: "hi".to_string(),
+                deliver: None,
+                ok: true,
+                error: None,
+                total_turns: Some(1),
+                assistant_output: None,
+                assistant_snippet: None,
+                finished_at: hermes_core::time::now_rfc3339(),
+            };
+            tx.send(event).unwrap();
+            drop(tx);
+            run_cron_webhook_delivery_loop(rx, bad_webhooks).await;
+
+            // 5. run_dump with bare relative output filename (no parent dir creation).
+            let sessions_dir = hermes_state_root(&cli).join("sessions");
+            fs::create_dir_all(&sessions_dir).unwrap();
+            fs::write(
+                sessions_dir.join("session_dump1.json"),
+                serde_json::json!({
+                    "session_id": "dump1",
+                    "messages": [{"role": "user", "content": "hi"}]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            run_dump(
+                cli.clone(),
+                Some("dump1".into()),
+                Some("bare-dump.json".into()),
+            )
+            .unwrap();
+            assert!(Path::new("bare-dump.json").is_file());
+
+            // 6. run_lumio login hook + status with empty and non-empty username.
+            run_lumio_with_setup(Some("login".into()), async { Ok(true) })
+                .await
+                .unwrap();
+            hermes_cli::lumio::save_token("lumio-tok-1", "").unwrap();
+            run_lumio(Some("status".into()), None).await.unwrap();
+            hermes_cli::lumio::save_token("lumio-tok-2", "alice").unwrap();
+            run_lumio(Some("status".into()), None).await.unwrap();
         }
 
         include!("cron_webhook_part2_coverage_gen.rs");

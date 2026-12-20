@@ -22,3 +22,9 @@ syn = { version = "2", features = ["full"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[features]
+coverage-gen = []
+
+[lints]
+workspace = true

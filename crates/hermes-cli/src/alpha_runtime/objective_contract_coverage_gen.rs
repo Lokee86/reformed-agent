@@ -40,11 +40,10 @@ fn utility_terms_default_to_correctness_when_no_token_qualifies() {
 }
 
 fn assert_config_error(result: Result<ObjectiveContract, AgentError>, expected: &str) {
-    match result {
-        Err(AgentError::Config(message)) => assert_eq!(message, expected),
-        Err(other) => panic!("expected config error {expected:?}, got {other}"),
-        Ok(_) => panic!("expected config error {expected:?}, got a contract"),
-    }
+    assert!(
+        matches!(result, Err(AgentError::Config(ref message)) if message == expected),
+        "expected config error {expected:?}"
+    );
 }
 
 fn check_missing_contract(path: &Path) {
@@ -90,6 +89,12 @@ fn check_missing_directives_are_restored(path: &Path) {
     let stored = load_objective_contract().unwrap().unwrap();
     assert_eq!(stored.behavior_mode, "mission");
     assert_eq!(stored.behavior_directives, expected);
+
+    // Switching from balanced mode to a new mission-oriented objective upgrades to mission.
+    let balanced = set_objective_contract_behavior_mode("balanced").unwrap();
+    assert_eq!(balanced.behavior_mode, "balanced");
+    let upgraded = upsert_objective_contract("Drive continuous improvement", false).unwrap();
+    assert_eq!(upgraded.behavior_mode, "mission");
 }
 
 fn check_wait_rejections_and_lifecycle_update(path: &Path) {
@@ -135,6 +140,12 @@ fn check_wait_rejections_and_lifecycle_update(path: &Path) {
     assert!(updated.waiting_reason.is_empty());
     assert_eq!(objective_wait_remaining_seconds(&updated), None);
 
+    let with_reason =
+        set_objective_contract_lifecycle_status(&inactive, Some("paused by test")).unwrap();
+    assert_eq!(with_reason.status_reason, "paused by test");
+    let without_reason = set_objective_contract_lifecycle_status(&inactive, None).unwrap();
+    assert_eq!(without_reason.status_reason, "paused by test");
+
     let before = fs::read(path).unwrap();
     let expected = "objective wait requires an active objective";
     assert_config_error(set_objective_contract_wait_pid(123, None), expected);
@@ -153,16 +164,20 @@ fn check_clear_contract(path: &Path) {
     assert!(load_objective_contract().unwrap().is_none());
 
     fs::create_dir(path).unwrap();
-    match clear_objective_contract() {
-        Err(AgentError::Io(message)) => {
-            let prefix = format!("remove {} failed:", path.display());
-            assert!(message.starts_with(&prefix), "{message}");
-        }
-        Err(other) => panic!("expected a removal error, got {other}"),
-        Ok(()) => panic!("clearing a directory as a contract file unexpectedly succeeded"),
-    }
+    let prefix = format!("remove {} failed:", path.display());
+    assert!(matches!(
+        clear_objective_contract(),
+        Err(AgentError::Io(ref message)) if message.starts_with(&prefix)
+    ));
     assert!(path.is_dir());
     fs::remove_dir(path).unwrap();
+
+    // Exercise storage::write_json_file with no parent and with a file blocking parent dir creation.
+    assert!(write_json_file(Path::new(""), &1u8).is_err());
+    let blocker = path.with_extension("blocker");
+    fs::write(&blocker, b"x").unwrap();
+    assert!(write_json_file(&blocker.join("child.json"), &1u8).is_err());
+    fs::remove_file(&blocker).unwrap();
 }
 
 #[test]
@@ -175,10 +190,10 @@ fn objective_contract_disk_operations() {
     if let Some(root) = std::env::var_os(SANDBOX_ENV) {
         let root = Path::new(&root);
         let path = objective_contract_path();
+        let display = path.display();
         assert!(
             path.starts_with(root) && path != root,
-            "objective contract path escaped the test sandbox: {}",
-            path.display()
+            "objective contract path escaped the test sandbox: {display}"
         );
 
         check_missing_contract(&path);
@@ -202,11 +217,11 @@ fn objective_contract_disk_operations() {
         .output()
         .unwrap();
 
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let status = output.status;
     assert!(
-        output.status.success() && sandbox.path().join(DONE_FILE).is_file(),
-        "isolated objective contract test did not complete ({})\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        status.success() && sandbox.path().join(DONE_FILE).is_file(),
+        "isolated objective contract test did not complete ({status})\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }

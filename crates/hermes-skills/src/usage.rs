@@ -97,6 +97,13 @@ impl Drop for UsageLock {
 }
 
 fn acquire_usage_lock(skills_dir: &Path) -> Result<UsageLock, SkillError> {
+    acquire_usage_lock_with_timeout(skills_dir, Duration::from_secs(20))
+}
+
+fn acquire_usage_lock_with_timeout(
+    skills_dir: &Path,
+    timeout: Duration,
+) -> Result<UsageLock, SkillError> {
     fs::create_dir_all(skills_dir)?;
     let path = usage_lock_file(skills_dir);
     let start = Instant::now();
@@ -111,7 +118,7 @@ fn acquire_usage_lock(skills_dir: &Path) -> Result<UsageLock, SkillError> {
                 return Ok(UsageLock { path });
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                if start.elapsed() > Duration::from_secs(20) {
+                if start.elapsed() > timeout {
                     return Err(SkillError::Io(format!(
                         "Timed out waiting for usage sidecar lock: {}",
                         path.display()
@@ -873,5 +880,41 @@ mod tests {
         assert!(msg.contains("shadow"));
         let (ok, _) = archive_skill(skills, "shared").unwrap();
         assert!(!ok);
+    }
+
+    #[test]
+    fn usage_lock_retries_and_times_out() {
+        let dir = tempdir().unwrap();
+        let lock_path = usage_lock_file(dir.path());
+        fs::write(&lock_path, "pid=99999\n").unwrap();
+
+        let err = acquire_usage_lock_with_timeout(dir.path(), Duration::from_millis(20));
+        assert!(matches!(err, Err(SkillError::Io(msg)) if msg.contains("Timed out")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn usage_lock_surfaces_non_exists_io_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = dir.path().join(".write-probe");
+        let write_blocked = fs::write(&probe, b"").is_err();
+        let _ = fs::remove_file(&probe);
+        let err = acquire_usage_lock_with_timeout(dir.path(), Duration::from_millis(5));
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!write_blocked || err.is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn find_skill_dir_skips_non_utf8_entries() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(OsStr::from_bytes(b"bad\xffdir"))).unwrap();
+        assert!(find_skill_dir(dir.path(), "missing").is_none());
     }
 }

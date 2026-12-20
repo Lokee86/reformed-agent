@@ -498,3 +498,23 @@ pub(super) fn new_session() -> std::io::Result<()> {
         Ok(())
     }
 }
+
+#[tokio::test]
+async fn caller_disconnect_reports_pending_errors_without_cancelling_cleanup() {
+    let (mut reply, caller) = oneshot::channel::<()>();
+    let (finish, cleanup) = oneshot::channel();
+    let mut pending = vec![("reap", "fixture failure".to_string())];
+    {
+        let mut waiting =
+            std::pin::pin!(await_or_report_deferred(&mut reply, cleanup, &mut pending));
+        assert!(futures::poll!(&mut waiting).is_pending());
+
+        let before = deferred_failure_count();
+        drop(caller);
+        assert!(futures::poll!(&mut waiting).is_pending());
+        assert!(deferred_failure_count() > before);
+        finish.send("reaped").unwrap();
+        assert_eq!(waiting.await.unwrap(), "reaped");
+    }
+    assert!(pending.is_empty());
+}

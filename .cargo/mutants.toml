@@ -1,0 +1,30 @@
+# Enable all crate features so optional modules (such as hermes-gateway platform
+# adapters gated behind default = []) are compiled and tested under single-package
+# cargo-mutants runs instead of producing false-negative misses.
+all_features = true
+
+# Mutation testing runs on Linux (ubuntu-latest); Windows-only modules are not
+# compiled or executed there and would otherwise produce false-negative misses.
+exclude_globs = [
+    "crates/hermes-config/src/managed_policy/windows.rs",
+    "crates/hermes-config/src/pinned_dir/windows.rs",
+    "crates/hermes-desktop-gateway/src/chat/image_path_windows.rs",
+    # The Linux runner has no battery hardware and cannot exercise the Windows API.
+    # Keep the sysfs and Win32 decoding, caching and status text in the mutation gate.
+    "crates/hermes-cli/src/battery/hardware.rs",
+]
+# Equivalent mutant: no input can tell it apart from the original.
+# - positive_duration_until: at target == now the duration is zero, which
+#   clamp_positive rejects.
+# Hanging mutants: the mutated code loops without yielding, so the test run
+# never ends and cargo-mutants reports a timeout whatever the tests assert.
+# - SseEvents::next returning a constant event keeps every
+#   `while let Some(..) = events.next().await` reader spinning. The `None`
+#   mutant stays in the gate.
+# - `+` to `*` in SseBuffer::push leaves the separator at the front of `rest`,
+#   so the loop finds it again for ever. The `+` to `-` mutant stays in the gate.
+exclude_re = [
+    "error_body_reset\\.rs:.*replace > with >= in positive_duration_until",
+    "sse_buffer\\.rs:.*replace SseEvents::next -> .* with Some\\(Ok\\(",
+    "sse_buffer\\.rs:.*replace \\+ with \\* in SseBuffer::push$",
+]

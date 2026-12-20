@@ -815,4 +815,49 @@ mod tests {
         assert!(note.contains("/release-captain"));
         assert!(note.contains("/danger"));
     }
+
+    #[test]
+    fn edge_cases_for_registry_slugify_platform_empty_snapshot_and_malformed_frontmatter() {
+        assert!(SkillCommandRegistry::default().is_empty());
+        assert_eq!(slugify_skill_command_name("foo@bar!"), "foobar");
+        assert_eq!(platform_aliases(Some("")), vec![std::env::consts::OS]);
+        assert_eq!(platform_aliases(Some("freebsd")), vec!["freebsd"]);
+
+        let empty_snap = SkillSlashCommandSnapshot {
+            roots: Vec::new(),
+            available: Vec::new(),
+            blocked: Vec::new(),
+            skipped: 0,
+        };
+        assert!(render_skill_slash_command_snapshot(&empty_snap).contains("available=0"));
+        assert!(build_skill_reload_system_note(&empty_snap)
+            .contains("Current available commands: none."));
+
+        let empty_cfg = SkillCommandResolverConfig::default();
+        assert!(resolve_installed_skill_slash_command("   ", "", &empty_cfg)
+            .unwrap()
+            .is_none());
+
+        let mut bad_non_array = SkillInfo {
+            name: "bad1".into(),
+            path: PathBuf::from("/tmp/bad1"),
+            content: String::new(),
+            frontmatter: std::collections::HashMap::new(),
+            body: String::new(),
+        };
+        bad_non_array
+            .frontmatter
+            .insert("commands".into(), serde_json::json!("not-an-array"));
+        let mut bad_item = SkillInfo {
+            name: "bad2".into(),
+            path: PathBuf::from("/tmp/bad2"),
+            content: String::new(),
+            frontmatter: std::collections::HashMap::new(),
+            body: String::new(),
+        };
+        bad_item
+            .frontmatter
+            .insert("commands".into(), serde_json::json!(["not-an-object"]));
+        assert!(register_skill_commands(&[bad_non_array, bad_item]).is_empty());
+    }
 }

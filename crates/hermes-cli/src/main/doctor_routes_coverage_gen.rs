@@ -53,8 +53,12 @@ fn isolated_cli(test: &str, vars: &[(&str, &str)]) -> Option<Cli> {
         .env("TMP", &root)
         .env("TEMP", &root);
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-        command.env("LLVM_PROFILE_FILE", std::env::current_dir().unwrap().join(profile));
+        command.env(
+            "LLVM_PROFILE_FILE",
+            std::env::current_dir().unwrap().join(profile),
+        );
     }
+    #[cfg(windows)]
     for key in ["SystemRoot", "WINDIR"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
@@ -306,6 +310,7 @@ fn default_bundle_contains_logs_and_signed_replay_manifest() {
     let snapshot = write_doctor_snapshot(&cli, &payload, None).unwrap();
     let replay = b"{\"seq\":1,\"event_hash\":\"first\"}\n";
     write_fixture(&root.join("logs/replay/01.jsonl"), replay);
+    fs::create_dir_all(root.join("logs/replay/ignore-dir")).unwrap();
     write_fixture(&root.join("logs/hermes.log"), b"local log\n");
     write_fixture(&root.join("logs/mcp-stderr.log"), b"local mcp log\n");
 

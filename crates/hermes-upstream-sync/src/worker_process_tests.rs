@@ -2,7 +2,6 @@
 //! rest are in `worker_git_tests`, whose fixtures and fakes these reuse).
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -11,7 +10,7 @@ use hermes_py::str_of;
 
 use crate::command::{run, WorkerError};
 use crate::git;
-use crate::worker_git_tests::{case, drift, repository, work};
+use crate::worker_git_tests::{case, drift, repository, work, write_script};
 
 static NO_STOP: AtomicBool = AtomicBool::new(false);
 
@@ -92,12 +91,10 @@ fn gone(pid: &str) -> bool {
 fn a_descendant_holding_a_pipe_cannot_outlast_the_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("spawner");
-    fs::write(
+    write_script(
         &script,
         "#!/bin/sh\nsleep 30 &\necho $! > \"$1\"\n[ \"$2\" = wait ] && wait\nexit 0\n",
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     for mode in ["exit", "wait"] {
         let pid_file = dir.path().join(format!("pid-{mode}"));
         let args = [pid_file.to_str().unwrap(), mode];
@@ -165,12 +162,10 @@ fn a_wait_that_fails_is_an_error_at_once() {
 fn a_read_error_on_one_stream_kills_the_group_holding_the_other() {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("spawner");
-    fs::write(
+    write_script(
         &script,
         "#!/bin/sh\nsleep 30 >/dev/null &\necho $! > \"$1\"\nprintf '\\377'\nexit 0\n",
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let pid_file = dir.path().join("pid");
     let args = [pid_file.to_str().unwrap()];
     let started = Instant::now();

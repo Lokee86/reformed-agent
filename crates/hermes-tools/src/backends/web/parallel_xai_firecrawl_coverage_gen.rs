@@ -40,10 +40,13 @@ fn direct_at(root: &str) -> FirecrawlTransport {
 }
 
 fn execution_error<T: std::fmt::Debug>(result: Result<T, ToolError>) -> String {
-    match result {
-        Err(ToolError::ExecutionFailed(message)) => message,
-        other => panic!("expected ExecutionFailed, got {other:?}"),
-    }
+    let error = result.unwrap_err();
+    assert!(matches!(error, ToolError::ExecutionFailed(_)), "{error:?}");
+    error
+        .to_string()
+        .strip_prefix("Tool execution failed: ")
+        .expect("ToolError::ExecutionFailed display prefix")
+        .to_string()
 }
 
 #[tokio::test]
@@ -516,9 +519,7 @@ fn run_environment_case(case: &str, settings: &[(&str, &str)]) {
         .env("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "false")
         .env(ENV_CASE, case)
         .envs(settings.iter().copied());
-    if let Some(root) = std::env::var_os("SYSTEMROOT") {
-        command.env("SYSTEMROOT", root);
-    }
+    command.envs(std::env::var_os("SYSTEMROOT").map(|root| ("SYSTEMROOT", root)));
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         command.env(
             "LLVM_PROFILE_FILE",
@@ -530,10 +531,10 @@ fn run_environment_case(case: &str, settings: &[(&str, &str)]) {
 
     let output = command.output().expect("run environment fixture");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
-        "environment fixture {case} ({settings:?}) failed: {stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        "environment fixture {case} ({settings:?}) failed: {stdout}\n{stderr}",
     );
 }
 
@@ -708,4 +709,42 @@ async fn isolated_environment_configuration() {
         }
         other => panic!("unknown environment fixture: {other}"),
     }
+}
+
+#[test]
+fn ddgs_tavily_crawl_and_firecrawl_managed_constructors() {
+    crate::test_env::with_env(
+        &[
+            (
+                "HERMES_WEB_SEARCH_BACKEND",
+                Some(std::path::Path::new("ddgs")),
+            ),
+            ("WEB_CRAWL_BACKEND", Some(std::path::Path::new("tavily"))),
+            ("TAVILY_API_KEY", None),
+        ],
+        || {
+            let _ = search_backend_from_env_or_fallback();
+            let _ = crawl_backend_from_env_or_fallback();
+        },
+    );
+    crate::test_env::with_env(
+        &[
+            ("WEB_CRAWL_BACKEND", Some(std::path::Path::new("tavily"))),
+            ("TAVILY_API_KEY", Some(std::path::Path::new("tvly-test"))),
+        ],
+        || {
+            let _ = crawl_backend_from_env_or_fallback();
+        },
+    );
+
+    let managed = hermes_config::ManagedToolGatewayConfig {
+        vendor: "firecrawl".into(),
+        gateway_origin: "http://127.0.0.1:3012/".into(),
+        nous_user_token: "nous-tok".into(),
+        managed_mode: true,
+    };
+    let fc = FirecrawlExtractBackend::from_managed(&managed);
+    assert_eq!(fc.transport.label(), "managed");
+    let fc_search = FirecrawlSearchBackend::from_managed(&managed);
+    assert_eq!(fc_search.transport.label(), "managed");
 }

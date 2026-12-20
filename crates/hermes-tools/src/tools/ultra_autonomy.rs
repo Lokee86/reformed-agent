@@ -115,8 +115,7 @@ impl ToolHandler for UltraAutonomyHandler {
                 )))
             }
         };
-        serde_json::to_string_pretty(&payload)
-            .map_err(|err| ToolError::ExecutionFailed(format!("render autonomy payload: {err}")))
+        Ok(serde_json::to_string_pretty(&payload).expect("Value serialization is infallible"))
     }
 
     fn schema(&self) -> ToolSchema {
@@ -557,12 +556,12 @@ fn topological_ready_order(board: &AutonomyBoard, ready: &[String]) -> Option<Ve
         out.push(id.clone());
         if let Some(children) = edges.get(&id) {
             for child in children {
-                if let Some(degree) = indegree.get_mut(child) {
+                let _ = indegree.get_mut(child).map(|degree| {
                     *degree = degree.saturating_sub(1);
                     if *degree == 0 {
                         queue.push_back(child.clone());
                     }
-                }
+                });
             }
         }
     }
@@ -1488,8 +1487,76 @@ mod tests {
         let plan = board_plan_action(&state, &json!({"board_id":"obj"})).expect("plan");
         assert_eq!(plan["plan"]["ready"].as_array().unwrap().len(), 1);
     }
+
+    #[tokio::test]
+    async fn handler_covers_diamond_deps_priority_update_and_eval_actions() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let handler = UltraAutonomyHandler::new(tmp.path().join("autonomy"));
+        handler
+            .execute(json!({"action": "board_create", "board_id": "b1", "title": "B1"}))
+            .await
+            .unwrap();
+        for (id, deps) in [
+            ("c1", json!([])),
+            ("c2", json!([])),
+            ("c3", json!(["c1", "c2"])),
+        ] {
+            handler
+                .execute(json!({
+                    "action": "board_add_card",
+                    "board_id": "b1",
+                    "card_id": id,
+                    "title": id,
+                    "dependencies": deps
+                }))
+                .await
+                .unwrap();
+        }
+        let updated = handler
+            .execute(json!({
+                "action": "board_update",
+                "board_id": "b1",
+                "card_id": "c1",
+                "priority": "high"
+            }))
+            .await
+            .unwrap();
+        assert!(updated.contains("card.updated"));
+        let updated_no_priority = handler
+            .execute(json!({
+                "action": "board_update",
+                "board_id": "b1",
+                "card_id": "c1",
+                "status": "in_progress"
+            }))
+            .await
+            .unwrap();
+        assert!(updated_no_priority.contains("card.updated"));
+        let bad_priority = handler
+            .execute(json!({
+                "action": "board_update",
+                "board_id": "b1",
+                "card_id": "c1",
+                "priority": "invalid_priority"
+            }))
+            .await
+            .unwrap_err();
+        assert!(matches!(bad_priority, ToolError::InvalidParams(_)));
+
+        let rehearsal = handler
+            .execute(json!({"action": "outcome_rehearsal", "objective": "ship"}))
+            .await
+            .unwrap();
+        assert!(rehearsal.contains("report"));
+
+        let recall = handler
+            .execute(json!({"action": "recall_quality", "query": "ship"}))
+            .await
+            .unwrap();
+        assert!(recall.contains("report"));
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "ultra_autonomy_coverage_gen.rs"]
 mod coverage_gen;

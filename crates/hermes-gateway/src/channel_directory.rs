@@ -932,17 +932,12 @@ mod tests {
             .current_dir(home.path())
             .kill_on_drop(true)
             .args(["--exact", "channel_directory::tests::configured_home_keeps_the_channel_cache_and_provider_discovery_local", "--nocapture"]);
-        for key in ["LLVM_PROFILE_FILE", "SystemRoot"] {
-            if let Some(value) = std::env::var_os(key) {
-                child.env(
-                    key,
-                    if key == "LLVM_PROFILE_FILE" {
-                        cwd.join(value).into_os_string()
-                    } else {
-                        value
-                    },
-                );
-            }
+        if let Some(value) = std::env::var_os("LLVM_PROFILE_FILE") {
+            child.env("LLVM_PROFILE_FILE", cwd.join(value));
+        }
+        #[cfg(windows)]
+        if let Some(value) = std::env::var_os("SystemRoot") {
+            child.env("SystemRoot", value);
         }
         let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.output())
             .await
@@ -963,5 +958,39 @@ mod tests {
             format_directory_for_display_from(tmp.path().join("missing.json"))
                 .contains("No messaging platforms")
         );
+
+        assert!(build_from_sessions_in(tmp.path(), "telegram").is_empty());
+        let sessions_dir = tmp.path().join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        std::fs::write(sessions_dir.join("sessions.json"), "[]").unwrap();
+        assert!(build_from_sessions_in(tmp.path(), "telegram").is_empty());
+
+        let dir_path = tmp.path().join("directory.json");
+        let mut platforms = BTreeMap::new();
+        platforms.insert("slack".to_string(), Vec::new());
+        platforms.insert(
+            "telegram".to_string(),
+            vec![
+                ChannelEntry::new("telegram", "1", "Alerts").with_kind("group"),
+                ChannelEntry::new("telegram", "2", "Plain"),
+            ],
+        );
+        write_directory_atomic(
+            &dir_path,
+            &ChannelDirectorySnapshot {
+                updated_at: None,
+                platforms,
+            },
+        )
+        .unwrap();
+        assert_eq!(resolve_channel_name_from(&dir_path, "slack", "any"), None);
+        let rendered = format_directory_for_display_from(&dir_path);
+        assert!(rendered.contains("Alerts (group)"));
+        assert_eq!(
+            value_to_string(Some(&Value::Bool(true))).as_deref(),
+            Some("true")
+        );
+        assert_eq!(value_to_string(Some(&Value::Null)), None);
+        assert_eq!(title_case_platform(""), "");
     }
 }

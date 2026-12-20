@@ -252,9 +252,6 @@ fn project_transcript_window(
     // Keep paragraph scroll offset representable (u16) by rebasing start line forward when needed.
     while intra_line_offset > u16::MAX as usize && start_idx + 1 < lines.len() {
         let consume = line_visual_rows(&lines[start_idx], width);
-        if consume == 0 {
-            break;
-        }
         intra_line_offset = intra_line_offset.saturating_sub(consume);
         start_idx += 1;
     }
@@ -269,13 +266,10 @@ fn project_transcript_window(
             break;
         }
     }
-    if window.is_empty() {
-        window.push(lines[lines.len() - 1].clone());
-    }
 
     (window, intra_line_offset)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "message_window_coverage_gen.rs"]
 mod coverage_gen_tui_rendering_message_window;

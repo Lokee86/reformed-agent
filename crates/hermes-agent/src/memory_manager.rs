@@ -379,15 +379,16 @@ impl MemoryManager {
     /// Built-in provider (name `"builtin"`) is always accepted.
     /// External providers are additive and can run concurrently.
     pub fn add_provider(&mut self, provider: Arc<dyn MemoryProviderPlugin>) {
+        let provider_name = provider.name();
+        let schemas = provider.get_tool_schemas();
+        let schema_count = schemas.len();
         // Index tool names → provider for routing
-        for schema in provider.get_tool_schemas() {
+        for schema in schemas {
             if let Some(tool_name) = schema.get("name").and_then(|n| n.as_str()) {
                 if !tool_name.is_empty() {
                     if self.tool_to_provider.contains_key(tool_name) {
                         tracing::warn!(
-                            "Memory tool name conflict: '{}' already registered, ignoring from {}",
-                            tool_name,
-                            provider.name(),
+                            "Memory tool name conflict: '{tool_name}' already registered, ignoring from {provider_name}"
                         );
                     } else {
                         self.tool_to_provider
@@ -397,11 +398,7 @@ impl MemoryManager {
             }
         }
 
-        tracing::info!(
-            "Memory provider '{}' registered ({} tools)",
-            provider.name(),
-            provider.get_tool_schemas().len(),
-        );
+        tracing::info!("Memory provider '{provider_name}' registered ({schema_count} tools)");
 
         self.providers.push(provider);
     }
@@ -617,19 +614,19 @@ impl MemoryManager {
                     let shared = shared.clone();
                     Box::pin(async move {
                         let task = tokio::task::spawn_blocking(move || {
-                            if let Ok(manager) = shared.lock() {
+                            let _ = shared.lock().ok().map(|manager| {
                                 // Legacy hooks read live provider state. Discard a stale
                                 // transcript rather than write it under the new session.
                                 if manager.session_generation.load(Ordering::Relaxed) == generation
                                 {
                                     provider.on_session_end(&messages);
                                 } else {
+                                    let name = provider.name();
                                     tracing::warn!(
-                                        provider = provider.name(),
-                                        "Skipped a session-end hook after its session changed"
+                                        "Skipped a session-end hook for {name} after its session changed"
                                     );
                                 }
-                            }
+                            });
                         });
                         if let Err(error) = task.await {
                             tracing::warn!(%error, "Memory provider session-end hook failed");
@@ -945,10 +942,7 @@ fn graph_enrich_candidates(
         if dist >= depth {
             continue;
         }
-        let Some(neighbors) = adjacency.get(&node) else {
-            continue;
-        };
-        for next in neighbors {
+        for next in &adjacency[&node] {
             links.push(format!("{node} -> {next}"));
             if visited.insert(next.clone()) {
                 queue.push_back((next.clone(), dist + 1));
@@ -960,10 +954,6 @@ fn graph_enrich_candidates(
         if links.len() >= 20 {
             break;
         }
-    }
-
-    if links.is_empty() {
-        return Vec::new();
     }
 
     let mut summary = String::from(
@@ -1089,6 +1079,6 @@ fn fuse_memory_candidates(candidates: Vec<FusedMemoryCandidate>, query: &str) ->
 
 include!("memory_manager/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "memory_manager_coverage_gen.rs"]
 mod coverage_gen;

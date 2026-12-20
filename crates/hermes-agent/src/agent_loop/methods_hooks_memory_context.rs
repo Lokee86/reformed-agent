@@ -66,14 +66,7 @@ impl AgentLoop {
             if !result.changed {
                 continue;
             }
-            match serde_json::to_string(&result.args) {
-                Ok(serialized) => tc.function.arguments = serialized,
-                Err(err) => tracing::warn!(
-                    tool = tc.function.name,
-                    error = %err,
-                    "Plugin tool request middleware returned non-serializable arguments"
-                ),
-            }
+            tc.function.arguments = result.args.to_string();
         }
     }
 
@@ -357,6 +350,12 @@ impl AgentLoop {
     /// shortcut: the scan holds the index lock, so a sibling sharing this
     /// index that locks it on a worker (repo map, LSP note) waits for the scan.
     /// Scanning outside the lock and swapping the result in would remove that.
+    fn log_code_index_refresh_result(result: Result<(), tokio::task::JoinError>) {
+        if let Err(err) = result {
+            tracing::warn!(error = %err, "code index refresh task failed");
+        }
+    }
+
     async fn refresh_code_index(&self) {
         let Some(idx) = self.code_index.clone() else {
             return;
@@ -366,9 +365,7 @@ impl AgentLoop {
                 idx.ensure_fresh();
             }
         });
-        if let Err(err) = refresh.await {
-            tracing::warn!(error = %err, "code index refresh task failed");
-        }
+        Self::log_code_index_refresh_result(refresh.await);
     }
 
     fn code_index_repo_map_block(&self) -> Option<String> {
@@ -540,19 +537,19 @@ impl AgentLoop {
         let mut rows: Vec<_> = commands
             .iter()
             .filter(|(cmd, info)| {
-                if let Some(category) = info
+                let is_hidden = info
                     .skill_dir
                     .strip_prefix(&skills_dir)
                     .ok()
                     .and_then(|relative| relative.components().next())
                     .and_then(|component| component.as_os_str().to_str())
-                {
-                    if hidden_categories
-                        .iter()
-                        .any(|hidden| category.eq_ignore_ascii_case(hidden))
-                    {
-                        return false;
-                    }
+                    .is_some_and(|category| {
+                        hidden_categories
+                            .iter()
+                            .any(|hidden| category.eq_ignore_ascii_case(hidden))
+                    });
+                if is_hidden {
+                    return false;
                 }
                 if bypass || tier == "open" {
                     return true;
@@ -584,13 +581,37 @@ impl AgentLoop {
                 hidden_categories.join(",")
             ));
         }
-        for (cmd, info) in rows.into_iter().take(80) {
-            body.push_str(&format!(
-                "- {}: {} ({})\n",
-                cmd,
-                info.name,
-                info.description.trim()
-            ));
+        let desc_limit =
+            hermes_skills::effective_index_desc_limit(self.config.skills_index_desc_limit);
+        let top_rows: Vec<_> = rows.into_iter().take(80).collect();
+        let mut fingerprint = String::new();
+        let mut entries: Vec<(&str, &str)> = Vec::with_capacity(top_rows.len());
+        for (cmd, info) in &top_rows {
+            fingerprint.push_str(cmd);
+            fingerprint.push('\x1f');
+            fingerprint.push_str(&info.name);
+            fingerprint.push('\x1f');
+            fingerprint.push_str(&info.description);
+            fingerprint.push('\x1e');
+            entries.push((&info.name, &info.description));
+        }
+        let cached_rows = if let Ok(mut cache) = self.skill_index_cache.lock() {
+            cache
+                .get_or_build(&fingerprint, desc_limit, &entries)
+                .to_vec()
+        } else {
+            top_rows
+                .iter()
+                .map(|(_, info)| {
+                    (
+                        info.name.clone(),
+                        hermes_skills::truncate_skill_description(&info.description, desc_limit),
+                    )
+                })
+                .collect()
+        };
+        for ((cmd, _), (name, desc)) in top_rows.iter().zip(cached_rows.iter()) {
+            body.push_str(&format!("- {}: {} ({})\n", cmd, name, desc));
         }
         body.push_str("</available_skills>");
         Some(body)
@@ -665,9 +686,11 @@ impl AgentLoop {
         if self.config.skip_context_files {
             return None;
         }
-        let cwd = std::env::var("TERMINAL_CWD")
-            .ok()
-            .map(std::path::PathBuf::from)
+        let cwd = self
+            .config
+            .workspace_dir
+            .clone()
+            .or_else(|| std::env::var("TERMINAL_CWD").ok().map(std::path::PathBuf::from))
             .unwrap_or_else(|| {
                 std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
             });

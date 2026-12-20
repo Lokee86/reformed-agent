@@ -39,7 +39,8 @@
             CommandResult::Handled
         );
         let pending = latest_ui_assistant_text(&app);
-        assert!(pending.contains("No pending memory writes."));
+        assert!(pending.contains("does not expose a memory write approval queue"));
+        assert!(!pending.contains("No pending memory writes."));
         assert!(pending.contains("Memory provider: not configured"));
 
         let legacy = app.state_root.join("memory.db");

@@ -58,11 +58,8 @@ impl MixerChild {
         }
 
         let end = (self.pos + FRAME_SIZE).min(self.pcm.len());
-        let mut chunk = self.pcm[self.pos..end].to_vec();
+        let chunk = &self.pcm[self.pos..end];
         self.pos += FRAME_SIZE;
-        if chunk.len() < FRAME_SIZE {
-            chunk.resize(FRAME_SIZE, 0);
-        }
 
         let mut effective_gain = self.gain;
         if self.fade_frames > 0 && self.fade_done < self.fade_frames {
@@ -439,5 +436,33 @@ mod tests {
         assert_eq!(pcm.len() % (CHANNELS * SAMPLE_WIDTH), 0);
         assert_eq!(pcm.len() % FRAME_SIZE, 0);
         assert!(max_abs_i16(&pcm[..FRAME_SIZE]) > 0);
+    }
+
+    #[test]
+    fn mixer_edge_cases_and_poisoned_state_fallbacks() {
+        let mut child = MixerChild::new(&constant_frame(1_000, 1), false, f32::NAN, 0);
+        assert!(child.read_frame().is_some());
+        assert!(child.read_frame().is_none());
+        assert!(child.read_frame().is_none());
+
+        let mixer = VoiceMixer::default();
+        mixer.play_speech(&[], None, 0);
+        assert!(!mixer.speech_active());
+        mixer.play_speech(&constant_frame(2_000, 2), Some(f32::INFINITY), 0);
+        let ambient = constant_frame(1_000, 2);
+        mixer.set_ambient(Some(&ambient), Some(0.5));
+        assert!(mixer.speech_active());
+
+        let poisoned = VoiceMixer::default();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = poisoned.state.lock().unwrap();
+            panic!("poison voice mixer state");
+        }));
+        assert!(res.is_err());
+        poisoned.set_ambient(Some(&ambient), Some(0.2));
+        poisoned.play_speech(&ambient, None, 0);
+        poisoned.stop_speech();
+        poisoned.cleanup();
+        assert_eq!(poisoned.read(), SILENCE_FRAME.to_vec());
     }
 }

@@ -83,12 +83,8 @@ fn isolated_env(dir: &Path) -> HashMap<String, String> {
 
 fn auth_for(vars: HashMap<String, String>, server: &MockServer) -> Arc<VertexAuth> {
     let mut auth = VertexAuth::with_env(Arc::new(move |key: &str| vars.get(key).cloned()));
-    auth.http = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("build loopback OAuth client");
-    auth.google_token_endpoint = format!("{}/token", server.uri());
+    auth.google_token_endpoint =
+        validate_oauth_endpoint_url(&format!("{}/token", server.uri())).expect("loopback token");
     auth.api_origin_override = Some(server.uri());
     Arc::new(auth)
 }
@@ -253,11 +249,9 @@ async fn explicit_authorized_user_adc_rotates_the_refresh_token() {
     vars.insert("GOOGLE_CLOUD_PROJECT".into(), "explicit-project".into());
     let auth = auth_for(vars, &server);
     assert!(auth.has_credentials());
-    assert_eq!(
-        auth.access().await.expect("ADC access").token,
-        "fixture-first-access"
-    );
-    auth.invalidate_tokens().await;
+    let first = auth.access().await.expect("ADC access");
+    assert_eq!(first.token, "fixture-first-access");
+    auth.invalidate_token(&first.source, first.generation);
     for _ in 0..2 {
         assert_eq!(
             auth.access()
@@ -395,7 +389,7 @@ async fn cloud_sdk_project_discovery_handles_command_results() {
         if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
             command.env("LLVM_PROFILE_FILE", profile);
         }
-        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+        let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
             .await
             .expect("SDK fixture child timed out")
             .expect("launch SDK fixture child");
@@ -420,9 +414,10 @@ async fn cloud_sdk_project_discovery_handles_command_results() {
     let program = PathBuf::from(bin).join("gcloud");
     for (body, expected_project) in [
         (
-            Some("printf '  wattle-sdk-project\n'"),
+            Some("printf 'wattle-sdk-project\n'"),
             Some("wattle-sdk-project"),
         ),
+        (Some("printf '  wattle-sdk-project\n'"), None),
         (Some("printf '   \n'"), None),
         (Some("printf 'ignored-project\n'; exit 1"), None),
         (None, None),
@@ -474,7 +469,8 @@ async fn project_and_region_settings_route_the_base_url() {
     vars.insert("VERTEX_PROJECT_ID".into(), "cfg-project".into());
     vars.insert("VERTEX_REGION".into(), "europe-west4".into());
     let mut auth = VertexAuth::with_env(Arc::new(move |key: &str| vars.get(key).cloned()));
-    auth.google_token_endpoint = format!("{}/token", server.uri());
+    auth.google_token_endpoint =
+        validate_oauth_endpoint_url(&format!("{}/token", server.uri())).expect("loopback token");
 
     let access = auth.access().await.expect("access");
     assert_eq!(
@@ -831,9 +827,10 @@ async fn metadata_discovery_refuses_to_downgrade_mutual_tls() {
 
     let text = auth_error_text(auth.access().await);
     assert!(
-        text.contains("GCE_METADATA_MTLS_MODE=strict requires mutual TLS"),
+        text.contains("GCE_METADATA_MTLS_MODE requires mutual TLS"),
         "{text}"
     );
+    assert!(!text.contains("strict"), "{text}");
     assert!(server
         .received_requests()
         .await
@@ -889,26 +886,33 @@ async fn cached_token_is_reused_until_within_the_refresh_margin() {
 }
 
 #[tokio::test]
-async fn token_with_an_expiry_beyond_instant_range_is_cached_as_never_expiring() {
+async fn token_with_missing_or_overflowing_expiry_is_not_cached_indefinitely() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let server = MockServer::start().await;
-    // Parsed as i64::MAX seconds, which overflows `Instant` on Linux and
-    // macOS. On Windows it fits, so only a Unix run proves the overflow fixed.
-    mount_token(&server, "ya29.far-future", u64::MAX).await;
-    let key = write_json(
-        &dir.path().join("sa.json"),
-        &service_account_json(Some("sa-project"), &format!("{}/token", server.uri())),
-    );
-    let mut vars = isolated_env(dir.path());
-    vars.insert(
-        "VERTEX_CREDENTIALS_PATH".into(),
-        key.to_string_lossy().into(),
-    );
-    let auth = auth_for(vars, &server);
-
-    assert_eq!(auth.access().await.expect("first").token, "ya29.far-future");
-    auth.access().await.expect("second");
-    assert_eq!(token_requests(&server).await.len(), 1, "token is cached");
+    for payload in [
+        json!({"access_token": "stub-far-future", "expires_in": u64::MAX}),
+        json!({"access_token": "stub-no-expiry"}),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(payload.clone()))
+            .mount(&server)
+            .await;
+        let key = write_json(
+            &dir.path().join("sa.json"),
+            &service_account_json(Some("sa-project"), &format!("{}/token", server.uri())),
+        );
+        let mut vars = isolated_env(dir.path());
+        vars.insert(
+            "VERTEX_CREDENTIALS_PATH".into(),
+            key.to_string_lossy().into(),
+        );
+        let auth = auth_for(vars, &server);
+        let expected = payload["access_token"].as_str().unwrap();
+        assert_eq!(auth.access().await.expect("first").token, expected);
+        assert_eq!(auth.access().await.expect("second").token, expected);
+        assert_eq!(token_requests(&server).await.len(), 2);
+    }
 }
 
 #[tokio::test]
@@ -936,9 +940,10 @@ async fn token_endpoint_error_is_reported_without_secrets_and_not_cached() {
 
     let text = auth_error_text(auth.access().await);
     assert!(
-        text.contains("invalid_grant: Invalid JWT Signature."),
+        text.contains("token endpoint rejected the request (HTTP 400): invalid_grant"),
         "{text}"
     );
+    assert!(!text.contains("Invalid JWT Signature"), "{text}");
     assert!(
         !text.contains(TEST_KEY_PKCS8_BASE64[1]),
         "key material leaked: {text}"

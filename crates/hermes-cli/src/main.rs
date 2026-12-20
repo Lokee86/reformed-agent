@@ -41,22 +41,23 @@ use hermes_cli::auth::{
     QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, QWEN_OAUTH_CLIENT_ID, QWEN_OAUTH_TOKEN_URL,
 };
 use hermes_cli::cli::{
-    AcpArgs, AuthArgs, BackupArgs, BillingArgs, ChatArgs, ClawArgs, Cli, CliCommand,
-    CloudflareArgs, CompletionArgs, ComputerUseArgs, ConfigArgs, CronArgs, DashboardArgs,
-    DebugArgs, DoctorArgs, DumpArgs, EliteCheckArgs, GatewayArgs, ImportAgentArgs, ImportArgs,
-    ImportHermesSessionsArgs, IncidentPackArgs, InsightsArgs, KanbanArgs, LoginArgs, LogoutArgs,
-    LogsArgs, LumioArgs, McpArgs, MemoryArgs, MigrateArgs, ModelArgs, PairingArgs, PluginsArgs,
-    PortalArgs, ProfileArgs, ResumeArgs, RotateProvenanceKeyArgs, RouteAutotuneArgs,
-    RouteHealthArgs, RouteLearningArgs, SecretsArgs, SessionsArgs, SetupArgs, SkillsArgs,
-    SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs, UpArgs, UpdateArgs,
-    VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
+    AcpArgs, AuditArgs, AuditSubcommand, AuthArgs, BackupArgs, BenchArgs, BillingArgs, ChatArgs,
+    ClawArgs, Cli, CliCommand, CloudflareArgs, CompletionArgs, ComputerUseArgs, ConfigArgs,
+    CronArgs, DashboardArgs, DebugArgs, DoctorArgs, DumpArgs, EliteCheckArgs, GatewayArgs,
+    ImportAgentArgs, ImportArgs, ImportHermesSessionsArgs, IncidentPackArgs, InsightsArgs,
+    KanbanArgs, LoginArgs, LogoutArgs, LogsArgs, LumioArgs, McpArgs, MemoryArgs, MigrateArgs,
+    ModelArgs, PairingArgs, PluginsArgs, PolicyArgs, PortalArgs, ProfileArgs, ResumeArgs,
+    RotateProvenanceKeyArgs, RouteAutotuneArgs, RouteHealthArgs, RouteLearningArgs, SecretsArgs,
+    SessionsArgs, SetupArgs, SkillsArgs, SystemsArgs, TeamsPipelineArgs, ToolsArgs, UninstallArgs,
+    UpArgs, UpdateArgs, VerifyProvenanceArgs, WebhookArgs, WhatsappArgs,
 };
 use hermes_cli::commands::render_qr_to_terminal;
 use hermes_cli::config_env::hydrate_env_from_config;
 use hermes_cli::model_switch::{
     cached_provider_catalog_status, format_stale_auxiliary_warning, normalize_provider_model,
-    provider_catalog_entries_for_config, provider_model_ids, provider_picker_description,
-    provider_slug_from_provider_model,
+    normalize_provider_model_for_providers, provider_catalog_entries_for_config,
+    provider_model_ids, provider_picker_description, provider_slug_from_provider_model,
+    provider_slugs_for_config,
 };
 use hermes_cli::providers::provider_capability_for;
 use hermes_cli::runtime_tool_wiring::{
@@ -68,9 +69,9 @@ use hermes_cli_ui::tool_preview::{
     build_gateway_tool_progress_message_with_labels, build_tool_label_from_value, tool_emoji,
 };
 use hermes_config::{
-    gateway_pid_path_in, hermes_home, load_config, load_user_config_file, save_config_yaml,
-    set_user_config_value, state_dir, user_config_field_display, validate_config, ConfigError,
-    GatewayConfig, PlatformConfig, UnauthorizedDmBehavior,
+    gateway_pid_path_in, hermes_home, load_config, load_user_config_file, set_user_config_value,
+    state_dir, user_config_field_display, validate_config, GatewayConfig, PlatformConfig,
+    UnauthorizedDmBehavior,
 };
 use hermes_core::AgentError;
 use hermes_core::ParseMode;
@@ -149,6 +150,7 @@ use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::{IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 #[cfg(any(
@@ -182,5 +184,141 @@ include!("main/status_debug_profile.rs");
 include!("main/desktop_gateway.rs");
 #[cfg(test)]
 mod isolated_test_profile;
+
+#[cfg(test)]
+mod test_subprocess_helpers {
+    use std::io::{self, Read, Write};
+    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    const DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+
+    pub(crate) fn spawn_pipe_reader<R: Read + Send + 'static>(
+        mut reader: R,
+    ) -> Receiver<io::Result<Vec<u8>>> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let res = reader.read_to_end(&mut buf).map(|_| buf);
+            let _ = tx.send(res);
+        });
+        rx
+    }
+
+    fn drain_pipe(rx: Receiver<io::Result<Vec<u8>>>, stream: &str) -> io::Result<String> {
+        match rx.recv_timeout(DRAIN_TIMEOUT) {
+            Ok(res) => res.map(|buf| String::from_utf8_lossy(&buf).into_owned()),
+            Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("timed out draining {stream}"),
+            )),
+            Err(RecvTimeoutError::Disconnected) => Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                format!("{stream} reader disconnected"),
+            )),
+        }
+    }
+
+    pub(crate) fn wait_bounded(
+        mut child: Child,
+        timeout: Duration,
+        label: &str,
+        stdout_rx: Receiver<io::Result<Vec<u8>>>,
+        stderr_rx: Receiver<io::Result<Vec<u8>>>,
+    ) -> (ExitStatus, String, String) {
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match child.try_wait().expect("poll test subprocess") {
+                Some(status) => break status,
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let stdout =
+                        drain_pipe(stdout_rx, "stdout").unwrap_or_else(|e| format!("<{e}>"));
+                    let stderr =
+                        drain_pipe(stderr_rx, "stderr").unwrap_or_else(|e| format!("<{e}>"));
+                    panic!(
+                        "{label} timed out after {}s\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                        timeout.as_secs()
+                    );
+                }
+                None => thread::sleep(Duration::from_millis(25)),
+            }
+        };
+        let stdout = drain_pipe(stdout_rx, "stdout").expect("stdout drain failed");
+        let stderr = drain_pipe(stderr_rx, "stderr").expect("stderr drain failed");
+        (status, stdout, stderr)
+    }
+
+    pub(crate) fn run_bounded(
+        cmd: &mut Command,
+        stdin_bytes: Option<&[u8]>,
+        timeout: Duration,
+        label: &str,
+    ) -> (ExitStatus, String, String) {
+        cmd.stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("spawn test subprocess");
+        let stdout_rx = spawn_pipe_reader(child.stdout.take().expect("piped stdout"));
+        let stderr_rx = spawn_pipe_reader(child.stderr.take().expect("piped stderr"));
+        if let Some(bytes) = stdin_bytes {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(bytes);
+            }
+        }
+        wait_bounded(child, timeout, label, stdout_rx, stderr_rx)
+    }
+
+    #[test]
+    fn bounded_child_collects_the_test_listing() {
+        let name = "test_subprocess_helpers::subprocess_helpers_cover_drain_and_timeout_paths";
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--list", "--exact", name]);
+        let (status, stdout, stderr) =
+            run_bounded(&mut cmd, None, Duration::from_secs(10), "list tests");
+        assert!(status.success(), "{stderr}");
+        assert!(stdout.contains(name), "{stdout}");
+    }
+
+    #[test]
+    fn subprocess_helpers_cover_drain_and_timeout_paths() {
+        let (_tx, timeout_rx) = mpsc::channel();
+        assert_eq!(
+            drain_pipe(timeout_rx, "stdout").unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        let (tx, disc_rx) = mpsc::channel();
+        drop(tx);
+        assert_eq!(
+            drain_pipe(disc_rx, "stderr").unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+
+        #[cfg(unix)]
+        {
+            let child = Command::new("sh")
+                .args(["-c", "sleep 5"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let (tx1, rx1) = mpsc::channel();
+            let (tx2, rx2) = mpsc::channel();
+            drop((tx1, tx2));
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                wait_bounded(child, Duration::from_millis(10), "timeout-test", rx1, rx2)
+            }));
+            assert!(res.is_err());
+        }
+    }
+}
 
 include!("main/tests.rs");

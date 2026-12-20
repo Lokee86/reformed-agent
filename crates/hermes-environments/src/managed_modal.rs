@@ -15,16 +15,20 @@
 //! The active transport is reflected in [`ManagedModalBackend::transport_label`]
 //! for observability and tests.
 
-use async_trait::async_trait;
-use reqwest::Client;
+use std::time::Duration;
 
+use async_trait::async_trait;
+use reqwest::{Method, RequestBuilder};
+
+use crate::modal_http::{
+    self, build_request, parse_json, read_error_body, send_request, validate_path_segment,
+    ModalHttpClient, ModalRequestSpec, MODAL_API_ROOT,
+};
 use crate::shell::quote_path;
 use hermes_config::managed_gateway::{
     resolve_managed_tool_gateway, ManagedToolGatewayConfig, ResolveOptions,
 };
 use hermes_core::{AgentError, CommandOutput, TerminalBackend};
-
-const MODAL_API_ROOT: &str = "https://api.modal.com";
 
 /// Identifies how a Modal workspace request reaches the Modal control
 /// plane. Returned via [`ManagedModalBackend::transport_label`] for logging
@@ -81,7 +85,11 @@ pub struct ManagedModalBackend {
     gpu_type: Option<String>,
     default_timeout: u64,
     max_output_size: usize,
-    client: Client,
+    client: ModalHttpClient,
+    #[cfg(test)]
+    direct_root_override: Option<String>,
+    #[cfg(test)]
+    test_request_timeout: Option<Duration>,
 }
 
 impl ManagedModalBackend {
@@ -95,7 +103,11 @@ impl ManagedModalBackend {
             gpu_type: None,
             default_timeout: 300,
             max_output_size: 1_048_576,
-            client: Client::new(),
+            client: ModalHttpClient::new(),
+            #[cfg(test)]
+            direct_root_override: None,
+            #[cfg(test)]
+            test_request_timeout: None,
         }
     }
 
@@ -111,8 +123,59 @@ impl ManagedModalBackend {
             gpu_type: None,
             default_timeout: 300,
             max_output_size: 1_048_576,
-            client: Client::new(),
+            client: ModalHttpClient::new(),
+            #[cfg(test)]
+            direct_root_override: None,
+            #[cfg(test)]
+            test_request_timeout: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_direct_root_for_test(mut self, root: impl Into<String>) -> Self {
+        self.direct_root_override = Some(root.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_request_timeout_for_test(mut self, timeout: Duration) -> Self {
+        self.test_request_timeout = Some(timeout);
+        self
+    }
+
+    fn transport_root(&self) -> &str {
+        #[cfg(test)]
+        if matches!(self.transport, ModalTransport::DirectApi { .. }) {
+            if let Some(ref root) = self.direct_root_override {
+                return root.as_str();
+            }
+        }
+        self.transport.root()
+    }
+
+    fn effective_timeout(&self, base_secs: u64) -> Duration {
+        #[cfg(test)]
+        if let Some(timeout) = self.test_request_timeout {
+            return timeout;
+        }
+        modal_http::request_timeout(base_secs)
+    }
+
+    fn request(
+        &self,
+        method: Method,
+        segments: &[&str],
+        timeout: Duration,
+    ) -> Result<RequestBuilder, AgentError> {
+        let spec = ModalRequestSpec {
+            method,
+            root: self.transport_root(),
+            segments,
+            query: &[],
+            bearer: Some(self.transport.bearer()),
+            timeout,
+        };
+        build_request(&self.client, &spec)
     }
 
     /// Resolve the best-available transport from the environment.
@@ -177,30 +240,27 @@ impl ManagedModalBackend {
             body["gpu"] = serde_json::json!(gpu);
         }
 
-        let resp = self
-            .client
-            .post(self.transport.endpoint("/v1/workspaces"))
-            .bearer_auth(self.transport.bearer())
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to create Modal workspace: {}", e)))?;
+        let req = self
+            .request(
+                Method::POST,
+                &["v1", "workspaces"],
+                self.effective_timeout(self.default_timeout),
+            )?
+            .json(&body);
+        let resp = send_request(req, "Modal workspace creation").await?;
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = read_error_body(resp, "Modal workspace creation").await?;
             return Err(AgentError::Io(format!(
-                "Modal workspace creation returned {}: {}",
-                status, text
+                "Modal workspace creation returned {status}: {text}"
             )));
         }
 
-        let data: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to parse workspace response: {}", e)))?;
+        let data: serde_json::Value = parse_json(resp, "Modal workspace response").await?;
 
         let id = data["id"].as_str().unwrap_or("unknown").to_string();
+        validate_path_segment(&id)?;
 
         self.workspace_id = Some(id.clone());
         tracing::info!(
@@ -213,23 +273,21 @@ impl ManagedModalBackend {
 
     /// Destroy the current workspace and release resources.
     pub async fn destroy_workspace(&mut self) -> Result<(), AgentError> {
-        let id = match self.workspace_id.take() {
-            Some(id) => id,
-            None => return Ok(()),
+        let Some(id) = self.workspace_id.as_deref() else {
+            return Ok(());
         };
 
-        let url = self.transport.endpoint(&format!("/v1/workspaces/{}", id));
-        let resp = self
-            .client
-            .delete(&url)
-            .bearer_auth(self.transport.bearer())
-            .send()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to destroy workspace: {}", e)))?;
+        let req = self.request(
+            Method::DELETE,
+            &["v1", "workspaces", id],
+            self.effective_timeout(self.default_timeout),
+        )?;
+        let id = self.workspace_id.take().expect("workspace id checked");
+        let resp = send_request(req, "Modal workspace destruction").await?;
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = read_error_body(resp, "Modal workspace destruction").await?;
             tracing::warn!(
                 transport = self.transport.label(),
                 status = %status,
@@ -283,31 +341,24 @@ impl TerminalBackend for ManagedModalBackend {
             "timeout": timeout_secs,
         });
 
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs + 10),
-            self.client
-                .post(self.transport.endpoint("/v1/execute"))
-                .bearer_auth(self.transport.bearer())
-                .json(&body)
-                .send(),
-        )
-        .await
-        .map_err(|_| AgentError::Timeout("Managed Modal command timed out".into()))?
-        .map_err(|e| AgentError::Io(format!("Modal execute failed: {}", e)))?;
+        let req = self
+            .request(
+                Method::POST,
+                &["v1", "execute"],
+                self.effective_timeout(timeout_secs),
+            )?
+            .json(&body);
+        let result = send_request(req, "Managed Modal command").await?;
 
         if !result.status().is_success() {
             let status = result.status();
-            let text = result.text().await.unwrap_or_default();
+            let text = read_error_body(result, "Managed Modal command").await?;
             return Err(AgentError::Io(format!(
-                "Modal execute returned {}: {}",
-                status, text
+                "Modal execute returned {status}: {text}"
             )));
         }
 
-        let data: serde_json::Value = result
-            .json()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to parse execute response: {}", e)))?;
+        let data: serde_json::Value = parse_json(result, "Managed Modal execute response").await?;
 
         Ok(CommandOutput {
             exit_code: data["exit_code"].as_i64().unwrap_or(-1) as i32,
@@ -381,6 +432,10 @@ fn timestamp_id() -> String {
         .as_nanos();
     format!("{:016x}", nanos)
 }
+
+#[cfg(test)]
+#[path = "managed_modal_http_tests.rs"]
+mod http_hardening_tests;
 
 #[cfg(test)]
 mod managed_modal_tests {

@@ -307,3 +307,11 @@ pub fn no_ready(mut ws: Ws, _log: Log, _n: usize) -> Pin<Box<dyn Future<Output =
         std::future::pending::<()>().await;
     })
 }
+
+/// Sends a binary frame instead of a text `gateway.ready` frame first.
+pub fn binary_first(mut ws: Ws, _log: Log, _n: usize) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        ws.send(Message::Binary(vec![1, 2].into())).await.unwrap();
+        std::future::pending::<()>().await;
+    })
+}

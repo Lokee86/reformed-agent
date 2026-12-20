@@ -57,15 +57,14 @@ fn skills_tier_env_readers_match_environment() {
         .unwrap_or(SkillsExecutionTier::Balanced);
     assert_eq!(skills_execution_tier(), expected_tier);
 
-    let expected_bypass = std::env::var("HERMES_SKILLS_TIER_BYPASS")
-        .ok()
-        .is_some_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
-    assert_eq!(skills_tier_bypass_enabled(), expected_bypass);
+    std::env::set_var("HERMES_SKILLS_TIER_BYPASS", "yes");
+    let snap = env_snapshot(&["HERMES_SKILLS_TIER_BYPASS"]);
+    assert!(skills_tier_bypass_enabled());
+    std::env::set_var("HERMES_SKILLS_TIER_BYPASS", "0");
+    assert!(!skills_tier_bypass_enabled());
+    env_restore(snap);
+    std::env::remove_var("HERMES_SKILLS_TIER_BYPASS");
+    assert!(!skills_tier_bypass_enabled());
 }
 
 #[test]
@@ -318,13 +317,14 @@ fn eval_trend_gate_errors_on_unreadable_current() {
         Some(&out),
         EvalTrendGateOptions::default(),
     );
-    match result {
-        Err(AgentError::Config(msg)) => {
-            assert!(msg.contains("read eval report"));
-            assert!(msg.contains("current.json"));
-        }
-        other => panic!("unexpected result: {other:?}"),
-    }
+    assert!(
+        matches!(
+            result,
+            Err(AgentError::Config(ref msg))
+                if msg.contains("read eval report") && msg.contains("current.json")
+        ),
+        "unexpected result: {result:?}"
+    );
     assert!(!out.exists());
 }
 
@@ -347,13 +347,14 @@ fn eval_trend_gate_errors_on_unreadable_baseline() {
         Some(&out),
         EvalTrendGateOptions::default(),
     );
-    match result {
-        Err(AgentError::Config(msg)) => {
-            assert!(msg.contains("read eval report"));
-            assert!(msg.contains("baseline.json"));
-        }
-        other => panic!("unexpected result: {other:?}"),
-    }
+    assert!(
+        matches!(
+            result,
+            Err(AgentError::Config(ref msg))
+                if msg.contains("read eval report") && msg.contains("baseline.json")
+        ),
+        "unexpected result: {result:?}"
+    );
 }
 
 #[test]
@@ -375,17 +376,19 @@ fn run_isolated(test: &str) -> bool {
         return false;
     }
     let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
+    let name = path
+        .split_once("::")
+        .map_or(path.as_str(), |(_, rest)| rest);
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}",
     );
     true
 }

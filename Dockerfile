@@ -8,7 +8,7 @@ WORKDIR /app
 # Copy workspace manifests first for better layer caching
 COPY --link Cargo.toml Cargo.lock ./
 COPY --link crates crates
-# The workspace patches four crates from third_party; the build fails without them.
+# The workspace patches one crate from third_party; the build fails without it.
 COPY --link third_party third_party
 
 # hermes-cli's default features enable every gateway platform adapter.

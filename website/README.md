@@ -1,45 +1,35 @@
-# Website
+# Reformed Agent documentation
 
-This website is built using [Docusaurus](https://docusaurus.io/), a modern static website generator.
+Use Node.js 26 to match the [Docs workflow](../.github/workflows/docs.yml).
+From `website/`, install the locked dependencies and start the local site.
 
-## Installation
-
-```bash
-yarn
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+npm start
 ```
 
-## Local Development
+Run `npm run typecheck` to check the site configuration, then `npm run build`
+to check links and anchors and write the site to `build/`. Preview that build
+with `npm run serve`. The prebuild script copies the installers from
+[scripts](../scripts/) and writes their SHA-256 checksums.
 
-```bash
-yarn start
+## Update a skill page
+
+Edit the source `SKILL.md` under [skills](../skills/) or
+[optional-skills](../optional-skills/). From the repository root, regenerate
+the pages, catalogues and sidebar, then review the diff.
+
+```sh
+cargo run --locked -p hermes-parity-tools -- generate-skill-docs
+git diff -- website
 ```
 
-This command starts a local development server and opens up a browser window. Most changes are reflected live without having to restart the server.
+The separate `check:skills-index` command needs a local
+`static/api/skills-index.json`. The Docs workflow leaves the Skills Hub out
+of the published site.
 
-## Build
+## Publish
 
-```bash
-yarn build
-```
-
-This command generates static content into the `build` directory and can be served using any static contents hosting service.
-
-## Deployment
-
-Using SSH:
-
-```bash
-USE_SSH=true yarn deploy
-```
-
-Not using SSH:
-
-```bash
-GIT_USER=<Your GitHub username> yarn deploy
-```
-
-If you are using GitHub pages for hosting, this command is a convenient way to build the website and push to the `gh-pages` branch.
-
-## Diagram Linting
-
-CI runs `ascii-guard` to lint docs for ASCII box diagrams. Use Mermaid (````mermaid`) or plain lists/tables instead of ASCII boxes to avoid CI failures.
+Pull requests that touch the workflow’s paths build the site for review.
+A matching push to `main` or a manual run of the Docs workflow on `main`
+deploys the successful build to GitHub Pages.

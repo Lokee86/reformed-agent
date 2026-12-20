@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn select_hint_shows_the_option_count_and_propagates_a_full_output_buffer() {
+    let mut output = Vec::new();
+    render_select_hint(&mut output, 3).unwrap();
+    assert!(std::str::from_utf8(&output)
+        .unwrap()
+        .contains("3 option(s)"));
+
+    let mut limited = [0; 4];
+    let err = render_select_hint(&mut limited.as_mut_slice(), 3).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+    assert_eq!(limited.as_slice(), &output[..4]);
+}
+
+#[test]
 fn a_key_release_is_not_a_key_press() {
     let key = |kind| {
         Event::Key(KeyEvent::new_with_kind(

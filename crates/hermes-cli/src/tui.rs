@@ -55,3 +55,29 @@ include!("tui/tests.rs");
 #[cfg(all(test, unix))]
 #[path = "tui/rendering/tests.rs"]
 mod rendering_tests;
+
+#[cfg(test)]
+impl Tui {
+    pub(crate) fn for_test() -> Self {
+        let backend = CrosstermBackend::new(std::io::stdout());
+        let terminal = ratatui::Terminal::with_options(
+            backend,
+            ratatui::TerminalOptions {
+                viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 80, 24)),
+            },
+        )
+        .expect("fixed viewport terminal");
+        let (event_sender, event_receiver) = mpsc::unbounded_channel();
+        let (stream_sender, stream_receiver) = mpsc::unbounded_channel();
+        Self {
+            terminal,
+            events: event_receiver,
+            stream_events: stream_receiver,
+            event_sender,
+            stream_sender,
+            theme: crate::theme::default_theme(),
+            restored: true,
+            mouse_capture_enabled: false,
+        }
+    }
+}

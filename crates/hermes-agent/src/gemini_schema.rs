@@ -126,3 +126,19 @@ pub fn sanitize_gemini_tool_parameters(parameters: &Value) -> Value {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn non_object_properties_and_non_array_any_of_are_dropped() {
+        let cleaned = sanitize_gemini_schema(&serde_json::json!({
+            "type": "object",
+            "properties": "not-an-object",
+            "anyOf": "not-an-array"
+        }));
+        assert!(!cleaned.contains_key("properties"));
+        assert!(!cleaned.contains_key("anyOf"));
+    }
+}

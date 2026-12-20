@@ -859,6 +859,17 @@ async fn create_tool_saves_a_single_parent_and_the_goal_turn_limit() {
     assert_eq!(saved.goal_max_turns, Some(10000));
 }
 
+#[tokio::test]
+async fn map_kanban_join_result_formats_spawn_blocking_panic() {
+    let joined: Result<Result<String, ToolError>, tokio::task::JoinError> =
+        tokio::task::spawn_blocking(|| panic!("simulated kanban worker panic")).await;
+    let err = map_kanban_join_result(Tool::Create, joined).unwrap_err();
+    assert!(
+        matches!(&err, ToolError::ExecutionFailed(msg) if msg.contains("kanban_create failed:")),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn create_refuses_bad_input_without_a_trace() {
     let fx = fixture();
@@ -1680,4 +1691,79 @@ fn a_long_board_name_still_gives_its_workers_a_scope() {
             })),
         );
     }
+}
+
+#[test]
+fn tools_cover_null_args_empty_binding_store_error_and_checkpoint() {
+    // Checkpoint path runs when ctx.checkpoint is true (with sync disabled in isolated child).
+    const CHILD: &str = "HERMES_TEST_KANBAN_TOOLS_CHECKPOINT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let fx2 = fixture();
+        let mut ctx = fx2.ctx(None);
+        ctx.checkpoint = true;
+        let out = run(Tool::Create, &ctx, None, &json!({"title": "cp task"})).unwrap();
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["task_id"], "K-0004");
+        assert_eq!(parsed["board"], "main");
+        return;
+    }
+
+    let fx = fixture();
+    // Value::Null params treated as empty object.
+    let listed = call(&fx, None, None, Tool::List, Value::Null).unwrap();
+    assert_eq!(listed["ok"], true);
+
+    // Worker binding with empty task id refuses missing task_id.
+    let empty_binding = Some(KanbanWorkerBinding {
+        board: "main".to_string(),
+        task: String::new(),
+        run: "run-a".to_string(),
+    });
+    let err = call(&fx, empty_binding, Some(0), Tool::Show, json!({})).unwrap_err();
+    assert!(err.contains("task_id is required"), "{err}");
+
+    // Corrupt store triggers store_error mapping.
+    std::fs::write(&fx.path, b"{not-json").unwrap();
+    let err = call(&fx, None, None, Tool::List, json!({})).unwrap_err();
+    assert!(err.contains("corrupt"), "{err}");
+
+    let store = KanbanStore::default();
+    let board = &store.boards[0];
+    let mut dummy_board = board.clone();
+    let dummy_task = crate::kanban::add_task(
+        &mut dummy_board,
+        crate::kanban::NewKanbanTaskInput {
+            title: "ser err".to_string(),
+            lane: KanbanLane::Triage,
+            priority: 3,
+            assignee: None,
+            tenant: None,
+            description: None,
+            depends_on: vec![],
+            goal_mode: false,
+            goal_max_turns: None,
+        },
+    );
+    let ser_err: serde_json::Error = serde::ser::Error::custom("forced serialize error");
+    assert_eq!(
+        enrich_task_json(Err(ser_err), &dummy_board, &dummy_task),
+        Value::Null
+    );
+
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::tools_cover_null_args_empty_binding_store_error_and_checkpoint");
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &test])
+        .env(CHILD, "1")
+        .env("HERMES_KANBAN_CONTEXTLATTICE_SYNC", "0")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed; 0 failed"),
+        "child failed ({}): stdout={stdout} stderr={stderr}",
+        out.status,
+    );
 }

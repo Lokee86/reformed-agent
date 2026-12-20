@@ -213,7 +213,10 @@ async fn auth_verify_refreshes_a_fixture_credential_and_keeps_it_on_rejection() 
     let reopened = FileTokenStore::new(&credential_store).await.unwrap();
     let saved = reopened.get(provider).await.unwrap();
     assert_eq!(saved.access_token, "fixture-updated-access");
-    assert_eq!(saved.refresh_token.as_deref(), Some("fixture-updated-renewal"));
+    assert_eq!(
+        saved.refresh_token.as_deref(),
+        Some("fixture-updated-renewal")
+    );
     assert!(saved.expires_at.is_some());
     assert!(!saved.is_expired(60));
     run_auth_verify(

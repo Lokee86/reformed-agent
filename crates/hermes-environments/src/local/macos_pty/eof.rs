@@ -1,7 +1,7 @@
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
-use super::{cancelled_io_error, is_cancelled, write_pty_cancellable};
+use super::{cancelled_io_error, check_libc, is_cancelled, write_pty_cancellable};
 
 pub(super) fn get_termios(slave_fd: RawFd) -> io::Result<libc::termios> {
     // SAFETY: zeroed `termios` is immediately populated by `tcgetattr`.
@@ -9,18 +9,14 @@ pub(super) fn get_termios(slave_fd: RawFd) -> io::Result<libc::termios> {
     let mut attrs: libc::termios = unsafe { std::mem::zeroed() };
     // SAFETY: `slave_fd` is an open PTY slave descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { libc::tcgetattr(slave_fd, &mut attrs) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    check_libc(unsafe { libc::tcgetattr(slave_fd, &mut attrs) })?;
     Ok(attrs)
 }
 
 pub(super) fn set_termios(slave_fd: RawFd, attrs: &libc::termios) -> io::Result<()> {
     // SAFETY: `slave_fd` and `attrs` are valid; `TCSANOW` leaves queued bytes intact.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { libc::tcsetattr(slave_fd, libc::TCSANOW, attrs) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    check_libc(unsafe { libc::tcsetattr(slave_fd, libc::TCSANOW, attrs) })?;
     Ok(())
 }
 

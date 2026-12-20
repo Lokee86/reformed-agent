@@ -426,21 +426,24 @@ mod non_anthropic_cache_pricing_tests {
     }
 }
 
-/// Merge two UsageStats, summing token counts and keeping the latest cost estimate.
+/// Merge two UsageStats, summing token counts with saturating arithmetic and
+/// keeping the latest cost estimate.
 fn merge_usage(existing: Option<UsageStats>, new: &UsageStats) -> UsageStats {
     match existing {
         Some(prev) => UsageStats {
-            prompt_tokens: prev.prompt_tokens + new.prompt_tokens,
-            completion_tokens: prev.completion_tokens + new.completion_tokens,
-            total_tokens: prev.total_tokens + new.total_tokens,
+            prompt_tokens: prev.prompt_tokens.saturating_add(new.prompt_tokens),
+            completion_tokens: prev.completion_tokens.saturating_add(new.completion_tokens),
+            total_tokens: prev.total_tokens.saturating_add(new.total_tokens),
             estimated_cost: match (prev.estimated_cost, new.estimated_cost) {
                 (Some(a), Some(b)) => Some(a + b),
                 (Some(a), None) => Some(a),
                 (None, Some(b)) => Some(b),
                 (None, None) => None,
             },
-            cache_read_tokens: prev.cache_read_tokens + new.cache_read_tokens,
-            cache_write_tokens: prev.cache_write_tokens + new.cache_write_tokens,
+            cache_read_tokens: prev.cache_read_tokens.saturating_add(new.cache_read_tokens),
+            cache_write_tokens: prev
+                .cache_write_tokens
+                .saturating_add(new.cache_write_tokens),
         },
         None => new.clone(),
     }

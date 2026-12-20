@@ -130,6 +130,60 @@ pub(super) fn settled(home: &Path) -> bool {
         .all(|(_, status, _)| status != "queued" && status != "started")
 }
 
+#[tokio::test]
+async fn a_failure_before_dispatch_publishes_its_receipt_with_the_final_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = Arc::new(Chat::new(GatewayConfig {
+        home_dir: Some(home.path().display().to_string()),
+        model: None,
+        ..GatewayConfig::default()
+    }));
+    chat.claim_admissions();
+    let (conn, mut events) = canonical(1);
+    let id = create(&chat, &conn).await;
+    let session = chat.lock_sessions()[&id].clone();
+    let reading = session.publication.lock().await;
+
+    let first = submit(&chat, &conn, &id, "U1", "s-1").await.unwrap();
+    let started = next_event(&mut events, "message.start").await;
+    assert_eq!(started["admission_id"], first["admission_id"]);
+    assert_eq!(
+        rows(home.path()),
+        [("s-1".into(), "started".into(), Some(1))]
+    );
+    let before = session.events_since(0);
+    assert!(before
+        .events
+        .iter()
+        .all(|e| e["type"] != "message.complete"));
+    drop(reading);
+
+    let complete = next_event(&mut events, "message.complete").await;
+    assert_eq!(complete["admission_id"], first["admission_id"]);
+    assert_eq!(complete["payload"]["status"], "error");
+    let snapshot = chat
+        .call(
+            &conn,
+            "session.resume",
+            json!({"session_id": id, "submission_id": "s-1"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot["submission"]["admission_id"],
+        first["admission_id"]
+    );
+    assert_eq!(snapshot["submission"]["outcome"], "failed");
+    assert_eq!(snapshot["pending"], json!([]));
+    assert_eq!(
+        rows(home.path()),
+        [("s-1".into(), "failed".into(), Some(1))]
+    );
+    let after = session.events_since(before.latest_seq);
+    assert_eq!(snapshot["last_sequence"], after.latest_seq);
+    assert_eq!(after.events[0], complete);
+}
+
 /// The stock desktop resends a prompt with the same `submission_id` after a transport failure:
 /// it gets the first receipt back, as the admission now stands, and the prompt runs once.
 #[tokio::test]
@@ -148,16 +202,24 @@ async fn a_retried_submission_gets_its_receipt_and_runs_once() {
     eventually("the outcome is recorded", || settled(home.path())).await;
     let late = submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     assert_eq!(late["admission_id"], first["admission_id"], "{late}");
-    assert_eq!(
-        (
-            &late["status"],
-            &late["outcome"],
-            &late["execution_generation"]
-        ),
-        (&json!("terminal"), &json!("failed"), &json!(1)),
-        "{late}"
-    );
+    assert_eq!(late["status"], "terminal");
+    assert_eq!(late["outcome"], "failed");
+    assert_eq!(late["execution_generation"], 1);
 
+    let resume = |input: &str| {
+        chat.call(
+            &conn,
+            "session.resume",
+            json!({"session_id": session, "submission_id": input}),
+        )
+    };
+    let resumed = resume("s-1").await.unwrap();
+    assert_eq!(resumed["submission"]["admission_id"], first["admission_id"]);
+    assert_eq!(resumed["submission"]["input_id"], "s-1");
+    assert_eq!(resumed["submission"]["outcome"], "failed");
+    assert_eq!(resumed["pending"], json!([]));
+    let absent = resume("new-id").await.unwrap();
+    assert!(absent.get("submission").is_none());
     let other = submit(&chat, &conn, &session, "different", "s-1").await;
     assert!(
         other
@@ -458,10 +520,12 @@ fn settled_receipts_are_kept_7_days_and_at_most_1024() {
     let advance = |seconds| NOW.fetch_add(seconds, std::sync::atomic::Ordering::SeqCst);
     let prompt = |n: u64| Queued {
         owner: 0,
+        allow_workspace_instructions: false,
         text: format!("U{n}"),
         images: Vec::new(),
         admission: None,
         receipt: format!("a{n}"),
+        turn_config: Box::default(),
     };
     let ids = || -> Vec<String> {
         store
@@ -472,9 +536,10 @@ fn settled_receipts_are_kept_7_days_and_at_most_1024() {
             })
             .unwrap()
     };
-    store.insert("s", &prompt(1), 1, Some(1), None).unwrap();
-    store.set("a1", "completed", None).unwrap();
-    store.insert("s", &prompt(2), 2, None, None).unwrap();
+    let cfg = super::defaults::TurnModelConfig::default();
+    store.insert("s", &prompt(1), 1, Some(1), &cfg).unwrap();
+    store.set("a1", "completed", None, None).unwrap();
+    store.insert("s", &prompt(2), 2, None, &cfg).unwrap();
     advance(admissions::KEEP_SECONDS);
     store.prune().unwrap();
     assert_eq!(ids(), ["a1", "a2"], "kept for exactly 7 days");
@@ -542,4 +607,69 @@ async fn a_store_unreadable_at_start_up_keeps_prompts_in_memory() {
     let (conn, _events) = canonical(2);
     let session = create(&chat, &conn).await;
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+}
+
+#[test]
+fn remove_session_and_schema_upgrade_propagate_non_ignored_sqlite_errors() {
+    // 1. Non-"no such table" failure deleting from desktop_session_defaults propagates.
+    let home = tempfile::tempdir().unwrap();
+    let store = admissions::Admissions::claim(home.path()).unwrap();
+    store
+        .with(|db| {
+            db.execute_batch(
+                "CREATE TRIGGER block_defaults_delete \
+                 BEFORE DELETE ON desktop_session_defaults \
+                 BEGIN SELECT RAISE(ABORT, 'delete blocked'); END;",
+            )?;
+            db.execute(
+                "INSERT INTO desktop_session_defaults (session_id, model, reasoning_effort, settings_revision, updated_at) \
+                 VALUES ('s-blocked', 'openai:gpt-5.4', NULL, 1, 0)",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    drop(store);
+    let err = crate::chat::forget_admissions(home.path(), "s-blocked").unwrap_err();
+    assert!(err.contains("delete blocked"), "unexpected error: {err}");
+
+    // 2. Non-"duplicate column name" failure during ALTER TABLE migration propagates:
+    //    pre-M1 schema (no reasoning_effort column) on a read-only database lets SCHEMA's
+    //    IF NOT EXISTS statements pass as no-ops, then fails ALTER TABLE with readonly error.
+    let ro_home = tempfile::tempdir().unwrap();
+    let db_path = ro_home.path().join("desktop_admissions.db");
+    {
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE desktop_admissions (
+                admission_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, input_id TEXT,
+                canonical INTEGER NOT NULL, sequence INTEGER NOT NULL, text TEXT NOT NULL,
+                images TEXT NOT NULL, status TEXT NOT NULL, generation INTEGER,
+                updated_at INTEGER NOT NULL, digest TEXT NOT NULL, model TEXT, error TEXT
+            );
+            CREATE UNIQUE INDEX desktop_admissions_input
+                ON desktop_admissions (session_id, input_id);
+            CREATE TABLE desktop_session_defaults (
+                session_id TEXT PRIMARY KEY,
+                model TEXT,
+                reasoning_effort TEXT,
+                settings_revision INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+    }
+    let bad_store = admissions::Admissions::claim(ro_home.path()).unwrap();
+    let orig_perms = std::fs::metadata(&db_path).unwrap().permissions();
+    let mut ro_perms = orig_perms.clone();
+    ro_perms.set_readonly(true);
+    std::fs::set_permissions(&db_path, ro_perms).unwrap();
+    let err = bad_store.with(|_| Ok(())).unwrap_err();
+    std::fs::set_permissions(&db_path, orig_perms).unwrap();
+    assert!(
+        err.contains("readonly"),
+        "unexpected migration error: {err}"
+    );
+    // Once writable again, the same pre-M1 database upgrades cleanly via ALTER TABLE.
+    bad_store.with(|_| Ok(())).unwrap();
 }

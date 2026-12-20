@@ -2,9 +2,7 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
-use hermes_config::{
-    hermes_home, load_user_config_file, save_config_yaml, validate_config, PlatformConfig,
-};
+use hermes_config::{hermes_home, load_user_config_file, validate_config, PlatformConfig};
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
 fn normalize_host(input: Option<&Value>) -> String {
@@ -111,7 +109,7 @@ fn persist_dashboard_platform_in_home(
     }
 
     let cfg_path = home.join("config.yaml");
-    let mut cfg = load_user_config_file(&cfg_path)
+    let (mut cfg, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
         .map_err(|e| ToolError::ExecutionFailed(format!("load config: {e}")))?;
 
     let platform = cfg
@@ -126,7 +124,7 @@ fn persist_dashboard_platform_in_home(
 
     validate_config(&cfg)
         .map_err(|e| ToolError::ExecutionFailed(format!("validate config: {e}")))?;
-    save_config_yaml(&cfg_path, &cfg)
+    edit.save(&cfg)
         .map_err(|e| ToolError::ExecutionFailed(format!("save config: {e}")))?;
 
     Ok(json!({
@@ -268,10 +266,10 @@ mod tests {
             }
             let result = command.output().expect("run isolated dashboard fixture");
             let stdout = String::from_utf8_lossy(&result.stdout);
+            let stderr = String::from_utf8_lossy(&result.stderr);
             assert!(
                 result.status.success() && stdout.contains(&format!("test {test} ... ok")),
-                "{stdout}\n{}",
-                String::from_utf8_lossy(&result.stderr),
+                "{stdout}\n{stderr}",
             );
             return;
         }
@@ -366,9 +364,11 @@ mod tests {
             false,
         )
         .expect_err("non-local should fail");
-        match err {
-            ToolError::InvalidParams(msg) => assert!(msg.contains("non-localhost")),
-            other => panic!("unexpected error: {other:?}"),
-        }
+        assert!(matches!(
+            err,
+            ToolError::InvalidParams(ref msg) if msg.contains("non-localhost")
+        ));
+        assert_eq!(normalize_port(None).unwrap(), 8080);
+        assert_eq!(dashboard_url("0.0.0.0", 8080), "http://127.0.0.1:8080/");
     }
 }

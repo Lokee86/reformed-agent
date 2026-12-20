@@ -10,6 +10,15 @@ impl AgentLoop {
         }
     }
 
+    /// A manual compaction hint only. Never rewrite a warm prefix on a timer.
+    pub fn prompt_cache_expiring(&self) -> bool {
+        let Some(session_id) = self.config.session_id.as_deref().filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let ttl = tool_result_prune::cache_ttl_for_model(&self.config.model, self.prompt_cache_ttl());
+        tool_result_prune::should_pre_expiry_compact(session_id, ttl, std::time::Duration::from_secs(30))
+    }
+
     /// True when this session's prompt cache has expired since its last use.
     fn session_cache_cold(&self) -> bool {
         let Some(session_id) = self.config.session_id.as_deref().filter(|s| !s.is_empty())
@@ -83,7 +92,7 @@ impl AgentLoop {
         self.emit_status(
             "lifecycle",
             &format!(
-                "Archived {} old tool results ({} chars) before compressing",
+                "Archived {} old tool results ({} chars)",
                 pruned.pruned, pruned.reclaimed_chars
             ),
         );

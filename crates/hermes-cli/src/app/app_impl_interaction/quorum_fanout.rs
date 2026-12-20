@@ -165,11 +165,9 @@ impl App {
                             }
                             if Self::is_provider_auth_or_session_error(&err)
                                 && attempts < max_attempts
+                                && self.force_auth_refresh_after_error().await
                             {
-                                let refreshed = self.force_auth_refresh_after_error().await;
-                                if refreshed {
-                                    continue;
-                                }
+                                continue;
                             }
                             if Self::is_transient_retryable_error(&err) && attempts < max_attempts {
                                 let backoff_ms = (attempts as u64).saturating_mul(750).max(500);
@@ -196,11 +194,11 @@ impl App {
                 }
 
                 let Some(result) = maybe_result else {
-                    if let Some(err) = &last_err {
-                        pass_errors.push(format!("pass {}: {}", pass_idx + 1, err));
-                    } else {
-                        pass_errors.push(format!("pass {}: unknown error", pass_idx + 1));
-                    }
+                    let detail = last_err
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "unknown error".to_string());
+                    pass_errors.push(format!("pass {}: {detail}", pass_idx + 1));
                     break;
                 };
 
@@ -218,23 +216,10 @@ impl App {
 
             if !combined_output.trim().is_empty() {
                 let output = Self::truncate_for_quorum(&combined_output, output_char_cap);
-                let degraded = Self::quorum_output_is_degraded_non_answer(&output);
-                let status = if output.trim().is_empty() {
-                    "empty"
-                } else if degraded {
-                    pass_errors.push("voter returned degraded non-answer".to_string());
-                    "degraded"
-                } else {
+                let (status, error) = classify_quorum_voter_output(&output, &mut pass_errors);
+                if status == "ok" {
                     succeeded += 1;
-                    "ok"
-                };
-                let error = if !pass_errors.is_empty() {
-                    Some(pass_errors.join(" | "))
-                } else if output.trim().is_empty() {
-                    Some("voter returned empty assistant output".to_string())
-                } else {
-                    None
-                };
+                }
                 outcomes.push(QuorumVoterOutcome {
                     model: model.clone(),
                     status: status.to_string(),
@@ -283,22 +268,7 @@ impl App {
 
         let required_success = Self::required_quorum_success(voter_models.len());
         if succeeded < required_success {
-            let error_summary = outcomes
-                .iter()
-                .map(|o| {
-                    format!(
-                        "{} => {}",
-                        o.model,
-                        match (o.status.as_str(), o.error.as_deref()) {
-                            ("ok", _) => "ok".to_string(),
-                            ("empty", Some(e)) => format!("empty ({})", e),
-                            (_, Some(e)) => e.to_string(),
-                            _ => "unknown error".to_string(),
-                        }
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" | ");
+            let error_summary = format_quorum_error_summary(&outcomes);
             return Err(AgentError::LlmApi(format!(
                 "Quorum fan-out did not meet success threshold (required={}, got={}): {}",
                 required_success, succeeded, error_summary
@@ -334,22 +304,7 @@ impl App {
                 Self::quorum_synthesis_tools_enabled(),
             )
             .await;
-        if self.current_model != original_model {
-            if let Err(err) = self.try_switch_model(&original_model) {
-                tracing::warn!(
-                    model = %original_model,
-                    error = %err,
-                    "Failed to restore original model after quorum synthesis"
-                );
-                Self::emit_lifecycle_event(
-                    &self.stream_handle_shared,
-                    format!(
-                        "warning: failed to restore original model after quorum synthesis: {}",
-                        err
-                    ),
-                );
-            }
-        }
+        self.restore_model_after_quorum(&original_model);
         let result = synthesis_result?;
         let total_turns = result.total_turns;
         let synthesis_text = Self::extract_last_assistant_output(&result.messages);
@@ -387,8 +342,69 @@ impl App {
         Ok(true)
     }
 
+    fn restore_model_after_quorum(&mut self, original_model: &str) {
+        if self.current_model != original_model {
+            if let Err(err) = self.try_switch_model(original_model) {
+                tracing::warn!(
+                    model = %original_model,
+                    error = %err,
+                    "Failed to restore original model after quorum synthesis"
+                );
+                Self::emit_lifecycle_event(
+                    &self.stream_handle_shared,
+                    format!(
+                        "warning: failed to restore original model after quorum synthesis: {}",
+                        err
+                    ),
+                );
+            }
+        }
+    }
+
     fn required_quorum_success(voter_count: usize) -> usize {
         let n = voter_count.max(1);
         (n / 2) + 1
     }
+}
+
+fn classify_quorum_voter_output(
+    output: &str,
+    pass_errors: &mut Vec<String>,
+) -> (&'static str, Option<String>) {
+    let degraded = App::quorum_output_is_degraded_non_answer(output);
+    let status = if output.trim().is_empty() {
+        "empty"
+    } else if degraded {
+        pass_errors.push("voter returned degraded non-answer".to_string());
+        "degraded"
+    } else {
+        "ok"
+    };
+    let error = if !pass_errors.is_empty() {
+        Some(pass_errors.join(" | "))
+    } else if output.trim().is_empty() {
+        Some("voter returned empty assistant output".to_string())
+    } else {
+        None
+    };
+    (status, error)
+}
+
+fn format_quorum_error_summary(outcomes: &[QuorumVoterOutcome]) -> String {
+    outcomes
+        .iter()
+        .map(|o| {
+            format!(
+                "{} => {}",
+                o.model,
+                match (o.status.as_str(), o.error.as_deref()) {
+                    ("ok", _) => "ok".to_string(),
+                    ("empty", Some(e)) => format!("empty ({})", e),
+                    (_, Some(e)) => e.to_string(),
+                    _ => "unknown error".to_string(),
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }

@@ -1,3 +1,4 @@
+use hermes_core::sync::MutexExt;
 impl MatrixAdapter {
     // -----------------------------------------------------------------------
     // Room management
@@ -48,13 +49,23 @@ impl MatrixAdapter {
     }
 
     fn schedule_invite_join(&self, invite: MatrixInviteJoinRequest) {
+        self.schedule_invite_join_with_timeout(invite, Duration::from_secs(45));
+    }
+
+    fn schedule_invite_join_with_timeout(
+        &self,
+        invite: MatrixInviteJoinRequest,
+        timeout: Duration,
+    ) {
         let room_id = invite.room_id.trim().to_string();
         if room_id.is_empty() {
             return;
         }
 
         {
-            let mut pending = self.pending_invite_joins.lock().expect("matrix invite joins");
+            let mut pending = self
+                .pending_invite_joins
+                .lock_or_recover();
             if !pending.insert(room_id.clone()) {
                 debug!(room_id = %room_id, "Matrix invite join already pending");
                 return;
@@ -67,7 +78,7 @@ impl MatrixAdapter {
         tokio::spawn(async move {
             info!(room_id = %room_id, "Scheduling Matrix invite auto-join");
             let join_result = tokio::time::timeout(
-                Duration::from_secs(45),
+                timeout,
                 Self::join_room_with_client(&client, &config, &room_id),
             )
             .await;
@@ -75,12 +86,16 @@ impl MatrixAdapter {
             match join_result {
                 Ok(Ok(_joined_room)) => {
                     if invite.is_direct {
-                        if let Some(inviter) =
-                            invite.inviter.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                        if let Some(inviter) = invite
+                            .inviter
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
                         {
-                            if let Err(err) =
-                                Self::record_dm_room_with_client(&client, &config, &room_id, inviter)
-                                    .await
+                            if let Err(err) = Self::record_dm_room_with_client(
+                                &client, &config, &room_id, inviter,
+                            )
+                            .await
                             {
                                 warn!(
                                     room_id = %room_id,
@@ -101,8 +116,7 @@ impl MatrixAdapter {
             }
 
             pending
-                .lock()
-                .expect("matrix invite joins")
+                .lock_or_recover()
                 .remove(&room_id);
         });
     }
@@ -431,5 +445,4 @@ impl MatrixAdapter {
     // -----------------------------------------------------------------------
     // Media upload
     // -----------------------------------------------------------------------
-
 }

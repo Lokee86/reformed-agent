@@ -1,98 +1,12 @@
+use super::tests::{register_test_tool, EnvGuard, MockLlmProvider};
 use super::*;
-use std::sync::{Mutex, MutexGuard};
-
-fn env_lock() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-struct TempEnv {
-    key: &'static str,
-    previous: Option<OsString>,
-}
-
-impl TempEnv {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for TempEnv {
-    fn drop(&mut self) {
-        match &self.previous {
-            Some(value) => std::env::set_var(self.key, value),
-            None => std::env::remove_var(self.key),
-        }
-    }
-}
-
-struct DoneProvider;
-
-#[async_trait::async_trait]
-impl LlmProvider for DoneProvider {
-    async fn chat_completion(
-        &self,
-        _messages: &[Message],
-        _tools: &[ToolSchema],
-        _max_tokens: Option<u32>, // nosemgrep: codacy.yaml.security.hard-coded-tokens
-        _temperature: Option<f64>,
-        _model: Option<&str>,
-        _extra_body: Option<&serde_json::Value>,
-    ) -> Result<hermes_core::LlmResponse, hermes_core::AgentError> {
-        Ok(hermes_core::LlmResponse {
-            message: Message::assistant("done"),
-            usage: None,
-            model: "mock".to_string(),
-            finish_reason: Some("stop".to_string()),
-        })
-    }
-
-    fn chat_completion_stream(
-        &self,
-        _messages: &[Message],
-        _tools: &[ToolSchema],
-        _max_tokens: Option<u32>,
-        _temperature: Option<f64>,
-        _model: Option<&str>,
-        _extra_body: Option<&serde_json::Value>,
-    ) -> futures::stream::BoxStream<
-        'static,
-        Result<hermes_core::StreamChunk, hermes_core::AgentError>,
-    > {
-        Box::pin(futures::stream::empty())
-    }
-}
 
 fn runner_with(registry: ToolRegistry) -> CronRunner {
-    CronRunner::new(Arc::new(DoneProvider), Arc::new(registry))
+    CronRunner::new(Arc::new(MockLlmProvider::Success), Arc::new(registry))
 }
 
 fn runner() -> CronRunner {
     runner_with(ToolRegistry::new())
-}
-
-fn register_tool(registry: &mut ToolRegistry, name: &str) {
-    registry.register(
-        name,
-        hermes_core::tool_schema(
-            name,
-            format!("{name} coverage tool"),
-            hermes_core::JsonSchema::new("object"),
-        ),
-        Arc::new(
-            |_params: serde_json::Value| -> Result<String, hermes_core::ToolError> {
-                Ok("ok".to_string())
-            },
-        ),
-    );
 }
 
 fn deliver_config(target: DeliverTarget) -> DeliverConfig {
@@ -108,7 +22,7 @@ fn env_var_guard_restores_previous_state() {
         return;
     }
 
-    let _lock = env_lock();
+    let _lock = crate::test_env_lock();
     const KEY: &str = "HERMES_CRON_COVERAGE_GEN_GUARD_KEY";
     std::env::remove_var(KEY);
     {
@@ -171,25 +85,25 @@ fn script_timeout_prefers_env_then_job_then_default() {
         return;
     }
 
-    let _lock = env_lock();
+    let _lock = crate::test_env_lock();
     let mut job = CronJob::new("* * * * *", "unused");
     job.script_timeout_seconds = Some(30);
 
     {
-        let _env = TempEnv::set("HERMES_CRON_SCRIPT_TIMEOUT", " 45 ");
+        let _env = EnvGuard::set("HERMES_CRON_SCRIPT_TIMEOUT", " 45 ");
         assert_eq!(script_timeout_secs(&job), 45);
     }
     {
-        let _env = TempEnv::set("HERMES_CRON_SCRIPT_TIMEOUT", "0");
+        let _env = EnvGuard::set("HERMES_CRON_SCRIPT_TIMEOUT", "0");
         assert_eq!(script_timeout_secs(&job), 30);
     }
     {
-        let _env = TempEnv::set("HERMES_CRON_SCRIPT_TIMEOUT", "abc");
+        let _env = EnvGuard::set("HERMES_CRON_SCRIPT_TIMEOUT", "abc");
         job.script_timeout_seconds = Some(0);
         assert_eq!(script_timeout_secs(&job), DEFAULT_SCRIPT_TIMEOUT_SECS);
     }
     {
-        let _env = TempEnv::remove("HERMES_CRON_SCRIPT_TIMEOUT");
+        let _env = EnvGuard::remove("HERMES_CRON_SCRIPT_TIMEOUT");
         job.script_timeout_seconds = Some(12);
         assert_eq!(script_timeout_secs(&job), 12);
         job.script_timeout_seconds = None;
@@ -203,20 +117,20 @@ fn python_for_scripts_uses_env_overrides_then_default() {
         return;
     }
 
-    let _lock = env_lock();
+    let _lock = crate::test_env_lock();
     {
-        let _a = TempEnv::set("HERMES_CRON_PYTHON", "/opt/cov/python-cov");
-        let _b = TempEnv::set("PYTHON", "python-other");
+        let _a = EnvGuard::set("HERMES_CRON_PYTHON", "/opt/cov/python-cov");
+        let _b = EnvGuard::set("PYTHON", "python-other");
         assert_eq!(python_for_scripts(), "/opt/cov/python-cov");
     }
     {
-        let _a = TempEnv::set("HERMES_CRON_PYTHON", "   ");
-        let _b = TempEnv::set("PYTHON", "python-alt");
+        let _a = EnvGuard::set("HERMES_CRON_PYTHON", "   ");
+        let _b = EnvGuard::set("PYTHON", "python-alt");
         assert_eq!(python_for_scripts(), "python-alt");
     }
     {
-        let _a = TempEnv::remove("HERMES_CRON_PYTHON");
-        let _b = TempEnv::remove("PYTHON");
+        let _a = EnvGuard::remove("HERMES_CRON_PYTHON");
+        let _b = EnvGuard::remove("PYTHON");
         assert_eq!(python_for_scripts(), "python3");
     }
 }
@@ -227,8 +141,8 @@ fn command_for_python_script_uses_python_interpreter() {
         return;
     }
 
-    let _lock = env_lock();
-    let _a = TempEnv::set("HERMES_CRON_PYTHON", "python-cov-gen");
+    let _lock = crate::test_env_lock();
+    let _a = EnvGuard::set("HERMES_CRON_PYTHON", "python-cov-gen");
     let script = Path::new("job.py");
     let command = command_for_script_path(script);
     assert_eq!(
@@ -334,7 +248,7 @@ fn resolve_cron_script_path_requires_the_scripts_directory() {
     }
 
     let home = tempfile::tempdir().unwrap();
-    let _home = TempEnv::set("HERMES_HOME", home.path().to_str().unwrap());
+    let _home = EnvGuard::set("HERMES_HOME", home.path().to_str().unwrap());
     let script = home.path().join("report.sh");
     fs::write(&script, "echo status\n").unwrap();
 
@@ -347,6 +261,39 @@ fn resolve_cron_script_path_requires_the_scripts_directory() {
     );
 }
 
+#[tokio::test]
+async fn only_index_an_explicit_job_workdir() {
+    if run_isolated("only_index_an_explicit_job_workdir") {
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("workspace_marker.rs"), "fn sample() {}").unwrap();
+    let path = dir.path().to_string_lossy();
+    let _home = EnvGuard::set("HERMES_HOME", &home.path().to_string_lossy());
+    let _cwd = EnvGuard::set("TERMINAL_CWD", &path);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let runner = CronRunner::new(
+        Arc::new(MockLlmProvider::CaptureMessages(seen.clone())),
+        Arc::new(ToolRegistry::new()),
+    );
+    let mut job = CronJob::new("0 9 * * *", "Summarise the day").with_owner(
+        crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+    );
+    for explicit in [true, false] {
+        job.workdir = explicit.then(|| path.to_string());
+        runner.run_job(&job).await.unwrap();
+        let found = seen.lock().unwrap().iter().any(|message| {
+            message
+                .content
+                .as_deref()
+                .is_some_and(|s| s.contains("workspace_marker.rs"))
+        });
+        assert_eq!(found, explicit);
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn script_only_jobs_report_a_timeout_and_a_missing_shell() {
@@ -355,7 +302,7 @@ async fn script_only_jobs_report_a_timeout_and_a_missing_shell() {
     }
 
     let temp = tempfile::tempdir().unwrap();
-    let _timeout = TempEnv::remove("HERMES_CRON_SCRIPT_TIMEOUT");
+    let _timeout = EnvGuard::remove("HERMES_CRON_SCRIPT_TIMEOUT");
     let mut job = CronJob::new("* * * * *", "Prepare the daily summary").with_owner(
         crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
     );

@@ -13,6 +13,7 @@ hermes-agent = { workspace = true }
 hermes-intelligence = { workspace = true }
 hermes-provider-runtime = { workspace = true }
 hermes-tools = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

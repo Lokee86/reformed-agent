@@ -61,15 +61,17 @@ impl LspContextConfig {
     }
 }
 
+fn parse_env_bool(raw: &str) -> bool {
+    !matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "off" | "no"
+    )
+}
+
 fn env_bool(key: &str, default: bool) -> bool {
     std::env::var(key)
         .ok()
-        .map(|raw| {
-            !matches!(
-                raw.trim().to_ascii_lowercase().as_str(),
-                "0" | "false" | "off" | "no"
-            )
-        })
+        .map(|raw| parse_env_bool(&raw))
         .unwrap_or(default)
 }
 
@@ -145,9 +147,6 @@ pub fn build_lsp_context_note(
     let mut out = String::from("## LSP Context Injection\n");
     for section in sections {
         out.push_str(&section);
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
     }
     Some(truncate(&out, cfg.max_chars))
 }
@@ -422,6 +421,7 @@ mod tests {
             ("no-path", "read_file", r#"{"path":null}"#),
             ("unindexed", "read_file", unindexed.as_str()),
             ("non-source", "write_file", non_source.as_str()),
+            ("write-no-path", "write_file", r#"{"path":null}"#),
             ("other-tool", "search", "{}"),
         ]
         .map(|(id, name, arguments)| ToolCall {
@@ -438,9 +438,40 @@ mod tests {
             .collect::<Vec<_>>();
         results.push(ToolResult::err("failed", "fixture write failure"));
         results.push(ToolResult::ok("unmatched", "fixture"));
-        assert!(
-            build_lsp_context_note(&calls, &results, &mut index, &LspContextConfig::default())
-                .is_none()
-        );
+        let mut cfg = LspContextConfig::default();
+        assert!(build_lsp_context_note(&calls, &results, &mut index, &cfg).is_none());
+        cfg.diagnostics_on_write = false;
+        assert!(build_lsp_context_note(&calls, &results, &mut index, &cfg).is_none());
+
+        assert!(env_bool("PATH", false));
+        assert!(!parse_env_bool("off"));
+        assert!(parse_env_bool("1"));
+        assert!(!looks_like_identifier(""));
+        assert!(!looks_like_identifier("1abc"));
+        assert!(build_reference_section(
+            &index,
+            &json!({"old_string": "a", "new_string": "a"}),
+            &cfg
+        )
+        .is_none());
+        assert!(build_reference_section(
+            &index,
+            &json!({"old_string": "1bad", "new_string": "good"}),
+            &cfg
+        )
+        .is_none());
+        assert!(build_reference_section(
+            &index,
+            &json!({"old_string": "missing_sym", "new_string": "next_sym"}),
+            &cfg
+        )
+        .is_none());
+
+        let rs_file = tmp.path().join("hover.rs");
+        std::fs::write(&rs_file, "fn alpha() {}\n").unwrap();
+        index.refresh_full();
+        assert!(build_hover_section(&index, &rs_file, None, &cfg)
+            .unwrap()
+            .contains("alpha"));
     }
 }

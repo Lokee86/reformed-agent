@@ -38,7 +38,9 @@ use crate::code_index::CodeIndex;
 use crate::credential_pool::CredentialPool;
 use crate::interrupt::InterruptController;
 
+pub mod continuation;
 mod recovery;
+pub(crate) mod summary_budget;
 
 /// Boxed `Send` future type alias used to short-circuit async-recursion
 /// between parent and child [`AgentLoop::execute_tool_calls`] futures.
@@ -355,7 +357,6 @@ impl SubAgentOrchestrator {
                     "status": match status {
                         SubAgentStatus::Timeout => "timeout",
                         SubAgentStatus::Cancelled => "cancelled",
-                        SubAgentStatus::Failed => "failed",
                         _ => "failed",
                     },
                     "task": req.task,
@@ -421,22 +422,8 @@ impl SubAgentOrchestrator {
             child_agent.run(initial, inherited_tools).await
         });
 
-        let result = match timeout(self.cfg.timeout, join).await {
-            Ok(Ok(Ok(result))) if result.interrupted => Err(SubAgentError::Cancelled),
-            Ok(Ok(Ok(result))) => Ok(result),
-            Ok(Ok(Err(AgentError::Interrupted { .. }))) => Err(SubAgentError::Cancelled),
-            Ok(Ok(Err(e))) => Err(SubAgentError::Agent(e)),
-            Ok(Err(join_err)) => Err(SubAgentError::Agent(AgentError::ToolExecution(format!(
-                "sub-agent join error: {}",
-                join_err
-            )))),
-            Err(_) => {
-                // Cooperative cancel on timeout — next `check_interrupt()`
-                // boundary in the child unwinds.
-                child_interrupt.interrupt(Some("timeout".to_string()));
-                Err(SubAgentError::Timeout)
-            }
-        };
+        let result =
+            classify_child_run_outcome(timeout(self.cfg.timeout, join).await, &child_interrupt);
 
         watcher_stop.store(true, std::sync::atomic::Ordering::Release);
         let _ = watcher.await;
@@ -642,6 +629,31 @@ impl std::fmt::Display for SubAgentError {
     }
 }
 
+fn classify_child_run_outcome(
+    outcome: Result<
+        Result<Result<hermes_core::AgentResult, AgentError>, tokio::task::JoinError>,
+        tokio::time::error::Elapsed,
+    >,
+    child_interrupt: &InterruptController,
+) -> Result<hermes_core::AgentResult, SubAgentError> {
+    match outcome {
+        Ok(Ok(Ok(result))) if result.interrupted => Err(SubAgentError::Cancelled),
+        Ok(Ok(Ok(result))) => Ok(result),
+        Ok(Ok(Err(AgentError::Interrupted { .. }))) => Err(SubAgentError::Cancelled),
+        Ok(Ok(Err(e))) => Err(SubAgentError::Agent(e)),
+        Ok(Err(join_err)) => Err(SubAgentError::Agent(AgentError::ToolExecution(format!(
+            "sub-agent join error: {}",
+            join_err
+        )))),
+        Err(_) => {
+            // Cooperative cancel on timeout — next `check_interrupt()`
+            // boundary in the child unwinds.
+            child_interrupt.interrupt(Some("timeout".to_string()));
+            Err(SubAgentError::Timeout)
+        }
+    }
+}
+
 fn clean_config_string(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|s| !s.is_empty())
 }
@@ -759,7 +771,7 @@ mod tests {
         }
     }
 
-    fn noop_provider() -> Arc<dyn LlmProvider> {
+    pub(super) fn noop_provider() -> Arc<dyn LlmProvider> {
         Arc::new(TestProvider(|_: &[Message], _: &[ToolSchema]| {
             std::future::ready(Ok(LlmResponse {
                 message: Message::assistant("done"),
@@ -1273,31 +1285,26 @@ mod tests {
         );
         let (request_tx, request_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
+            let (mut stream, _) = listener.accept().expect("accept loopback fixture");
             stream
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .expect("read timeout");
             let mut request = Vec::new();
             let mut chunk = [0u8; 4096];
-            loop {
+            let mut done = false;
+            while !done {
                 let n = stream.read(&mut chunk).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
                 request.extend_from_slice(&chunk[..n]);
                 let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
-                if let Some(header_end) = text.find("\r\n\r\n") {
+                let complete = text.find("\r\n\r\n").is_some_and(|header_end| {
                     let body_len = text[..header_end]
                         .lines()
                         .find_map(|line| line.strip_prefix("content-length:"))
                         .and_then(|value| value.trim().parse::<usize>().ok())
                         .unwrap_or(0);
-                    if request.len() >= header_end + 4 + body_len {
-                        break;
-                    }
-                }
+                    request.len() >= header_end + 4 + body_len
+                });
+                done = n == 0 || complete;
             }
             let body = r#"{"id":"fixture","object":"chat.completion","created":1,"model":"local-model","choices":[{"index":0,"message":{"role":"assistant","content":"loopback"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
             let reply = format!(
@@ -1468,5 +1475,77 @@ mod tests {
             request.contains("authorization: bearer parent-pool-key"),
             "a plain same-provider child shares the parent's pool: {request}"
         );
+    }
+
+    #[tokio::test]
+    async fn sub_agent_error_outcomes_budget_cap_and_notifications() {
+        let tmp = tempfile::tempdir().unwrap();
+        let make_orch = |provider: Arc<dyn LlmProvider>, parent_cfg: AgentConfig| {
+            SubAgentOrchestrator::new(SubAgentOrchestratorConfig {
+                parent_config: parent_cfg,
+                tool_registry: Arc::new(crate::agent_loop::ToolRegistry::new()),
+                llm_provider: provider,
+                parent_credential_pool: None,
+                parent_interrupt: InterruptController::new(),
+                code_index: None,
+                timeout: Duration::from_secs(5),
+                hermes_home: tmp.path().to_path_buf(),
+                parent_session_id: Some("p1".into()),
+                background_delegation_callback: None,
+            })
+        };
+
+        // Cover TestProvider::chat_completion_stream, format_background_delegation_notification, model_part, and budget clamping.
+        let _ = noop_provider().chat_completion_stream(&[], &[], None, None, None, None);
+        assert!(format_background_delegation_notification("not json").contains("Status: unknown"));
+        let err_note = format_background_delegation_notification(
+            r#"{"task":"t","status":"failed","sub_agent_id":"sa1","error":"boom"}"#,
+        );
+        assert!(err_note.contains("Error:\nboom"));
+
+        let budget_cfg = AgentConfig {
+            model: "openai:gpt-4o".into(),
+            provider: Some("openai".into()),
+            delegation_provider: Some("openai".into()),
+            max_cost_usd: Some(10.0),
+            ..AgentConfig::default()
+        };
+        let orch = make_orch(noop_provider(), budget_cfg);
+        let child_cfg = orch.build_child_config(
+            &SubAgentRequest {
+                task: "t".into(),
+                parent_budget_remaining_usd: Some(2.5),
+                ..SubAgentRequest::default()
+            },
+            "sa-budget",
+        );
+        assert_eq!(child_cfg.max_cost_usd, Some(2.5));
+        assert_eq!(child_cfg.model, "openai:gpt-4o");
+
+        // Cover Interrupted, Agent(e), and JoinError (panic) arms of classify_child_run_outcome.
+        let ctrl = InterruptController::new();
+        assert!(matches!(
+            classify_child_run_outcome(
+                Ok(Ok(Err(AgentError::Interrupted { message: None }))),
+                &ctrl
+            ),
+            Err(SubAgentError::Cancelled)
+        ));
+        assert!(matches!(
+            classify_child_run_outcome(
+                Ok(Ok(Err(AgentError::LlmApi("provider failed".into())))),
+                &ctrl
+            ),
+            Err(SubAgentError::Agent(AgentError::LlmApi(_)))
+        ));
+        let join_err = tokio::spawn(async {
+            panic!("child task panic");
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            classify_child_run_outcome(Ok(Err(join_err)), &ctrl),
+            Err(SubAgentError::Agent(AgentError::ToolExecution(_)))
+        ));
     }
 }

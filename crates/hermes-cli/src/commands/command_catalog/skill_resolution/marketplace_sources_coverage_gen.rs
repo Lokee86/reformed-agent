@@ -1,10 +1,11 @@
 use super::*;
 
 fn config_message(err: AgentError) -> String {
-    match err {
-        AgentError::Config(msg) => msg,
-        other => panic!("expected AgentError::Config, got {:?}", other),
-    }
+    assert!(matches!(err, AgentError::Config(_)), "{err:?}");
+    err.to_string()
+        .strip_prefix("Configuration error: ")
+        .expect("config error prefix")
+        .to_string()
 }
 
 #[test]
@@ -72,10 +73,9 @@ fn canonicalize_skills_sh_identifier_strips_prefixes() {
 #[tokio::test]
 async fn resolve_official_skill_source_empty_identifier_errors() {
     let client = reqwest::Client::new();
-    let err = match resolve_official_skill_source(&client, "  //  ").await {
-        Ok(_) => panic!("expected error for empty identifier"),
-        Err(e) => e,
-    };
+    let err = resolve_official_skill_source(&client, "  //  ")
+        .await
+        .unwrap_err();
     let msg = config_message(err);
     assert!(msg.contains("Missing official skill identifier"), "{}", msg);
 }
@@ -83,10 +83,9 @@ async fn resolve_official_skill_source_empty_identifier_errors() {
 #[tokio::test]
 async fn resolve_official_skill_source_blank_after_prefix_errors() {
     let client = reqwest::Client::new();
-    let err = match resolve_official_skill_source(&client, "official/ /").await {
-        Ok(_) => panic!("expected error for blank identifier after prefix"),
-        Err(e) => e,
-    };
+    let err = resolve_official_skill_source(&client, "official/ /")
+        .await
+        .unwrap_err();
     let msg = config_message(err);
     assert!(msg.contains("Missing official skill identifier"), "{}", msg);
 }
@@ -133,7 +132,8 @@ async fn official_catalog_prefers_index_locations_then_tries_repository_paths() 
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "skills": [
                 {"source": "official", "name": "plan", "path": "optional-skills/field/plan"},
-                {"source": "official", "name": "schedule", "path": "skills/schedule"}
+                {"source": "official", "name": "schedule", "path": "skills/schedule"},
+                {"source": "official", "name": "missing", "path": "skills/nonexistent"}
             ]
         })))
         .mount(&server)
@@ -177,12 +177,237 @@ async fn official_catalog_prefers_index_locations_then_tries_repository_paths() 
 #[tokio::test]
 async fn resolve_skills_sh_source_empty_identifier_errors() {
     let client = reqwest::Client::new();
-    let err = match resolve_skills_sh_source(&client, " / ").await {
-        Ok(_) => panic!("expected error for empty skills.sh identifier"),
-        Err(e) => e,
-    };
+    let err = resolve_skills_sh_source(&client, " / ").await.unwrap_err();
     let msg = config_message(err);
     assert_eq!(msg, "Missing skills.sh skill identifier.");
+}
+
+struct SkillsShTapFixture;
+
+impl SkillTapSource for SkillsShTapFixture {
+    async fn branch_and_tree(
+        &self,
+        repo: &str,
+    ) -> Result<(String, Vec<GitHubTreeEntry>), AgentError> {
+        if repo == "org/tree-fails" {
+            return Err(AgentError::Config("tree unavailable".into()));
+        }
+        let entries = match repo {
+            "org/repo" => vec![
+                GitHubTreeEntry {
+                    kind: "blob".into(),
+                    path: "skills/alpha/SKILL.md".into(),
+                },
+                GitHubTreeEntry {
+                    kind: "blob".into(),
+                    path: "skills/beta/SKILL.md".into(),
+                },
+            ],
+            "tap/repo" => vec![GitHubTreeEntry {
+                kind: "blob".into(),
+                path: "skills/tap-only/SKILL.md".into(),
+            }],
+            _ => Vec::new(),
+        };
+        Ok(("main".into(), entries))
+    }
+}
+
+#[tokio::test]
+async fn skills_sh_and_fallback_router_cover_all_resolution_paths() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let api_base = server.uri();
+    let index_url = format!("{}/index", server.uri());
+    let search_url = format!("{}/search", server.uri());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/repos/org/repo"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"default_branch": "main"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/org/tree-fails"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"default_branch": "develop"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/other/empty"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"default_branch": "main"})),
+        )
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/index"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "skills": [
+                {"source": "skills.sh", "name": "indexed", "repo": "org/repo", "path": "skills/alpha"}
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "skills": [
+                {"id": "empty-source", "skillId": "", "name": "skip", "source": "  "},
+                {"id": "org/repo/explicit-dir", "skillId": "alpha", "name": "alpha", "source": "org/repo"}
+            ]
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "skills": [
+                {"id": "org/repo/explicit-dir", "skillId": "", "name": "not-found", "source": "org/repo"}
+            ]
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "skills": [
+                {"id": "org/tree-fails/explicit-dir", "skillId": "", "name": "not-found", "source": "org/tree-fails"}
+            ]
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "skills": [
+                {"id": "no-slashes", "skillId": "nope", "name": "nope", "source": "other/empty"}
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    // 1. Explicit github skill path
+    let explicit = resolve_skills_sh_source_with(
+        "org/repo/skills/alpha",
+        &SkillsShTapFixture,
+        &client,
+        &api_base,
+        &index_url,
+        &search_url,
+    )
+    .await
+    .unwrap();
+    assert_eq!(explicit.branch, "main");
+    assert_eq!(explicit.skill_dir, "skills/alpha");
+
+    // 2. Registry index hit
+    let indexed = resolve_skills_sh_source_with(
+        "indexed",
+        &SkillsShTapFixture,
+        &client,
+        &api_base,
+        &index_url,
+        &search_url,
+    )
+    .await
+    .unwrap();
+    assert_eq!(indexed.skill_dir, "skills/alpha");
+
+    // 3. Search hit via skill_id (and skips empty source)
+    let by_skill_id = resolve_skills_sh_source_with(
+        "anything",
+        &SkillsShTapFixture,
+        &client,
+        &api_base,
+        &index_url,
+        &search_url,
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_skill_id.skill_dir, "skills/alpha");
+
+    // 4. Search hit via req_l fallback (hit.skill_id empty -> uses hit.name which misses, then req_l="beta" hits)
+    let by_req = resolve_skills_sh_source_with(
+        "beta",
+        &SkillsShTapFixture,
+        &client,
+        &api_base,
+        &index_url,
+        &search_url,
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_req.skill_dir, "skills/beta");
+
+    // 5. Search hit via parse_explicit_github_skill(&hit.id) even when tree retrieval fails
+    let by_hit_id = resolve_skills_sh_source_with(
+        "nomatch",
+        &SkillsShTapFixture,
+        &client,
+        &api_base,
+        &index_url,
+        &search_url,
+    )
+    .await
+    .unwrap();
+    assert_eq!(by_hit_id.branch, "develop");
+    assert_eq!(by_hit_id.skill_dir, "explicit-dir");
+
+    // 6. Search misses completely -> Unable to resolve
+    let err = resolve_skills_sh_source_with(
+        "missing-skill",
+        &SkillsShTapFixture,
+        &client,
+        &api_base,
+        &index_url,
+        &search_url,
+    )
+    .await
+    .unwrap_err();
+    assert!(config_message(err).contains("Unable to resolve skills.sh skill"));
+
+    // 7. Fallback router: skills.sh win, tap fallback win, and wrapper error on empty input
+    let (_, src_sh) = resolve_install_via_fallback_router_with(
+        "org/repo/skills/alpha",
+        &[],
+        &SkillsShTapFixture,
+        &client,
+        &api_base,
+        &index_url,
+        &search_url,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(src_sh, InstallFallbackSource::SkillsSh));
+
+    let (_, src_tap) = resolve_install_via_fallback_router_with(
+        "tap-only",
+        &["tap/repo".to_string()],
+        &SkillsShTapFixture,
+        &client,
+        &api_base,
+        &index_url,
+        &search_url,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(src_tap, InstallFallbackSource::Tap));
+
+    assert!(resolve_install_via_fallback_router(&client, "", &[])
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -368,4 +593,41 @@ async fn skills_sh_search_reports_http_and_payload_errors() {
             .unwrap_err();
         assert!(config_message(error).starts_with(expected));
     }
+}
+
+#[tokio::test]
+async fn official_skill_resolution_falls_through_when_index_dir_is_absent_from_tree() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let index_url = format!("{}/index.json", server.uri());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    Mock::given(method("GET"))
+        .and(path("/index.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "skills": [{
+                "identifier": "official/ghost-skill",
+                "name": "ghost-skill",
+                "description": "Missing from tree",
+                "source": "official",
+                "path": "skills/nonexistent-dir"
+            }]
+        })))
+        .expect(1..)
+        .mount(&server)
+        .await;
+
+    let err = resolve_official_skill_source_from_catalog(
+        "ghost-skill",
+        &OfficialCatalogFixture,
+        &client,
+        &index_url,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        config_message(err).contains("Official skill 'ghost-skill' not found"),
+        "expected official skill not found error"
+    );
 }

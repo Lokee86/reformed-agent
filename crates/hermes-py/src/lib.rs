@@ -341,23 +341,20 @@ pub fn expanduser(raw: &str) -> Result<PathBuf, String> {
     let end = raw[1..].find(seps).map_or(raw.len(), |i| i + 1);
     let (head, rest) = raw.split_at(end);
     let user = &head[1..];
-    let home = if cfg!(windows) {
-        windows_home(user)
-    } else {
-        posix_home(user)
-    };
+    #[cfg(windows)]
+    let home = windows_home(user);
+    #[cfg(not(windows))]
+    let home = posix_home(user);
     let home = home.ok_or_else(|| "Could not determine home directory.".to_string())?;
-    let home = if cfg!(windows) {
-        home
-    } else {
-        home.trim_end_matches('/').to_string()
-    };
+    #[cfg(not(windows))]
+    let home = home.trim_end_matches('/').to_string();
     let joined = home + rest;
     Ok(PathBuf::from(if joined.is_empty() { "/" } else { &joined }))
 }
 
 /// `posixpath.expanduser`: `$HOME` for `~` (else the current user's passwd
 /// entry, as `getpwuid(getuid())`), the named user's passwd entry otherwise.
+#[cfg(not(windows))]
 fn posix_home(user: &str) -> Option<String> {
     if user.is_empty() {
         if let Some(home) = std::env::var_os("HOME") {
@@ -392,13 +389,14 @@ fn current_uid() -> Option<u32> {
     std::fs::metadata("/proc/self").ok().map(|m| m.uid())
 }
 
-#[cfg(not(unix))]
+#[cfg(all(not(unix), not(windows)))]
 fn current_uid() -> Option<u32> {
     None
 }
 
 /// `ntpath.expanduser`: `%USERPROFILE%` (else `%HOMEDRIVE%%HOMEPATH%`), and
 /// for another user's name the sibling directory of that home.
+#[cfg(windows)]
 fn windows_home(user: &str) -> Option<String> {
     let home = match std::env::var("USERPROFILE") {
         Ok(profile) => profile,

@@ -1,6 +1,7 @@
 #[test]
 fn test_yolo_env_truthy_values_bypass_recoverable_confirmations() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
+    let _lock = crate::test_env::lock_env();
+    let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
     let _session = EnvGuard::remove("HERMES_SESSION_KEY");
     let _sudo = EnvGuard::remove("SUDO_PASSWORD");
     let manager = ApprovalManager::new();
@@ -17,7 +18,7 @@ fn test_yolo_env_truthy_values_bypass_recoverable_confirmations() {
 
 #[test]
 fn test_yolo_env_false_like_values_do_not_bypass() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
+    let _lock = crate::test_env::lock_env();
     let _session = EnvGuard::remove("HERMES_SESSION_KEY");
     let _sudo = EnvGuard::remove("SUDO_PASSWORD");
     let manager = ApprovalManager::new();
@@ -34,7 +35,7 @@ fn test_yolo_env_false_like_values_do_not_bypass() {
 
 #[test]
 fn test_cron_env_default_requires_confirmation_for_recoverable_commands() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
+    let _lock = crate::test_env::lock_env();
     let _session_key = EnvGuard::remove("HERMES_SESSION_KEY");
     let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
     let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -51,7 +52,7 @@ fn test_cron_env_default_requires_confirmation_for_recoverable_commands() {
 
 #[test]
 fn test_cron_env_approve_aliases_bypass_recoverable_only() {
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
+    let _lock = crate::test_env::lock_env();
     let _session_key = EnvGuard::remove("HERMES_SESSION_KEY");
     let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
     let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -114,7 +115,8 @@ fn test_cron_combined_guard_wins_over_gateway_origin() {
 fn test_session_scoped_yolo_only_bypasses_current_session() {
     let _guard = lock_test_state();
     reset_approval_state_unlocked();
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
+    let _lock = crate::test_env::lock_env();
+    let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
     let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
     let _sudo = EnvGuard::remove("SUDO_PASSWORD");
     let manager = ApprovalManager::new();
@@ -153,7 +155,8 @@ fn test_session_scoped_yolo_only_bypasses_current_session() {
 fn test_session_scoped_yolo_does_not_bypass_hardline_or_sudo_floor() {
     let _guard = lock_test_state();
     reset_approval_state_unlocked();
-    let _lock = TEST_ENV_LOCK.lock().unwrap();
+    let _lock = crate::test_env::lock_env();
+    let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
     let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
     let _sudo = EnvGuard::remove("SUDO_PASSWORD");
     let _session = EnvGuard::set("HERMES_SESSION_KEY", "session-a");
@@ -661,6 +664,7 @@ fn test_approval_observers_fire_on_gateway_resolution() {
     assert!(result.user_approved);
     assert!(unregister_approval_observer(observer_id));
     unregister_gateway_notify(session);
+    assert!(!GATEWAY_NOTIFY_CBS.lock().unwrap().contains_key(session));
     let events = events.lock().unwrap().clone();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].kind, ApprovalHookKind::PreApprovalRequest);

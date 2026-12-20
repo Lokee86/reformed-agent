@@ -96,6 +96,7 @@ mod refused_alias;
 mod roots;
 mod roots_case;
 mod roots_refused;
+mod sensitive;
 
 use fs::{
     etag, list_entries, mime_type, open_resolved, read_capped, stamp, verify_dir_containment,

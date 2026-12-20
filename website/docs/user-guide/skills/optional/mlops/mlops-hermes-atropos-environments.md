@@ -14,20 +14,22 @@ Build, test, and debug Hermes Agent RL environments for Atropos training. Covers
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/mlops/hermes-atropos-environments` |
+| Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/hermes-atropos-environments` |
 | Path | `optional-skills/mlops/hermes-atropos-environments` |
 | Version | `1.1.0` |
 | Author | Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
 | Tags | `atropos`, `rl`, `environments`, `training`, `reinforcement-learning`, `reward-functions` |
-| Related skills | [`axolotl`](/docs/user-guide/skills/bundled/mlops/mlops-training-axolotl), [`fine-tuning-with-trl`](/docs/user-guide/skills/bundled/mlops/mlops-training-trl-fine-tuning), `lm-evaluation-harness` |
+| Related skills | [`axolotl`](/user-guide/skills/optional/mlops/mlops-training-axolotl), [`fine-tuning-with-trl`](/user-guide/skills/optional/mlops/mlops-training-trl-fine-tuning), `lm-evaluation-harness` |
 
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
+
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 # Hermes Agent Atropos Environments
 

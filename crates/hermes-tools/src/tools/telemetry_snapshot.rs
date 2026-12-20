@@ -53,15 +53,7 @@ impl ToolHandler for TelemetrySnapshotHandler {
 
         match action.as_str() {
             "status" | "gates" | "lane" => {
-                let gates = repo_root
-                    .as_ref()
-                    .map(|root| telemetry_gate_snapshot(root))
-                    .unwrap_or_else(|| {
-                        json!({
-                            "status": "unknown",
-                            "reason": "repo_root_not_detected",
-                        })
-                    });
+                let gates = gates_snapshot(repo_root.as_deref());
                 Ok(json!({
                     "status": "ok",
                     "provider": provider,
@@ -125,6 +117,15 @@ impl ToolHandler for TelemetrySnapshotHandler {
             JsonSchema::object(props, vec![]),
         )
     }
+}
+
+fn gates_snapshot(repo_root: Option<&Path>) -> Value {
+    repo_root.map(telemetry_gate_snapshot).unwrap_or_else(|| {
+        json!({
+            "status": "unknown",
+            "reason": "repo_root_not_detected",
+        })
+    })
 }
 
 pub fn provider_health_snapshot(provider: &str) -> &'static str {
@@ -465,5 +466,9 @@ mod tests {
         assert_eq!(payload["provider_health"], "oauth-capable");
         assert_eq!(payload["gates"]["slash_parity"]["status"], "pass");
         assert_eq!(payload["lane_hints"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            gates_snapshot(None),
+            json!({"status": "unknown", "reason": "repo_root_not_detected"})
+        );
     }
 }

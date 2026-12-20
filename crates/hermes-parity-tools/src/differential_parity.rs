@@ -76,10 +76,8 @@ fn git_show_text_surface(
                 continue;
             }
         }
-        let listed = run_git(
-            repo_root,
-            &["ls-tree", "-r", "--name-only", git_ref, "--", path],
-        )?;
+        let ls_args = ["ls-tree", "-r", "--name-only", git_ref, "--", path];
+        let listed = run_git(repo_root, &ls_args)?;
         if !listed.ok || py::strip(&listed.stdout).is_empty() {
             continue;
         }
@@ -174,11 +172,9 @@ fn extract_slash_commands_from_rust(source: &str) -> Vec<String> {
     let name_re = Regex::new(r#"name:\s*"/([A-Za-z0-9_-]+)""#).expect("valid regex");
 
     let mut commands = BTreeSet::new();
-    if let Some(cap) = table_re.captures(source) {
-        if let Some(body) = cap.name("body") {
-            for hit in tuple_re.captures_iter(body.as_str()) {
-                commands.insert(hit[1].to_string());
-            }
+    if let Some(body) = table_re.captures(source).and_then(|cap| cap.name("body")) {
+        for hit in tuple_re.captures_iter(body.as_str()) {
+            commands.insert(hit[1].to_string());
         }
     }
     if commands.is_empty() {
@@ -294,14 +290,11 @@ fn collect_python_cli_surface(
 fn collect_cli_surface(repo_root: &Path, git_ref: &str) -> Result<Option<CliSurface>, String> {
     let cli_rs = git_show_file(repo_root, git_ref, "crates/hermes-cli/src/cli.rs")?;
     let main_rs = git_show_file(repo_root, git_ref, "crates/hermes-cli/src/main.rs")?;
-    let commands_rs = git_show_text_surface(
-        repo_root,
-        git_ref,
-        &[
-            "crates/hermes-cli/src/commands.rs",
-            "crates/hermes-cli/src/commands",
-        ],
-    )?;
+    let cmd_paths = [
+        "crates/hermes-cli/src/commands.rs",
+        "crates/hermes-cli/src/commands",
+    ];
+    let commands_rs = git_show_text_surface(repo_root, git_ref, &cmd_paths)?;
 
     let (Some(cli_rs), Some(main_rs), Some(commands_rs)) = (cli_rs, main_rs, commands_rs) else {
         return collect_python_cli_surface(repo_root, git_ref);
@@ -485,17 +478,12 @@ fn ahead_behind(
 ) -> Result<(i64, i64), String> {
     let range = format!("{local_ref}...{upstream_ref}");
     let res = run_git(repo_root, &["rev-list", "--left-right", "--count", &range])?;
-    if !res.ok {
-        return Ok((0, 0));
-    }
     let parts: Vec<&str> = res.stdout.split_whitespace().collect();
-    if parts.len() != 2 {
-        return Ok((0, 0));
-    }
-    match (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
-        (Ok(ahead), Ok(behind)) => Ok((ahead, behind)),
-        _ => Ok((0, 0)),
-    }
+    let counts = match parts.as_slice() {
+        [ahead, behind] if res.ok => ahead.parse().ok().zip(behind.parse().ok()),
+        _ => None,
+    };
+    Ok(counts.unwrap_or((0, 0)))
 }
 
 pub fn run(args: DifferentialParityArgs) -> Result<i32, String> {
@@ -638,17 +626,26 @@ COMMANDS = [
     CommandDef("notes",
         aliases=("journal", "notes"),
     ),
+    CommandDef("plain",
+        help="plain",
+    ),
 ]
 "#;
         assert_eq!(
             extract_slash_commands_from_python(definitions),
-            ["journal", "notes"]
+            ["journal", "notes", "plain"]
         );
 
         let literals = r#"COMMANDS = ["/notes", '/journal', "/notes"]"#;
         assert_eq!(
             extract_slash_commands_from_python(literals),
             ["journal", "notes"]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            ahead_behind(dir.path(), "HEAD", "missing-upstream-ref"),
+            Ok((0, 0))
         );
     }
 }

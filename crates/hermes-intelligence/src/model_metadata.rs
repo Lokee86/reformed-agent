@@ -9,7 +9,10 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
+use crate::context_engine::{count_content_tokens, is_image_content_block};
+use crate::media_input::is_audio_content_block;
 use crate::usage_pricing::format_token_count_compact;
 
 // ---------------------------------------------------------------------------
@@ -43,6 +46,10 @@ pub struct ModelMetadataEntry {
     pub pricing: Option<HashMap<String, f64>>,
     #[serde(default)]
     pub supports_vision: bool,
+    #[serde(default)]
+    pub supports_audio: bool,
+    #[serde(default)]
+    pub supports_video: bool,
     #[serde(default)]
     pub supports_tools: bool,
     #[serde(default)]
@@ -79,6 +86,8 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     // Older Claude
     ("claude", 200_000),
     // OpenAI
+    ("gpt-6.3-astra", 1_000_000),
+    ("gpt-6.3", 1_000_000),
     ("gpt-4.1", 1_047_576),
     ("gpt-5", 128_000),
     ("gpt-4", 128_000),
@@ -127,6 +136,22 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     // 1M window and the paid one with 262,144 (its model list, 17 November 2026).
     ("nemotron-3.5-lightning:free", 1_000_000),
     ("nemotron-3.5-lightning", 262_144),
+    // Reka's agent models, as the upstream Reka provider plugin bundles them
+    // (its /v1/models listing of 2 December 2026). Full ids, so the shorter
+    // `qwen`, `glm` and `deepseek` family rows do not win.
+    ("qwen3.8-27b", 262_144),
+    ("glm5.3-flash", 1_048_576),
+    ("deepseek41-flash", 1_048_576),
+    ("qwen3.6-27b", 262_144),
+    // bf16.ai's uncensored models and smart routers (1M context window).
+    // Full ids, so the shorter `deepseek`, `qwen`, `glm` and `kimi` family rows do not win.
+    ("deepseek/deepseek-v4.1-flash-uncensored", 1_048_576),
+    ("deepseek/deepseek-v4.1-flash-uncensored-fast", 1_048_576),
+    ("qwen/qwen4-35b-a3b-uncensored", 1_048_576),
+    ("zai-org/glm-5.3-flash-uncensored", 1_048_576),
+    ("zai-org/glm-5.3-uncensored", 1_048_576),
+    ("moonshotai/kimi-k3.1-pro-uncensored", 1_048_576),
+    ("bf16/auto", 1_048_576),
 ];
 
 // ---------------------------------------------------------------------------
@@ -148,9 +173,24 @@ pub struct ModelInfo {
     pub output_cost_per_million: Option<f64>,
 }
 
+/// Curated bf16.ai models and their vision capability, aligned with
+/// `GET https://api.bf16.ai/v1/models` (1M context, 131K max output, tools + reasoning).
+const BF16_KNOWN_MODELS: &[(&str, bool)] = &[
+    ("deepseek/deepseek-v4.1-flash-uncensored", true),
+    ("deepseek/deepseek-v4.1-flash-uncensored-fast", true),
+    ("qwen/qwen4-35b-a3b-uncensored", true),
+    ("zai-org/glm-5.3-flash-uncensored", true),
+    ("zai-org/glm-5.3-uncensored", false),
+    ("moonshotai/kimi-k3.1-pro-uncensored", true),
+    ("bf16/auto", true),
+    ("bf16/auto:fast", true),
+    ("bf16/auto:coding", true),
+    ("bf16/auto:reasoning", true),
+];
+
 /// Static database of well-known models.
 pub fn known_models() -> Vec<ModelInfo> {
-    vec![
+    let mut models = vec![
         ModelInfo {
             name: "gpt-4o".into(),
             provider: "openai".into(),
@@ -379,7 +419,24 @@ pub fn known_models() -> Vec<ModelInfo> {
             input_cost_per_million: Some(0.55),
             output_cost_per_million: Some(2.19),
         },
-    ]
+    ];
+    models.extend(
+        BF16_KNOWN_MODELS
+            .iter()
+            .map(|&(name, supports_vision)| ModelInfo {
+                name: name.into(),
+                provider: "bf16".into(),
+                context_window: 1_048_576,
+                max_output_tokens: Some(131_072),
+                supports_vision,
+                supports_tools: true,
+                supports_streaming: true,
+                supports_reasoning: true,
+                input_cost_per_million: None,
+                output_cost_per_million: None,
+            }),
+    );
+    models
 }
 
 // ---------------------------------------------------------------------------
@@ -467,7 +524,13 @@ pub fn estimate_tokens_rough(text: &str) -> u64 {
 
 /// Rough token estimate for a serialized message list.
 pub fn estimate_messages_tokens_rough(messages: &[serde_json::Value]) -> u64 {
-    messages.iter().map(estimate_message_tokens_rough).sum()
+    messages
+        .iter()
+        .map(|message| {
+            let (envelope, tokens) = message_parts(message, |_| true);
+            estimate_tokens_rough(&envelope) + tokens
+        })
+        .sum()
 }
 
 /// Rough token estimate for a full request (messages + system + tools).
@@ -476,12 +539,22 @@ pub fn estimate_request_tokens_rough(
     system_prompt: &str,
     tools: Option<&[serde_json::Value]>,
 ) -> u64 {
-    let mut total_chars = system_prompt.len();
-    total_chars += messages.iter().map(|m| m.to_string().len()).sum::<usize>();
-    if let Some(tools) = tools {
-        total_chars += tools.iter().map(|t| t.to_string().len()).sum::<usize>();
+    let mut bytes = system_prompt.len();
+    let mut block_tokens = 0;
+    for message in messages {
+        // Retain byte accounting for ordinary text requests and tool definitions.
+        let (envelope, tokens) = message_parts(message, |parts| {
+            parts
+                .iter()
+                .any(|p| is_image_content_block(p) || is_audio_content_block(p))
+        });
+        bytes += envelope.len();
+        block_tokens += tokens;
     }
-    (total_chars as u64).div_ceil(4)
+    if let Some(tools) = tools {
+        bytes += tools.iter().map(|t| t.to_string().len()).sum::<usize>();
+    }
+    (bytes as u64).div_ceil(4) + block_tokens
 }
 
 /// Build a user-facing warning when a model switch will likely require
@@ -531,45 +604,29 @@ pub fn build_model_switch_preflight_warning(
     ))
 }
 
-fn estimate_message_tokens_rough(message: &serde_json::Value) -> u64 {
-    let Some(parts) = message.get("content").and_then(serde_json::Value::as_array) else {
-        return estimate_tokens_rough(&message.to_string());
+// Serialise other fields normally, but never clone or serialise encoded media.
+fn message_parts(message: &Value, split: impl FnOnce(&[Value]) -> bool) -> (String, u64) {
+    let (Some(fields), Some(content @ Value::Array(parts))) =
+        (message.as_object(), message.get("content"))
+    else {
+        return (message.to_string(), 0);
     };
-
-    let mut envelope = message.clone();
-    if let Some(obj) = envelope.as_object_mut() {
-        obj.insert(
-            "content".to_string(),
-            serde_json::Value::String(String::new()),
-        );
+    if !split(parts) {
+        return (message.to_string(), 0);
     }
-
-    estimate_tokens_rough(&envelope.to_string()) + estimate_content_tokens_rough(parts)
-}
-
-fn estimate_content_tokens_rough(parts: &[serde_json::Value]) -> u64 {
-    parts
-        .iter()
-        .map(|part| {
-            if is_image_content_block(part) {
-                return IMAGE_TOKEN_ESTIMATE;
-            }
-            if let Some(text) = part.as_str() {
-                return estimate_tokens_rough(text);
-            }
-            if let Some(text) = part.get("text").and_then(|value| value.as_str()) {
-                return estimate_tokens_rough(text);
-            }
-            estimate_tokens_rough(&part.to_string())
-        })
-        .sum()
-}
-
-fn is_image_content_block(part: &serde_json::Value) -> bool {
-    matches!(
-        part.get("type").and_then(|value| value.as_str()),
-        Some("image") | Some("image_url") | Some("input_image")
-    ) || part.get("image_url").is_some()
+    let mut envelope = serde_json::Map::new();
+    for (key, value) in fields {
+        let field = if key == "content" {
+            Value::from("")
+        } else {
+            value.clone()
+        };
+        envelope.insert(key.clone(), field);
+    }
+    (
+        Value::Object(envelope).to_string(),
+        count_content_tokens(content),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -650,6 +707,10 @@ pub fn infer_provider_from_url(base_url: &str) -> Option<&'static str> {
         ("api.deepinfra.com", "deepinfra"),
         ("api.fireworks.ai", "fireworks"),
         ("api.upstage.ai", "upstage"),
+        ("api.inference.wandb.ai", "coreweave"),
+        ("api.together.ai", "together"),
+        ("api.reka.ai", "reka"),
+        ("api.bf16.ai", "bf16"),
     ];
 
     for (pattern, provider) in mappings {
@@ -804,6 +865,36 @@ mod tests {
     }
 
     #[test]
+    fn reka_models_take_their_own_context_lengths() {
+        for (model, context) in [
+            ("qwen3.8-27b", 262_144),
+            ("glm5.3-flash", 1_048_576),
+            ("deepseek41-flash", 1_048_576),
+            ("qwen3.6-27b", 262_144),
+        ] {
+            assert_eq!(get_model_context_length(model), context, "{model}");
+        }
+    }
+
+    #[test]
+    fn bf16_models_take_their_own_context_lengths() {
+        for model in [
+            "deepseek/deepseek-v4.1-flash-uncensored",
+            "deepseek/deepseek-v4.1-flash-uncensored-fast",
+            "qwen/qwen4-35b-a3b-uncensored",
+            "zai-org/glm-5.3-flash-uncensored",
+            "zai-org/glm-5.3-uncensored",
+            "moonshotai/kimi-k3.1-pro-uncensored",
+            "bf16/auto",
+            "bf16/auto:fast",
+            "bf16/auto:coding",
+            "bf16/auto:reasoning",
+        ] {
+            assert_eq!(get_model_context_length(model), 1_048_576, "{model}");
+        }
+    }
+
+    #[test]
     fn free_nemotron_lightning_has_its_own_context_length() {
         assert_eq!(
             get_model_context_length("nvidia/nemotron-3.5-lightning:free"),
@@ -822,6 +913,53 @@ mod tests {
         assert_eq!(estimate_tokens_rough("hello world"), 3); // 11 chars -> 3
         assert_eq!(estimate_tokens_rough("hi"), 1); // 2 chars -> ceiling(5/4) = 1
         assert_eq!(estimate_tokens_rough("你好世界"), 1); // 4 Unicode chars -> 1
+    }
+
+    #[test]
+    fn media_estimates_ignore_encoded_payloads_and_keep_message_metadata() {
+        use serde_json::json;
+        let envelope = json!({"role":"user", "name":"fixture", "content":""});
+        let expected =
+            estimate_tokens_rough(&envelope.to_string()) + IMAGE_TOKEN_ESTIMATE + 125 + 1;
+        for data in ["YQ==".to_owned(), "AAAA".repeat(16_384)] {
+            let messages = [json!({"role":"user","name":"fixture","content":[
+                {"type":"input_audio", "input_audio":{"data":data, "duration_secs":12.5}},
+                {"type":"image_url","image_url":{"url":"data:fixture"}},
+                {"text":"note"}
+            ]})];
+            assert_eq!(estimate_messages_tokens_rough(&messages), expected);
+        }
+    }
+
+    #[test]
+    fn request_usage_counts_media_with_prompt_and_tool_bytes() {
+        use serde_json::json;
+        let messages = [json!({"role":"user","content":[
+            {"type":"audio", "duration_secs":3.5, "data":"AAAA".repeat(16_384)},
+            {"type":"input_audio","input_audio":{"data":"YQ=="}}
+        ]})];
+        let tools = [json!({"name": "search"})];
+        let overhead = json!({"role":"user","content":""}).to_string().len()
+            + "note".len()
+            + tools[0].to_string().len();
+        assert_eq!(
+            estimate_request_tokens_rough(&messages, "note", Some(&tools)),
+            (overhead as u64).div_ceil(4) + 35 + 100
+        );
+    }
+
+    #[test]
+    fn text_requests_keep_combined_byte_rounding() {
+        use serde_json::json;
+        let messages = [
+            json!({"role":"user", "content":["éééé", {"text":"unit"}]}),
+            json!("end"),
+        ];
+        let bytes = messages.iter().map(|m| m.to_string().len()).sum::<usize>();
+        assert_eq!(
+            estimate_request_tokens_rough(&messages, "a", None),
+            (bytes as u64 + 1).div_ceil(4)
+        );
     }
 
     #[test]
@@ -863,6 +1001,7 @@ mod tests {
             ]
         })];
         let estimate = estimate_messages_tokens_rough(&messages);
+        assert_eq!(estimate_request_tokens_rough(&messages, "", None), estimate);
         assert!(estimate >= IMAGE_TOKEN_ESTIMATE);
         assert!(
             estimate < 5_000,
@@ -902,6 +1041,37 @@ mod tests {
         assert_eq!(mimo.provider, "xiaomi");
         assert_eq!(mimo.context_window, 1_000_000);
         assert!(mimo.supports_vision);
+    }
+
+    #[test]
+    fn bf16_known_models_report_accurate_capabilities() {
+        for (model, expect_vision) in [
+            ("deepseek/deepseek-v4.1-flash-uncensored", true),
+            ("deepseek/deepseek-v4.1-flash-uncensored-fast", true),
+            ("qwen/qwen4-35b-a3b-uncensored", true),
+            ("zai-org/glm-5.3-flash-uncensored", true),
+            ("zai-org/glm-5.3-uncensored", false),
+            ("moonshotai/kimi-k3.1-pro-uncensored", true),
+            ("bf16/auto", true),
+            ("bf16/auto:fast", true),
+            ("bf16/auto:coding", true),
+            ("bf16/auto:reasoning", true),
+        ] {
+            let qualified = format!("bf16:{model}");
+            for lookup in [model, qualified.as_str()] {
+                let info = get_model_info(lookup).expect(lookup);
+                assert_eq!(info.name, model, "{lookup}");
+                assert_eq!(info.provider, "bf16", "{lookup}");
+                assert_eq!(info.context_window, 1_048_576, "{lookup}");
+                assert_eq!(info.max_output_tokens, Some(131_072), "{lookup}");
+                assert_eq!(info.supports_vision, expect_vision, "{lookup}");
+                assert!(info.supports_tools, "{lookup}");
+                assert!(info.supports_streaming, "{lookup}");
+                assert!(info.supports_reasoning, "{lookup}");
+                assert_eq!(supports_vision(lookup), expect_vision, "{lookup}");
+                assert_eq!(max_output_tokens(lookup), Some(131_072), "{lookup}");
+            }
+        }
     }
 
     #[test]
@@ -1005,7 +1175,31 @@ mod tests {
             infer_provider_from_url("https://tokenhub.tencentmaas.com/v1"),
             Some("tencent-tokenhub")
         );
+        for (url, provider) in [
+            ("https://api.inference.wandb.ai/v1", "coreweave"),
+            ("https://api.together.ai/v1", "together"),
+            ("https://api.reka.ai/v1", "reka"),
+            ("https://api.bf16.ai/v1", "bf16"),
+        ] {
+            assert_eq!(infer_provider_from_url(url), Some(provider), "{url}");
+        }
         assert_eq!(infer_provider_from_url("http://localhost:8080"), None);
+    }
+
+    #[test]
+    fn is_local_endpoint_handles_blank_ipv6_and_invalid_dotted_hosts() {
+        assert!(!is_local_endpoint("   "));
+        // Bare IPv6 text with a dotted tail fails URL parsing and reaches the IP checks.
+        assert!(is_local_endpoint("fe80::1.2.3.4"));
+        assert!(is_local_endpoint("fd00::1.2.3.4"));
+        assert!(!is_local_endpoint("2001:db8::1.2.3.4"));
+        // Dotted IPv4-like hosts that are not valid addresses.
+        assert!(is_local_endpoint("10.0.0.999"));
+        assert!(is_local_endpoint("172.20.0.999"));
+        assert!(is_local_endpoint("192.168.1.999"));
+        assert!(is_local_endpoint("100.64.0.999"));
+        assert!(!is_local_endpoint("8.8.8.999"));
+        assert!(!is_local_endpoint("a.b.c.d"));
     }
 
     #[test]

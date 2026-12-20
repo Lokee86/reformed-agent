@@ -23,6 +23,12 @@ fn list_session_snapshot_entries_filters_non_json_and_directories() {
     std::fs::write(dir.path().join("notes.txt"), b"hello").expect("write txt");
     std::fs::write(dir.path().join("noext"), b"x").expect("write noext");
     std::fs::create_dir(dir.path().join("subdir.json")).expect("create dir");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        dir.path().join("missing-target"),
+        dir.path().join("broken.json"),
+    )
+    .expect("create broken symlink");
 
     let entries = list_session_snapshot_entries(dir.path());
     assert_eq!(entries.len(), 1);
@@ -40,17 +46,17 @@ fn available_disk_space_bytes_nonexistent_path_is_none() {
 #[test]
 fn merge_usage_stats_sums_costs_when_both_present() {
     let prev = UsageStats {
-        prompt_tokens: 10, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        prompt_tokens: 10,    // nosemgrep: codacy.yaml.security.hard-coded-tokens
         completion_tokens: 5, // nosemgrep: codacy.yaml.security.hard-coded-tokens
-        total_tokens: 15, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        total_tokens: 15,     // nosemgrep: codacy.yaml.security.hard-coded-tokens
         estimated_cost: Some(0.5),
         cache_read_tokens: 1, // nosemgrep: codacy.yaml.security.hard-coded-tokens
         cache_write_tokens: 2, // nosemgrep: codacy.yaml.security.hard-coded-tokens
     };
     let new = UsageStats {
-        prompt_tokens: 3, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        prompt_tokens: 3,     // nosemgrep: codacy.yaml.security.hard-coded-tokens
         completion_tokens: 4, // nosemgrep: codacy.yaml.security.hard-coded-tokens
-        total_tokens: 7, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        total_tokens: 7,      // nosemgrep: codacy.yaml.security.hard-coded-tokens
         estimated_cost: Some(0.25),
         cache_read_tokens: 3, // nosemgrep: codacy.yaml.security.hard-coded-tokens
         cache_write_tokens: 4, // nosemgrep: codacy.yaml.security.hard-coded-tokens
@@ -67,17 +73,17 @@ fn merge_usage_stats_sums_costs_when_both_present() {
 #[test]
 fn merge_usage_stats_takes_new_cost_when_previous_missing() {
     let prev = UsageStats {
-        prompt_tokens: 1, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        prompt_tokens: 1,     // nosemgrep: codacy.yaml.security.hard-coded-tokens
         completion_tokens: 1, // nosemgrep: codacy.yaml.security.hard-coded-tokens
-        total_tokens: 2, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        total_tokens: 2,      // nosemgrep: codacy.yaml.security.hard-coded-tokens
         estimated_cost: None,
         cache_read_tokens: 0, // nosemgrep: codacy.yaml.security.hard-coded-tokens
         cache_write_tokens: 0, // nosemgrep: codacy.yaml.security.hard-coded-tokens
     };
     let new = UsageStats {
-        prompt_tokens: 2, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        prompt_tokens: 2,     // nosemgrep: codacy.yaml.security.hard-coded-tokens
         completion_tokens: 2, // nosemgrep: codacy.yaml.security.hard-coded-tokens
-        total_tokens: 4, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        total_tokens: 4,      // nosemgrep: codacy.yaml.security.hard-coded-tokens
         estimated_cost: Some(1.5),
         cache_read_tokens: 0,
         cache_write_tokens: 0,
@@ -92,7 +98,7 @@ fn merge_usage_stats_keeps_none_when_both_costs_missing() {
     let prev = UsageStats {
         prompt_tokens: 1,
         completion_tokens: 0, // nosemgrep: codacy.yaml.security.hard-coded-tokens
-        total_tokens: 1, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        total_tokens: 1,      // nosemgrep: codacy.yaml.security.hard-coded-tokens
         estimated_cost: None,
         cache_read_tokens: 0,
         cache_write_tokens: 0,

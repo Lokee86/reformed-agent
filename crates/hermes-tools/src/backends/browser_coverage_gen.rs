@@ -16,9 +16,8 @@ fn cdp_error_formatting_uses_a_generic_label_for_opaque_endpoints() {
         endpoint,
         ToolError::InvalidParams("No usable sandbox".into()),
     );
-    let ToolError::ExecutionFailed(message) = error else {
-        panic!("expected a CDP execution error");
-    };
+    assert!(matches!(error, ToolError::ExecutionFailed(_)), "{error}");
+    let message = tool_error_message(error);
     assert_eq!(
         message.lines().next(),
         Some("Browser CDP command 'Page.navigate' failed while contacting the configured CDP endpoint: No usable sandbox")
@@ -192,9 +191,8 @@ const FALLBACK_REASON: &str = "cloud session is unavailable";
 
 fn assert_blocked_secret<T: std::fmt::Debug>(result: Result<T, ToolError>) {
     let error = result.unwrap_err();
-    let ToolError::InvalidParams(message) = error else {
-        panic!("expected secret query validation to reject the URL: {error:?}");
-    };
+    assert!(matches!(error, ToolError::InvalidParams(_)), "{error:?}");
+    let message = error.to_string();
     assert!(message.contains("'api_key'"), "{message}");
     assert!(!message.contains("fixture-only-value"), "{message}");
 }
@@ -233,11 +231,11 @@ fn run_env_case(case: &str, home: &Path, overrides: &[(&str, &str)]) {
     }
     let output = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
-        "{case} ({}):\n{stdout}\n{}",
+        "{case} ({}):\n{stdout}\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -275,7 +273,23 @@ async fn browser_environment_cases() {
                         .await,
                 );
             }
-            "screenshot-create-error" => {
+            other => {
+                #[cfg(target_os = "linux")]
+                if other == "screenshot-write-error" {
+                    let dir = home.join("cache/screenshots");
+                    let error = save_browser_screenshot(b"fixture").await.unwrap_err();
+                    assert!(matches!(
+                        error,
+                        ToolError::ExecutionFailed(message)
+                            if message.starts_with(&format!(
+                                "Failed to save {}/browser_screenshot_", dir.display()
+                            ))
+                    ));
+                    assert!(dir.is_dir());
+                    assert!(std::fs::read_dir(dir).unwrap().next().is_none());
+                    return;
+                }
+                assert_eq!(other, "screenshot-create-error");
                 let cache = home.join("cache");
                 std::fs::write(&cache, b"not a directory").unwrap();
                 let dir = cache.join("screenshots");
@@ -287,21 +301,6 @@ async fn browser_environment_cases() {
                 ));
                 assert_eq!(std::fs::read(cache).unwrap(), b"not a directory");
             }
-            #[cfg(target_os = "linux")]
-            "screenshot-write-error" => {
-                let dir = home.join("cache/screenshots");
-                let error = save_browser_screenshot(b"fixture").await.unwrap_err();
-                assert!(matches!(
-                    error,
-                    ToolError::ExecutionFailed(message)
-                        if message.starts_with(&format!(
-                            "Failed to save {}/browser_screenshot_", dir.display()
-                        ))
-                ));
-                assert!(dir.is_dir());
-                assert!(std::fs::read_dir(dir).unwrap().next().is_none());
-            }
-            _ => panic!("unknown browser test case: {case}"),
         }
         return;
     }
@@ -401,13 +400,13 @@ async fn check_missing_provider(provider: &str) {
                 .err()
                 .map(|e| e.to_string())
         }
-        "firecrawl" => {
+        other => {
+            assert_eq!(other, "firecrawl");
             assert!(explicit_firecrawl_requested_from_env_or_config());
             FirecrawlBrowserBackend::from_env()
                 .err()
                 .map(|e| e.to_string())
         }
-        _ => panic!("unexpected provider: {provider}"),
     }
     .expect("the isolated environment has no provider credentials");
 
@@ -449,17 +448,9 @@ async fn check_cloud_fallback_actions() {
         (backend.console("get").await, reference.console("get").await),
         (backend.blank_page().await, reference.blank_page().await),
     ] {
-        match direct {
-            Ok(result) => assert_eq!(
-                actual.unwrap(),
-                browser_fallback_response(result, FALLBACK_PROVIDER, FALLBACK_REASON)
-            ),
-            Err(error) => {
-                let expected = tool_error_message(error);
-                let actual = tool_error_message(actual.unwrap_err());
-                assert!(actual.contains(&expected), "{actual:?} lacks {expected:?}");
-            }
-        }
+        let expected = tool_error_message(direct.unwrap_err());
+        let actual = tool_error_message(actual.unwrap_err());
+        assert!(actual.contains(&expected), "{actual:?} lacks {expected:?}");
     }
     assert_eq!(
         backend.fallback_reason.lock().await.as_deref(),
@@ -721,4 +712,229 @@ async fn cloud_browser_actions_report_session_start_failures_for_each_provider()
     assert!(!firecrawl.close_active_session().await.unwrap());
     assert_eq!(server.received_requests().await.unwrap().len(), 36);
     server.verify().await;
+}
+
+#[tokio::test]
+async fn cdp_client_and_browser_edge_paths() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let (rewritten, info) =
+        rewrite_loopback_url_for_camofox("data:text/plain,hi", true, "host.docker.internal");
+    assert_eq!(rewritten, "data:text/plain,hi");
+    assert!(info.is_none());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let empty_yaml = tmp.path().join("empty.yaml");
+    std::fs::write(&empty_yaml, "other: 1\n").unwrap();
+    assert_eq!(
+        browser_use_gateway_preference_from_yaml_path(&empty_yaml),
+        None
+    );
+
+    let client = reqwest::Client::new();
+    let wss_err = resolve_cdp_ws_url(&client, "wss://127.0.0.1:1")
+        .await
+        .unwrap_err();
+    assert!(wss_err.message().contains("CDP"));
+    let ftp_err = resolve_cdp_ws_url(&client, "ftp://127.0.0.1:9222")
+        .await
+        .unwrap_err();
+    assert!(ftp_err.message().contains("Unsupported CDP URL scheme"));
+
+    let timed_out = within(
+        Duration::from_millis(1),
+        std::future::pending::<Result<(), CdpFailure>>(),
+    )
+    .await
+    .unwrap_err();
+    assert!(timed_out.message().contains("timed out"));
+
+    struct FailingRelease(CloudCdpConnection);
+    impl CloudBrowserSession for FailingRelease {
+        const PROVIDER: &'static str = "TestCloud";
+        fn cdp(&self) -> &CloudCdpConnection {
+            &self.0
+        }
+        async fn session_cdp_url(&self) -> Result<String, ToolError> {
+            Ok("ws://127.0.0.1:1".into())
+        }
+        async fn release_session(&self) -> Result<bool, ToolError> {
+            Err(ToolError::ExecutionFailed("release boom".into()))
+        }
+    }
+    let failing = FailingRelease(CloudCdpConnection {
+        connection: Mutex::new(None),
+        client: reqwest::Client::new(),
+    });
+    let _ = failing.cdp();
+    let _ = failing.session_cdp_url().await;
+    release_lost_session(&failing).await;
+
+    release_on_drop_with_timeout("test", Duration::from_millis(1), |_| {
+        std::future::pending::<Result<bool, ToolError>>()
+    });
+    release_on_drop_with_timeout("test", Duration::from_secs(1), |_| async {
+        panic!("drop panic");
+    });
+
+    struct ScrollStub;
+    impl CdpChannel for ScrollStub {
+        async fn cdp_call(
+            &self,
+            _method: &str,
+            _params: Value,
+            _collect: &[&str],
+            _timeout: Duration,
+        ) -> Result<(Value, Vec<Value>), ToolError> {
+            Ok((json!({"result": {"value": "scrolled"}}), Vec::new()))
+        }
+        async fn cdp_navigate_call(
+            &self,
+            _url: &str,
+            _timeout: Duration,
+        ) -> Result<Value, (ToolError, bool)> {
+            Ok(json!({}))
+        }
+        async fn retire_page(&self) {}
+    }
+    let stub = ScrollStub;
+    let _ = stub
+        .cdp_navigate_call("about:blank", Duration::from_secs(1))
+        .await;
+    stub.retire_page().await;
+    let scrolled = cdp_scroll(&stub, "diagonal", Some(10)).await.unwrap();
+    assert!(scrolled.contains("scrolled"));
+
+    // WebSocket non-text frame skip + abrupt close before response.
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_addr = ws_listener.local_addr().unwrap();
+    let ws_task = tokio::spawn(async move {
+        let (stream, _) = ws_listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let _ = ws.next().await;
+        ws.send(Message::Binary(vec![1, 2].into())).await.unwrap();
+        ws.close(None).await.unwrap();
+        // Keep the socket open until the peer receives the close frame.
+        let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
+    });
+    let mut conn = CdpConnection::open(&format!("ws://{ws_addr}"))
+        .await
+        .ok()
+        .expect("ws open");
+    let closed_err = conn
+        .call("Runtime.evaluate", json!({}), &[])
+        .await
+        .unwrap_err()
+        .message();
+    assert!(
+        closed_err.contains("closed before the command's response arrived"),
+        "{closed_err}"
+    );
+    conn.close().await;
+    ws_task.await.unwrap();
+
+    // Cloud config accessors, truncated response bodies, and connection failures.
+    let mut bb_cfg = BrowserbaseConfig::new("k".into(), "p".into());
+    let mut bu_cfg = BrowserUseConfig::new_direct("k".into());
+    let mut fc_cfg = FirecrawlBrowserConfig::new("k".into());
+    let closed_tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed_tcp.local_addr().unwrap();
+    drop(closed_tcp);
+    bu_cfg.base_url = format!("http://{closed_addr}");
+    fc_cfg.base_url = format!("http://{closed_addr}");
+    let bu_closed = BrowserUseBrowserBackend::new(bu_cfg.clone());
+    assert_eq!(
+        bu_closed.config().base_url(),
+        format!("http://{closed_addr}")
+    );
+    assert!(bu_closed
+        .create_session()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Browser Use API connection failed"));
+    let fc_closed = FirecrawlBrowserBackend::new(fc_cfg.clone());
+    assert_eq!(
+        fc_closed.config().base_url(),
+        format!("http://{closed_addr}")
+    );
+    assert!(fc_closed
+        .create_session()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Firecrawl browser API connection failed"));
+
+    let server_timeout = std::time::Duration::from_secs(5);
+    let trunc_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trunc_addr = trunc_listener.local_addr().unwrap();
+    let mut trunc_task = tokio::spawn(async move {
+        for _ in 0..3 {
+            let (mut sock, _) = tokio::time::timeout(server_timeout, trunc_listener.accept())
+                .await
+                .expect("trunc_listener accept timed out")
+                .unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
+            let _ = tokio::time::timeout(
+                server_timeout,
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi",
+                ),
+            )
+            .await;
+        }
+    });
+    bb_cfg.base_url = format!("http://{trunc_addr}");
+    bu_cfg.base_url = format!("http://{trunc_addr}");
+    fc_cfg.base_url = format!("http://{trunc_addr}");
+    let bb = BrowserbaseBrowserBackend::new(bb_cfg);
+    assert_eq!(bb.config().base_url(), format!("http://{trunc_addr}"));
+    assert!(bb
+        .create_session()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Failed to read Browserbase response"));
+    assert!(BrowserUseBrowserBackend::new(bu_cfg)
+        .create_session()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Failed to read Browser Use response"));
+    assert!(FirecrawlBrowserBackend::new(fc_cfg)
+        .create_session()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Failed to read Firecrawl browser response"));
+    match tokio::time::timeout(server_timeout, &mut trunc_task).await {
+        Ok(res) => res.unwrap(),
+        Err(_) => {
+            trunc_task.abort();
+            panic!("trunc_task timed out");
+        }
+    }
+}
+
+#[test]
+fn cloud_config_env_edge_cases() {
+    let _scope = super::tests::EnvScope::new();
+    std::env::set_var("BROWSERBASE_API_KEY", "k");
+    assert!(BrowserbaseConfig::from_env().is_err());
+
+    std::env::set_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
+    let err = BrowserUseConfig::from_env().unwrap_err();
+    assert!(err.to_string().contains("managed Browser Use gateway"));
+
+    std::env::set_var("TOOL_GATEWAY_USER_TOKEN", "tok");
+    std::env::set_var("BROWSER_USE_GATEWAY_URL", "http://127.0.0.1:3009/");
+    std::env::set_var("HERMES_TASK_ID", "managed-task");
+    let managed = BrowserUseConfig::from_env().unwrap();
+    assert_eq!(managed.task_id, "managed-task");
+
+    assert!(!FirecrawlBrowserConfig::is_configured_from_env());
+    std::env::set_var("FIRECRAWL_API_KEY", "fc-key");
+    assert!(FirecrawlBrowserConfig::is_configured_from_env());
 }

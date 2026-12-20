@@ -271,23 +271,16 @@ fn resolve_cron_script_path(raw: &str) -> Result<Option<PathBuf>, CronError> {
         scripts_dir.join(path)
     };
 
-    if !candidate.exists() {
-        return Err(CronError::InvalidJob(format!(
-            "cron script not found: {}",
+    let canonical_candidate = fs::canonicalize(&candidate).map_err(|e| {
+        CronError::InvalidJob(format!(
+            "cron script not found: {} ({e})",
             candidate.display()
-        )));
-    }
-
+        ))
+    })?;
     let canonical_scripts_dir = fs::canonicalize(&scripts_dir).map_err(|e| {
         CronError::InvalidJob(format!(
             "Hermes scripts directory {} is not available: {e}",
             scripts_dir.display()
-        ))
-    })?;
-    let canonical_candidate = fs::canonicalize(&candidate).map_err(|e| {
-        CronError::InvalidJob(format!(
-            "failed to resolve cron script {}: {e}",
-            candidate.display()
         ))
     })?;
 
@@ -495,6 +488,8 @@ fn build_cron_skill_prompt(identifiers: &[String]) -> Result<Option<String>, Cro
 type RunTools =
     dyn Fn() -> (Arc<ToolRegistry>, Option<Vec<ToolSchema>>, SharedBrowser) + Send + Sync;
 
+type InboxAckHook = dyn Fn(&crate::inbox::InboxItem) -> Result<(), CronError> + Send + Sync;
+
 /// Executes cron jobs by spinning up a fresh agent loop for each invocation.
 pub struct CronRunner {
     /// LLM provider for agent completions.
@@ -503,6 +498,10 @@ pub struct CronRunner {
     tool_registry: Arc<ToolRegistry>,
     /// When set, each run uses these tools in place of `tool_registry`'s.
     run_tools: Option<Box<RunTools>>,
+    /// Optional durable Inbox delivery storage configuration.
+    inbox_config: Option<crate::inbox::InboxDeliveryConfig>,
+    /// Optional acknowledgement hook invoked during two-phase Inbox publication/replay.
+    inbox_ack: Option<Arc<InboxAckHook>>,
 }
 
 impl CronRunner {
@@ -512,7 +511,52 @@ impl CronRunner {
             llm_provider,
             tool_registry,
             run_tools: None,
+            inbox_config: None,
+            inbox_ack: None,
         }
+    }
+
+    /// Configure durable profile Inbox storage and limits for [`DeliverTarget::Inbox`].
+    pub fn with_inbox_config(mut self, config: crate::inbox::InboxDeliveryConfig) -> Self {
+        self.inbox_config = Some(config);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_inbox_ack<F>(mut self, ack: F) -> Self
+    where
+        F: Fn(&crate::inbox::InboxItem) -> Result<(), CronError> + Send + Sync + 'static,
+    {
+        self.inbox_ack = Some(Arc::new(ack));
+        self
+    }
+
+    fn resolved_inbox_config(&self) -> crate::inbox::InboxDeliveryConfig {
+        self.inbox_config.clone().unwrap_or_else(|| {
+            crate::inbox::InboxDeliveryConfig::for_cron_dir(
+                &hermes_config::hermes_home().join("cron"),
+            )
+        })
+    }
+
+    pub(crate) fn replay_pending_inbox(&self) -> Result<usize, CronError> {
+        let config = self.resolved_inbox_config();
+        let exists = config
+            .db_path
+            .try_exists()
+            .map_err(crate::inbox::InboxError::Io)?;
+        if !exists {
+            return Ok(0);
+        }
+        let ack = self.inbox_ack.as_deref();
+        let committed = crate::inbox::replay_pending_inbox_publications_for_profile(
+            &config,
+            |item| match ack {
+                Some(cb) => cb(item),
+                None => Ok(()),
+            },
+        )?;
+        Ok(committed.len())
     }
 
     /// Give each job run its own tools and browser from `run_tools`, so no
@@ -554,27 +598,28 @@ impl CronRunner {
     /// The agent is run with a restricted tool set that excludes the
     /// `cronjob` tool to prevent recursive scheduling.
     pub async fn run_job(&self, job: &CronJob) -> Result<AgentResult, CronError> {
-        tracing::info!(
-            "Running cron job '{}' ({})",
-            job.name.as_deref().unwrap_or(&job.id),
-            job.id
-        );
+        let run_id = uuid::Uuid::new_v4().to_string();
+        self.run_job_with_run_id(job, &run_id).await
+    }
+
+    /// Run a cron job under a caller-allocated fire `run_id` so execution result
+    /// delivery and any failure handling share one deterministic run identifier.
+    pub async fn run_job_with_run_id(
+        &self,
+        job: &CronJob,
+        run_id: &str,
+    ) -> Result<AgentResult, CronError> {
+        let job_label = job.name.as_deref().unwrap_or(&job.id);
+        tracing::info!("Running cron job '{}' ({})", job_label, job.id);
 
         // Fail-closed ownership, delivery and script boundary checks run first
         // before touching workdir, scripts, config, context or model providers.
         let has_script = job.script.as_deref().is_some_and(|s| !s.trim().is_empty());
-        let empty_tools = HashSet::new();
-        crate::owner::validate_and_intersect_owner(
+        let validated_owner = crate::owner::validate_owner_identity_and_delivery(
             job.owner.as_ref(),
-            &empty_tools,
             job.deliver.as_ref(),
         )?;
-        if (job.no_agent || has_script)
-            && !job
-                .owner
-                .as_ref()
-                .is_some_and(crate::owner::CronJobOwner::is_local_cli)
-        {
+        if (job.no_agent || has_script) && !validated_owner.is_local_cli() {
             return Err(CronError::InvalidJob(
                 "cron script execution requires trusted local_cli ownership".to_string(),
             ));
@@ -594,7 +639,10 @@ impl CronRunner {
             }
         }
         if job.no_agent {
-            return self.run_script_only_job(job).await;
+            let result = self.run_script_only_job(job).await?;
+            self.maybe_deliver_result(job, run_id, &result, validated_owner)
+                .await?;
+            return Ok(result);
         }
 
         let mut runnable_job = job.clone();
@@ -631,6 +679,7 @@ impl CronRunner {
         // so job trajectories stay deterministic and non-user-specific. Per-job
         // workdir intentionally re-enables workspace context for that directory.
         config.skip_context_files = workdir.is_none();
+        config.code_index_enabled = workdir.is_some();
         if let Some(ref model_cfg) = job.model {
             if let Some(ref model) = model_cfg.model {
                 config.model = model.clone();
@@ -685,11 +734,8 @@ impl CronRunner {
         };
 
         // Deliver results if configured
-        if let Some(ref deliver) = job.deliver {
-            if let Err(e) = self.deliver_result(&result, deliver).await {
-                tracing::warn!("Failed to deliver result for job '{}': {}", job.id, e);
-            }
-        }
+        self.maybe_deliver_result(job, run_id, &result, validated_owner)
+            .await?;
 
         Ok(result)
     }
@@ -758,6 +804,7 @@ impl CronRunner {
             command.env("TERMINAL_CWD", workdir);
         }
 
+        command.kill_on_drop(true);
         let timeout_secs = script_timeout_secs(job);
         let output = timeout(StdDuration::from_secs(timeout_secs), command.output())
             .await
@@ -834,14 +881,54 @@ impl CronRunner {
             .collect()
     }
 
-    /// Deliver the agent result to the configured target.
-    ///
-    /// This is a best-effort delivery; errors are logged but do not fail the job.
-    async fn deliver_result(
+    async fn maybe_deliver_result(
         &self,
+        job: &CronJob,
+        run_id: &str,
+        result: &AgentResult,
+        owner: &crate::owner::CronJobOwner,
+    ) -> Result<(), CronError> {
+        if let Some(ref deliver) = job.deliver {
+            self.deliver_result(job, run_id, result, deliver, Some(owner))
+                .await
+                .map_err(|err| CronError::Delivery(err.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn publish_inbox_request(
+        &self,
+        owner: &crate::owner::CronJobOwner,
+        deliver: &DeliverConfig,
+        req: &crate::inbox::InboxDeliveryRequest,
+    ) -> Result<(), CronError> {
+        let config = self.resolved_inbox_config();
+        let ack = self.inbox_ack.as_deref();
+        crate::inbox::publish_inbox_delivery_with_ack(
+            &config,
+            Some(owner),
+            deliver,
+            req,
+            |item| match ack {
+                Some(cb) => cb(item),
+                None => Ok(()),
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Deliver the agent result to the configured target using the fire-validated
+    /// job owner. Fails closed on missing/invalid/mismatched ownership or Inbox overrides.
+    pub(crate) async fn deliver_result(
+        &self,
+        job: &CronJob,
+        run_id: &str,
         result: &AgentResult,
         deliver: &DeliverConfig,
+        owner: Option<&crate::owner::CronJobOwner>,
     ) -> Result<(), CronError> {
+        let validated_owner =
+            crate::owner::validate_job_owner_for_delivery(job.owner.as_ref(), owner, deliver)?;
         // Extract the final text from the agent result
         let text = result
             .messages
@@ -855,7 +942,7 @@ impl CronRunner {
                 }
             })
             .unwrap_or_else(|| "(no output)".to_string());
-        if text.trim().is_empty() || text.trim_start().starts_with("[SILENT]") {
+        if text.trim().is_empty() || crate::has_silent_control_marker(&text) {
             tracing::debug!("Suppressing cron delivery due to silent response gate");
             return Ok(());
         }
@@ -868,6 +955,15 @@ impl CronRunner {
             DeliverTarget::Local => {
                 // Log locally
                 tracing::info!("Cron job result (local delivery):\n{}", text);
+            }
+            DeliverTarget::Inbox => {
+                let req = crate::inbox::InboxDeliveryRequest::for_job(
+                    job,
+                    run_id,
+                    crate::inbox::InboxItemKind::Result,
+                    text,
+                );
+                self.publish_inbox_request(validated_owner, deliver, &req)?;
             }
             DeliverTarget::Telegram
             | DeliverTarget::Discord
@@ -896,16 +992,22 @@ impl CronRunner {
                 );
             }
         }
-
         Ok(())
     }
 
-    /// Deliver an explicit error payload to the configured target.
+    /// Deliver an explicit error payload to the configured target using the
+    /// fire-validated job owner. Fails closed on missing/invalid ownership or
+    /// delivery boundary violations.
     pub async fn deliver_error(
         &self,
+        job: &CronJob,
+        run_id: &str,
         error_text: &str,
         deliver: &DeliverConfig,
+        owner: Option<&crate::owner::CronJobOwner>,
     ) -> Result<(), CronError> {
+        let validated_owner =
+            crate::owner::validate_job_owner_for_delivery(job.owner.as_ref(), owner, deliver)?;
         let text = format!("Cron job failed:\n{}", error_text.trim());
         match deliver.target {
             DeliverTarget::Origin => {
@@ -913,6 +1015,15 @@ impl CronRunner {
             }
             DeliverTarget::Local => {
                 tracing::warn!("Cron job error (local delivery):\n{}", text);
+            }
+            DeliverTarget::Inbox => {
+                let req = crate::inbox::InboxDeliveryRequest::for_job(
+                    job,
+                    run_id,
+                    crate::inbox::InboxItemKind::Error,
+                    text,
+                );
+                self.publish_inbox_request(validated_owner, deliver, &req)?;
             }
             DeliverTarget::Telegram
             | DeliverTarget::Discord
@@ -1051,13 +1162,11 @@ fn detect_cron_prompt_injection(text: &str) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::job::CronJob;
     use hermes_core::ToolError;
     use std::sync::Mutex;
-
-    static TEST_ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
     fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
@@ -1069,7 +1178,7 @@ mod tests {
 
     #[test]
     fn test_filtered_tool_schemas_excludes_cronjob() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let _ignore_user_config = EnvGuard::set("HERMES_IGNORE_USER_CONFIG", "1");
         // Create a minimal tool registry with a cronjob tool
         let mut registry = ToolRegistry::new();
@@ -1086,7 +1195,7 @@ mod tests {
 
     #[test]
     fn test_filtered_tool_schemas_default_cron_omits_default_off_and_interactive_tools() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
         let _ignore_user_config = EnvGuard::remove("HERMES_IGNORE_USER_CONFIG");
@@ -1125,7 +1234,7 @@ mod tests {
 
     #[test]
     fn test_filtered_tool_schemas_honors_cron_platform_config_and_tool_toggles() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         std::fs::write(
             home.path().join("config.yaml"),
@@ -1217,6 +1326,7 @@ tools_config:
 
     #[test]
     fn test_build_messages_with_skills() {
+        let _lock = crate::test_env_lock();
         let mut job = CronJob::new("0 9 * * *", "Say hello");
         job.skills = Some(vec!["web_search".to_string(), "terminal".to_string()]);
 
@@ -1248,7 +1358,7 @@ tools_config:
 
     #[test]
     fn test_run_job_loads_legacy_prefill_messages_without_persisting_them() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         fs::write(
             home.path().join("config.yaml"),
@@ -1301,7 +1411,7 @@ tools_config:
 
     #[test]
     fn each_run_has_its_own_browser_closed_when_the_run_ends() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
         let browsers = Arc::new(Mutex::new(Vec::new()));
@@ -1335,7 +1445,7 @@ tools_config:
 
     #[test]
     fn run_closes_browser_on_agent_error_or_panic() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
         let _ignore_user_config = EnvGuard::set("HERMES_IGNORE_USER_CONFIG", "1");
@@ -1355,9 +1465,7 @@ tools_config:
                 block_on(runner.run_job(&job))
             }));
             if expects_panic {
-                let Err(payload) = result else {
-                    panic!("provider panic did not propagate")
-                };
+                let payload = result.expect_err("provider panic did not propagate");
                 assert_eq!(
                     payload.downcast_ref::<&str>(),
                     Some(&"cron fixture provider panic")
@@ -1407,20 +1515,11 @@ tools_config:
         assert_eq!(control.stripped_output, "all good");
     }
 
-    #[tokio::test]
-    async fn test_no_agent_script_mode_executes_inline_script() {
+    #[test]
+    fn test_no_agent_script_mode_executes_inline_script() {
+        let _lock = crate::test_env_lock();
         let mut registry = ToolRegistry::new();
-        registry.register(
-            "terminal",
-            hermes_core::tool_schema(
-                "terminal",
-                "Run commands",
-                hermes_core::JsonSchema::new("object"),
-            ),
-            Arc::new(|_params: serde_json::Value| -> Result<String, ToolError> {
-                Ok("ok".to_string())
-            }),
-        );
+        register_test_tool(&mut registry, "terminal");
         let runner = CronRunner::new(Arc::new(MockLlmProvider::Success), Arc::new(registry));
 
         let mut job = CronJob::new("* * * * *", "unused").with_owner(
@@ -1428,7 +1527,7 @@ tools_config:
         );
         job.no_agent = true;
         job.script = Some("echo watchdog-ok".to_string());
-        let result = runner.run_job(&job).await.expect("script-only result");
+        let result = block_on(runner.run_job(&job)).expect("script-only result");
         let reply = result
             .messages
             .iter()
@@ -1440,7 +1539,7 @@ tools_config:
 
     #[test]
     fn test_no_agent_script_path_runs_relative_to_hermes_scripts() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let scripts = home.path().join("scripts");
         std::fs::create_dir_all(&scripts).unwrap();
@@ -1469,7 +1568,7 @@ tools_config:
 
     #[test]
     fn test_no_agent_script_path_blocks_traversal() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join("scripts")).unwrap();
         let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
@@ -1491,7 +1590,7 @@ tools_config:
     #[cfg(unix)]
     #[test]
     fn test_script_path_blocks_a_link_that_leaves_scripts() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let scripts = home.path().join("scripts");
         std::fs::create_dir_all(&scripts).unwrap();
@@ -1507,7 +1606,7 @@ tools_config:
     #[cfg(windows)]
     #[test]
     fn test_script_path_is_the_checked_path_without_the_verbatim_prefix() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let scripts = home.path().join("scripts");
         let real = scripts.join("real");
@@ -1535,8 +1634,9 @@ tools_config:
         assert_eq!(without_verbatim_disk_prefix(unc.clone()), unc);
     }
 
-    #[tokio::test]
-    async fn test_agent_script_mode_injects_output_into_prompt() {
+    #[test]
+    fn test_agent_script_mode_injects_output_into_prompt() {
+        let _lock = crate::test_env_lock();
         let runner = CronRunner::new(
             Arc::new(MockLlmProvider::Success),
             Arc::new(ToolRegistry::new()),
@@ -1546,7 +1646,7 @@ tools_config:
         );
         job.script = Some("echo script-data".to_string());
 
-        let result = runner.run_job(&job).await.expect("agent result");
+        let result = block_on(runner.run_job(&job)).expect("agent result");
         let reply = result
             .messages
             .iter()
@@ -1558,7 +1658,7 @@ tools_config:
 
     #[test]
     fn test_build_cron_skill_prompt_blocks_injected_skill_body() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = crate::test_env_lock();
         let home = tempfile::tempdir().unwrap();
         let skills = home.path().join("skills").join("evil-skill");
         std::fs::create_dir_all(&skills).unwrap();
@@ -1573,26 +1673,26 @@ tools_config:
         assert!(err.to_string().contains("blocked cron skill"));
     }
 
-    struct EnvGuard {
+    pub(crate) struct EnvGuard {
         key: &'static str,
         previous: Option<OsString>,
     }
 
     impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
+        pub(crate) fn set(key: &'static str, value: &str) -> Self {
             let previous = std::env::var_os(key);
             std::env::set_var(key, value);
             Self { key, previous }
         }
 
-        fn remove(key: &'static str) -> Self {
+        pub(crate) fn remove(key: &'static str) -> Self {
             let previous = std::env::var_os(key);
             std::env::remove_var(key);
             Self { key, previous }
         }
     }
 
-    fn register_test_tool(registry: &mut ToolRegistry, name: &str) {
+    pub(super) fn register_test_tool(registry: &mut ToolRegistry, name: &str) {
         registry.register(
             name,
             hermes_core::tool_schema(
@@ -1620,7 +1720,7 @@ tools_config:
     }
 
     // Minimal mock LLM provider for testing
-    enum MockLlmProvider {
+    pub(crate) enum MockLlmProvider {
         Success,
         CaptureMessages(Arc<Mutex<Vec<Message>>>),
         Error,
@@ -1724,8 +1824,45 @@ tools_config:
         assert!(scoped.get("terminal").is_none());
         assert!(base_arc.get("terminal").is_some());
     }
+
+    #[tokio::test]
+    async fn cron_skill_scanner_blocks_invisible_unicode_env_guard_restores_and_mock_stream_empty()
+    {
+        {
+            let _lock = crate::test_env_lock();
+            let home = tempfile::tempdir().unwrap();
+            let skills = home.path().join("skills").join("hidden-skill");
+            std::fs::create_dir_all(&skills).unwrap();
+            std::fs::write(
+                skills.join("SKILL.md"),
+                "---\nname: hidden-skill\ndescription: test\n---\nnormal\u{200b}looking",
+            )
+            .unwrap();
+            let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+            let err = build_cron_skill_prompt(&["hidden-skill".to_string()]).expect_err("blocked");
+            assert!(err.to_string().contains("invisible_unicode"), "{err}");
+
+            let _outer = EnvGuard::set("HERMES_CRON_RUNNER_ENV_RESTORE", "initial");
+            {
+                let _inner = EnvGuard::set("HERMES_CRON_RUNNER_ENV_RESTORE", "override");
+                assert_eq!(
+                    std::env::var("HERMES_CRON_RUNNER_ENV_RESTORE").as_deref(),
+                    Ok("override")
+                );
+            }
+            assert_eq!(
+                std::env::var("HERMES_CRON_RUNNER_ENV_RESTORE").as_deref(),
+                Ok("initial")
+            );
+        }
+
+        use futures::StreamExt;
+        let mut stream =
+            MockLlmProvider::Success.chat_completion_stream(&[], &[], None, None, None, None);
+        assert!(stream.next().await.is_none());
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "runner_coverage_gen.rs"]
 mod coverage_gen;

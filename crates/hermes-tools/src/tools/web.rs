@@ -1279,5 +1279,52 @@ mod tests {
             .await
             .unwrap();
         assert!(crawl_out.contains(WEB_GUARD_KEY), "{crawl_out}");
+
+        // Missing url on WebExtractHandler.
+        let missing_err = WebExtractHandler::new(Box::new(StaticExtractBackend(payload)))
+            .execute(json!({}))
+            .await
+            .unwrap_err();
+        assert!(matches!(missing_err, ToolError::InvalidParams(msg) if msg.contains("url")));
+
+        // RecordingBackend success paths for allowed URL.
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        assert!(
+            WebExtractHandler::new(Box::new(RecordingBackend(called.clone())))
+                .execute(json!({"url": "https://1.1.1.1/ok"}))
+                .await
+                .is_ok()
+        );
+        assert!(
+            WebCrawlHandler::new(Box::new(RecordingBackend(called.clone())))
+                .execute(json!({"url": "https://1.1.1.1/ok"}))
+                .await
+                .is_ok()
+        );
+        assert!(called.load(std::sync::atomic::Ordering::SeqCst));
+
+        // Active blocklist with multi-page results where all pages are allowed.
+        std::fs::write(
+            _home._dir.path().join("config.yaml"),
+            "security:\n  website_blocklist:\n    enabled: true\n    domains: [blocked.example]\n",
+        )
+        .unwrap();
+        let clean = r#"{"results":[{"url":"https://1.1.1.1/ok","content":"safe"}]}"#;
+        let kept = withhold_blocklisted_pages(clean.to_string()).unwrap();
+        assert_eq!(kept, clean);
+        drop(_home);
+
+        // Cover IsolatedHome::drop when HERMES_HOME was previously set.
+        {
+            let lock = hermes_config::managed_gateway::test_lock::lock();
+            drop(IsolatedHome {
+                _dir: tempfile::tempdir().unwrap(),
+                original: Some("preset-hermes".to_string()),
+                _lock: lock,
+            });
+            let _lock = hermes_config::managed_gateway::test_lock::lock();
+            assert_eq!(std::env::var("HERMES_HOME").as_deref(), Ok("preset-hermes"));
+            std::env::remove_var("HERMES_HOME");
+        }
     }
 }

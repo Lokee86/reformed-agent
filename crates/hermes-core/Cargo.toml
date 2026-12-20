@@ -20,6 +20,8 @@ url = { workspace = true }
 bytes = { workspace = true }
 indexmap = { workspace = true }
 futures = { workspace = true }
-
-[dev-dependencies]
+sha2 = "0.10"
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

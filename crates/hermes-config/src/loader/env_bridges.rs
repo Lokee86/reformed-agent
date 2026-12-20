@@ -75,19 +75,15 @@ fn set_env_if_missing(name: &str, value: String) {
 
 fn bridge_terminal_config_to_env(terminal: &TerminalConfig) {
     let default = TerminalConfig::default();
-    if terminal.backend != default.backend {
-        set_env_if_missing(
-            "TERMINAL_ENV",
-            match terminal.backend {
-                TerminalBackendType::Local => "local",
-                TerminalBackendType::Docker => "docker",
-                TerminalBackendType::Ssh => "ssh",
-                TerminalBackendType::Daytona => "daytona",
-                TerminalBackendType::Modal => "modal",
-                TerminalBackendType::Singularity => "singularity",
-            }
-            .to_string(),
-        );
+    if let Some(env_val) = match terminal.backend {
+        TerminalBackendType::Local => None,
+        TerminalBackendType::Docker => Some("docker"),
+        TerminalBackendType::Ssh => Some("ssh"),
+        TerminalBackendType::Daytona => Some("daytona"),
+        TerminalBackendType::Modal => Some("modal"),
+        TerminalBackendType::Singularity => Some("singularity"),
+    } {
+        set_env_if_missing("TERMINAL_ENV", env_val.to_string());
     }
     if terminal.timeout != default.timeout {
         set_env_if_missing("TERMINAL_TIMEOUT", terminal.timeout.to_string());
@@ -522,7 +518,10 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
                 .map(|v| (env_var, v))
         });
     if let Some((env_var, v)) = openai_env {
-        let entry = config.llm_providers.entry("openai".to_string()).or_default();
+        let entry = config
+            .llm_providers
+            .entry("openai".to_string())
+            .or_default();
         entry.api_key = Some(v);
         entry.api_key_env_source = Some(env_var.to_string());
     }
@@ -544,6 +543,10 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         ("DEEPINFRA_API_KEY", "deepinfra"),
         ("FIREWORKS_API_KEY", "fireworks"),
         ("UPSTAGE_API_KEY", "upstage"),
+        ("COREWEAVE_API_KEY", "coreweave"),
+        ("TOGETHER_API_KEY", "together"),
+        ("REKA_API_KEY", "reka"),
+        ("BF16_API_KEY", "bf16"),
         ("COPILOT_GITHUB_TOKEN", "copilot"),
         ("GITHUB_COPILOT_TOKEN", "copilot"),
         ("OLLAMA_LOCAL_API_KEY", "ollama-local"),
@@ -561,7 +564,8 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         ("TABBYAPI_API_KEY", "tabbyapi"),
     ] {
         if let Ok(v) = std::env::var(env_var) {
-            if v.trim().is_empty() {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
                 continue;
             }
             if !env_overridden_providers.insert(provider_name) {
@@ -571,7 +575,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
                 .llm_providers
                 .entry(provider_name.to_string())
                 .or_default();
-            entry.api_key = Some(v);
+            entry.api_key = Some(trimmed.to_string());
             entry.api_key_env_source = Some(env_var.to_string());
         }
     }
@@ -582,6 +586,9 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         ("TOKENHUB_BASE_URL", "tencent-tokenhub"),
         ("DEEPINFRA_BASE_URL", "deepinfra"),
         ("UPSTAGE_BASE_URL", "upstage"),
+        ("TOGETHER_BASE_URL", "together"),
+        ("REKA_BASE_URL", "reka"),
+        ("BF16_BASE_URL", "bf16"),
         ("OLLAMA_BASE_URL", "ollama-local"),
         ("LLAMA_CPP_BASE_URL", "llama-cpp"),
         ("VLLM_BASE_URL", "vllm"),
@@ -597,14 +604,15 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         ("TABBYAPI_BASE_URL", "tabbyapi"),
     ] {
         if let Ok(v) = std::env::var(env_var) {
-            if v.trim().is_empty() {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
                 continue;
             }
             config
                 .llm_providers
                 .entry(provider_name.to_string())
                 .or_default()
-                .base_url = Some(v);
+                .base_url = Some(trimmed.to_string());
         }
     }
 

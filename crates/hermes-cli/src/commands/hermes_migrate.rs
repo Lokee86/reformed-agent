@@ -7,12 +7,15 @@
 //! it created.
 
 mod cron;
+mod cron_import;
+mod document;
+mod mcp;
 mod state_db;
 #[cfg(test)]
 mod tests;
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use hermes_agent::session_persistence::SessionPersistence;
@@ -23,12 +26,10 @@ use super::hermes_history::{
     create_private_profile, new_profile_path, HermesHistorySummary, SessionImporter,
 };
 
-/// Files copied byte for byte; `config.yaml` and `.env` hold secrets.
+/// Only a named MCP server map needs conversion. Never print file contents.
 const FILES: [&str; 3] = ["config.yaml", ".env", "SOUL.md"];
 /// Folders copied as trees.
 const TREES: [&str; 4] = ["memories", "skills", "plugins", "scripts"];
-/// Largest `cron/jobs.json` read.
-const MAX_JOBS_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct MigrateRequest<'a> {
     pub from: &'a Path,
@@ -108,7 +109,7 @@ pub fn migrate_hermes(request: &MigrateRequest<'_>) -> Result<MigrateReport, Age
     let plan = Run::new(&from, &to, None).items()?;
     if !request.apply || plan.failed {
         let mut report = with_header(header, plan);
-        report.lines.push(if request.apply {
+        report.lines.push(if report.failed {
             "Nothing was written: fix the errors above, then run again.".into()
         } else {
             "Dry run: nothing was written. Run again with --apply to migrate.".into()
@@ -122,8 +123,10 @@ pub fn migrate_hermes(request: &MigrateRequest<'_>) -> Result<MigrateReport, Age
     let outcome = Run::new(&from, &to, Some(&mut writer)).items();
     match outcome {
         Ok(report) if !report.failed => {
+            #[cfg_attr(not(windows), allow(unused_mut))]
             let mut report = with_header(header, report);
-            if existing && cfg!(windows) {
+            #[cfg(windows)]
+            if existing {
                 report
                     .lines
                     .push("Files inherit the existing Reformed home's permissions.".into());
@@ -132,28 +135,40 @@ pub fn migrate_hermes(request: &MigrateRequest<'_>) -> Result<MigrateReport, Age
         }
         outcome => {
             let mut left = writer.rollback();
-            if !existing && fs::remove_dir(to.as_path()).is_err() {
-                left.push(to.clone());
-            }
-            let cleanup = if left.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    " {} entries it created could not be removed, first {}",
-                    left.len(),
-                    left[0].display()
-                )
-            };
-            let mut report = match outcome {
-                Err(error) => return Err(AgentError::Io(format!("{error}.{cleanup}"))),
-                Ok(report) => with_header(header, report),
-            };
-            report.lines.push(format!(
-                "Nothing was written: the Hermes home changed during the run.{cleanup}"
-            ));
-            Ok(report)
+            rollback_created_dir(existing, &to, &mut left);
+            finalize_failed_migration(header, outcome, left)
         }
     }
+}
+
+fn rollback_created_dir(existing: bool, to: &Path, left: &mut Vec<PathBuf>) {
+    if !existing && fs::remove_dir(to).is_err() {
+        left.push(to.to_path_buf());
+    }
+}
+
+fn finalize_failed_migration(
+    header: Vec<String>,
+    outcome: Result<MigrateReport, AgentError>,
+    left: Vec<PathBuf>,
+) -> Result<MigrateReport, AgentError> {
+    let cleanup = if left.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {} entries it created could not be removed, first {}",
+            left.len(),
+            left[0].display()
+        )
+    };
+    let mut report = match outcome {
+        Err(error) => return Err(AgentError::Io(format!("{error}.{cleanup}"))),
+        Ok(report) => with_header(header, report),
+    };
+    report.lines.push(format!(
+        "Nothing was written: the Hermes home changed during the run.{cleanup}"
+    ));
+    Ok(report)
 }
 
 fn with_header(mut header: Vec<String>, report: MigrateReport) -> MigrateReport {
@@ -344,6 +359,9 @@ impl<'a> Run<'a> {
         for name in FILES {
             self.file(name).map_err(write_error)?;
         }
+        if present(&self.from.join("mcp_servers.json")) {
+            self.line("mcp_servers.json: separate source file skipped. Import server definitions from config.yaml.".into());
+        }
         for name in TREES {
             self.tree(name).map_err(write_error)?;
         }
@@ -365,6 +383,7 @@ impl<'a> Run<'a> {
             Source::File if present(&to) => self.line(format!(
                 "{name}: skipped, already in the Reformed home and left unchanged"
             )),
+            Source::File if name == "config.yaml" => self.config()?,
             Source::File => {
                 if let Some(writer) = self.writer.as_deref_mut() {
                     writer.copy_file(&self.from.join(name), &to)?;
@@ -484,105 +503,16 @@ impl<'a> Run<'a> {
                     ));
                 }
             }
-            Err(AgentError::Config(reason)) => self.problem(format!("state.db: {reason}")),
-            Err(error) => self.problem(format!("state.db: {error}")),
+            Err(error) => self.record_state_db_error(error),
         }
         Ok(())
     }
 
-    fn cron(&mut self) -> io::Result<()> {
-        let from = self.from.join("cron").join("jobs.json");
-        match source(&from) {
-            Source::Missing => {
-                self.line("cron/jobs.json: not in the Hermes home".into());
-                return Ok(());
-            }
-            Source::Dir | Source::Other => {
-                self.line("cron/jobs.json: skipped, not a regular file".into());
-                return Ok(());
-            }
-            Source::File => {}
+    fn record_state_db_error(&mut self, error: AgentError) {
+        match error {
+            AgentError::Config(reason) => self.problem(format!("state.db: {reason}")),
+            error => self.problem(format!("state.db: {error}")),
         }
-        let mut bytes = Vec::new();
-        open_regular(&from)?
-            .take(MAX_JOBS_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_JOBS_BYTES {
-            self.problem("cron/jobs.json: larger than 64 MiB".into());
-            return Ok(());
-        }
-        let jobs = match cron::jobs(&bytes) {
-            Ok(jobs) => jobs,
-            Err(reason) => {
-                self.problem(format!("cron/jobs.json: {reason}"));
-                return Ok(());
-            }
-        };
-        let folder = self.to.join("cron");
-        let usable = match fs::symlink_metadata(&folder) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if let Some(writer) = self.writer.as_deref_mut() {
-                    writer.mkdir(&folder)?;
-                }
-                true
-            }
-            Ok(meta) => meta.is_dir(),
-            Err(_) => false,
-        };
-        if !usable {
-            self.line("cron/jobs.json: skipped, cron in the Reformed home is not a folder".into());
-            return Ok(());
-        }
-        let now = jiff::Timestamp::now();
-        let scripts = self.from.join("scripts");
-        let mut ids = std::collections::HashSet::new();
-        let (mut written, mut skipped) = (0, 0);
-        let mut details = Vec::new();
-        for (position, job) in jobs.iter().enumerate() {
-            let label = cron::label(job, position + 1);
-            let outcome = match cron::convert(job, now, &scripts) {
-                Err(reason) => Err(reason),
-                Ok((job, note)) => {
-                    let path = folder.join(format!("{}.json", job.id));
-                    if !ids.insert(job.id.to_ascii_lowercase()) {
-                        Err("another job has the same id".into())
-                    } else if present(&path) {
-                        Err("already in the Reformed home and left unchanged".into())
-                    } else {
-                        if let Some(writer) = self.writer.as_deref_mut() {
-                            let bytes = serde_json::to_vec_pretty(&job).map_err(|error| {
-                                io::Error::new(io::ErrorKind::InvalidData, error)
-                            })?;
-                            writer.write_new(&bytes, &path)?;
-                        }
-                        Ok(note)
-                    }
-                }
-            };
-            match outcome {
-                Ok(note) => {
-                    written += 1;
-                    details.push(format!("  job {label}: {note}"));
-                }
-                Err(reason) => {
-                    skipped += 1;
-                    details.push(format!("  job {label}: skipped, {reason}"));
-                }
-            }
-        }
-        let verb = if self.writer.is_some() {
-            "written"
-        } else {
-            "to write"
-        };
-        self.line(format!(
-            "cron/jobs.json: {written} jobs {verb} paused, {skipped} skipped"
-        ));
-        self.report.lines.extend(details);
-        if written > 0 {
-            self.line("  Check each job, then start it with `reformed cron resume <id>`.".into());
-        }
-        Ok(())
     }
 }
 
@@ -623,6 +553,61 @@ fn import_sessions(
     Ok(read)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "hermes_migrate_coverage_gen.rs"]
 mod coverage_gen_commands_hermes_migrate;
+
+#[cfg(test)]
+mod hermes_migrate_unit_tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_migration_resolves_local_app_data_and_fallback() {
+        let _lock = crate::test_env_lock::lock();
+        let _env =
+            crate::test_env_lock::EnvGuard::capture(&["LOCALAPPDATA", "HERMES_DATA_DIR_SUFFIX"]);
+        std::env::set_var("HERMES_DATA_DIR_SUFFIX", "-work");
+        std::env::set_var("LOCALAPPDATA", r" C:\profile data ");
+        assert_eq!(
+            default_hermes_home(),
+            Path::new(r"C:\profile data\hermes-work")
+        );
+        std::env::set_var("LOCALAPPDATA", "  ");
+        assert_eq!(
+            default_hermes_home(),
+            hermes_config::user_home_dir().join("AppData/Local/hermes-work")
+        );
+    }
+
+    #[test]
+    fn rollback_and_failed_migration_report_leftover_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let non_empty = dir.path().join("to");
+        fs::create_dir(&non_empty).unwrap();
+        fs::write(non_empty.join("keep"), "x").unwrap();
+        let mut left = Vec::new();
+        rollback_created_dir(false, &non_empty, &mut left);
+        assert_eq!(left, vec![non_empty.clone()]);
+
+        let report = finalize_failed_migration(
+            vec!["header".into()],
+            Ok(MigrateReport {
+                lines: vec!["problem".into()],
+                failed: true,
+            }),
+            left,
+        )
+        .unwrap();
+        assert!(report
+            .lines
+            .last()
+            .unwrap()
+            .contains("1 entries it created"));
+
+        let mut run = Run::new(dir.path(), &non_empty, None);
+        run.record_state_db_error(AgentError::Io("disk".into()));
+        assert!(run.report.failed);
+        assert!(run.report.lines.iter().any(|line| line.contains("disk")));
+    }
+}

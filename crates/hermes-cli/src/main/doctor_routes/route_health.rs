@@ -78,6 +78,14 @@ fn load_route_learning_state_for_cli(path: &Path) -> Result<RouteLearningStateRe
         .map_err(|e| AgentError::Config(format!("parse {}: {}", path.display(), e)))
 }
 
+fn ensure_parent_dir(path: &Path) -> Result<(), AgentError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
+    }
+    Ok(())
+}
+
 fn run_route_learning(cli: Cli, action: Option<String>, json: bool) -> Result<(), AgentError> {
     let action = action
         .as_deref()
@@ -500,10 +508,7 @@ fn run_route_health(cli: Cli, action: Option<String>, json: bool) -> Result<(), 
         "entries": entries,
     });
 
-    if let Some(parent) = report_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
-    }
+    ensure_parent_dir(&report_path)?;
     let body = serde_json::to_string_pretty(&payload)
         .map_err(|e| AgentError::Config(format!("serialize route-health: {}", e)))?;
     std::fs::write(&report_path, body)
@@ -529,42 +534,24 @@ fn run_route_health(cli: Cli, action: Option<String>, json: bool) -> Result<(), 
         degraded,
         critical
     );
-    if let Some(items) = payload["entries"].as_array() {
-        if items.is_empty() {
-            println!("(no routes learned yet)");
-            return Ok(());
-        }
+    if entries.is_empty() {
+        println!("(no routes learned yet)");
+        return Ok(());
+    }
+    println!(
+        "{:<42}  {:>7}  {:<9}  {:>8}  {:>10}  {:>8}",
+        "ROUTE", "HEALTH", "TIER", "SUCCESS", "LAT_MS", "FAILURES"
+    );
+    for item in &entries {
         println!(
-            "{:<42}  {:>7}  {:<9}  {:>8}  {:>10}  {:>8}",
-            "ROUTE", "HEALTH", "TIER", "SUCCESS", "LAT_MS", "FAILURES"
+            "{:<42}  {:>7.3}  {:<9}  {:>7.2}%  {:>10.1}  {:>8}",
+            item.key,
+            item.health_score,
+            item.tier,
+            item.stats.success_rate * 100.0,
+            item.stats.avg_latency_ms,
+            item.stats.consecutive_failures
         );
-        for item in items {
-            let key = item["key"].as_str().unwrap_or("");
-            let health = item["health_score"].as_f64().unwrap_or(0.0);
-            let tier = item["tier"].as_str().unwrap_or("unknown");
-            let stats = item["stats"].as_object();
-            let success = stats
-                .and_then(|s| s.get("success_rate"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let latency = stats
-                .and_then(|s| s.get("avg_latency_ms"))
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let failures = stats
-                .and_then(|s| s.get("consecutive_failures"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            println!(
-                "{:<42}  {:>7.3}  {:<9}  {:>7.2}%  {:>10.1}  {:>8}",
-                key,
-                health,
-                tier,
-                success * 100.0,
-                latency,
-                failures
-            );
-        }
     }
     Ok(())
 }
@@ -689,10 +676,7 @@ fn run_route_autotune(
         ));
     }
 
-    if let Some(parent) = autotune_state_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
-    }
+    ensure_parent_dir(&autotune_state_path)?;
     std::fs::write(
         &autotune_state_path,
         serde_json::to_string_pretty(&plan)
@@ -702,10 +686,7 @@ fn run_route_autotune(
 
     let should_apply = apply || action == "apply";
     if should_apply {
-        if let Some(parent) = autotune_env_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
-        }
+        ensure_parent_dir(&autotune_env_path)?;
         let mut body = String::new();
         body.push_str("# Reformed Agent route-autotune overrides\n");
         body.push_str(&format!("# generated_at={}\n", plan.generated_at));
@@ -723,7 +704,7 @@ fn run_route_autotune(
         "strict": strict,
         "state_path": autotune_state_path.display().to_string(),
         "env_path": autotune_env_path.display().to_string(),
-        "plan": plan,
+        "plan": &plan,
     });
     if json {
         println!(
@@ -737,33 +718,18 @@ fn run_route_autotune(
     println!("Route-autotune plan: {}", autotune_state_path.display());
     println!(
         "Overall={} entries={} avg_score={:.3} confidence={} applied={}",
-        payload["plan"]["summary"]["overall"]
-            .as_str()
-            .unwrap_or("unknown"),
-        payload["plan"]["summary"]["entries"].as_u64().unwrap_or(0),
-        payload["plan"]["summary"]["average_score"]
-            .as_f64()
-            .unwrap_or(0.0),
-        payload["plan"]["confidence"].as_str().unwrap_or("low"),
+        overall,
+        entries.len(),
+        avg_score,
+        plan.confidence,
         if should_apply { "yes" } else { "no" },
     );
-    if let Some(reasons) = payload["plan"]["reasons"].as_array() {
-        if !reasons.is_empty() {
-            println!(
-                "Reasons: {}",
-                reasons
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-        }
+    if !plan.reasons.is_empty() {
+        println!("Reasons: {}", plan.reasons.join(", "));
     }
     println!("\nSuggested overrides:");
-    if let Some(obj) = payload["plan"]["overrides"].as_object() {
-        for (key, value) in obj {
-            println!("  {:<44} {}", key, value.as_str().unwrap_or(""));
-        }
+    for (key, value) in &plan.overrides {
+        println!("  {:<44} {}", key, value);
     }
     if should_apply {
         println!(
@@ -803,10 +769,11 @@ fn run_incident_pack(
             "elite": build_elite_doctor_diagnostics(&cli),
         });
         let out = write_doctor_snapshot(&cli, &payload, None)?;
-        if let Ok(snapshot_bytes) = std::fs::read(&out) {
-            if let Ok(sig) = sign_artifact_bytes(&cli, &snapshot_bytes, true) {
-                let _ = write_provenance_sidecar(&out, &sig);
-            }
+        if let Some(sig) = std::fs::read(&out)
+            .ok()
+            .and_then(|bytes| sign_artifact_bytes(&cli, &bytes, true).ok())
+        {
+            let _ = write_provenance_sidecar(&out, &sig);
         }
         out
     };
@@ -816,21 +783,19 @@ fn run_incident_pack(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    let bundle = build_doctor_support_bundle_with_options(
+    let bundle_res = build_doctor_support_bundle_with_options(
         &cli,
         &snapshot_path,
         output_path.as_deref(),
         true,
-    )?;
+    );
+    let bundle = bundle_res?;
 
-    let bundle_sig_path = if let Ok(bundle_bytes) = std::fs::read(&bundle) {
-        sign_artifact_bytes(&cli, &bundle_bytes, true)
-            .ok()
-            .and_then(|sig| write_provenance_sidecar(&bundle, &sig).ok())
-            .map(|p| p.display().to_string())
-    } else {
-        None
-    };
+    let bundle_sig_path = std::fs::read(&bundle)
+        .ok()
+        .and_then(|bytes| sign_artifact_bytes(&cli, &bytes, true).ok())
+        .and_then(|sig| write_provenance_sidecar(&bundle, &sig).ok())
+        .map(|p| p.display().to_string());
 
     let payload = serde_json::json!({
         "ok": true,
@@ -857,10 +822,7 @@ fn run_incident_pack(
 
 fn run_rotate_provenance_key(cli: Cli, json: bool) -> Result<(), AgentError> {
     let path = provenance_key_path_for_cli(&cli);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
-    }
+    ensure_parent_dir(&path)?;
 
     let archived_path = if path.exists() {
         let archived = path.with_file_name(format!(
@@ -917,6 +879,6 @@ fn run_rotate_provenance_key(cli: Cli, json: bool) -> Result<(), AgentError> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "route_health_coverage_gen.rs"]
 mod coverage_gen_main_doctor_routes_route_health;

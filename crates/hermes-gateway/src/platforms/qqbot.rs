@@ -418,4 +418,86 @@ mod tests {
         let err = QqBotAdapter::json_file_info_value(&missing).unwrap_err();
         assert!(format!("{err}").contains("file_info"));
     }
+
+    #[tokio::test]
+    async fn qqbot_error_and_invalid_file_url_paths() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let make_adapter = |api_base: String| async {
+            let mut adapter = QqBotAdapter::new(QqBotConfig {
+                app_id: "app1".into(),
+                client_secret: "sec1".into(),
+                markdown_support: false,
+                proxy: AdapterProxyConfig::default(),
+            })
+            .unwrap();
+            adapter.api_base = api_base;
+            adapter.client = Client::builder().no_proxy().build().unwrap();
+            *adapter.access_token.write().await =
+                Some(("tok".into(), Instant::now() + Duration::from_secs(3600)));
+            adapter
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("a.png");
+        tokio::fs::write(&img, b"pngbytes").await.unwrap();
+        let img_path = img.to_str().unwrap();
+
+        // Closed local port for network errors on upload_local_image and send_image_message.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let closed = make_adapter(format!("http://127.0.0.1:{port}")).await;
+        assert!(closed
+            .upload_local_image("u1", "/nonexistent/qq.png")
+            .await
+            .is_err());
+        assert!(closed.upload_local_image("u1", img_path).await.is_err());
+        assert!(closed
+            .send_image_message("u1", serde_json::json!("fi"), None)
+            .await
+            .is_err());
+        assert!(closed
+            .send_image_url("u1", "file://%FF/missing.png", None)
+            .await
+            .is_err());
+
+        // HTTP 500 errors on messages and files.
+        let err_server = MockServer::start().await;
+        for route in ["/v2/users/u1/messages", "/v2/users/u1/files"] {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+                .mount(&err_server)
+                .await;
+        }
+        let err_adapter = make_adapter(err_server.uri()).await;
+        assert!(err_adapter.send_text("u1", "hi").await.is_err());
+        assert!(err_adapter
+            .upload_remote_image("u1", "https://example.com/a.png")
+            .await
+            .is_err());
+        assert!(err_adapter
+            .upload_local_image("u1", img_path)
+            .await
+            .is_err());
+
+        // HTTP 200 with invalid JSON on files.
+        let bad_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/users/u1/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .mount(&bad_server)
+            .await;
+        let bad_adapter = make_adapter(bad_server.uri()).await;
+        assert!(bad_adapter
+            .upload_remote_image("u1", "https://example.com/a.png")
+            .await
+            .is_err());
+        assert!(bad_adapter
+            .upload_local_image("u1", img_path)
+            .await
+            .is_err());
+    }
 }

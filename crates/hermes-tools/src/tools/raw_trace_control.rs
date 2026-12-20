@@ -362,6 +362,7 @@ fn export_path(log_dir: &Path, params: &Value, stream: StreamKind) -> Result<Pat
             log_dir.display()
         )));
     }
+    #[cfg(windows)]
     if candidate
         .components()
         .any(|c| matches!(c, Component::RootDir | Component::Prefix(_)))
@@ -400,11 +401,14 @@ fn export_rows(
         .rev()
         .collect();
 
-    if let Some(parent) = output_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            ToolError::ExecutionFailed(format!("create export dir {}: {e}", parent.display()))
-        })?;
-    }
+    output_path
+        .parent()
+        .map(|parent| {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                ToolError::ExecutionFailed(format!("create export dir {}: {e}", parent.display()))
+            })
+        })
+        .transpose()?;
     let payload = json!({
         "generated_at": hermes_core::time::now_rfc3339(),
         "stream": stream.as_str(),
@@ -455,7 +459,7 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::test_env::lock_env;
 
     struct EnvGuard {
         key: &'static str,
@@ -485,7 +489,7 @@ mod tests {
     /// The handler holds its registry weakly, so callers keep the registry.
     fn handler_with_temp_home() -> (tempfile::TempDir, ToolRegistry, RawTraceControlHandler) {
         let dir = tempfile::tempdir().expect("temp rtk dir");
-        let _guard = ENV_LOCK.lock().expect("env lock");
+        let _guard = lock_env();
         let _env = EnvGuard::set("HERMES_RTK_LOG_DIR", dir.path().to_string_lossy().as_ref());
         let registry = ToolRegistry::new();
         drop(_env);
@@ -634,5 +638,70 @@ mod tests {
                 "{output_path}: {err:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn edge_cases_for_stream_tail_verify_export_truncate_and_env_guard() {
+        let (dir, _registry, handler) = handler_with_temp_home();
+
+        assert_eq!(StreamKind::Raw.as_str(), "raw");
+        assert!(matches!(
+            stream_kind(&json!({"stream": "bogus"})),
+            Err(ToolError::InvalidParams(_))
+        ));
+
+        // Tail missing log returns empty rows; export missing log succeeds with default path.
+        let missing_log = dir.path().join("nope.jsonl");
+        assert!(tail_log_rows(&missing_log, 5).unwrap().is_empty());
+        let default_export = export_path(dir.path(), &json!({}), StreamKind::Raw).unwrap();
+        assert!(default_export.ends_with("raw-tail.json"));
+        let abs_under_dir = dir.path().join("exports").join("custom.json");
+        assert_eq!(
+            export_path(
+                dir.path(),
+                &json!({"output_path": abs_under_dir.display().to_string()}),
+                StreamKind::Filtered,
+            )
+            .unwrap(),
+            abs_under_dir
+        );
+        assert_eq!(
+            export_rows(&missing_log, &default_export, StreamKind::Raw, 5).unwrap(),
+            0
+        );
+
+        // export_rows create_dir_all failure when parent is a regular file.
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "file").unwrap();
+        assert!(export_rows(&missing_log, &blocker.join("out.json"), StreamKind::Raw, 5).is_err());
+
+        // verify_log skips blank lines.
+        let log_with_blanks = dir.path().join("filtered.jsonl");
+        std::fs::write(&log_with_blanks, "\n{\"a\":1}\n   \n").unwrap();
+        let summary = verify_log(&log_with_blanks).unwrap();
+        assert_eq!(summary.entries, 1);
+        assert_eq!(summary.parse_errors, 0);
+
+        // truncate_chars truncates long strings.
+        assert_eq!(truncate_chars("abcdef", 3), "abc...");
+
+        // handler execute with stream=raw default export.
+        let out = handler
+            .execute(json!({"action": "export", "stream": "raw"}))
+            .await
+            .unwrap();
+        assert!(out.contains("raw-tail.json"));
+
+        // EnvGuard restores an existing value on drop.
+        let _lock = lock_env();
+        let _outer = EnvGuard::set("HERMES_RTK_TEST_VAR", "first");
+        {
+            let _inner = EnvGuard::set("HERMES_RTK_TEST_VAR", "second");
+            assert_eq!(
+                std::env::var("HERMES_RTK_TEST_VAR").as_deref(),
+                Ok("second")
+            );
+        }
+        assert_eq!(std::env::var("HERMES_RTK_TEST_VAR").as_deref(), Ok("first"));
     }
 }

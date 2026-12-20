@@ -180,15 +180,10 @@ fn persist_pet_settings_reports_io_failures() {
     std::env::set_var("HERMES_HOME", &bad_home);
     assert_eq!(pet_settings_path(), bad_home.join("pet.json"));
     let err = persist_pet_settings(&PetSettings::default()).expect_err("must fail");
-    match err {
-        AgentError::Io(msg) => {
-            assert!(
-                msg.contains("Failed to create pet settings directory"),
-                "unexpected message: {msg}"
-            );
-        }
-        other => panic!("unexpected error: {other:?}"),
-    }
+    assert!(matches!(
+        err,
+        AgentError::Io(ref msg) if msg.contains("Failed to create pet settings directory")
+    ));
 
     // Write failure: pet.json is a directory.
     let dir = tempfile::tempdir().expect("temp dir");
@@ -196,15 +191,138 @@ fn persist_pet_settings_reports_io_failures() {
     std::env::set_var("HERMES_HOME", dir.path());
     assert_eq!(pet_settings_path(), dir.path().join("pet.json"));
     let err = persist_pet_settings(&PetSettings::default()).expect_err("must fail");
-    match err {
-        AgentError::Io(msg) => {
-            assert!(
-                msg.contains("Failed to persist pet settings"),
-                "unexpected message: {msg}"
-            );
-        }
-        other => panic!("unexpected error: {other:?}"),
+    assert!(matches!(
+        err,
+        AgentError::Io(ref msg) if msg.contains("Failed to persist pet settings")
+    ));
+
+    // Success path + EnvRestore::drop(Some(...)) + provider_oauth_token_from_auth_state.
+    std::fs::remove_dir(dir.path().join("pet.json")).unwrap();
+    persist_pet_settings(&PetSettings::default()).unwrap();
+    {
+        let _nested = EnvRestore::capture(&["HERMES_HOME"]);
+        std::env::set_var("HERMES_HOME", dir.path());
     }
+    std::fs::write(
+        dir.path().join("auth.json"),
+        serde_json::json!({
+            "providers": {
+                "openai": { "tokens": { "access_token": "tok-openai" } }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        provider_oauth_token_from_auth_state("openai").as_deref(),
+        Some("tok-openai")
+    );
+    assert_eq!(provider_oauth_token_from_auth_state("unknown"), None);
+}
+
+#[test]
+fn cli_runtime_overrides_and_cron_bridge_cover_remaining_branches() {
+    let mut cfg = GatewayConfig::default();
+    let cli = <Cli as clap::Parser>::try_parse_from(["reformed", "--personality", "concise"])
+        .expect("parse cli");
+    apply_cli_runtime_overrides(&mut cfg, &cli);
+    assert_eq!(cfg.personality.as_deref(), Some("concise"));
+
+    // bridge_tool_registry_for_cron with empty registry (no MCP gateway registered).
+    let tools = ToolRegistry::new();
+    assert!(hermes_tools::mcp_gateway::scoped_mcp_gateway_handler(
+        &tools,
+        cron_mcp_gateway_scope(&cfg),
+    )
+    .is_none());
+    let _ = bridge_tool_registry_for_cron(&cfg, &tools, hermes_tools::ToolOverrides::new());
+    let browser =
+        hermes_tools::SharedBrowser::lazy(hermes_tools::isolated_browser_backend_from_env);
+    let dummy_handler = hermes_tools::browser_overrides(&browser)
+        .into_values()
+        .next()
+        .expect("browser override handler");
+    let mut preset_overrides = hermes_tools::ToolOverrides::new();
+    preset_overrides.insert(
+        hermes_tools::mcp_gateway::MCP_GATEWAY_TOOL.to_string(),
+        dummy_handler,
+    );
+    let _ = bridge_tool_registry_for_cron(&cfg, &tools, preset_overrides);
+
+    // Weak ToolRegistry dropped before cron run falls back to schemas_for_run.
+    let provider = build_provider(&cfg, "openai:gpt-5.5");
+    let runner = {
+        let ephemeral = ToolRegistry::new();
+        build_cron_runner_for_registry(&cfg, provider, &ephemeral)
+    };
+    drop(runner);
+}
+
+#[tokio::test]
+async fn dropped_tool_registry_falls_back_to_cron_schemas_during_run() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _guard = crate::test_env_lock::lock_async().await;
+    let _env = crate::test_env_lock::EnvGuard::capture(&["HERMES_HOME"]);
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("HERMES_HOME", home.path());
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "cmpl-cron-fallback",
+            "object": "chat.completion",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop"
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut cfg = GatewayConfig::default();
+    cfg.llm_providers
+        .entry("ollama-local".to_string())
+        .or_default()
+        .base_url = Some(format!("{}/v1", server.uri()));
+    let provider = build_provider(&cfg, "ollama-local:fixture");
+    let runner = {
+        let ephemeral = ToolRegistry::new();
+        let browser =
+            hermes_tools::SharedBrowser::lazy(hermes_tools::isolated_browser_backend_from_env);
+        let dummy = hermes_tools::browser_overrides(&browser)
+            .into_values()
+            .next()
+            .expect("browser override handler");
+        ephemeral.register(
+            "read_file",
+            "file",
+            hermes_core::ToolSchema::new(
+                "read_file",
+                "read file",
+                hermes_core::JsonSchema::new("object"),
+            ),
+            dummy,
+            Arc::new(|| true),
+            Vec::new(),
+            true,
+            "read file",
+            "F",
+            None,
+        );
+        build_cron_runner_for_registry(&cfg, provider, &ephemeral)
+    };
+    let owner = hermes_cron::CronJobOwner::local_cli(hermes_cron::configured_cron_tool_scope(&cfg));
+    let job = hermes_cron::CronJob::new("0 * * * *", "ping").with_owner(owner);
+    let out = runner.run_job(&job).await.expect("cron run succeeds");
+    assert!(out.finished_naturally);
+    let reqs = server.received_requests().await.unwrap();
+    let body = String::from_utf8_lossy(&reqs[0].body);
+    assert!(body.contains("read_file"), "{body}");
 }
 
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,
@@ -223,11 +341,11 @@ fn run_isolated(test: &str) -> bool {
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
 }

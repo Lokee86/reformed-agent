@@ -14,4 +14,26 @@ image = "ghcr.io/cross-rs/x86_64-unknown-linux-musl@sha256:4043a111de4bdb21628be
 # with NASM, which the cross image lacks.
 [target.x86_64-pc-windows-gnu]
 image = "ghcr.io/cross-rs/x86_64-pc-windows-gnu@sha256:faf3c23e786ee681c32737331d76ef1a29d4c1d26f5c219ebd335a3f60d22629"
-pre-build = ["apt-get update && apt-get install --assume-yes --no-install-recommends nasm"]
+pre-build = "./scripts/ci-install-build-deps.sh"
+
+# The targets below were added later; their digests are the `main` ones read on
+# 14 December 2026.
+[target.aarch64-unknown-linux-musl]
+image = "ghcr.io/cross-rs/aarch64-unknown-linux-musl@sha256:9a65f11e5101ec5865c76dadfc53b7dc920f30392d7975651e4c2da319c9aaa0"
+
+[target.armv7-unknown-linux-musleabihf]
+image = "ghcr.io/cross-rs/armv7-unknown-linux-musleabihf@sha256:b6276876971ae3fac35de1026df112714f771145c60ecc242d2cb0898e5197cd"
+
+[target.riscv64gc-unknown-linux-musl]
+image = "ghcr.io/cross-rs/riscv64gc-unknown-linux-musl@sha256:7ba5b94243efdb7f89800007aba3666b0c7b395ba7fa66014adb1ac66cac39dc"
+
+[target.riscv64gc-unknown-linux-musl.env]
+passthrough = ["RUSTFLAGS"]
+
+[target.i686-unknown-linux-musl]
+image = "ghcr.io/cross-rs/i686-unknown-linux-musl@sha256:ed2fca5aaa3bcddcef843f3ce85084a7eea0d50afb5314e2c066f2484e98a79d"
+
+# aws-lc-sys has no prebuilt objects for 32-bit Windows, so NASM is required.
+[target.i686-pc-windows-gnu]
+image = "ghcr.io/cross-rs/i686-pc-windows-gnu@sha256:665f55cc67e98338db2ece6f69a6ba53df0e2b179b6e3cd6d1524eaf6b708a98"
+pre-build = "./scripts/ci-install-build-deps.sh"

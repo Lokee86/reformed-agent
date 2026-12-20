@@ -1,0 +1,77 @@
+---
+sidebar_position: 2
+title: "Installer scripts"
+description: "Download the Reformed Agent installers from this site and check them before running"
+---
+
+import useDocusaurusContext from '@docusaurus/useDocusaurusContext';
+
+export const BuiltFrom = () => {
+  const {siteConfig} = useDocusaurusContext();
+  const commit = siteConfig.customFields.commit;
+  if (!commit) return <>an unrecorded commit</>;
+  return (
+    <a href={`https://github.com/yungSNAT/reformed-agent/tree/${commit}/scripts`}>
+      <code>{commit.slice(0, 12)}</code>
+    </a>
+  );
+};
+
+# Installer scripts
+
+This site serves `scripts/install.sh` and `scripts/install.ps1` exactly as they are at commit <BuiltFrom />, the commit this site was built from, each with a `.sha256` file made in the same build.
+
+Check the checksum before you run a script. Stop if the check fails.
+
+## Linux, macOS and WSL2
+
+For `x86_64` or `aarch64`, in Bash:
+
+```bash
+curl -fsSLO https://yungsnat.github.io/reformed-agent/install/install.sh
+curl -fsSLO https://yungsnat.github.io/reformed-agent/install/install.sh.sha256
+if command -v sha256sum >/dev/null; then sha256sum -c install.sh.sha256; else shasum -a 256 -c install.sh.sha256; fi &&
+  bash install.sh
+```
+
+## Windows
+
+For `x86_64`, in PowerShell 7:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $site = 'https://yungsnat.github.io/reformed-agent/install'
+    Invoke-WebRequest "$site/install.ps1" -OutFile install.ps1
+    Invoke-WebRequest "$site/install.ps1.sha256" -OutFile install.ps1.sha256
+    $expected = (Get-Content .\install.ps1.sha256 -Raw).Split(' ')[0]
+    if ((Get-FileHash .\install.ps1 -Algorithm SHA256).Hash -ne $expected) {
+        throw 'Installer checksum mismatch'
+    }
+    .\install.ps1
+}
+```
+
+## What the checksum covers
+
+The `.sha256` file comes from this site, as the script does, so it shows that the download is complete and matches the build; it does not show who published it. To check an installer from a fixed release instead, use the version-pinned commands in the [quickstart in the repository](https://github.com/yungSNAT/reformed-agent/blob/main/README_QUICKSTART.md), which compare it with the checksum recorded there for that release.
+
+The stronger check uses the release itself. Each release carries both installers and a `SHA256SUMS` that lists them, signed with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) by the release workflow. With cosign installed, in Bash, set `v` to a release tag:
+
+```bash
+v=v0.23.1
+base=https://github.com/yungSNAT/reformed-agent/releases/download/$v
+curl -fsSLO "$base/install.sh"
+curl -fsSLO "$base/SHA256SUMS"
+curl -fsSLO "$base/SHA256SUMS.sigstore.json"
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/yungSNAT/reformed-agent/.github/workflows/release.yml@refs/tags/$v" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS &&
+  grep '  install.sh$' SHA256SUMS |
+  if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi &&
+  bash install.sh "$v"
+```
+
+For Windows, download `install.ps1` instead and compare its SHA-256 with its line in the verified `SHA256SUMS`.
+
+Each installer then downloads a release archive and verifies it before installing; [Installation](./installation.md) and the [README](https://github.com/yungSNAT/reformed-agent#install) describe those checks and the installers' options.

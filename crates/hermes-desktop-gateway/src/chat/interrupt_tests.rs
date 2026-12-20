@@ -162,16 +162,16 @@ async fn an_interrupt_stops_the_turn_and_the_next_queued_prompt_runs() {
 async fn a_turn_whose_model_has_not_answered_is_stopped() {
     let home = tempfile::tempdir().unwrap();
     let (listener, api) = silent_model();
+    listener.set_nonblocking(true).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
     let chat = gateway(home.path(), &api);
     let (conn, mut events) = canonical(1);
     let session = create(&chat, &conn).await;
     submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     // The turn has sent its request and waits for the answer.
-    let waiting = tokio::task::spawn_blocking(move || listener.accept().map(|(stream, _)| stream));
-    let _request = tokio::time::timeout(Duration::from_secs(10), waiting)
+    let (_request, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
         .await
         .expect("the turn reaches the model")
-        .unwrap()
         .unwrap();
 
     interrupt(&chat, &conn, &session).await.unwrap();

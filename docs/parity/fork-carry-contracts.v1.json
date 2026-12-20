@@ -98,14 +98,19 @@
       "test": "tools::ultra_autonomy_evals::tests::recall_quality_requires_outcome_linkage_not_just_items"
     }
   ],
-  "uncovered": [
+  "ci_required": [
     {
       "id": "carry-webhook-queue-backends",
-      "behaviour": "SQLite webhook queue behaviour has no mapped execution test."
+      "behaviour": "The SQLite queue persists deliveries and stops after the retry limit.",
+      "workflow": "ci.yml",
+      "test": "queue::tests::sqlite_persists_delivery_and_stops_after_retry_limit"
     },
     {
       "id": "carry-launchd-webhook-lifecycle",
-      "behaviour": "The launchd webhook lifecycle has no mapped start, restart and stop execution test."
+      "behaviour": "The macOS installer starts, restarts and stops both webhook agents.",
+      "workflow": "ci-ready.yml",
+      "test": "test_installer_starts_restarts_and_stops_both_agents"
     }
-  ]
+  ],
+  "uncovered": []
 }

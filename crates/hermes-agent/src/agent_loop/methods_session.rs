@@ -155,8 +155,13 @@ impl AgentLoop {
     /// still reports only its own spend. Negative or non-finite values count
     /// as nothing.
     pub fn set_session_spent_usd(&self, usd: f64) {
-        let usd = if usd.is_finite() && usd > 0.0 { usd } else { 0.0 };
-        self.session_spent_usd.store(usd.to_bits(), Ordering::Relaxed);
+        let usd = if usd.is_finite() && usd > 0.0 {
+            usd
+        } else {
+            0.0
+        };
+        self.session_spent_usd
+            .store(usd.to_bits(), Ordering::Relaxed);
     }
 
     pub(crate) fn session_spent_usd(&self) -> f64 {
@@ -171,29 +176,47 @@ impl AgentLoop {
 
     fn session_budget(&self) -> Option<(crate::SessionPersistence, &str)> {
         self.config.max_cost_usd?;
-        let id = self.config.session_id.as_deref().filter(|id| !id.is_empty())?;
-        Some((crate::SessionPersistence::new(self.session_budget_root.as_ref()?), id))
+        let id = self
+            .config
+            .session_id
+            .as_deref()
+            .filter(|id| !id.is_empty())?;
+        Some((
+            crate::SessionPersistence::new(self.session_budget_root.as_ref()?),
+            id,
+        ))
     }
 
-    fn restore_session_budget(&self) -> Result<Option<crate::session_persistence::BudgetLock>, AgentError> {
-        let Some((store, id)) = self.session_budget() else { return Ok(None) };
+    fn restore_session_budget(
+        &self,
+    ) -> Result<Option<crate::session_persistence::BudgetLock>, AgentError> {
+        let Some((store, id)) = self.session_budget() else {
+            return Ok(None);
+        };
         let lock = store.lock_session_budget(id)?;
         self.set_session_spent_usd(store.session_spend_usd(id)?);
         Ok(Some(lock))
     }
 
     fn begin_budget_request(&self) -> Result<(), AgentError> {
-        if let Some((store, id)) = self.session_budget() { store.begin_budget_request(id)?; }
+        if let Some((store, id)) = self.session_budget() {
+            store.begin_budget_request(id)?;
+        }
         Ok(())
     }
 
     fn charge_session_budget(&self, usd: f64) -> Result<f64, AgentError> {
-        if let Some((store, id)) = self.session_budget() { store.charge_session(id, usd)?; }
+        if let Some((store, id)) = self.session_budget() {
+            store.charge_session(id, usd)?;
+        }
         Ok(usd)
     }
 
     fn settle_rejected_budget(&self, err: &AgentError) -> Result<(), AgentError> {
-        if matches!(err, AgentError::AuthFailed(_) | AgentError::RateLimited { .. } | AgentError::ContextTooLong) {
+        if matches!(
+            err,
+            AgentError::AuthFailed(_) | AgentError::RateLimited { .. } | AgentError::ContextTooLong
+        ) {
             self.charge_session_budget(0.0)?;
         }
         Ok(())
@@ -212,7 +235,9 @@ impl AgentLoop {
                 return Err(error);
             }
         };
-        let cost = response.usage.as_ref()
+        let cost = response
+            .usage
+            .as_ref()
             .and_then(|usage| estimate_usage_cost_usd(usage, &response.model, &self.config))
             .unwrap_or(0.0);
         self.charge_session_budget(cost)?;
@@ -246,6 +271,30 @@ impl AgentLoop {
             route_learning,
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
+            last_turn_meter: Arc::new(Mutex::new(None)),
+            skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            compaction_refill_watch: Mutex::default(),
+        }
+    }
+
+    /// Returns the most recent per-turn resource meter snapshot (C2C-1).
+    pub fn last_turn_meter(&self) -> Option<crate::resource_meter::TurnResourceMeter> {
+        self.last_turn_meter.lock().ok().and_then(|guard| *guard)
+    }
+
+    /// Formats the most recent per-turn resource meter when `display.turn_resource_meter` is enabled.
+    pub fn format_last_turn_meter(&self) -> Option<String> {
+        self.last_turn_meter()
+            .and_then(|m| m.format_if_enabled(self.config.turn_resource_meter))
+    }
+
+    /// Records the finished turn's resource meter and emits it via status callback when enabled.
+    pub(super) fn finalize_turn_meter(&self, meter: crate::resource_meter::TurnResourceMeter) {
+        if let Ok(mut guard) = self.last_turn_meter.lock() {
+            *guard = Some(meter);
+        }
+        if let Some(summary) = meter.format_if_enabled(self.config.turn_resource_meter) {
+            self.emit_status("meter", &summary);
         }
     }
 
@@ -277,6 +326,9 @@ impl AgentLoop {
             route_learning,
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
+            last_turn_meter: Arc::new(Mutex::new(None)),
+            skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            compaction_refill_watch: Mutex::default(),
         }
     }
 
@@ -298,6 +350,31 @@ impl AgentLoop {
         Some(Arc::new(Mutex::new(index)))
     }
 
+    /// Takes `kept`, an index an earlier agent filled, in place of this agent's own empty one
+    /// when both cover the same folder with the same settings. Its next run then refreshes it,
+    /// reading only files new or changed since, instead of reading every file. Returns the
+    /// index this agent now uses, to keep for the next agent: its own when `kept` covers
+    /// another folder or settings, or is in use (so this never waits for another agent's
+    /// refresh), and `None` when it keeps no index.
+    pub fn reuse_code_index(
+        &mut self,
+        kept: Option<Arc<Mutex<CodeIndex>>>,
+    ) -> Option<Arc<Mutex<CodeIndex>>> {
+        let own = self.code_index.clone()?;
+        let reusable = kept.filter(|kept| {
+            !Arc::ptr_eq(kept, &own)
+                && match (kept.try_lock(), own.lock()) {
+                    (Ok(mut kept), Ok(own)) if kept.same_scope(&own) => {
+                        kept.expire();
+                        true
+                    }
+                    _ => false,
+                }
+        });
+        self.code_index = Some(reusable.unwrap_or(own));
+        self.code_index.clone()
+    }
+
     fn build_lsp_context_config(config: &AgentConfig) -> LspContextConfig {
         let mut cfg = LspContextConfig::from_env();
         cfg.enabled = cfg.enabled && config.lsp_context_enabled;
@@ -317,8 +394,9 @@ impl AgentLoop {
         let parsed: RouteLearningState = match serde_json::from_str(&raw) {
             Ok(state) => state,
             Err(err) => {
+                let path_display = path.display();
                 tracing::warn!(
-                    path = %path.display(),
+                    path = %path_display,
                     error = %err,
                     "failed to parse route-learning state; starting empty"
                 );
@@ -333,31 +411,27 @@ impl AgentLoop {
 
     fn save_route_learning_state(&self, entries: &HashMap<String, RouteLearningStats>) {
         let path = route_learning_state_path(&self.config);
-        if let Some(parent) = path.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent) {
-                tracing::warn!(
-                    path = %parent.display(),
-                    error = %err,
-                    "failed to create route-learning state directory"
-                );
-                return;
-            }
+        let parent = path.parent().expect("route learning path has parent");
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            let parent_display = parent.display();
+            tracing::warn!(
+                path = %parent_display,
+                error = %err,
+                "failed to create route-learning state directory"
+            );
+            return;
         }
         let body = RouteLearningState {
             schema_version: 1,
             saved_at_unix_ms: now_unix_ms(),
             entries: entries.clone(),
         };
-        let serialized = match serde_json::to_vec_pretty(&body) {
-            Ok(value) => value,
-            Err(err) => {
-                tracing::warn!(error = %err, "failed to serialize route-learning state");
-                return;
-            }
-        };
+        let serialized = serde_json::to_vec_pretty(&body)
+            .expect("RouteLearningState serialization is infallible");
         if let Err(err) = hermes_config::atomic_write_bytes(&path, &serialized) {
+            let path_display = path.display();
             tracing::warn!(
-                path = %path.display(),
+                path = %path_display,
                 error = %err,
                 "failed to write route-learning state"
             );
@@ -436,7 +510,9 @@ impl AgentLoop {
         tool_schemas: &[ToolSchema],
         from: usize,
     ) {
-        let offered = tool_schemas.iter().any(|t| t.name == RECOVERED_RESULTS_TOOL);
+        let offered = tool_schemas
+            .iter()
+            .any(|t| t.name == RECOVERED_RESULTS_TOOL);
         let at = ctx
             .get_messages()
             .iter()
@@ -540,6 +616,10 @@ impl AgentLoop {
                 self.session_spent_usd.load(Ordering::Relaxed),
             ),
             session_budget_root: self.session_budget_root.clone(),
+            last_turn_meter: Arc::new(Mutex::new(None)),
+            skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            // The CLI narrows tools mid-conversation: keep any pause.
+            compaction_refill_watch: Mutex::new(self.refill_watch().clone()),
         }
     }
 }

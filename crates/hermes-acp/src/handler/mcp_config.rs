@@ -34,7 +34,8 @@ fn bearer_token_from_headers(headers: &[EnvVar]) -> Option<String> {
     headers
         .iter()
         .find(|header| header.name.eq_ignore_ascii_case("authorization"))
-        .map(|header| header.value.trim())
+        // Only the start: a trailing space must survive so "Bearer " strips to an empty token.
+        .map(|header| header.value.trim_start())
         .filter(|value| !value.is_empty())
         .map(|value| {
             value
@@ -97,7 +98,8 @@ fn acp_mcp_server_to_hermes_config(
             config.headers = headers
                 .iter()
                 .filter(|h| {
-                    !h.name.trim().is_empty() && !h.name.trim().eq_ignore_ascii_case("authorization")
+                    !h.name.trim().is_empty()
+                        && !h.name.trim().eq_ignore_ascii_case("authorization")
                 })
                 .map(|h| (h.name.trim().to_string(), h.value.clone()))
                 .collect();

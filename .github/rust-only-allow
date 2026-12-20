@@ -15,9 +15,9 @@ website/
 skills/
 # Optional skills carried from upstream; awaiting a keep-or-port decision.
 optional-skills/
-# Plugins carried from upstream; awaiting a keep-or-port decision.
+# Optional upstream and portable plugin reference assets (not Rust runtime dependencies); reassess after portable plugin PRs land.
 plugins/
-# Legacy upstream tests used as parity references; awaiting a port decision.
+# Active CI governance and skill-script tests (11 files) plus Rust parity fixtures.
 tests/
 # Install, packaging and sync scripts; awaiting a port decision.
 scripts/
@@ -25,6 +25,8 @@ scripts/
 docker/entrypoint.sh
 # The Homebrew formula must be Ruby.
 packaging/homebrew/reformed-agent.rb
+# Vanilla ES2022 webview assets for the Tauri desktop app; no Node.js or npm dependencies.
+desktop/ui/
 # Fixture trees that mimic upstream layouts.
 crates/hermes-parity-tools/tests/fixtures/
 # Fixture input for the sync worker tests.

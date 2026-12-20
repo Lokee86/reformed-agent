@@ -49,23 +49,23 @@ fn clear_mem0_env() -> Vec<EnvVarGuard> {
 fn read_request(stream: &mut TcpStream) -> String {
     let mut data = Vec::new();
     let mut buf = [0u8; 4096];
-    loop {
-        let n = match stream.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
+    let mut done = false;
+    while !done {
+        let n = stream.read(&mut buf).unwrap_or(0);
         data.extend_from_slice(&buf[..n]);
-        if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
-            let head = String::from_utf8_lossy(&data[..pos]).to_ascii_lowercase();
-            let len = head
-                .lines()
-                .find_map(|l| l.strip_prefix("content-length:"))
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .unwrap_or(0);
-            if data.len() >= pos + 4 + len {
-                break;
-            }
-        }
+        done = n == 0
+            || data
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .is_some_and(|pos| {
+                    let head = String::from_utf8_lossy(&data[..pos]).to_ascii_lowercase();
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    data.len() >= pos + 4 + len
+                });
     }
     String::from_utf8_lossy(&data).to_string()
 }
@@ -76,9 +76,7 @@ fn mock_server(responses: Vec<(u16, &'static str)>) -> (String, mpsc::Receiver<S
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for (status, body) in responses {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
+            let (mut stream, _) = listener.accept().expect("accept");
             let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
             let request = read_request(&mut stream);
             let _ = tx.send(request);
@@ -122,13 +120,14 @@ fn recv(rx: &mpsc::Receiver<String>) -> String {
 }
 
 fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
-    for _ in 0..200 {
-        if cond() {
-            return true;
-        }
+    let mut ok = cond();
+    let mut tries = 0;
+    while !ok && tries < 200 {
         std::thread::sleep(Duration::from_millis(25));
+        ok = cond();
+        tries += 1;
     }
-    cond()
+    ok
 }
 
 fn parse(out: &str) -> Value {
@@ -316,11 +315,19 @@ fn breaker_trips_and_blocks_operations() {
     };
     let plugin = plugin_with(cfg(dead_base_url()));
     tracing::subscriber::with_default(subscriber, || {
+        let span = tracing::info_span!("mem0_test", field = tracing::field::Empty);
+        span.record("field", 1);
+        span.follows_from(&span);
+        let _entered = span.enter();
         for _ in 0..BREAKER_THRESHOLD {
             plugin.record_failure();
         }
         plugin.shutdown();
     });
+    {
+        let _outer = EnvVarGuard::set("HERMES_MEM0_TEST_RESTORE", "orig");
+        let _inner = EnvVarGuard::set("HERMES_MEM0_TEST_RESTORE", "override");
+    }
     assert!(events.load(Ordering::SeqCst) >= 1);
     assert!(plugin.is_breaker_open());
 

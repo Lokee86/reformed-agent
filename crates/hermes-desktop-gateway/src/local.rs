@@ -3,11 +3,9 @@
 //! hermes_cli/gateway_runtime.py and gateway_runtime_cli.py; the desktop's side is
 //! apps/desktop/electron/local-gateway.ts).
 //!
-//! The runtime owns one Hermes home. It claims `<home>/gateway.lock`, serves the desktop routes
-//! on a free 127.0.0.1 port with ticket authentication only, answers one JSON line a connection
-//! on `<home>/gateway.sock` (mode 0600) and publishes `<home>/gateway_state.json`. The socket
-//! mints tickets only for a peer with this process's uid, in a home no other user can write;
-//! ensure refuses such a home too, so neither side trusts a socket another user could replace.
+//! One runtime serves each home on loopback with one-use tickets. Unix uses a private
+//! control socket, a lock file and a state file. Windows uses a local named pipe, verifies
+//! both peers and keeps the name claimed across connections.
 //! A ticket is then a one-use, 30-second bearer credential, as upstream's: the loopback routes
 //! check the ticket, not who presents it.
 //!
@@ -16,12 +14,17 @@
 //! `control_path_too_long`); tickets only for the socket and REST routes this gateway serves (not
 //! upstream's `native-profile-create` and `native-profile-registry`: it serves no profile
 //! routes); no restart drain or update fence; no code identity (`code_sha` null, which the
-//! desktop attaches to as-is); Unix only (upstream's Windows named pipe with its SID checks is
-//! not ported). Upgrade path: upstream's modules above.
+//! desktop attaches to as-is). Browser control is Unix only.
 
+#[cfg(unix)]
+use std::fs::canonicalize as resolve_home;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,19 +32,34 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use hermes_config::owner_only::local_pipe::{canonical_home as resolve_home, MAX_LINE};
+#[cfg(windows)]
+use windows::{discover, serve_control, spawn};
+#[cfg(windows)]
+pub use windows::{request_shutdown, running_pid};
 
 use crate::tickets::{Purpose, Tickets, TICKET_TTL};
 use crate::{router, Auth, Chat, Extras};
 
 /// The capability the desktop requires (`assertLocalGatewayEndpoint`).
 const CAPABILITY: &str = "session-authority-v1";
+#[cfg(unix)]
 const SOCKET: &str = "gateway.sock";
+#[cfg(unix)]
 const LOCK: &str = "gateway.lock";
+#[cfg(unix)]
 const STATE: &str = "gateway_state.json";
 /// Longest socket path every Unix accepts (macOS's 104-byte `sun_path`, with its NUL).
+#[cfg(unix)]
 const MAX_SOCKET_PATH: usize = 103;
 /// Longest request or reply line on the control socket.
+#[cfg(unix)]
 const MAX_LINE: usize = 64 << 10;
 /// How long one control connection may take to send its line or read the reply.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -49,20 +67,24 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DETAIL: usize = 500;
 
 /// A local runtime: from [`claim`], a held home; after [`LocalRuntime::serve`], a served one.
-/// Dropping it stops serving, removes its files and empties `gateway.lock`.
+/// Dropping it stops the server and releases the profile's lock or pipe.
 pub struct LocalRuntime {
     home: PathBuf,
     api_origin: String,
     instance_id: String,
     /// Files this runtime created, with the device and inode it created, so a file another
     /// owner wrote since is left alone.
+    #[cfg(unix)]
     files: Vec<(PathBuf, (u64, u64))>,
-    tasks: Vec<tokio::task::JoinHandle<()>>,
+    tasks: Vec<tokio::task::AbortHandle>,
     /// Shared with the control socket and the router, so connections accepted before a stop
     /// mint and redeem nothing after it.
     tickets: Arc<Tickets>,
     /// `gateway.lock`, whose `flock` is released after the files go.
+    #[cfg(unix)]
     lock: std::fs::File,
+    #[cfg(windows)]
+    pipe: Arc<windows::Claim>,
 }
 
 impl LocalRuntime {
@@ -84,6 +106,7 @@ impl LocalRuntime {
         for task in self.tasks.drain(..) {
             task.abort();
         }
+        #[cfg(unix)]
         for (path, identity) in self.files.drain(..).rev() {
             if file_identity(&path).ok() == Some(identity) {
                 let _ = std::fs::remove_file(&path);
@@ -97,19 +120,28 @@ impl Drop for LocalRuntime {
         self.stop_serving();
         // The lock file stays, emptied of its pid: unlinking the inode this still locks would let
         // a new claimant lock a fresh one at the path whilst cleanup still owns the home.
+        #[cfg(unix)]
         let _ = self.lock.set_len(0);
         // A forked child may retain the descriptor until exec. Release the flock even then.
+        #[cfg(unix)]
         let _ = self.lock.unlock();
     }
 }
 
+#[cfg(unix)]
 fn file_identity(path: &Path) -> std::io::Result<(u64, u64)> {
     let meta = std::fs::symlink_metadata(path)?;
     Ok((meta.dev(), meta.ino()))
 }
 
 /// The uid of the process at the other end of `stream`.
+#[cfg(unix)]
 fn peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
+    peer_uid_fd(stream.as_raw_fd())
+}
+
+#[cfg(unix)]
+fn peer_uid_fd(fd: std::os::unix::io::RawFd) -> std::io::Result<u32> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let mut cred = libc::ucred {
@@ -121,7 +153,7 @@ fn peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
         // SAFETY: getsockopt writes at most `len` bytes into `cred`, which outlives the call.
         let rc = unsafe {
             libc::getsockopt(
-                stream.as_raw_fd(),
+                fd,
                 libc::SOL_SOCKET,
                 libc::SO_PEERCRED,
                 (&mut cred as *mut libc::ucred).cast(),
@@ -138,7 +170,8 @@ fn peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
     {
         let (mut uid, mut gid) = (0, 0);
         // SAFETY: getpeereid writes the 2 ids it is given.
-        if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0 {
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        if unsafe { libc::getpeereid(fd, &mut uid, &mut gid) } == 0 {
             Ok(uid)
         } else {
             Err(std::io::Error::last_os_error())
@@ -146,6 +179,7 @@ fn peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
     }
 }
 
+#[cfg(unix)]
 fn own_uid() -> u32 {
     // SAFETY: getuid has no preconditions and cannot fail.
     unsafe { libc::getuid() }
@@ -153,6 +187,7 @@ fn own_uid() -> u32 {
 
 /// Upstream's private-home rule for minting: a directory owned by this user that neither its
 /// group nor other users can write (`home_mode_unsafe` admits a private group; this does not).
+#[cfg(unix)]
 fn check_home(home: &Path) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(home)
         .map_err(|e| format!("cannot read the Hermes home {}: {e}", home.display()))?;
@@ -181,6 +216,7 @@ fn check_home(home: &Path) -> Result<(), String> {
 }
 
 /// Publishes the complete running state and returns its identity for shutdown.
+#[cfg(unix)]
 fn publish_state(home: &Path) -> std::io::Result<(u64, u64)> {
     let staged = home.join(format!(".{STATE}.{}", uuid::Uuid::new_v4().simple()));
     let mut file = std::fs::OpenOptions::new()
@@ -204,6 +240,7 @@ fn publish_state(home: &Path) -> std::io::Result<(u64, u64)> {
 
 /// A non-blocking `flock` of `operation` (`LOCK_EX` or `LOCK_SH`) on `file`: true when taken,
 /// false when another descriptor holds it.
+#[cfg(unix)]
 fn try_flock(file: &std::fs::File, operation: libc::c_int) -> std::io::Result<bool> {
     // SAFETY: flock on a descriptor `file` keeps open; LOCK_NB makes it return at once.
     if unsafe { libc::flock(file.as_raw_fd(), operation | libc::LOCK_NB) } == 0 {
@@ -222,6 +259,7 @@ fn try_flock(file: &std::fs::File, operation: libc::c_int) -> std::io::Result<bo
 /// file. A second hard link counts only where other users can write the home: in a private home
 /// only this user can have placed the file, and another user may raise its link count from
 /// elsewhere (upstream refuses any second link).
+#[cfg(unix)]
 fn open_lock(home: &Path, create: bool) -> std::io::Result<std::fs::File> {
     let path = &home.join(LOCK);
     let file = std::fs::OpenOptions::new()
@@ -251,11 +289,13 @@ fn open_lock(home: &Path, create: bool) -> std::io::Result<std::fs::File> {
 
 /// True while a runtime holds `<home>/gateway.lock`. A lock that cannot be tested reads as held,
 /// so a caller waits rather than starting a second owner.
+#[cfg(unix)]
 pub fn lock_held(home: &Path) -> bool {
     !matches!(lock_holder(home), Ok(LockHolder::Free))
 }
 
 /// Who holds `<home>/gateway.lock`.
+#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum LockHolder {
     /// No runtime: there is no lock file, or nothing holds it.
@@ -266,6 +306,7 @@ pub enum LockHolder {
 
 /// Who holds `<home>/gateway.lock`, or why the lock cannot be used safely: a link, a FIFO,
 /// another user's file or no `flock`.
+#[cfg(unix)]
 pub fn lock_holder(home: &Path) -> Result<LockHolder, String> {
     let path = home.join(LOCK);
     match open_lock(home, false) {
@@ -285,6 +326,7 @@ pub fn lock_holder(home: &Path) -> Result<LockHolder, String> {
 }
 
 /// The pid the lock's record names, read from the start of `file`.
+#[cfg(unix)]
 fn record_pid(file: &mut std::fs::File) -> Option<u32> {
     let mut record = String::new();
     file.read_to_string(&mut record).ok()?;
@@ -294,6 +336,7 @@ fn record_pid(file: &mut std::fs::File) -> Option<u32> {
 
 /// How many times a claim tries a lock held by another descriptor, 20 ms apart: an ensure probing
 /// it, or a child forked elsewhere in this process that has not exec'd yet, holds it a moment.
+#[cfg(unix)]
 const CLAIM_ATTEMPTS: u32 = 10;
 
 /// Claims the home: an exclusive `flock` on `<home>/gateway.lock`, held for the runtime's life
@@ -301,7 +344,17 @@ const CLAIM_ATTEMPTS: u32 = 10;
 /// lock that reads as live. The file names the owner's pid, which upstream's e2e census reads.
 /// None, with a warning, when the lock cannot be used safely: a refused file, or a file system
 /// with no `flock` (some network mounts).
+#[cfg(unix)]
 fn claim_lock(home: &Path) -> Result<Option<std::fs::File>, String> {
+    claim_lock_with(home, |f| try_flock(f, libc::LOCK_EX), file_identity)
+}
+
+#[cfg(unix)]
+fn claim_lock_with(
+    home: &Path,
+    flock: impl Fn(&std::fs::File) -> std::io::Result<bool>,
+    identity: impl Fn(&Path) -> std::io::Result<(u64, u64)>,
+) -> Result<Option<std::fs::File>, String> {
     let path = home.join(LOCK);
     for attempt in 1..=CLAIM_ATTEMPTS {
         let mut file = match open_lock(home, true) {
@@ -311,7 +364,7 @@ fn claim_lock(home: &Path) -> Result<Option<std::fs::File>, String> {
                 return Ok(None);
             }
         };
-        match try_flock(&file, libc::LOCK_EX) {
+        match flock(&file) {
             Ok(true) => {}
             Ok(false) if attempt < CLAIM_ATTEMPTS => {
                 std::thread::sleep(Duration::from_millis(20));
@@ -335,7 +388,7 @@ fn claim_lock(home: &Path) -> Result<Option<std::fs::File>, String> {
             .metadata()
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         // Someone may have removed or replaced the file this opened: lock the one at the path.
-        if file_identity(&path).ok() != Some((meta.dev(), meta.ino())) {
+        if identity(&path).ok() != Some((meta.dev(), meta.ino())) {
             continue;
         }
         let record =
@@ -353,12 +406,14 @@ fn claim_lock(home: &Path) -> Result<Option<std::fs::File>, String> {
 }
 
 /// Whether `home`'s control socket path fits a Unix socket address (see [`MAX_SOCKET_PATH`]).
+#[cfg(unix)]
 pub fn control_socket_fits(home: &Path) -> bool {
     let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     staging_socket(&home, "000000").as_os_str().len() <= MAX_SOCKET_PATH
 }
 
 /// Where the control socket is bound before it moves into place: the longest path this binds.
+#[cfg(unix)]
 fn staging_socket(home: &Path, tag: &str) -> PathBuf {
     home.join(format!(".g{tag}")).join(SOCKET)
 }
@@ -366,10 +421,15 @@ fn staging_socket(home: &Path, tag: &str) -> PathBuf {
 /// Removes the staging folders a bind killed part-way left in `home` (`.g` and 6 lowercase hex
 /// digits, owned by this user). Only the lock holder binds, so none is in use; a home other users
 /// can write is left alone, as a folder there could be swapped for a link.
+#[cfg(unix)]
 fn sweep_staging(home: &Path) {
-    if check_home(home).is_err() {
-        return;
+    if check_home(home).is_ok() {
+        sweep_staging_dir(home);
     }
+}
+
+#[cfg(unix)]
+fn sweep_staging_dir(home: &Path) {
     let Ok(entries) = std::fs::read_dir(home) else {
         return;
     };
@@ -392,17 +452,17 @@ fn sweep_staging(home: &Path) {
         else {
             continue;
         };
-        if !folder.metadata().is_ok_and(|m| m.uid() == own_uid()) {
-            continue;
+        if folder.metadata().is_ok_and(|m| m.uid() == own_uid()) {
+            // SAFETY: unlinkat on a descriptor `folder` keeps open, with a NUL-terminated name.
+            unsafe { libc::unlinkat(folder.as_raw_fd(), c"gateway.sock".as_ptr(), 0) };
+            let _ = std::fs::remove_dir(&dir);
         }
-        // SAFETY: unlinkat on a descriptor `folder` keeps open, with a NUL-terminated name.
-        unsafe { libc::unlinkat(folder.as_raw_fd(), c"gateway.sock".as_ptr(), 0) };
-        let _ = std::fs::remove_dir(&dir);
     }
 }
 
 /// Binds the control socket in a fresh private folder, makes it 0600 and moves it into place, so
 /// it is never reachable with looser permissions, and a stale socket or link there is replaced.
+#[cfg(unix)]
 fn bind_control(home: &Path) -> Result<(tokio::net::UnixListener, (u64, u64)), String> {
     let target = home.join(SOCKET);
     let staged = staging_socket(home, &uuid::Uuid::new_v4().simple().to_string()[..6]);
@@ -424,9 +484,7 @@ fn bind_control(home: &Path) -> Result<(tokio::net::UnixListener, (u64, u64)), S
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("cannot restrict {}: {e}", staged.display()))?;
         if let Ok(old) = std::fs::symlink_metadata(&target) {
-            if old.uid() != own_uid() {
-                return Err(format!("{} belongs to another user", target.display()));
-            }
+            ensure_own_target(&target, old.uid())?;
         }
         std::fs::rename(&staged, &target)
             .map_err(|e| format!("cannot publish {}: {e}", target.display()))?;
@@ -465,29 +523,56 @@ pub fn claim(home: &Path) -> Result<Option<LocalRuntime>, String> {
         hermes_config::create_dir_owner_only(home)
             .map_err(|e| format!("cannot create the Hermes home {}: {e}", home.display()))?;
     }
-    let home = std::fs::canonicalize(home)
+    let home = resolve_home(home)
         .map_err(|e| format!("cannot resolve the Hermes home {}: {e}", home.display()))?;
-    let Some(lock) = claim_lock(&home)? else {
+    #[cfg(unix)]
+    let Some(lock) = claim_lock(&home)?
+    else {
         return Ok(None);
     };
+    #[cfg(windows)]
+    let pipe = Arc::new(
+        windows::Claim::new(&home)
+            .map_err(|e| format!("cannot claim the local gateway pipe: {e}"))?,
+    );
     Ok(Some(LocalRuntime {
         home,
         api_origin: String::new(),
         instance_id: uuid::Uuid::new_v4().simple().to_string(),
+        #[cfg(unix)]
         files: Vec::new(),
         tasks: Vec::new(),
         tickets: Arc::default(),
+        #[cfg(unix)]
         lock,
+        #[cfg(windows)]
+        pipe,
     }))
 }
 
 impl LocalRuntime {
+    #[cfg(unix)]
+    fn publish_control(&mut self, origin: String) -> Result<tokio::net::UnixListener, String> {
+        let (control, identity) = bind_control(&self.home)?;
+        self.files.push((self.home.join(SOCKET), identity));
+        let state_path = self.home.join(STATE);
+        let identity = publish_state(&self.home)
+            .map_err(|e| format!("cannot write {}: {e}", state_path.display()))?;
+        self.files.push((state_path, identity));
+        self.api_origin = origin;
+        Ok(control)
+    }
+
     /// Serves the claimed home inside a Tokio runtime. The state file is complete
     /// before the control socket can report that the gateway is ready.
     pub fn serve(&mut self, chat: Chat) -> Result<(), String> {
         let home = self.home.clone();
         // The Webapp's address when `webapp.enabled` asks for it, else a free 127.0.0.1 port.
+        #[cfg(unix)]
         let (listener, webapp) = crate::webapp::bind(&home)?;
+        #[cfg(windows)]
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .map_err(|e| format!("cannot bind the local gateway: {e}"))?;
         let listener = listener
             .set_nonblocking(true)
             .and_then(|()| tokio::net::TcpListener::from_std(listener))
@@ -496,36 +581,41 @@ impl LocalRuntime {
             .local_addr()
             .map_err(|e| format!("cannot read the bound address: {e}"))?
             .port();
-        self.api_origin = webapp.native_origin();
-        let (control, identity) = bind_control(&home)?;
-        self.files.push((home.join(SOCKET), identity));
-        let state_path = home.join(STATE);
-        let identity = publish_state(&home)
-            .map_err(|e| format!("cannot write {}: {e}", state_path.display()))?;
-        self.files.push((state_path, identity));
+        #[cfg(unix)]
+        let control = self.publish_control(webapp.native_origin())?;
+        #[cfg(windows)]
+        let control = {
+            self.api_origin = format!("http://127.0.0.1:{port}");
+            Arc::clone(&self.pipe)
+        };
 
         let tickets = Arc::clone(&self.tickets);
         let extras = Extras {
             home: Some(home.clone()),
+            #[cfg(unix)]
             webapp: Some(Arc::clone(&webapp)),
             private: None,
         };
         let app = router(Auth::Native(Arc::clone(&tickets)), port, chat, extras)
             .into_make_service_with_connect_info::<std::net::SocketAddr>();
-        self.tasks.push(tokio::spawn(async move {
-            if let Err(err) = axum::serve(listener, app).await {
-                tracing::error!("local desktop gateway stopped: {err}");
-            }
-        }));
+        // Spawned directly as an AbortHandle: axum::serve on a bound loopback listener runs until
+        // aborted on LocalRuntime shutdown.
+        self.tasks.push(
+            tokio::spawn(std::future::IntoFuture::into_future(axum::serve(
+                listener, app,
+            )))
+            .abort_handle(),
+        );
         let control_state = Arc::new(Control {
-            home: home.clone(),
+            home,
             instance_id: self.instance_id.clone(),
             api_origin: self.api_origin.clone(),
             tickets,
+            #[cfg(unix)]
             webapp,
         });
         self.tasks
-            .push(tokio::spawn(serve_control(control, control_state)));
+            .push(tokio::spawn(serve_control(control, control_state)).abort_handle());
         Ok(())
     }
 }
@@ -535,24 +625,36 @@ struct Control {
     instance_id: String,
     api_origin: String,
     tickets: Arc<Tickets>,
+    #[cfg(unix)]
     webapp: Arc<crate::webapp::Webapp>,
 }
 
+#[cfg(unix)]
 async fn serve_control(listener: tokio::net::UnixListener, control: Arc<Control>) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            // Out of descriptors, say: try again shortly instead of spinning.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            continue;
-        };
-        let control = Arc::clone(&control);
-        tokio::spawn(async move {
-            let _ =
-                tokio::time::timeout(CONTROL_TIMEOUT, answer_connection(stream, &control)).await;
-        });
+        handle_accepted(listener.accept().await, &control).await;
     }
 }
 
+#[cfg(unix)]
+async fn handle_accepted(
+    accepted: std::io::Result<(tokio::net::UnixStream, tokio::net::unix::SocketAddr)>,
+    control: &Arc<Control>,
+) {
+    match accepted {
+        Ok((stream, _)) => {
+            let control = Arc::clone(control);
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(CONTROL_TIMEOUT, answer_connection(stream, &control))
+                    .await;
+            });
+        }
+        // Out of descriptors, say: try again shortly instead of spinning.
+        Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+    }
+}
+
+#[cfg(unix)]
 async fn answer_connection(stream: tokio::net::UnixStream, control: &Control) {
     let peer_ok = stream.peer_cred().is_ok_and(|cred| cred.uid() == own_uid())
         && check_home(&control.home).is_ok();
@@ -579,6 +681,18 @@ impl Control {
         let result = match (verb, &request) {
             (Some("identify"), _) => Ok(self.identify()),
             (Some("session-ticket"), Some(request)) => self.session_ticket(request, peer_ok),
+            #[cfg(windows)]
+            (Some("stop"), Some(request))
+                if peer_ok
+                    && request.get("protocol") == Some(&json!(1))
+                    && request.get("params")
+                        == Some(&json!({
+                            "profile_id": self.home, "instance_id": self.instance_id,
+                        })) =>
+            {
+                Ok(json!({"stopping": true}))
+            }
+            #[cfg(unix)]
             (
                 Some(verb @ ("webapp-status" | "webapp-launch" | "webapp-sign-out")),
                 Some(request),
@@ -695,6 +809,7 @@ impl Verdict {
     }
 
     /// Upstream's bare `inaccessible`: a state with no reason code.
+    #[cfg(unix)]
     fn inaccessible(detail: String) -> Self {
         Self {
             state: "inaccessible",
@@ -749,20 +864,21 @@ enum Discovery {
 }
 
 /// Finds the runtime for `home`, starts `command` once when there is none, and waits for it to
-/// answer until `timeout` passes (upstream `ensure_gateway_runtime`). `command`'s output is
-/// appended to `<home>/logs/gateway-stdio.log`; it runs in its own process group with no stdin,
-/// so it outlives this call.
-pub fn ensure(home: &Path, timeout: Duration, mut command: Command) -> Verdict {
+/// answer until `timeout` passes (upstream `ensure_gateway_runtime`). The command runs
+/// in its own process group with no stdin. Unix appends the output to the profile's
+/// `logs/gateway-stdio.log`. Windows detaches all 3 standard streams.
+pub fn ensure(home: &Path, timeout: Duration, command: Command) -> Verdict {
     // A timeout past what an Instant holds waits a year instead.
     let deadline = Instant::now()
         .checked_add(timeout)
         .unwrap_or_else(|| Instant::now() + Duration::from_secs(365 * 86_400));
-    let home = match std::fs::canonicalize(home) {
+    let home = match resolve_home(home) {
         Ok(home) => home,
         Err(e) => {
             return Verdict::refused("inaccessible", "invalid_home", Some(format!("{e}")));
         }
     };
+    #[cfg(unix)]
     if !control_socket_fits(&home) {
         return Verdict::refused(
             "inaccessible",
@@ -773,18 +889,26 @@ pub fn ensure(home: &Path, timeout: Duration, mut command: Command) -> Verdict {
             )),
         );
     }
-    let mut started: Option<(std::process::Child, PathBuf, u64)> = None;
+    wait_for_runtime(&home, deadline, command)
+}
+
+fn wait_for_runtime(home: &Path, deadline: Instant, mut command: Command) -> Verdict {
+    let mut started: Option<Started> = None;
     let mut delay = Duration::from_millis(25);
     loop {
         // Polled before discovering: an exit seen first, then no owner, cannot be a child that
         // published its owner a moment later.
         let exited = started
             .as_mut()
-            .and_then(|(child, _, _)| child.try_wait().ok().flatten());
-        match discover(&home) {
+            .and_then(|started| started.child.try_wait().ok().flatten());
+        #[cfg(unix)]
+        let discovery = discover(home);
+        #[cfg(windows)]
+        let discovery = discover(home, deadline.saturating_duration_since(Instant::now()));
+        match discovery {
             Discovery::Found(verdict) => return verdict,
             Discovery::Starting => {}
-            Discovery::Absent if started.is_none() => match spawn(&home, &mut command) {
+            Discovery::Absent if started.is_none() => match spawn(home, &mut command) {
                 Ok(child) => started = Some(child),
                 Err(e) => {
                     return Verdict::refused(
@@ -795,15 +919,14 @@ pub fn ensure(home: &Path, timeout: Duration, mut command: Command) -> Verdict {
                 }
             },
             Discovery::Absent => {
-                if let (Some((_, log, offset)), Some(status)) = (&started, exited) {
-                    return Verdict::refused(
-                        "inaccessible",
-                        "runtime_exited",
-                        Some(format!(
-                            "the gateway exited ({status}): {}",
-                            log_tail(log, *offset)
-                        )),
+                if let (Some(_started), Some(status)) = (&started, exited) {
+                    let detail = format!("the gateway exited ({status})");
+                    #[cfg(unix)]
+                    let detail = format!(
+                        "{detail}: {}",
+                        log_tail(&_started.log_path, _started.offset)
                     );
+                    return Verdict::refused("inaccessible", "runtime_exited", Some(detail));
                 }
             }
         }
@@ -887,10 +1010,16 @@ const DAEMON_STRIPPED_ENV: &[&str] = &[
     "HERMES_CRON_AUTO_DELIVER_THREAD_ID",
 ];
 
-fn spawn(
-    home: &Path,
-    command: &mut Command,
-) -> std::io::Result<(std::process::Child, PathBuf, u64)> {
+struct Started {
+    child: std::process::Child,
+    #[cfg(unix)]
+    log_path: PathBuf,
+    #[cfg(unix)]
+    offset: u64,
+}
+
+#[cfg(unix)]
+fn spawn(home: &Path, command: &mut Command) -> std::io::Result<Started> {
     let logs = home.join("logs");
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -923,10 +1052,15 @@ fn spawn(
         .current_dir(home)
         .process_group(0)
         .spawn()?;
-    Ok((child, log_path, offset))
+    Ok(Started {
+        child,
+        log_path,
+        offset,
+    })
 }
 
 /// The last lines the start wrote, up to [`MAX_DETAIL`] characters.
+#[cfg(unix)]
 fn log_tail(path: &Path, offset: u64) -> String {
     let mut text = String::new();
     let file = std::fs::OpenOptions::new()
@@ -948,6 +1082,7 @@ fn log_tail(path: &Path, offset: u64) -> String {
 }
 
 /// Why the control socket of a home cannot be used.
+#[cfg(unix)]
 enum Unreachable {
     /// No socket, or nothing listening on it.
     NotListening,
@@ -957,6 +1092,7 @@ enum Unreachable {
 
 /// The home's control socket, connected, once the home, the socket file and the listener all
 /// belong to this user and nobody else can write the home or reach the socket.
+#[cfg(unix)]
 fn connect_control(home: &Path) -> Result<std::os::unix::net::UnixStream, Unreachable> {
     check_home(home)
         .map_err(|detail| Unreachable::Refused("unsafe_control_permissions", detail))?;
@@ -1004,6 +1140,7 @@ fn connect_control(home: &Path) -> Result<std::os::unix::net::UnixStream, Unreac
 }
 
 /// Refuses the listener on `path` unless `found`, its uid, is this user's.
+#[cfg(unix)]
 fn check_peer(path: &Path, found: std::io::Result<u32>) -> Result<(), Unreachable> {
     let detail = match found {
         Ok(uid) if uid == own_uid() => return Ok(()),
@@ -1016,6 +1153,7 @@ fn check_peer(path: &Path, found: std::io::Result<u32>) -> Result<(), Unreachabl
 /// One request line out, then one reply line of at most `MAX_LINE` bytes back, the whole reply
 /// within `CONTROL_TIMEOUT` of the start (each write call is bounded by it too), so a peer
 /// dripping bytes cannot hold the caller.
+#[cfg(unix)]
 fn exchange(
     mut stream: std::os::unix::net::UnixStream,
     request: &[u8],
@@ -1031,8 +1169,23 @@ fn exchange(
 }
 
 /// A control socket whose every read ends by one deadline, however the peer paces its bytes.
+#[cfg(unix)]
 struct ReadBy(std::os::unix::net::UnixStream, Instant);
 
+// Darwin can reject socket options after the peer closes with a reply queued.
+// Drain it without risking a blocking read if the timeout was never installed.
+#[cfg(all(unix, any(target_vendor = "apple", test)))]
+fn darwin_read_timeout(
+    stream: &std::os::unix::net::UnixStream,
+    result: std::io::Result<()>,
+) -> std::io::Result<()> {
+    match result {
+        Err(e) if e.raw_os_error() == Some(libc::EINVAL) => stream.set_nonblocking(true),
+        other => other,
+    }
+}
+
+#[cfg(unix)]
 impl Read for ReadBy {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         // set_read_timeout refuses a zero timeout, so a spent deadline ends here.
@@ -1041,7 +1194,10 @@ impl Read for ReadBy {
             .checked_duration_since(Instant::now())
             .filter(|left| !left.is_zero())
             .ok_or(std::io::ErrorKind::TimedOut)?;
-        self.0.set_read_timeout(Some(left))?;
+        let timeout = self.0.set_read_timeout(Some(left));
+        #[cfg(target_vendor = "apple")]
+        let timeout = darwin_read_timeout(&self.0, timeout);
+        timeout?;
         self.0.read(buf)
     }
 }
@@ -1049,6 +1205,7 @@ impl Read for ReadBy {
 /// One control request to the runtime serving `home` (upstream `private_control_query`), with
 /// the checks `ensure` makes first. Gives the runtime's whole reply, a refusal (`ok: false`)
 /// included, or why no trusted runtime answered. Never starts one.
+#[cfg(unix)]
 pub fn query(home: &Path, verb: &str, params: Value) -> Result<Value, String> {
     let home = std::fs::canonicalize(home)
         .map_err(|e| format!("cannot read the Hermes home {}: {e}", home.display()))?;
@@ -1072,6 +1229,7 @@ pub fn query(home: &Path, verb: &str, params: Value) -> Result<Value, String> {
     }
 }
 
+#[cfg(unix)]
 fn discover(home: &Path) -> Discovery {
     let stream = match connect_control(home) {
         Ok(stream) => stream,
@@ -1089,6 +1247,18 @@ fn discover(home: &Path) -> Discovery {
         }
     };
     let reply = exchange(stream, b"{\"protocol\":1,\"id\":1,\"verb\":\"identify\"}\n");
+    discovery_from_reply(reply, home)
+}
+
+#[cfg(unix)]
+fn ensure_own_target(target: &Path, uid: u32) -> Result<(), String> {
+    if uid != own_uid() {
+        return Err(format!("{} belongs to another user", target.display()));
+    }
+    Ok(())
+}
+
+fn discovery_from_reply(reply: std::io::Result<Vec<u8>>, home: &Path) -> Discovery {
     match reply {
         Ok(line) => Discovery::Found(endpoint_verdict(&line, home)),
         // A starved owner: keep waiting until the deadline.
@@ -1135,7 +1305,7 @@ fn endpoint_verdict(line: &[u8], home: &Path) -> Verdict {
         .filter(|s| {
             s["home"]
                 .as_str()
-                .is_some_and(|h| std::fs::canonicalize(h).is_ok_and(|h| h == home))
+                .is_some_and(|h| resolve_home(Path::new(h)).is_ok_and(|h| h == home))
         })
         .collect();
     let profile_id = match matches.as_slice() {
@@ -1215,7 +1385,7 @@ fn loopback_origin(origin: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::{check_peer, claim, endpoint_verdict, lock_held, own_uid, Unreachable, CAPABILITY};
     use serde_json::json;
@@ -1257,6 +1427,43 @@ mod tests {
         assert_eq!(verdict.reason_code, Some("invalid_home"));
         assert!(verdict.detail.is_some_and(|detail| !detail.is_empty()));
         assert!(verdict.endpoint.is_none());
+    }
+
+    #[test]
+    fn only_darwin_einval_switches_to_nonblocking_reads() {
+        use rustix::fs::{fcntl_getfl, OFlags};
+        use std::io::Error;
+        use std::os::unix::net::UnixStream;
+
+        let (client, _owner) = UnixStream::pair().unwrap();
+        let nonblocking = || fcntl_getfl(&client).unwrap().contains(OFlags::NONBLOCK);
+        super::darwin_read_timeout(&client, Ok(())).unwrap();
+        assert!(!nonblocking());
+
+        let denied = Error::from_raw_os_error(libc::EACCES);
+        let error = super::darwin_read_timeout(&client, Err(denied)).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+        assert!(!nonblocking());
+
+        let closed = Error::from_raw_os_error(libc::EINVAL);
+        super::darwin_read_timeout(&client, Err(closed)).unwrap();
+        assert!(nonblocking());
+    }
+
+    #[test]
+    fn reads_a_queued_reply_after_the_owner_closes() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+
+        let (client, mut owner) = UnixStream::pair().unwrap();
+        owner.write_all(b"ready\n").unwrap();
+        drop(owner);
+
+        let mut reader = super::ReadBy(client, std::time::Instant::now() + super::CONTROL_TIMEOUT);
+        let mut reply = [0; 6];
+        reader.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"ready\n");
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]
@@ -1480,5 +1687,103 @@ mod tests {
                 "cannot read the peer of /h/gateway.sock: gone".to_string()
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn local_edge_cases_cover_error_and_refusal_paths() {
+        use super::*;
+
+        assert!(peer_uid_fd(-1).is_err());
+        assert!(
+            own_uid() == 0
+                || check_home(Path::new("/"))
+                    .unwrap_err()
+                    .contains("owned by uid")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::File::create(dir.path().join("f")).unwrap();
+        assert!(try_flock(&file, 0).is_err());
+
+        // claim_lock_with: flock error returns Ok(None); mismatched identity exhausts attempts.
+        assert!(claim_lock_with(
+            dir.path(),
+            |_| Err(std::io::Error::other("no flock")),
+            file_identity
+        )
+        .unwrap()
+        .is_none());
+        assert!(
+            claim_lock_with(dir.path(), |f| try_flock(f, libc::LOCK_EX), |_| Ok((0, 0)))
+                .unwrap_err()
+                .contains("replaced while claiming")
+        );
+
+        // sweep_staging: invalid home, non-directory read_dir error, and non-directory .gXXXXXX entry.
+        sweep_staging(&dir.path().join("missing"));
+        let sweep_dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(sweep_dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let non_dir = sweep_dir.path().join(".g012345");
+        std::fs::write(&non_dir, "not-a-dir").unwrap();
+        sweep_staging(sweep_dir.path());
+        sweep_staging_dir(&non_dir);
+
+        // bind_control path too long & target owned by another uid.
+        let long_home = PathBuf::from(format!("/{}", "a".repeat(MAX_SOCKET_PATH)));
+        assert!(bind_control(&long_home)
+            .unwrap_err()
+            .contains("longer than"));
+        assert!(
+            ensure_own_target(Path::new("/tmp/s"), own_uid().wrapping_add(1))
+                .unwrap_err()
+                .contains("belongs to another user")
+        );
+
+        // handle_accepted error path and oversized line in answer_connection.
+        let (_l, webapp) = crate::webapp::bind_with(
+            dir.path(),
+            crate::webapp::settings::Settings::default(),
+            None,
+        )
+        .unwrap();
+        let control = Arc::new(Control {
+            home: dir.path().to_path_buf(),
+            instance_id: "i".into(),
+            api_origin: "http://127.0.0.1:1".into(),
+            tickets: Arc::default(),
+            webapp,
+        });
+        handle_accepted(Err(std::io::Error::other("emfile")), &control).await;
+        let (mut client, server) = tokio::net::UnixStream::pair().unwrap();
+        let (write_res, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                async {
+                    let res = client.write_all(&vec![b'a'; MAX_LINE + 2]).await;
+                    drop(client);
+                    res
+                },
+                answer_connection(server, &control),
+            )
+        })
+        .await
+        .expect("oversized local-socket test did not finish within 5 s");
+        use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+        let kind = write_res.as_ref().err().map(std::io::Error::kind);
+        let ok = matches!(kind, None | Some(BrokenPipe | ConnectionReset));
+        assert!(ok, "unexpected write error kind: {kind:?}");
+
+        // log_tail on missing file and discovery_from_reply error arms.
+        assert_eq!(log_tail(&dir.path().join("absent.log"), 0), "");
+        assert!(matches!(
+            discovery_from_reply(
+                Err(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+                dir.path()
+            ),
+            Discovery::Starting
+        ));
+        assert!(matches!(
+            discovery_from_reply(Err(std::io::Error::other("reset")), dir.path()),
+            Discovery::Found(v) if v.reason_code == Some("invalid_control_peer")
+        ));
     }
 }

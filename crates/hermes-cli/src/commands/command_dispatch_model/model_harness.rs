@@ -4,10 +4,17 @@ async fn handle_model_harness_command(
 ) -> Result<CommandResult, AgentError> {
     let (current_provider, current_model_id) = model_current_provider_and_id(&app.current_model);
     let target = args.first().copied().unwrap_or_default().trim();
+    let configured_providers = provider_slugs_for_config(&app.config);
     let (provider, requested_model) = if target.is_empty() {
         (current_provider.clone(), current_model_id.clone())
-    } else if target.contains(':') {
-        let normalized = normalize_provider_model(target)?;
+    } else if hermes_core::providers::split_qualified_provider_model(
+        target,
+        &configured_providers,
+        None,
+    )
+    .is_some()
+    {
+        let normalized = normalize_provider_model_for_providers(target, &configured_providers, None)?;
         let (prov, model_id) = model_current_provider_and_id(&normalized);
         (prov, model_id)
     } else {
@@ -240,3 +247,64 @@ fn handle_model_backend_command(app: &mut App, args: &[&str]) -> Result<CommandR
     Ok(CommandResult::Handled)
 }
 
+#[cfg(test)]
+mod model_harness_extra_cov_tests {
+    use super::*;
+
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, prev }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let prev = std::env::var_os(key);
+            std::env::remove_var(key);
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn model_harness_covers_openrouter_hint_empty_refresh_and_backend_apply_reswitch() {
+        let _lock = crate::test_env_lock::lock_async().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", tmp.path());
+        let _or_restore = EnvGuard::set("OPENROUTER_API_KEY", "stale-key");
+        let _or_unset = EnvGuard::remove("OPENROUTER_API_KEY");
+
+        let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+        let mut app = App::new(cli).await.unwrap();
+
+        // Colon-only target resolves to empty provider -> /model refresh prints usage.
+        handle_model_refresh_command(&mut app, &[":"])
+            .await
+            .unwrap();
+
+        // OpenRouter harness without API key -> openrouter_hint.
+        std::sync::Arc::make_mut(&mut app.config)
+            .llm_providers
+            .remove("openrouter");
+        handle_model_harness_command(&mut app, &["openrouter:openai/gpt-4o"])
+            .await
+            .unwrap();
+
+        // Backend apply when current_provider matches row.provider -> triggers app.switch_model.
+        app.current_model = "vllm:llama3".into();
+        handle_model_backend_command(&mut app, &["apply", "vllm", "balanced"]).unwrap();
+    }
+}

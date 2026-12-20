@@ -161,9 +161,10 @@ pub fn discover_skills(dirs: &[PathBuf]) -> Vec<SkillInfo> {
 
         let mut stack = vec![dir.clone()];
         while let Some(current) = stack.pop() {
-            let Some(dirname) = current.file_name().and_then(|v| v.to_str()) else {
-                continue;
-            };
+            let dirname = current
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or_default();
             if should_skip_skill_scan_dir(dirname) && current.as_path() != dir.as_path() {
                 continue;
             }
@@ -190,10 +191,7 @@ pub fn discover_skills(dirs: &[PathBuf]) -> Vec<SkillInfo> {
                 continue;
             }
 
-            let Ok(entries) = std::fs::read_dir(&current) else {
-                continue;
-            };
-            for entry in entries.filter_map(|e| e.ok()) {
+            for entry in std::fs::read_dir(&current).into_iter().flatten().flatten() {
                 let path = entry.path();
                 if path.is_dir() {
                     stack.push(path);
@@ -325,7 +323,10 @@ pub fn extract_required_environment_variables(
                 Value::String(name) if !name.trim().is_empty() => {
                     vars.push(RequiredEnvironmentVariable {
                         name: name.trim().to_string(),
-                        prompt: Some(format!("Enter value for {}", name.trim())),
+                        prompt: Some(hermes_config::i18n::t(
+                            "cli.tui.secret_prompt",
+                            &[("var_name", &name.trim())],
+                        )),
                         help: None,
                         required_for: None,
                     });
@@ -361,7 +362,10 @@ pub fn extract_required_environment_variables(
                 }
                 vars.push(RequiredEnvironmentVariable {
                     name: name.to_string(),
-                    prompt: Some(format!("Enter value for {name}")),
+                    prompt: Some(hermes_config::i18n::t(
+                        "cli.tui.secret_prompt",
+                        &[("var_name", &name)],
+                    )),
                     help: None,
                     required_for: None,
                 });
@@ -733,5 +737,112 @@ mod tests {
         let dir = PathBuf::from("/nonexistent/dir");
         let files = iter_skill_index_files(&dir);
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn test_remaining_edge_branches() {
+        // Unclosed frontmatter & fallback without colon & non-string/array tags.
+        let (fm, body) = parse_frontmatter("---\nname: unclosed");
+        assert!(fm.is_empty());
+        assert_eq!(body, "---\nname: unclosed");
+        let fb = parse_frontmatter_fallback("no-colon-line\nkey: val\n");
+        assert_eq!(fb.get("key").and_then(|v| v.as_str()), Some("val"));
+        assert!(parse_tags(&serde_json::json!(123)).is_empty());
+
+        // discover_skills: invalid UTF-8 SKILL.md + skipped non-dot dir (node_modules).
+        let tmp = tempfile::tempdir().unwrap();
+        let bad_skill = tmp.path().join("bad_utf8");
+        std::fs::create_dir_all(&bad_skill).unwrap();
+        std::fs::write(bad_skill.join("SKILL.md"), [0xff_u8, 0xfe]).unwrap();
+        let skipped = tmp.path().join("node_modules").join("ignored");
+        std::fs::create_dir_all(&skipped).unwrap();
+        std::fs::write(skipped.join("SKILL.md"), "# ignored").unwrap();
+        assert!(discover_skills(&[tmp.path().to_path_buf()]).is_empty());
+
+        // extract_skill_conditions without conditions key, config_vars with bad items,
+        // required_environment_variables with non-string/object + prerequisites.
+        let mut fm = HashMap::new();
+        fm.insert(
+            "config_vars".into(),
+            serde_json::json!([{"name": ""}, "not-an-object"]),
+        );
+        fm.insert(
+            "required_environment_variables".into(),
+            serde_json::json!([123]),
+        );
+        fm.insert(
+            "prerequisites".into(),
+            serde_json::json!({"env_vars": ["REQ_ONE"]}),
+        );
+        fm.insert("platform".into(), serde_json::json!(123));
+        let skill = SkillInfo {
+            name: "edge".into(),
+            path: PathBuf::from("/tmp"),
+            content: String::new(),
+            frontmatter: fm.clone(),
+            body: String::new(),
+        };
+        assert!(extract_skill_conditions(&skill).is_empty());
+        assert!(extract_skill_config_vars(&skill).is_empty());
+        let reqs = extract_required_environment_variables(&fm);
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].name, "REQ_ONE");
+        assert!(match_platform(&skill, "linux"));
+
+        // resolve_skill_config_values with env_var hitting map, std::env::var, and default.
+        let vars = vec![
+            ConfigVar {
+                name: "from_map".into(),
+                description: String::new(),
+                default: None,
+                required: false,
+                env_var: Some("MAP_VAR".into()),
+            },
+            ConfigVar {
+                name: "from_os".into(),
+                description: String::new(),
+                default: None,
+                required: false,
+                env_var: Some("SKILL_UTILS_TEST_OS_VAR".into()),
+            },
+            ConfigVar {
+                name: "from_def".into(),
+                description: String::new(),
+                default: Some("fallback".into()),
+                required: false,
+                env_var: Some("SKILL_UTILS_TEST_MISSING_VAR".into()),
+            },
+        ];
+        let mut env_map = HashMap::new();
+        env_map.insert("MAP_VAR".into(), "map_val".into());
+        let resolved = crate::test_env::with_env(
+            &[
+                ("SKILL_UTILS_TEST_OS_VAR", Some(Path::new("os_val"))),
+                ("SKILL_UTILS_TEST_MISSING_VAR", None),
+            ],
+            || resolve_skill_config_values(&vars, &env_map),
+        );
+        assert_eq!(
+            resolved.get("from_map").map(String::as_str),
+            Some("map_val")
+        );
+        assert_eq!(resolved.get("from_os").map(String::as_str), Some("os_val"));
+        assert_eq!(
+            resolved.get("from_def").map(String::as_str),
+            Some("fallback")
+        );
+
+        let empty_skill = SkillInfo {
+            name: "empty".into(),
+            path: PathBuf::from("/tmp"),
+            content: String::new(),
+            frontmatter: HashMap::new(),
+            body: String::new(),
+        };
+        assert!(extract_skill_config_vars(&empty_skill).is_empty());
+        assert!(extract_required_environment_variables(&HashMap::new()).is_empty());
+        let mut prereq_only = HashMap::new();
+        prereq_only.insert("prerequisites".into(), serde_json::json!({}));
+        assert!(extract_required_environment_variables(&prereq_only).is_empty());
     }
 }

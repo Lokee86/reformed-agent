@@ -598,12 +598,9 @@ llm_providers:
                 .and_then(serde_yaml::Value::as_str),
             Some("anthropic")
         );
-        assert_eq!(
-            model
-                .get(serde_yaml::Value::String("base_url".to_string()))
-                .and_then(serde_yaml::Value::as_str),
-            Some("https://api.anthropic.com")
-        );
+        // The old provider's endpoint does not follow the new provider, whose
+        // own entry keeps its endpoint.
+        assert!(!model.contains_key("base_url"));
         assert_eq!(
             model
                 .get(serde_yaml::Value::String("model_slots".to_string()))
@@ -618,6 +615,10 @@ llm_providers:
 
         let loaded = hermes_config::load_user_config_file(&config_path).expect("load config");
         assert_eq!(loaded.model.as_deref(), Some("anthropic:claude-sonnet-4-6"));
+        assert_eq!(
+            loaded.llm_providers["anthropic"].base_url.as_deref(),
+            Some("https://api.anthropic.com")
+        );
     }
 
     #[tokio::test]
@@ -960,16 +961,118 @@ llm_providers:
 
     #[test]
     fn normalize_model_target_uses_current_provider_for_bare_model() {
-        let normalized = normalize_model_target("nous:moonshotai/kimi-k2.6", "openai/gpt-5.5")
-            .expect("normalize");
+        let normalized = normalize_model_target_for_providers(
+            "nous:moonshotai/kimi-k2.6",
+            "openai/gpt-5.5",
+            &[] as &[&str],
+            None,
+        );
         assert_eq!(normalized, "nous:openai/gpt-5.5");
     }
 
     #[test]
     fn normalize_model_target_keeps_explicit_provider_model() {
-        let normalized = normalize_model_target("nous:moonshotai/kimi-k2.6", "openai:gpt-5.4")
-            .expect("normalize");
+        let normalized = normalize_model_target_for_providers(
+            "nous:moonshotai/kimi-k2.6",
+            "openai:gpt-5.4",
+            &[] as &[&str],
+            None,
+        );
         assert_eq!(normalized, "openai:gpt-5.4");
+    }
+
+    #[test]
+    fn colon_bearing_bf16_models_are_preserved_by_model_target_and_provider_override() {
+        let providers = vec![
+            "openai".to_string(),
+            "bf16".to_string(),
+            "custom-gw".to_string(),
+        ];
+        for model in ["bf16/auto:fast", "bf16/auto:coding", "bf16/auto:reasoning"] {
+            assert_eq!(
+                parse_model_switch_request(&[model], &providers),
+                ModelSwitchRequest::SetDirect(model.to_string())
+            );
+            assert_eq!(
+                apply_provider_override_to_model_arg("bf16", model, &providers),
+                format!("bf16:{model}")
+            );
+            assert_eq!(
+                normalize_model_target_for_providers(
+                    "bf16:bf16/auto",
+                    model,
+                    &[] as &[&str],
+                    None,
+                ),
+                format!("bf16:{model}")
+            );
+        }
+        assert_eq!(
+            apply_provider_override_to_model_arg("bf16", "bf16:bf16/auto:fast", &providers),
+            "bf16:bf16/auto:fast"
+        );
+        assert_eq!(
+            apply_provider_override_to_model_arg("bf16", "bf16.ai:bf16/auto:fast", &providers),
+            "bf16:bf16/auto:fast"
+        );
+        assert_eq!(
+            apply_provider_override_to_model_arg("bf16", "openai:gpt-4o", &providers),
+            "bf16:gpt-4o"
+        );
+        assert_eq!(
+            normalize_model_target_for_providers(
+                "openai:gpt-4o",
+                "custom-gw:bf16/auto:fast",
+                &providers,
+                None,
+            ),
+            "custom-gw:bf16/auto:fast"
+        );
+    }
+
+    #[tokio::test]
+    async fn model_and_explain_commands_support_bf16_colon_bearing_models() {
+        let _lock = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(tmp.path());
+        let _env = test_env_lock::EnvGuard::capture(&["BF16_API_KEY", "BF16_BASE_URL"]);
+        std::env::set_var("BF16_API_KEY", "bf16-test-token");
+        std::env::remove_var("BF16_BASE_URL");
+
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+        app.current_model = "bf16:bf16/auto".to_string();
+
+        handle_model_command(&mut app, &["--provider", "bf16", "bf16/auto:fast"])
+            .await
+            .expect("/model --provider bf16 bf16/auto:fast");
+        assert_eq!(app.current_model, "bf16:bf16/auto:fast");
+
+        handle_model_command(&mut app, &["bf16/auto:coding"])
+            .await
+            .expect("/model bf16/auto:coding");
+        assert_eq!(app.current_model, "bf16:bf16/auto:coding");
+
+        handle_model_explain_command(&mut app, &["--provider", "bf16", "bf16/auto:fast"], false)
+            .await
+            .expect("/model explain --provider bf16 bf16/auto:fast");
+        let fast_report = latest_ui_assistant_text(&app);
+        assert!(fast_report.contains("target: bf16:bf16/auto:fast"), "{fast_report}");
+        assert!(fast_report.contains("provider: bf16"), "{fast_report}");
+        assert!(fast_report.contains("vision: true"), "{fast_report}");
+        assert!(fast_report.contains("reasoning: true"), "{fast_report}");
+        assert!(fast_report.contains("context_window: 1048576"), "{fast_report}");
+
+        handle_model_explain_command(
+            &mut app,
+            &["--provider", "bf16", "zai-org/glm-5.3-uncensored"],
+            false,
+        )
+        .await
+        .expect("/model explain glm-5.3-uncensored");
+        let glm_report = latest_ui_assistant_text(&app);
+        assert!(glm_report.contains("vision: false"), "{glm_report}");
+        assert!(glm_report.contains("reasoning: true"), "{glm_report}");
+        assert!(glm_report.contains("context_window: 1048576"), "{glm_report}");
     }
 
     #[test]
@@ -1302,9 +1405,10 @@ llm_providers:
 
     #[test]
     fn normalize_repo_relative_path_handles_absolute_and_relative() {
-        let root = PathBuf::from("/tmp/repo");
+        let root = std::env::temp_dir().join("repo");
         let rel = normalize_repo_relative_path(&root, "src/main.rs").expect("relative");
         assert_eq!(rel, "src/main.rs");
-        let abs = normalize_repo_relative_path(&root, "/tmp/repo/src/lib.rs").expect("abs");
+        let path = root.join("src/lib.rs");
+        let abs = normalize_repo_relative_path(&root, &path.to_string_lossy()).expect("abs");
         assert_eq!(abs, "src/lib.rs");
     }

@@ -10,7 +10,8 @@ use std::process::{Command, Stdio};
 use clap::Args;
 use regex::Regex;
 
-use crate::nightly_elite_gate::{absolute_arg, exit_code, home_dir, repo_root_arg};
+use crate::nightly_elite_gate::{absolute_arg, home_dir, repo_root_arg};
+use crate::sync_upstream::exit_code;
 
 const DEFAULT_PREFIX: &str = "com.reformed_agent";
 
@@ -65,16 +66,20 @@ pub struct UninstallArgs {
     agents_dir: Option<String>,
 }
 
+fn parse_uid(ok: bool, stdout: &[u8]) -> Result<String, String> {
+    if !ok {
+        return Err("id -u failed".to_string());
+    }
+    Ok(String::from_utf8_lossy(stdout).trim().to_string())
+}
+
 fn uid() -> Result<String, String> {
     let out = Command::new("id")
         .arg("-u")
         .stderr(Stdio::inherit())
         .output()
         .map_err(|e| format!("id -u: {e}"))?;
-    if !out.status.success() {
-        return Err("id -u failed".to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    parse_uid(out.status.success(), &out.stdout)
 }
 
 fn agents_dir(raw: Option<&str>) -> Result<String, String> {
@@ -274,11 +279,10 @@ pub fn run_install(args: InstallArgs) -> Result<i32, String> {
         return Ok(2);
     };
 
-    let launcher = cargo_launcher(
-        &std::env::var("PATH").unwrap_or_default(),
-        std::env::var("CARGO_HOME").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
-    )?;
+    let path_env = std::env::var("PATH").unwrap_or_default();
+    let cargo_home = std::env::var("CARGO_HOME").ok();
+    let home_env = std::env::var("HOME").ok();
+    let launcher = cargo_launcher(&path_env, cargo_home.as_deref(), home_env.as_deref())?;
     let label = format!("{}.nightly_elite_gate", args.label_prefix);
     let plist_path = format!("{agents}/{label}.plist");
     for dir in [agents.clone(), logs.clone(), format!("{logs}/elite-gate")] {
@@ -293,19 +297,11 @@ pub fn run_install(args: InstallArgs) -> Result<i32, String> {
     if !args.no_load {
         let domain = format!("gui/{}", uid()?);
         bootout(&domain, &plist_path);
-        let status = match Command::new("launchctl")
+        let res = Command::new("launchctl")
             .args(["bootstrap", &domain, &plist_path])
-            .status()
-        {
-            Ok(status) => status,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                eprintln!("launchctl: command not found");
-                return Ok(127);
-            }
-            Err(e) => return Err(format!("launchctl: {e}")),
-        };
-        if !status.success() {
-            return Ok(exit_code(status));
+            .status();
+        if let Some(code) = launchctl_bootstrap_code(res)? {
+            return Ok(code);
         }
     }
     println!("Installed: {plist_path}");
@@ -416,13 +412,31 @@ pub fn run_uninstall(args: UninstallArgs) -> Result<i32, String> {
     let label = format!("{}.nightly_elite_gate", args.label_prefix);
     let plist_path = format!("{agents}/{label}.plist");
     bootout(&format!("gui/{}", uid()?), &plist_path);
-    match fs::remove_file(&plist_path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("rm: {plist_path}: {e}")),
-    }
+    check_remove_plist(fs::remove_file(&plist_path), &plist_path)?;
     println!("Removed: {plist_path}");
     Ok(0)
+}
+
+fn launchctl_bootstrap_code(
+    res: io::Result<std::process::ExitStatus>,
+) -> Result<Option<i32>, String> {
+    match res {
+        Ok(status) if status.success() => Ok(None),
+        Ok(status) => Ok(Some(exit_code(status))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            eprintln!("launchctl: command not found");
+            Ok(Some(127))
+        }
+        Err(e) => Err(format!("launchctl: {e}")),
+    }
+}
+
+fn check_remove_plist(res: io::Result<()>, plist_path: &str) -> Result<(), String> {
+    match res {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("rm: {plist_path}: {e}")),
+    }
 }
 
 #[cfg(test)]
@@ -529,5 +543,13 @@ mod tests {
         );
         assert!(text.contains("<string>a&amp;b</string>"));
         assert!(text.contains("<integer>30</integer>"));
+        assert!(!is_executable(std::path::Path::new(".")));
+        assert_eq!(parse_uid(false, b""), Err("id -u failed".to_string()));
+        assert_eq!(
+            launchctl_bootstrap_code(Err(io::Error::from(io::ErrorKind::NotFound))),
+            Ok(Some(127))
+        );
+        assert!(launchctl_bootstrap_code(Err(io::Error::other("boom"))).is_err());
+        assert!(check_remove_plist(Err(io::Error::other("denied")), "p.plist").is_err());
     }
 }

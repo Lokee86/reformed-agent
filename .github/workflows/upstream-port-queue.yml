@@ -61,10 +61,13 @@ jobs:
                else empty end)
           ' "$queue_dir/docs/parity/upstream-missing-queue.json" > "$issue_body"
 
+          # Keep refreshing the same report after maintainers close it.
           issue="$(gh api --paginate --method GET "repos/$GH_REPO/issues" \
-            -f state=open -F per_page=100 | jq -r --arg marker "$marker" '
-              .[] | select((has("pull_request") | not) and .user.login == "github-actions[bot]" and
-                ((.body // "") | startswith($marker))) | .number')"
+            -f state=all -f 'creator=github-actions[bot]' -F per_page=100 | jq -rs --arg marker "$marker" '
+              [.[][] | select((has("pull_request") | not) and .user.login == "github-actions[bot]" and
+                ((.body // "") | startswith($marker)))]
+              # One report only: an open one first, else the newest closed one.
+              | sort_by([(.state != "open"), -.number]) | .[0].number // empty')"
           if [[ -z "$issue" ]]; then
             gh api --method POST "repos/$GH_REPO/issues" \
               -f "title=$issue_title" -F "body=@$issue_body" --jq '.html_url'

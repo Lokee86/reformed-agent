@@ -282,6 +282,15 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_prompt_uses_notepad_without_editor_overrides() {
+        let _lock = test_env_lock::lock();
+        let _visual = EnvVarGuard::remove("VISUAL");
+        let _editor = EnvVarGuard::remove("EDITOR");
+        assert_eq!(prompt_editor_command(), "notepad");
+    }
+
     #[tokio::test]
     async fn cli_backup_import_round_trips_openviking_external_state() {
         let _guard = test_env_lock::lock_async().await;
@@ -724,7 +733,7 @@ mod tests {
         let _visual_guard = EnvVarGuard::remove("VISUAL");
         let editor = tmp.path().join("fake-editor.sh");
         write_fake_editor(&editor, "rest of prompt\nUse tests.", "append");
-        let _editor_guard = EnvVarGuard::set("EDITOR", editor.as_os_str());
+        let _editor_guard = EnvVarGuard::set("EDITOR", format!("sh '{}'", editor.display()));
         let mut app = build_test_app_with_stream(tmp.path()).await;
 
         let result = handle_slash_command(&mut app, "/prompt", &["DRAFT:"])
@@ -833,7 +842,7 @@ note the fixtures"));
         let _visual_guard = EnvVarGuard::remove("VISUAL");
         let editor = tmp.path().join("fake-editor-clear.sh");
         write_fake_editor(&editor, "", "clear");
-        let _editor_guard = EnvVarGuard::set("EDITOR", editor.as_os_str());
+        let _editor_guard = EnvVarGuard::set("EDITOR", format!("sh '{}'", editor.display()));
         let mut app = build_test_app_with_stream(tmp.path()).await;
 
         let result = handle_slash_command(&mut app, "/compose", &[])
@@ -1695,5 +1704,6 @@ note the fixtures"));
     mod backup_contract;
     mod runtime_parity_ops;
     mod skill_model_policy;
+    mod settings_commands_contract;
 
 }

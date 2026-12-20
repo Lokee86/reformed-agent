@@ -748,7 +748,7 @@ mod tests {
                 .join(", "),
             command = command
                 .iter()
-                .map(|c| format!("\"{c}\""))
+                .map(|c| serde_json::to_string(c).unwrap())
                 .collect::<Vec<_>>()
                 .join(", "),
         );
@@ -1174,34 +1174,64 @@ mod tests {
 
     // ---------- CommandHookHandler subprocess ----------
 
+    fn hook_command() -> Vec<String> {
+        vec![
+            std::env::current_exe()
+                .unwrap()
+                .into_os_string()
+                .into_string()
+                .unwrap(),
+            "--exact".into(),
+            "hooks::tests::hook_child".into(),
+        ]
+    }
+
+    // Use the current test binary so these checks need no platform shell.
+    #[test]
+    fn hook_child() {
+        let Ok(event) = std::env::var("HERMES_HOOK_EVENT") else {
+            return;
+        };
+        let payload: Value = serde_json::from_reader(std::io::stdin()).unwrap();
+        assert_eq!(payload["event_type"], event);
+        match payload["context"]["fixture"].as_str().unwrap() {
+            "success" => assert_eq!(event, "agent:start"),
+            "failure" => std::process::exit(1),
+            "event" => std::fs::write("event_out.txt", event).unwrap(),
+            "environment" => {
+                assert!(std::env::var_os("OPENAI_API_KEY").is_none());
+                assert!(std::env::var_os("GH_TOKEN").is_none());
+                assert_eq!(std::env::var("SAFE_HOOK_VAR").unwrap(), "keep-me");
+                std::fs::write("env_out.txt", "checked").unwrap();
+            }
+            "flag" => std::fs::write("flag.txt", "fired").unwrap(),
+            "sleep" => std::thread::sleep(std::time::Duration::from_secs(5)),
+            other => panic!("unknown fixture {other}"),
+        }
+    }
+
     #[tokio::test]
     async fn command_hook_runs_true_successfully() {
-        // Some systems have /bin/true, others /usr/bin/true. Try both.
-        let alt = if std::path::Path::new("/usr/bin/true").exists() {
-            "/usr/bin/true"
-        } else {
-            "/bin/true"
-        };
-        let h = CommandHookHandler::new("true-hook", vec![alt.into()], std::env::temp_dir(), 5);
+        let h = CommandHookHandler::new("true-hook", hook_command(), std::env::temp_dir(), 5);
         let result = h
-            .handle(&HookEvent::new("agent:start", json!({"k": "v"})))
+            .handle(&HookEvent::new(
+                "agent:start",
+                json!({"fixture": "success"}),
+            ))
             .await;
         assert!(result.is_ok(), "expected ok, got {:?}", result);
     }
 
     #[tokio::test]
     async fn command_hook_nonzero_exit_returns_err() {
-        let alt = if std::path::Path::new("/usr/bin/false").exists() {
-            "/usr/bin/false"
-        } else {
-            "/bin/false"
-        };
-        let h = CommandHookHandler::new("false-hook", vec![alt.into()], std::env::temp_dir(), 5);
-        let err = h
-            .handle(&HookEvent::new("agent:start", json!({})))
-            .await
-            .unwrap_err();
-        assert!(err.contains("non-zero"), "unexpected: {err}");
+        let h = CommandHookHandler::new("false-hook", hook_command(), std::env::temp_dir(), 5);
+        for fixture in ["failure", "unknown"] {
+            let err = h
+                .handle(&HookEvent::new("agent:start", json!({"fixture": fixture})))
+                .await
+                .unwrap_err();
+            assert!(err.contains("non-zero"), "unexpected: {err}");
+        }
     }
 
     #[tokio::test]
@@ -1231,23 +1261,11 @@ mod tests {
 
     #[tokio::test]
     async fn command_hook_propagates_event_via_env_var() {
-        // Use a shell command that prints HERMES_HOOK_EVENT into a temp
-        // file, then verify the file's content matches what we emitted.
         let tmp = TempDir::new().unwrap();
         let out = tmp.path().join("event_out.txt");
 
-        // Use sh -c so we can use env var expansion.
-        let h = CommandHookHandler::new(
-            "env-hook",
-            vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                format!("printf %s \"$HERMES_HOOK_EVENT\" > {}", out.display()),
-            ],
-            std::env::temp_dir(),
-            5,
-        );
-        h.handle(&HookEvent::new("agent:step", json!({"i": 7})))
+        let h = CommandHookHandler::new("env-hook", hook_command(), tmp.path().to_owned(), 5);
+        h.handle(&HookEvent::new("agent:step", json!({"fixture": "event"})))
             .await
             .unwrap();
         let written = std::fs::read_to_string(&out).unwrap();
@@ -1265,46 +1283,39 @@ mod tests {
         let out = tmp.path().join("env_out.txt");
         let h = CommandHookHandler::new(
             "env-sanitized-hook",
-            vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                "printf '%s|%s|%s' \"${OPENAI_API_KEY:-}\" \"${GH_TOKEN:-}\" \"${SAFE_HOOK_VAR:-}\" > \"$1\"".into(),
-                "hook-env".into(),
-                out.to_string_lossy().to_string(),
-            ],
-            std::env::temp_dir(),
+            hook_command(),
+            tmp.path().to_owned(),
             5,
         );
-        h.handle(&HookEvent::new("agent:step", json!({"i": 7})))
-            .await
-            .unwrap();
+        h.handle(&HookEvent::new(
+            "agent:step",
+            json!({"fixture": "environment"}),
+        ))
+        .await
+        .unwrap();
         let written = std::fs::read_to_string(&out).unwrap();
-        assert_eq!(written, "||keep-me");
+        assert_eq!(written, "checked");
     }
 
     #[tokio::test]
     async fn command_hook_via_registry_discovery_fires_on_emit() {
         let tmp = TempDir::new().unwrap();
         let hook_dir = tmp.path().join("flag-hook");
-        let flag_path = tmp.path().join("flag.txt");
-
-        // Manifest: when fired, write "fired" to flag.txt.
-        std::fs::create_dir_all(&hook_dir).unwrap();
-        std::fs::write(
-            hook_dir.join("HOOK.yaml"),
-            format!(
-                "name: flag\nevents: ['agent:start']\ncommand: \
-                 [/bin/sh, -c, \"printf fired > {}\"]\n",
-                flag_path.display(),
-            ),
-        )
-        .unwrap();
+        let flag_path = hook_dir.join("flag.txt");
+        let command = hook_command();
+        write_manifest(
+            &hook_dir,
+            "flag",
+            &["agent:start"],
+            &command.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
 
         let mut reg = HookRegistry::new();
         reg.discover_and_load(tmp.path());
         assert_eq!(reg.handler_count(), 1);
 
-        reg.emit(&HookEvent::new("agent:start", json!({}))).await;
+        reg.emit(&HookEvent::new("agent:start", json!({"fixture": "flag"})))
+            .await;
 
         // Subprocess should have written the flag.
         let written = std::fs::read_to_string(&flag_path).unwrap();
@@ -1314,14 +1325,9 @@ mod tests {
     #[tokio::test]
     async fn command_hook_timeout_returns_err() {
         // Sleep 5s with a 1s timeout — should err.
-        let h = CommandHookHandler::new(
-            "sleeper",
-            vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()],
-            std::env::temp_dir(),
-            1,
-        );
+        let h = CommandHookHandler::new("sleeper", hook_command(), std::env::temp_dir(), 1);
         let err = h
-            .handle(&HookEvent::new("agent:start", json!({})))
+            .handle(&HookEvent::new("agent:start", json!({"fixture": "sleep"})))
             .await
             .unwrap_err();
         assert!(err.contains("timed out"), "unexpected: {err}");
@@ -1351,5 +1357,65 @@ mod tests {
         reg.register_in_process("agent:end", Arc::new(Inc(counter.clone(), "c")));
         reg.emit(&HookEvent::new("agent:end", json!({}))).await;
         assert_eq!(counter.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn hook_registry_edge_cases_and_default_collect() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file_as_dir = tmp.path().join("not-a-dir");
+        std::fs::write(&file_as_dir, "x").unwrap();
+        let mut reg = HookRegistry::default();
+        reg.discover_and_load(&file_as_dir);
+
+        let bad_manifest_dir = tmp.path().join("hooks").join("h1").join("HOOK.yaml");
+        std::fs::create_dir_all(&bad_manifest_dir).unwrap();
+        reg.discover_and_load(&tmp.path().join("hooks"));
+
+        let counter = Arc::new(AtomicUsize::new(0));
+        struct Plain(Arc<AtomicUsize>);
+        #[async_trait]
+        impl HookHandler for Plain {
+            async fn handle(&self, _e: &HookEvent) -> Result<(), String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn name(&self) -> &str {
+                "plain"
+            }
+        }
+        reg.register_in_process("agent:*", Arc::new(Plain(counter.clone())));
+        let collected = reg
+            .emit_collect(&HookEvent::new("agent:*", json!({})))
+            .await;
+        assert!(collected.is_empty());
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+        let decision_ok = DecisionHook {
+            name: "ok".into(),
+            value: None,
+            error: None,
+        };
+        decision_ok
+            .handle(&HookEvent::new("agent:end", json!({})))
+            .await
+            .unwrap();
+        let decision_err = DecisionHook {
+            name: "err".into(),
+            value: None,
+            error: Some("nope".into()),
+        };
+        assert!(decision_err
+            .handle(&HookEvent::new("agent:end", json!({})))
+            .await
+            .is_err());
+
+        const KEY: &str = "HERMES_HOOKS_TEST_RESTORE";
+        std::env::set_var(KEY, "before");
+        {
+            let _g = EnvVarGuard::set(&[(KEY, "during")]);
+            assert_eq!(std::env::var(KEY).as_deref(), Ok("during"));
+        }
+        assert_eq!(std::env::var(KEY).as_deref(), Ok("before"));
+        std::env::remove_var(KEY);
     }
 }

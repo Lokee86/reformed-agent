@@ -327,6 +327,10 @@ fn provider_env_var(provider: &str) -> Option<&'static str> {
         "deepinfra" => Some("DEEPINFRA_API_KEY"),
         "fireworks" => Some("FIREWORKS_API_KEY"),
         "upstage" => Some("UPSTAGE_API_KEY"),
+        "coreweave" => Some("COREWEAVE_API_KEY"),
+        "together" => Some("TOGETHER_API_KEY"),
+        "reka" => Some("REKA_API_KEY"),
+        "bf16" => Some("BF16_API_KEY"),
         "deepseek" => Some("DEEPSEEK_API_KEY"),
         "huggingface" => Some("HF_TOKEN"),
         "gmi" => Some("GMI_API_KEY"),
@@ -478,10 +482,12 @@ async fn lookup_secret_from_vault(
     provider: &str,
 ) -> Option<(String, String)> {
     for candidate in secret_provider_aliases(provider) {
-        if let Some(cred) = token_store.get(&candidate).await {
-            if !cred.access_token.trim().is_empty() {
-                return Some((candidate, cred.access_token));
-            }
+        if let Some(cred) = token_store
+            .get(&candidate)
+            .await
+            .filter(|c| !c.access_token.trim().is_empty())
+        {
+            return Some((candidate, cred.access_token));
         }
     }
     None
@@ -587,6 +593,10 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
         ("DEEPINFRA_API_KEY", "deepinfra"),
         ("FIREWORKS_API_KEY", "fireworks"),
         ("UPSTAGE_API_KEY", "upstage"),
+        ("COREWEAVE_API_KEY", "coreweave"),
+        ("TOGETHER_API_KEY", "together"),
+        ("REKA_API_KEY", "reka"),
+        ("BF16_API_KEY", "bf16"),
         ("DEEPSEEK_API_KEY", "deepseek"),
         ("HF_TOKEN", "huggingface"),
         ("KILOCODE_API_KEY", "kilocode"),
@@ -671,12 +681,22 @@ fn secret_stdout_allowed() -> bool {
         .is_some_and(|v| is_truthy(&v))
 }
 
+fn non_empty_trimmed(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| non_empty_trimmed(Some(&v)))
+}
+
 async fn telegram_bot_token_from_env_or_prompt() -> Result<String, AgentError> {
-    if let Ok(t) = std::env::var("TELEGRAM_BOT_TOKEN") {
-        let t = t.trim().to_string();
-        if !t.is_empty() {
-            return Ok(t);
-        }
+    if let Some(t) = non_empty_env("TELEGRAM_BOT_TOKEN") {
+        return Ok(t);
     }
     let line = tokio::task::spawn_blocking(|| {
         use std::io::{self, Write};
@@ -698,11 +718,8 @@ async fn telegram_bot_token_from_env_or_prompt() -> Result<String, AgentError> {
 }
 
 async fn weixin_account_id_from_env_or_prompt() -> Result<String, AgentError> {
-    if let Ok(v) = std::env::var("WEIXIN_ACCOUNT_ID") {
-        let v = v.trim().to_string();
-        if !v.is_empty() {
-            return Ok(v);
-        }
+    if let Some(v) = non_empty_env("WEIXIN_ACCOUNT_ID") {
+        return Ok(v);
     }
     let line = tokio::task::spawn_blocking(|| {
         use std::io::{self, Write};
@@ -747,11 +764,10 @@ fn save_persisted_weixin_account(
     base_url: Option<&str>,
     user_id: Option<&str>,
 ) -> Result<(), AgentError> {
-    let p = weixin_account_file_path(account_id);
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("create weixin account dir: {e}")))?;
-    }
+    let dir = hermes_home().join("weixin").join("accounts");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| AgentError::Io(format!("create weixin account dir: {e}")))?;
+    let p = dir.join(format!("{account_id}.json"));
     let payload = serde_json::json!({
         "token": token,
         "base_url": base_url.unwrap_or(""),
@@ -764,11 +780,8 @@ fn save_persisted_weixin_account(
 }
 
 async fn weixin_token_from_env_or_prompt(account_id: &str) -> Result<String, AgentError> {
-    if let Ok(v) = std::env::var("WEIXIN_TOKEN") {
-        let v = v.trim().to_string();
-        if !v.is_empty() {
-            return Ok(v);
-        }
+    if let Some(v) = non_empty_env("WEIXIN_TOKEN") {
+        return Ok(v);
     }
     if let Some(v) = load_persisted_weixin_token(account_id) {
         return Ok(v);
@@ -794,17 +807,8 @@ async fn weixin_token_from_env_or_prompt(account_id: &str) -> Result<String, Age
 }
 
 async fn qqbot_app_id_from_env_or_prompt(existing: Option<&str>) -> Result<String, AgentError> {
-    if let Ok(v) = std::env::var("QQ_APP_ID") {
-        let v = v.trim().to_string();
-        if !v.is_empty() {
-            return Ok(v);
-        }
-    }
-    if let Some(current) = existing {
-        let trimmed = current.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
-        }
+    if let Some(v) = non_empty_env("QQ_APP_ID").or_else(|| non_empty_trimmed(existing)) {
+        return Ok(v);
     }
     let line = tokio::task::spawn_blocking(|| {
         use std::io::{self, Write};
@@ -828,17 +832,8 @@ async fn qqbot_app_id_from_env_or_prompt(existing: Option<&str>) -> Result<Strin
 async fn qqbot_client_secret_from_env_or_prompt(
     existing: Option<&str>,
 ) -> Result<String, AgentError> {
-    if let Ok(v) = std::env::var("QQ_CLIENT_SECRET") {
-        let v = v.trim().to_string();
-        if !v.is_empty() {
-            return Ok(v);
-        }
-    }
-    if let Some(current) = existing {
-        let trimmed = current.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
-        }
+    if let Some(v) = non_empty_env("QQ_CLIENT_SECRET").or_else(|| non_empty_trimmed(existing)) {
+        return Ok(v);
     }
     let line = tokio::task::spawn_blocking(|| {
         use std::io::{self, Write};
@@ -860,63 +855,37 @@ async fn qqbot_client_secret_from_env_or_prompt(
     Ok(secret)
 }
 
+fn platform_extra_first_non_empty(
+    disk: &hermes_config::GatewayConfig,
+    platform: &str,
+    keys: &[&str],
+) -> Option<String> {
+    let cfg = disk.platforms.get(platform)?;
+    keys.iter()
+        .find_map(|key| non_empty_trimmed(cfg.extra.get(*key).and_then(|v| v.as_str())))
+}
+
 fn qqbot_portal_host_from_disk(disk: &hermes_config::GatewayConfig) -> String {
-    if let Some(cfg) = disk.platforms.get("qqbot") {
-        for key in ["portal_host", "qq_portal_host"] {
-            if let Some(v) = cfg.extra.get(key).and_then(|v| v.as_str()) {
-                let s = v.trim();
-                if !s.is_empty() {
-                    return s.to_string();
-                }
-            }
-        }
-    }
-    if let Ok(v) = std::env::var("QQ_PORTAL_HOST") {
-        let s = v.trim();
-        if !s.is_empty() {
-            return s.to_string();
-        }
-    }
-    "q.qq.com".to_string()
+    platform_extra_first_non_empty(disk, "qqbot", &["portal_host", "qq_portal_host"])
+        .or_else(|| non_empty_env("QQ_PORTAL_HOST"))
+        .unwrap_or_else(|| "q.qq.com".to_string())
 }
 
 fn qqbot_onboard_endpoints_from_disk(disk: &hermes_config::GatewayConfig) -> (String, String) {
-    let mut create_path = "/lite/create_bind_task".to_string();
-    let mut poll_path = "/lite/poll_bind_result".to_string();
-
-    if let Some(cfg) = disk.platforms.get("qqbot") {
-        for key in ["onboard_create_path", "qr_create_path"] {
-            if let Some(v) = cfg.extra.get(key).and_then(|v| v.as_str()) {
-                let s = v.trim();
-                if !s.is_empty() {
-                    create_path = s.to_string();
-                    break;
-                }
-            }
-        }
-        for key in ["onboard_poll_path", "qr_poll_path"] {
-            if let Some(v) = cfg.extra.get(key).and_then(|v| v.as_str()) {
-                let s = v.trim();
-                if !s.is_empty() {
-                    poll_path = s.to_string();
-                    break;
-                }
-            }
-        }
-    }
-
-    if let Ok(v) = std::env::var("QQ_ONBOARD_CREATE_PATH") {
-        let s = v.trim();
-        if !s.is_empty() {
-            create_path = s.to_string();
-        }
-    }
-    if let Ok(v) = std::env::var("QQ_ONBOARD_POLL_PATH") {
-        let s = v.trim();
-        if !s.is_empty() {
-            poll_path = s.to_string();
-        }
-    }
+    let create_path = non_empty_env("QQ_ONBOARD_CREATE_PATH")
+        .or_else(|| {
+            platform_extra_first_non_empty(
+                disk,
+                "qqbot",
+                &["onboard_create_path", "qr_create_path"],
+            )
+        })
+        .unwrap_or_else(|| "/lite/create_bind_task".to_string());
+    let poll_path = non_empty_env("QQ_ONBOARD_POLL_PATH")
+        .or_else(|| {
+            platform_extra_first_non_empty(disk, "qqbot", &["onboard_poll_path", "qr_poll_path"])
+        })
+        .unwrap_or_else(|| "/lite/poll_bind_result".to_string());
 
     (create_path, poll_path)
 }
@@ -1113,11 +1082,28 @@ async fn qqbot_qr_login_with_client(
     poll_url: &str,
     timeout_seconds: u64,
 ) -> Result<(String, String, String), AgentError> {
-    const ONBOARD_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+    qqbot_qr_login_with_client_interval(
+        client,
+        create_url,
+        poll_url,
+        timeout_seconds,
+        std::time::Duration::from_secs(2),
+    )
+    .await
+}
+
+async fn qqbot_qr_login_with_client_interval(
+    client: &reqwest::Client,
+    create_url: &str,
+    poll_url: &str,
+    timeout_seconds: u64,
+    poll_interval: std::time::Duration,
+) -> Result<(String, String, String), AgentError> {
     const MAX_REFRESHES: usize = 3;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_seconds);
 
-    for refresh_idx in 0..=MAX_REFRESHES {
+    let mut refresh_idx = 0usize;
+    loop {
         let bind_key = qqbot_generate_bind_key_base64();
         let task_id = qqbot_create_bind_task(client, create_url, &bind_key).await?;
         let connect_url = qqbot_connect_url(&task_id);
@@ -1161,64 +1147,36 @@ async fn qqbot_qr_login_with_client(
                             refresh_idx + 1,
                             MAX_REFRESHES
                         );
+                        refresh_idx += 1;
                         break;
                     }
                     _ => {}
                 }
             }
-            tokio::time::sleep(ONBOARD_POLL_INTERVAL).await;
+            tokio::time::sleep(poll_interval).await;
         }
     }
-    Err(AgentError::Timeout(
-        "qqbot qr login exhausted refresh retries".to_string(),
-    ))
 }
 
 fn weixin_login_base_url_from_disk(disk: &hermes_config::GatewayConfig) -> String {
-    if let Some(wx) = disk.platforms.get("weixin") {
-        if let Some(v) = wx.extra.get("base_url").and_then(|v| v.as_str()) {
-            let s = v.trim();
-            if !s.is_empty() {
-                return s.to_string();
-            }
-        }
-    }
-    if let Ok(v) = std::env::var("WEIXIN_BASE_URL") {
-        let s = v.trim();
-        if !s.is_empty() {
-            return s.to_string();
-        }
-    }
-    "https://ilinkai.weixin.qq.com".to_string()
+    platform_extra_first_non_empty(disk, "weixin", &["base_url"])
+        .or_else(|| non_empty_env("WEIXIN_BASE_URL"))
+        .unwrap_or_else(|| "https://ilinkai.weixin.qq.com".to_string())
 }
 
 fn weixin_login_endpoints_from_disk(disk: &hermes_config::GatewayConfig) -> (String, String) {
-    let mut start_ep = "ilink/bot/get_bot_qrcode".to_string();
-    let mut poll_ep = "ilink/bot/get_qrcode_status".to_string();
-    if let Some(wx) = disk.platforms.get("weixin") {
-        if let Some(v) = wx
-            .extra
-            .get("qr_get_bot_qrcode_endpoint")
-            .or_else(|| wx.extra.get("qr_start_endpoint"))
-            .and_then(|v| v.as_str())
-        {
-            let s = v.trim();
-            if !s.is_empty() {
-                start_ep = s.to_string();
-            }
-        }
-        if let Some(v) = wx
-            .extra
-            .get("qr_get_qrcode_status_endpoint")
-            .or_else(|| wx.extra.get("qr_poll_endpoint"))
-            .and_then(|v| v.as_str())
-        {
-            let s = v.trim();
-            if !s.is_empty() {
-                poll_ep = s.to_string();
-            }
-        }
-    }
+    let start_ep = platform_extra_first_non_empty(
+        disk,
+        "weixin",
+        &["qr_get_bot_qrcode_endpoint", "qr_start_endpoint"],
+    )
+    .unwrap_or_else(|| "ilink/bot/get_bot_qrcode".to_string());
+    let poll_ep = platform_extra_first_non_empty(
+        disk,
+        "weixin",
+        &["qr_get_qrcode_status_endpoint", "qr_poll_endpoint"],
+    )
+    .unwrap_or_else(|| "ilink/bot/get_qrcode_status".to_string());
     (start_ep, poll_ep)
 }
 
@@ -1238,7 +1196,26 @@ async fn weixin_qr_login_flow(
     base_url: &str,
     start_ep: &str,
     poll_ep: &str,
+    account_id_hint: Option<&str>,
+) -> Result<(String, String, String, String), AgentError> {
+    weixin_qr_login_flow_with_timing(
+        base_url,
+        start_ep,
+        poll_ep,
+        account_id_hint,
+        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(480),
+    )
+    .await
+}
+
+async fn weixin_qr_login_flow_with_timing(
+    base_url: &str,
+    start_ep: &str,
+    poll_ep: &str,
     _account_id_hint: Option<&str>,
+    poll_interval: std::time::Duration,
+    timeout: std::time::Duration,
 ) -> Result<(String, String, String, String), AgentError> {
     let initial_base = base_url.trim_end_matches('/').to_string();
     let client = reqwest::Client::new();
@@ -1291,8 +1268,6 @@ async fn weixin_qr_login_flow(
     println!();
     println!("请使用微信扫描二维码，并在手机端确认登录。");
 
-    let poll_interval = std::time::Duration::from_secs(1);
-    let timeout = std::time::Duration::from_secs(480);
     let started = std::time::Instant::now();
     let mut refresh_count = 0u8;
     loop {
@@ -1385,14 +1360,18 @@ async fn weixin_qr_login_flow(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "auth_providers_coverage_gen.rs"]
 mod coverage_gen_main_auth_providers;
 
 #[cfg(test)]
 mod vault_hydration_tests {
-    use super::{hydrate_provider_env_from_vault_for_cli_with_options, hydrate_vault_env_var, Cli};
+    use super::hydrate_vault_env_var;
+    #[cfg(unix)]
+    use super::{hydrate_provider_env_from_vault_for_cli_with_options, Cli};
+    #[cfg(unix)]
     use clap::Parser;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
     fn no_oauth_fallback(_: &str) -> Option<String> {
@@ -1447,6 +1426,7 @@ mod vault_hydration_tests {
         )
         .unwrap();
         std::env::set_var("ANTHROPIC_API_KEY", "stale-anthropic-token");
+        std::env::set_var("OPENROUTER_API_KEY", "existing-openrouter-key");
         std::env::remove_var("ANTHROPIC_TOKEN");
         std::env::remove_var("NOUS_API_KEY");
 
@@ -1455,8 +1435,10 @@ mod vault_hydration_tests {
             .enable_all()
             .build()
             .unwrap();
-        rt.block_on(hydrate_provider_env_from_vault_for_cli_with_options(&cli, false))
-            .unwrap();
+        rt.block_on(hydrate_provider_env_from_vault_for_cli_with_options(
+            &cli, false,
+        ))
+        .unwrap();
         assert_eq!(
             resolve_env_key("anthropic", "ANTHROPIC_API_KEY"),
             Some(("vault-anthropic-token".to_string(), true))
@@ -1471,8 +1453,10 @@ mod vault_hydration_tests {
         );
 
         std::env::remove_var("NOUS_API_KEY");
-        rt.block_on(hydrate_provider_env_from_vault_for_cli_with_options(&cli, true))
-            .unwrap();
+        rt.block_on(hydrate_provider_env_from_vault_for_cli_with_options(
+            &cli, true,
+        ))
+        .unwrap();
         assert_eq!(
             resolve_env_key("nous", "NOUS_API_KEY"),
             Some(("vault-nous-token".to_string(), true))

@@ -625,29 +625,7 @@ When your hypothesis was wrong or results are inconclusive, you have three optio
 
 ### Step 4.4: Create Figures and Tables
 
-**Figures**:
-- Use vector graphics (PDF) for all plots: `plt.savefig('fig.pdf')`
-- Colorblind-safe palettes (Okabe-Ito or Paul Tol)
-- Self-contained captions — reader should understand without main text
-- No title inside figure — the caption serves this function
-
-**Tables**:
-- Use `booktabs` LaTeX package
-- Bold best value per metric
-- Include direction symbols (higher/lower better)
-- Consistent decimal precision
-
-```latex
-\usepackage{booktabs}
-\begin{tabular}{lcc}
-\toprule
-Method & Accuracy $\uparrow$ & Latency $\downarrow$ \\
-\midrule
-Baseline & 85.2 & 45ms \\
-\textbf{Ours} & \textbf{92.1} & 38ms \\
-\bottomrule
-\end{tabular}
-```
+Use the [figure checklist and LaTeX table example](#tables-and-figures) to prepare plots, captions and results.
 
 ### Step 4.5: Decide: More Experiments or Write?
 
@@ -1242,33 +1220,25 @@ Templates in `templates/` directory. See [templates/README.md](templates/README.
 
 ### Tables and Figures
 
-**Tables** — use `booktabs` for professional formatting:
+Use `booktabs` and right-align numeric columns. Mark whether higher (↑) or lower (↓) values are better. Use consistent precision within each column and bold the best value.
 
 ```latex
 \usepackage{booktabs}
-\begin{tabular}{lcc}
+\begin{tabular}{lrr}
 \toprule
-Method & Accuracy $\uparrow$ & Latency $\downarrow$ \\
+Method & Accuracy $\uparrow$ & Latency (ms) $\downarrow$ \\
 \midrule
-Baseline & 85.2 & 45ms \\
-\textbf{Ours} & \textbf{92.1} & 38ms \\
+Baseline & 85.2 & 45 \\
+Ours & \textbf{92.1} & \textbf{38} \\
 \bottomrule
 \end{tabular}
 ```
 
-Rules:
-- Bold best value per metric
-- Include direction symbols ($\uparrow$ higher better, $\downarrow$ lower better)
-- Right-align numerical columns
-- Consistent decimal precision
+For figures, check that you have done the following.
 
-**Figures**:
-- **Vector graphics** (PDF, EPS) for all plots and diagrams — `plt.savefig('fig.pdf')`
-- **Raster** (PNG 600 DPI) only for photographs
-- **Colorblind-safe palettes** (Okabe-Ito or Paul Tol)
-- Verify **grayscale readability** (8% of men have color vision deficiency)
-- **No title inside figure** — the caption serves this function
-- **Self-contained captions** — reader should understand without main text
+- Save plots and diagrams as PDF or EPS, for example with `plt.savefig('fig.pdf')`. Use 600 dpi PNG for photographs.
+- Choose a colourblind-safe palette such as Okabe-Ito or Paul Tol and check the figure in greyscale.
+- Put the title in the caption and explain the figure so readers can understand it on its own.
 
 ### Conference Resubmission
 

@@ -7,13 +7,25 @@
 //! for vector algebra. This Rust port uses keyword/FTS-based retrieval as a
 //! simplified but fully functional alternative.
 
+use hermes_core::sync::MutexExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use rusqlite::{params, params_from_iter, Connection, Row};
+use rusqlite::{params_from_iter, Connection, Row};
 use serde_json::{json, Value};
 
 use crate::memory_manager::MemoryProviderPlugin;
+
+mod entities;
+#[cfg(test)]
+mod entities_tests;
+
+#[cfg(test)]
+use entities::extract_entities;
+use entities::{
+    add_fact_tx, escape_like, increment_retrieval_counts, list_facts_query, record_feedback_tx,
+    remove_fact_tx, update_fact_tx, FactUpdate,
+};
 
 // ---------------------------------------------------------------------------
 // SQLite schema
@@ -49,6 +61,7 @@ CREATE TABLE IF NOT EXISTS fact_entities (
 CREATE INDEX IF NOT EXISTS idx_facts_trust    ON facts(trust_score DESC);
 CREATE INDEX IF NOT EXISTS idx_facts_category ON facts(category);
 CREATE INDEX IF NOT EXISTS idx_entities_name  ON entities(name);
+CREATE INDEX IF NOT EXISTS idx_entities_name_lower ON entities(LOWER(name));
 ";
 
 const FTS_SCHEMA: &str = "
@@ -60,20 +73,20 @@ CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts BEGIN
     VALUES (new.fact_id, new.content, new.tags);
 END;
 
-CREATE TRIGGER IF NOT EXISTS facts_ad AFTER DELETE ON facts BEGIN
-    DELETE FROM facts_fts WHERE rowid = old.fact_id;
+DROP TRIGGER IF EXISTS facts_ad;
+CREATE TRIGGER facts_ad AFTER DELETE ON facts BEGIN
+    INSERT INTO facts_fts(facts_fts, rowid, content, tags)
+    VALUES ('delete', old.fact_id, old.content, old.tags);
 END;
 
-CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE ON facts BEGIN
-    DELETE FROM facts_fts WHERE rowid = old.fact_id;
+DROP TRIGGER IF EXISTS facts_au;
+CREATE TRIGGER facts_au AFTER UPDATE ON facts BEGIN
+    INSERT INTO facts_fts(facts_fts, rowid, content, tags)
+    VALUES ('delete', old.fact_id, old.content, old.tags);
     INSERT INTO facts_fts(rowid, content, tags)
     VALUES (new.fact_id, new.content, new.tags);
 END;
 ";
-
-// Trust adjustment constants
-const HELPFUL_DELTA: f64 = 0.05;
-const UNHELPFUL_DELTA: f64 = -0.10;
 
 const FTS_STOPWORDS: &[&str] = &[
     "a",
@@ -203,16 +216,6 @@ const FTS_STOPWORDS: &[&str] = &[
     "yourselves",
 ];
 
-fn clamp_trust(v: f64) -> f64 {
-    v.clamp(0.0, 1.0)
-}
-
-fn escape_like(raw: &str) -> String {
-    raw.replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
 fn tokenize_query(raw: &str) -> Vec<String> {
     raw.split_whitespace()
         .filter_map(|token| {
@@ -247,11 +250,7 @@ fn jaccard_similarity(left: &[String], right: &[String]) -> f64 {
     }
     let intersection = left.intersection(&right).count();
     let union = left.union(&right).count();
-    if union == 0 {
-        0.0
-    } else {
-        intersection as f64 / union as f64
-    }
+    intersection as f64 / union as f64
 }
 
 fn row_to_fact(row: &Row<'_>) -> rusqlite::Result<Value> {
@@ -309,42 +308,29 @@ fn fact_feedback_schema() -> Value {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Entity extraction (simple regex-like patterns)
-// ---------------------------------------------------------------------------
-
-fn extract_entities(text: &str) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut result = Vec::new();
-
-    let mut add = |name: &str| {
-        let s = name.trim().to_string();
-        let lower = s.to_lowercase();
-        if !s.is_empty() && !seen.contains(&lower) {
-            seen.insert(lower);
-            result.push(s);
-        }
-    };
-
-    // Capitalized multi-word phrases (e.g. "John Doe")
-    let re_cap = regex::Regex::new(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b").unwrap();
-    for cap in re_cap.captures_iter(text) {
-        add(&cap[1]);
+fn score_and_sort_facts(results: &mut Vec<Value>, query: &str, limit: usize) {
+    let query_tokens = tokenize_query(query);
+    for fact in results.iter_mut() {
+        let mut all_tokens = tokenize_query(fact["content"].as_str().unwrap_or_default());
+        all_tokens.extend(tokenize_query(fact["tags"].as_str().unwrap_or_default()));
+        let jaccard = jaccard_similarity(&query_tokens, &all_tokens);
+        let fts_rank = fact["fts_rank"].as_f64().unwrap_or(0.5);
+        let trust = fact["trust_score"].as_f64().unwrap_or(0.0);
+        fact["score"] = json!(((0.6 * fts_rank) + (0.4 * jaccard)) * trust);
     }
-
-    // Double-quoted terms
-    let re_dq = regex::Regex::new(r#""([^"]+)""#).unwrap();
-    for cap in re_dq.captures_iter(text) {
-        add(&cap[1]);
-    }
-
-    // Single-quoted terms
-    let re_sq = regex::Regex::new(r"'([^']+)'").unwrap();
-    for cap in re_sq.captures_iter(text) {
-        add(&cap[1]);
-    }
-
-    result
+    results.sort_by(|a, b| {
+        let score_ord = b["score"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .total_cmp(&a["score"].as_f64().unwrap_or(0.0));
+        score_ord.then_with(|| {
+            b["trust_score"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .total_cmp(&a["trust_score"].as_f64().unwrap_or(0.0))
+        })
+    });
+    results.truncate(limit);
 }
 
 // ---------------------------------------------------------------------------
@@ -384,56 +370,22 @@ impl HolographicMemoryPlugin {
         guard.as_ref().map(f)
     }
 
-    fn add_fact(&self, content: &str, category: &str, tags: &str) -> Result<i64, String> {
-        let guard = self.conn.lock().map_err(|e| e.to_string())?;
-        let conn = guard.as_ref().ok_or("Not initialized")?;
-
-        let content = content.trim();
-        if content.is_empty() {
-            return Err("content must not be empty".into());
-        }
-
-        match conn.execute(
-            "INSERT INTO facts (content, category, tags, trust_score) VALUES (?1, ?2, ?3, ?4)",
-            params![content, category, tags, self.default_trust],
-        ) {
-            Ok(_) => {
-                let fact_id = conn.last_insert_rowid();
-                for name in extract_entities(content) {
-                    let entity_id = self.resolve_entity(conn, &name);
-                    let _ = conn.execute(
-                        "INSERT OR IGNORE INTO fact_entities (fact_id, entity_id) VALUES (?1, ?2)",
-                        params![fact_id, entity_id],
-                    );
-                }
-                Ok(fact_id)
-            }
-            Err(rusqlite::Error::SqliteFailure(e, _))
-                if e.code == rusqlite::ErrorCode::ConstraintViolation =>
-            {
-                let existing: i64 = conn
-                    .query_row(
-                        "SELECT fact_id FROM facts WHERE content = ?1",
-                        params![content],
-                        |row| row.get(0),
-                    )
-                    .map_err(|e| e.to_string())?;
-                Ok(existing)
-            }
-            Err(e) => Err(e.to_string()),
-        }
+    fn with_conn_mut<R>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        let conn = guard.as_mut().ok_or("Not initialized")?;
+        f(conn)
     }
 
-    fn ensure_fts_schema(conn: &Connection) -> Result<bool, String> {
-        match conn.execute_batch(FTS_SCHEMA) {
-            Ok(()) => {
-                if let Err(err) =
-                    conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')", [])
-                {
-                    tracing::debug!("Holographic memory FTS rebuild skipped: {}", err);
-                }
-                Ok(true)
-            }
+    fn add_fact(&self, content: &str, category: &str, tags: &str) -> Result<i64, String> {
+        self.with_conn_mut(|conn| add_fact_tx(conn, content, category, tags, self.default_trust))
+    }
+
+    fn classify_fts_init_result(res: rusqlite::Result<()>) -> Result<bool, String> {
+        match res {
+            Ok(()) => Ok(true),
             Err(err) if hermes_core::is_fts5_unavailable_message(&err.to_string()) => {
                 tracing::warn!(
                     "SQLite FTS5 unavailable for holographic memory; falling back to LIKE search: {}",
@@ -445,6 +397,20 @@ impl HolographicMemoryPlugin {
         }
     }
 
+    fn finish_fts_init(conn: &Connection, res: rusqlite::Result<()>) -> Result<bool, String> {
+        if !Self::classify_fts_init_result(res)? {
+            return Ok(false);
+        }
+        if let Err(err) = conn.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')", []) {
+            tracing::debug!("Holographic memory FTS rebuild skipped: {}", err);
+        }
+        Ok(true)
+    }
+
+    fn ensure_fts_schema(conn: &Connection) -> Result<bool, String> {
+        Self::finish_fts_init(conn, conn.execute_batch(FTS_SCHEMA))
+    }
+
     fn search_facts(
         &self,
         query: &str,
@@ -452,13 +418,11 @@ impl HolographicMemoryPlugin {
         min_trust: f64,
         limit: usize,
     ) -> Vec<Value> {
-        let guard = match self.conn.lock() {
-            Ok(g) => g,
-            Err(_) => return Vec::new(),
+        let Ok(mut guard) = self.conn.lock() else {
+            return Vec::new();
         };
-        let conn = match guard.as_ref() {
-            Some(c) => c,
-            None => return Vec::new(),
+        let Some(conn) = guard.as_mut() else {
+            return Vec::new();
         };
         if query.trim().is_empty() || limit == 0 {
             return Vec::new();
@@ -470,48 +434,16 @@ impl HolographicMemoryPlugin {
         } else {
             Vec::new()
         };
-
         if results.is_empty() {
             results = self.search_facts_like(conn, query, category, min_trust, limit * 3);
         }
 
-        let query_tokens = tokenize_query(query);
-        for fact in &mut results {
-            let content_tokens = tokenize_query(fact["content"].as_str().unwrap_or_default());
-            let tag_tokens = tokenize_query(fact["tags"].as_str().unwrap_or_default());
-            let mut all_tokens = content_tokens;
-            all_tokens.extend(tag_tokens);
-            let jaccard = jaccard_similarity(&query_tokens, &all_tokens);
-            let fts_rank = fact["fts_rank"].as_f64().unwrap_or(0.5);
-            let trust = fact["trust_score"].as_f64().unwrap_or(0.0);
-            fact["score"] = json!(((0.6 * fts_rank) + (0.4 * jaccard)) * trust);
-        }
-        results.sort_by(|a, b| {
-            b["score"]
-                .as_f64()
-                .unwrap_or(0.0)
-                .partial_cmp(&a["score"].as_f64().unwrap_or(0.0))
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    b["trust_score"]
-                        .as_f64()
-                        .unwrap_or(0.0)
-                        .partial_cmp(&a["trust_score"].as_f64().unwrap_or(0.0))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-        });
-        results.truncate(limit);
-
+        score_and_sort_facts(&mut results, query, limit);
         let ids: Vec<i64> = results
             .iter()
             .filter_map(|r| r["fact_id"].as_i64())
             .collect();
-        for id in ids {
-            let _ = conn.execute(
-                "UPDATE facts SET retrieval_count = retrieval_count + 1 WHERE fact_id = ?1",
-                params![id],
-            );
-        }
+        increment_retrieval_counts(conn, &ids);
         results
     }
 
@@ -553,16 +485,14 @@ impl HolographicMemoryPlugin {
             Ok(stmt) => stmt,
             Err(_) => return Vec::new(),
         };
-        let rows = match stmt.query_map(params_from_iter(values.iter()), |row| {
+        stmt.query_map(params_from_iter(values.iter()), |row| {
             let mut fact = row_to_fact(row)?;
             let raw_rank = row.get::<_, f64>(9).unwrap_or(0.0).abs();
             fact["fts_rank"] = json!(1.0 / (1.0 + raw_rank));
             Ok(fact)
-        }) {
-            Ok(rows) => rows,
-            Err(_) => return Vec::new(),
-        };
-        rows.flatten().collect()
+        })
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
     }
 
     fn search_facts_like(
@@ -607,11 +537,11 @@ impl HolographicMemoryPlugin {
                 Ok(stmt) => stmt,
                 Err(_) => continue,
             };
-            let rows = match stmt.query_map(params_from_iter(values.iter()), row_to_fact) {
-                Ok(rows) => rows,
-                Err(_) => continue,
-            };
-            for mut row in rows.flatten() {
+            for mut row in stmt
+                .query_map(params_from_iter(values.iter()), row_to_fact)
+                .into_iter()
+                .flat_map(|rows| rows.flatten())
+            {
                 let fact_id = row["fact_id"].as_i64().unwrap_or_default();
                 if seen.insert(fact_id) {
                     row["fts_rank"] = json!(0.25);
@@ -622,50 +552,8 @@ impl HolographicMemoryPlugin {
         results
     }
 
-    fn resolve_entity(&self, conn: &Connection, name: &str) -> i64 {
-        if let Ok(id) = conn.query_row(
-            "SELECT entity_id FROM entities WHERE name LIKE ?1",
-            params![name],
-            |row| row.get::<_, i64>(0),
-        ) {
-            return id;
-        }
-
-        let _ = conn.execute("INSERT INTO entities (name) VALUES (?1)", params![name]);
-        conn.last_insert_rowid()
-    }
-
     fn record_feedback(&self, fact_id: i64, helpful: bool) -> Result<Value, String> {
-        let guard = self.conn.lock().map_err(|e| e.to_string())?;
-        let conn = guard.as_ref().ok_or("Not initialized")?;
-
-        let (old_trust, old_helpful): (f64, i64) = conn
-            .query_row(
-                "SELECT trust_score, helpful_count FROM facts WHERE fact_id = ?1",
-                params![fact_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .map_err(|_| format!("fact_id {} not found", fact_id))?;
-
-        let delta = if helpful {
-            HELPFUL_DELTA
-        } else {
-            UNHELPFUL_DELTA
-        };
-        let new_trust = clamp_trust(old_trust + delta);
-        let helpful_inc: i64 = if helpful { 1 } else { 0 };
-
-        conn.execute(
-            "UPDATE facts SET trust_score = ?1, helpful_count = helpful_count + ?2, updated_at = CURRENT_TIMESTAMP WHERE fact_id = ?3",
-            params![new_trust, helpful_inc, fact_id],
-        ).map_err(|e| e.to_string())?;
-
-        Ok(json!({
-            "fact_id": fact_id,
-            "old_trust": old_trust,
-            "new_trust": new_trust,
-            "helpful_count": old_helpful + helpful_inc,
-        }))
+        self.with_conn_mut(|conn| record_feedback_tx(conn, fact_id, helpful))
     }
 
     fn fact_count(&self) -> i64 {
@@ -710,10 +598,10 @@ impl MemoryProviderPlugin for HolographicMemoryPlugin {
                         false
                     }
                 };
-                *self.db_path.lock().unwrap() = Some(db_path);
-                *self.conn.lock().unwrap() = Some(conn);
-                *self.fts_enabled.lock().unwrap() = fts_enabled;
-                *self.session_id.lock().unwrap() = session_id.to_string();
+                *self.db_path.lock_or_recover() = Some(db_path);
+                *self.conn.lock_or_recover() = Some(conn);
+                *self.fts_enabled.lock_or_recover() = fts_enabled;
+                *self.session_id.lock_or_recover() = session_id.to_string();
                 tracing::info!(
                     "Holographic memory plugin initialized for session {}",
                     session_id
@@ -793,8 +681,8 @@ impl MemoryProviderPlugin for HolographicMemoryPlugin {
     }
 
     fn shutdown(&self) {
-        *self.conn.lock().unwrap() = None;
-        *self.fts_enabled.lock().unwrap() = false;
+        *self.conn.lock_or_recover() = None;
+        *self.fts_enabled.lock_or_recover() = false;
         tracing::debug!("Holographic memory plugin shutdown");
     }
 
@@ -816,183 +704,88 @@ impl MemoryProviderPlugin for HolographicMemoryPlugin {
 // ---------------------------------------------------------------------------
 
 impl HolographicMemoryPlugin {
-    fn handle_fact_store(&self, args: &Value) -> String {
-        let action = match args.get("action").and_then(|a| a.as_str()) {
-            Some(a) => a,
-            None => return json!({"error": "Missing required argument: action"}).to_string(),
-        };
+    fn required_str<'a>(args: &'a Value, field: &str) -> Result<&'a str, String> {
+        args.get(field)
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| format!("Missing required argument: {field}"))
+    }
 
-        match action {
-            "add" => {
-                let content = match args.get("content").and_then(|c| c.as_str()) {
-                    Some(c) => c,
-                    None => {
-                        return json!({"error": "Missing required argument: content"}).to_string()
-                    }
-                };
-                let category = args
-                    .get("category")
-                    .and_then(|c| c.as_str())
-                    .unwrap_or("general");
-                let tags = args.get("tags").and_then(|t| t.as_str()).unwrap_or("");
-                match self.add_fact(content, category, tags) {
-                    Ok(id) => json!({"fact_id": id, "status": "added"}).to_string(),
-                    Err(e) => json!({"error": e}).to_string(),
-                }
-            }
-            "search" => {
-                let query = match args.get("query").and_then(|q| q.as_str()) {
-                    Some(q) => q,
-                    None => {
-                        return json!({"error": "Missing required argument: query"}).to_string()
-                    }
-                };
-                let category = args.get("category").and_then(|c| c.as_str());
-                let min_trust = args
-                    .get("min_trust")
-                    .and_then(|m| m.as_f64())
-                    .unwrap_or(self.min_trust);
-                let limit = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(10) as usize;
-                let results = self.search_facts(query, category, min_trust, limit);
-                json!({"results": results, "count": results.len()}).to_string()
-            }
-            "update" => {
-                let fact_id = match args.get("fact_id").and_then(|f| f.as_i64()) {
-                    Some(id) => id,
-                    None => {
-                        return json!({"error": "Missing required argument: fact_id"}).to_string()
-                    }
-                };
-                let guard = match self.conn.lock() {
-                    Ok(g) => g,
-                    Err(e) => return json!({"error": e.to_string()}).to_string(),
-                };
-                let conn = match guard.as_ref() {
-                    Some(c) => c,
-                    None => return json!({"error": "Not initialized"}).to_string(),
-                };
+    fn required_i64(args: &Value, field: &str) -> Result<i64, String> {
+        args.get(field)
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| format!("Missing required argument: {field}"))
+    }
 
-                let mut assignments = vec!["updated_at = CURRENT_TIMESTAMP".to_string()];
-                let mut sql_params: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-
-                if let Some(content) = args.get("content").and_then(|c| c.as_str()) {
-                    assignments.push(format!("content = ?{}", sql_params.len() + 1));
-                    sql_params.push(Box::new(content.to_string()));
-                }
-                if let Some(tags) = args.get("tags").and_then(|t| t.as_str()) {
-                    assignments.push(format!("tags = ?{}", sql_params.len() + 1));
-                    sql_params.push(Box::new(tags.to_string()));
-                }
-                if let Some(cat) = args.get("category").and_then(|c| c.as_str()) {
-                    assignments.push(format!("category = ?{}", sql_params.len() + 1));
-                    sql_params.push(Box::new(cat.to_string()));
-                }
-                if let Some(delta) = args.get("trust_delta").and_then(|d| d.as_f64()) {
-                    let old_trust: f64 = conn
-                        .query_row(
-                            "SELECT trust_score FROM facts WHERE fact_id = ?1",
-                            params![fact_id],
-                            |row| row.get(0),
-                        )
-                        .unwrap_or(0.5);
-                    let new_trust = clamp_trust(old_trust + delta);
-                    assignments.push(format!("trust_score = ?{}", sql_params.len() + 1));
-                    sql_params.push(Box::new(new_trust));
-                }
-
-                let sql = format!(
-                    "UPDATE facts SET {} WHERE fact_id = ?{}",
-                    assignments.join(", "),
-                    sql_params.len() + 1
-                );
-                sql_params.push(Box::new(fact_id));
-
-                let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                    sql_params.iter().map(|p| p.as_ref()).collect();
-                match conn.execute(&sql, param_refs.as_slice()) {
-                    Ok(n) => json!({"updated": n > 0}).to_string(),
-                    Err(e) => json!({"error": e.to_string()}).to_string(),
-                }
-            }
-            "remove" => {
-                let fact_id = match args.get("fact_id").and_then(|f| f.as_i64()) {
-                    Some(id) => id,
-                    None => {
-                        return json!({"error": "Missing required argument: fact_id"}).to_string()
-                    }
-                };
-                let guard = match self.conn.lock() {
-                    Ok(g) => g,
-                    Err(e) => return json!({"error": e.to_string()}).to_string(),
-                };
-                let conn = match guard.as_ref() {
-                    Some(c) => c,
-                    None => return json!({"error": "Not initialized"}).to_string(),
-                };
-                let _ = conn.execute(
-                    "DELETE FROM fact_entities WHERE fact_id = ?1",
-                    params![fact_id],
-                );
-                let n = conn
-                    .execute("DELETE FROM facts WHERE fact_id = ?1", params![fact_id])
-                    .unwrap_or(0);
-                json!({"removed": n > 0}).to_string()
-            }
-            "list" => {
-                let guard = match self.conn.lock() {
-                    Ok(g) => g,
-                    Err(e) => return json!({"error": e.to_string()}).to_string(),
-                };
-                let conn = match guard.as_ref() {
-                    Some(c) => c,
-                    None => return json!({"error": "Not initialized"}).to_string(),
-                };
-                let category = args.get("category").and_then(|c| c.as_str());
-                let min_trust = args
-                    .get("min_trust")
-                    .and_then(|m| m.as_f64())
-                    .unwrap_or(0.0);
-                let limit = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(10) as i64;
-
-                let (sql, param_list): (String, Vec<Box<dyn rusqlite::types::ToSql>>) =
-                    if let Some(cat) = category {
-                        (
-                        "SELECT fact_id, content, category, tags, trust_score, retrieval_count, helpful_count, created_at, updated_at \
-                         FROM facts WHERE trust_score >= ?1 AND category = ?2 ORDER BY trust_score DESC LIMIT ?3".to_string(),
-                        vec![Box::new(min_trust) as Box<dyn rusqlite::types::ToSql>, Box::new(cat.to_string()), Box::new(limit)],
-                    )
-                    } else {
-                        (
-                        "SELECT fact_id, content, category, tags, trust_score, retrieval_count, helpful_count, created_at, updated_at \
-                         FROM facts WHERE trust_score >= ?1 ORDER BY trust_score DESC LIMIT ?2".to_string(),
-                        vec![Box::new(min_trust) as Box<dyn rusqlite::types::ToSql>, Box::new(limit)],
-                    )
-                    };
-
-                let param_refs: Vec<&dyn rusqlite::types::ToSql> =
-                    param_list.iter().map(|p| p.as_ref()).collect();
-                let mut stmt = match conn.prepare(&sql) {
-                    Ok(s) => s,
-                    Err(e) => return json!({"error": e.to_string()}).to_string(),
-                };
-
-                let rows = stmt.query_map(param_refs.as_slice(), |row| {
-                    Ok(json!({
-                        "fact_id": row.get::<_, i64>(0)?,
-                        "content": row.get::<_, String>(1)?,
-                        "category": row.get::<_, String>(2)?,
-                        "tags": row.get::<_, String>(3)?,
-                        "trust_score": row.get::<_, f64>(4)?,
-                        "retrieval_count": row.get::<_, i64>(5)?,
-                        "helpful_count": row.get::<_, i64>(6)?,
-                    }))
-                });
-
-                let facts: Vec<Value> = rows.map(|r| r.flatten().collect()).unwrap_or_default();
-                json!({"facts": facts, "count": facts.len()}).to_string()
-            }
-            _ => json!({"error": format!("Unknown action: {}", action)}).to_string(),
+    fn json_result(res: Result<Value, String>) -> String {
+        match res {
+            Ok(val) => val.to_string(),
+            Err(e) => json!({"error": e}).to_string(),
         }
+    }
+
+    fn handle_fact_store(&self, args: &Value) -> String {
+        let result = Self::required_str(args, "action").and_then(|action| match action {
+            "add" => self.handle_fact_add(args),
+            "search" => self.handle_fact_search(args),
+            "update" => self.handle_fact_update(args),
+            "remove" => self.handle_fact_remove(args),
+            "list" => self.handle_fact_list(args),
+            _ => Err(format!("Unknown action: {action}")),
+        });
+        Self::json_result(result)
+    }
+
+    fn handle_fact_add(&self, args: &Value) -> Result<Value, String> {
+        let content = Self::required_str(args, "content")?;
+        let category = args
+            .get("category")
+            .and_then(|c| c.as_str())
+            .unwrap_or("general");
+        let tags = args.get("tags").and_then(|t| t.as_str()).unwrap_or("");
+        let id = self.add_fact(content, category, tags)?;
+        Ok(json!({"fact_id": id, "status": "added"}))
+    }
+
+    fn handle_fact_search(&self, args: &Value) -> Result<Value, String> {
+        let query = Self::required_str(args, "query")?;
+        let category = args.get("category").and_then(|c| c.as_str());
+        let min_trust = args
+            .get("min_trust")
+            .and_then(|m| m.as_f64())
+            .unwrap_or(self.min_trust);
+        let limit = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(10) as usize;
+        let results = self.search_facts(query, category, min_trust, limit);
+        Ok(json!({"results": results, "count": results.len()}))
+    }
+
+    fn handle_fact_update(&self, args: &Value) -> Result<Value, String> {
+        let fact_id = Self::required_i64(args, "fact_id")?;
+        let update = FactUpdate {
+            content: args.get("content").and_then(|c| c.as_str()),
+            tags: args.get("tags").and_then(|t| t.as_str()),
+            category: args.get("category").and_then(|c| c.as_str()),
+            trust_delta: args.get("trust_delta").and_then(|d| d.as_f64()),
+        };
+        let updated = self.with_conn_mut(|conn| update_fact_tx(conn, fact_id, &update))?;
+        Ok(json!({"updated": updated}))
+    }
+
+    fn handle_fact_remove(&self, args: &Value) -> Result<Value, String> {
+        let fact_id = Self::required_i64(args, "fact_id")?;
+        let removed = self.with_conn_mut(|conn| remove_fact_tx(conn, fact_id))?;
+        Ok(json!({"removed": removed}))
+    }
+
+    fn handle_fact_list(&self, args: &Value) -> Result<Value, String> {
+        let category = args.get("category").and_then(|c| c.as_str());
+        let min_trust = args
+            .get("min_trust")
+            .and_then(|m| m.as_f64())
+            .unwrap_or(0.0);
+        let limit = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(10) as i64;
+        let facts =
+            self.with_conn_mut(|conn| list_facts_query(conn, category, min_trust, limit))?;
+        Ok(json!({"facts": facts, "count": facts.len()}))
     }
 
     fn handle_fact_feedback(&self, args: &Value) -> String {
@@ -1210,8 +1003,21 @@ mod tests {
         assert!(plugin.with_conn(|conn| conn.is_autocommit()).is_none());
         assert_eq!(plugin.fact_count(), 0);
     }
+
+    #[test]
+    fn test_classify_fts_init_result_handles_missing_fts5_module() {
+        let conn = Connection::open_in_memory().unwrap();
+        let missing = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(1),
+            Some("no such module: fts5".to_string()),
+        );
+        assert_eq!(
+            HolographicMemoryPlugin::finish_fts_init(&conn, Err(missing)),
+            Ok(false)
+        );
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "holographic_coverage_gen.rs"]
 mod coverage_gen;

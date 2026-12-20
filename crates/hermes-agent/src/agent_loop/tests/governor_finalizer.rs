@@ -1399,7 +1399,10 @@ async fn workspace_finalizer_retries_unsupported_mail_claims_in_both_loops() {
         let home = isolate_route_learning_home(&mut config);
         let scripts = home
             .path()
-            .join("skills/productivity/google-workspace/scripts");
+            .join("skills")
+            .join("productivity")
+            .join("google-workspace")
+            .join("scripts");
         let setup = scripts.join("setup.py");
         let api = scripts.join("google_api.py");
         let setup_command = format!(

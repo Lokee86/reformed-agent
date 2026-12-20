@@ -576,4 +576,40 @@ mod tests {
         assert_eq!(mask_secret_preview("abcde", false, 5, "***"), "***bcde");
         assert_eq!(mask_secret_preview("αβγδεζ", false, 5, "***"), "***εζ");
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn known_skips_non_utf8_environment_entries() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        const CHILD_FLAG: &str = "HERMES_SECRET_VALUES_NON_UTF8_CHILD";
+        if std::env::var_os(CHILD_FLAG).is_none() {
+            let qualified = concat!(module_path!(), "::known_skips_non_utf8_environment_entries");
+            let (_, test_name) = qualified.split_once("::").unwrap();
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", test_name, "--nocapture"])
+                .env(CHILD_FLAG, "1")
+                .env(
+                    "HERMES_BAD_UTF8_TOKEN",
+                    OsString::from_vec(vec![0xff, 0xfe]),
+                );
+            if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+                cmd.env(
+                    "LLVM_PROFILE_FILE",
+                    std::env::current_dir().unwrap().join(profile),
+                );
+            }
+            let output =
+                crate::git::output_within_timeout(&mut cmd, std::time::Duration::from_secs(15))
+                    .expect("child test timed out");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let passed = output.status.success() && stdout.contains("1 passed");
+            assert!(passed, "child test {test_name} failed:\n{stdout}");
+            return;
+        }
+        assert!(!known()
+            .iter()
+            .any(|(name, _)| name == "HERMES_BAD_UTF8_TOKEN"));
+    }
 }

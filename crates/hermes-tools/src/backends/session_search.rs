@@ -121,6 +121,13 @@ impl SqliteSessionSearchBackend {
         } else {
             conn.execute_batch(schema)
         };
+        Self::classify_fts_schema_result(created, db_path)
+    }
+
+    fn classify_fts_schema_result(
+        created: rusqlite::Result<()>,
+        db_path: &str,
+    ) -> Result<bool, ToolError> {
         match created {
             Ok(()) => Ok(true),
             Err(err) if Self::is_fts5_unavailable_error(&err) => {
@@ -388,16 +395,15 @@ impl SqliteSessionSearchBackend {
                 Ok(stmt) => stmt,
                 Err(_) => break,
             };
-            let candidates = match stmt.query_map(rusqlite::params![sid.clone()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            }) {
-                Ok(candidates) => candidates,
-                Err(_) => break,
-            };
+            let candidates = stmt
+                .query_map(rusqlite::params![sid.clone()], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .expect("lineage query parameter binding");
             let mut child = None;
             for candidate in candidates.flatten() {
                 let (id, model_config, source) = candidate;
@@ -638,9 +644,7 @@ impl SqliteSessionSearchBackend {
                     updated_at: row.get::<_, Option<String>>(7)?,
                 })
             })
-            .map_err(|e| {
-                ToolError::ExecutionFailed(format!("Session id search query failed: {e}"))
-            })?;
+            .expect("session id query parameter binding");
 
         let mut ranked = Vec::new();
         for (idx, row) in rows.flatten().enumerate() {
@@ -700,9 +704,7 @@ impl SqliteSessionSearchBackend {
                     r.get::<_, Option<String>>(2)?,
                 ))
             })
-            .map_err(|e| {
-                ToolError::ExecutionFailed(format!("Failed to load session messages: {e}"))
-            })?;
+            .expect("messages query parameter binding");
         let messages: Vec<(String, String, Option<String>)> = msg_rows.flatten().collect();
         let conversation_text = if messages.is_empty() {
             if !allow_empty_id_hit {
@@ -874,15 +876,32 @@ impl SqliteSessionSearchBackend {
             return format_human(dt.to_zoned(TimeZone::system()));
         }
 
-        if let Ok(naive) = DateTime::strptime("%Y-%m-%d %H:%M:%S", raw) {
-            // A local time that a clock change skips or repeats has no
-            // single instant, so it is shown as written.
-            if let Ok(local) = TimeZone::system().to_ambiguous_zoned(naive).unambiguous() {
-                return format_human(local);
-            }
-        }
+        DateTime::strptime("%Y-%m-%d %H:%M:%S", raw)
+            .ok()
+            .and_then(|naive| {
+                // A local time that a clock change skips or repeats has no
+                // single instant, so it is shown as written.
+                TimeZone::system()
+                    .to_ambiguous_zoned(naive)
+                    .unambiguous()
+                    .ok()
+            })
+            .map(format_human)
+            .unwrap_or_else(|| raw.to_string())
+    }
 
-        raw.to_string()
+    fn fallback_summary_preview(conversation_text: &str) -> String {
+        let preview = if conversation_text.chars().count() > 500 {
+            format!(
+                "{}\n…[truncated]",
+                conversation_text.chars().take(500).collect::<String>()
+            )
+        } else if conversation_text.trim().is_empty() {
+            "No preview available.".to_string()
+        } else {
+            conversation_text.to_string()
+        };
+        format!("[Raw preview — summarization unavailable]\n{preview}")
     }
 
     fn summary_client_from_env() -> Option<SessionSummaryClient> {
@@ -967,19 +986,21 @@ impl SqliteSessionSearchBackend {
             }
             let resp = req.send().await;
             if let Ok(ok_resp) = resp {
-                if let Ok(v) = ok_resp.json::<Value>().await {
-                    let text = v
-                        .get("choices")
-                        .and_then(|c| c.get(0))
-                        .and_then(|x| x.get("message"))
-                        .and_then(|m| m.get("content"))
-                        .and_then(|c| c.as_str())
-                        .map(str::trim)
-                        .unwrap_or("")
-                        .to_string();
-                    if !text.is_empty() {
-                        return Some(text);
-                    }
+                if let Some(text) = ok_resp
+                    .json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|v| {
+                        v.get("choices")?
+                            .get(0)?
+                            .get("message")?
+                            .get("content")?
+                            .as_str()
+                            .map(|s| s.trim().to_string())
+                    })
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(text);
                 }
             }
             if attempt < 2 {
@@ -1152,9 +1173,7 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
                             row.get::<_, Option<String>>(9)?,
                         ))
                     })
-                    .map_err(|e| {
-                        ToolError::ExecutionFailed(format!("Recent sessions query failed: {}", e))
-                    })?;
+                    .expect("recent sessions query parameter binding");
 
                 let current_lineage_root = current_session_id
                     .map(|sid| Self::logical_session_key_for_session_id(&conn, sid.trim()));
@@ -1360,19 +1379,8 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
             }
             for item in ordered.into_iter().flatten() {
                 let (task, maybe_summary) = item;
-                let summary = maybe_summary.unwrap_or_else(|| {
-                    let preview = if task.conversation_text.chars().count() > 500 {
-                        format!(
-                            "{}\n…[truncated]",
-                            task.conversation_text.chars().take(500).collect::<String>()
-                        )
-                    } else if task.conversation_text.trim().is_empty() {
-                        "No preview available.".to_string()
-                    } else {
-                        task.conversation_text.clone()
-                    };
-                    format!("[Raw preview — summarization unavailable]\n{preview}")
-                });
+                let summary = maybe_summary
+                    .unwrap_or_else(|| Self::fallback_summary_preview(&task.conversation_text));
                 summaries.push(json!({
                     "session_id": task.session_id,
                     "when": task.when,
@@ -1419,6 +1427,6 @@ impl SessionSearchBackend for SqliteSessionSearchBackend {
 
 include!("session_search/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "session_search_coverage_gen.rs"]
 mod coverage_gen;

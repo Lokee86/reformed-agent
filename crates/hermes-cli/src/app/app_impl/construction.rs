@@ -14,39 +14,19 @@ impl App {
         Self::apply_explore_first_runtime_defaults(&config);
 
         if config.sessions.auto_prune {
-            let resolved_home = config
-                .home_dir
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| {
-                    std::env::var("HERMES_HOME")
-                        .ok()
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .map(PathBuf::from)
-                })
-                .unwrap_or_else(hermes_home_dir);
+            let resolved_home = resolve_session_maintenance_home(&config);
             let sp = SessionPersistence::new(&resolved_home);
             let maintenance = sp.maybe_auto_prune_and_vacuum(
                 config.sessions.retention_days,
                 config.sessions.min_interval_hours,
                 config.sessions.vacuum_after_prune,
             );
-            if let Some(err) = maintenance.error {
-                tracing::debug!("sessions db auto-maintenance skipped: {}", err);
-            } else if !maintenance.skipped && maintenance.pruned > 0 {
-                tracing::info!(
-                    "sessions db auto-maintenance pruned {} session(s){}",
-                    maintenance.pruned,
-                    if maintenance.vacuumed {
-                        " + vacuum"
-                    } else {
-                        ""
-                    }
-                );
-            }
+            log_session_maintenance_result(
+                maintenance.error.as_deref(),
+                maintenance.skipped,
+                maintenance.pruned,
+                maintenance.vacuumed,
+            );
         }
 
         let configured_model = config
@@ -94,7 +74,11 @@ impl App {
             .await
             .map_err(|e| AgentError::Config(format!("cron load: {e}")))?;
         cron_scheduler.start().await;
-        wire_cron_scheduler_backend(&tool_registry, cron_scheduler.clone());
+        crate::runtime_tool_wiring::register_cronjob_tool(
+            &tool_registry,
+            hermes_cron::ScheduledCronjobBackend::new(cron_scheduler.clone())
+                .with_creator(crate::runtime_tool_wiring::local_cron_owner(&config)),
+        );
         let mut tool_schemas =
             hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &tool_registry);
         crate::kanban::offer_kanban_worker_tools(&mut tool_schemas, kanban_binding.as_ref());
@@ -163,5 +147,30 @@ impl App {
         app.ensure_session_stub_snapshot();
         Ok(app)
     }
+}
 
+fn resolve_session_maintenance_home(config: &GatewayConfig) -> PathBuf {
+    config
+        .home_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var("HERMES_HOME")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(hermes_home_dir)
+}
+
+fn log_session_maintenance_result(error: Option<&str>, skipped: bool, pruned: u64, vacuumed: bool) {
+    if let Some(err) = error {
+        tracing::debug!("sessions db auto-maintenance skipped: {}", err);
+    } else if !skipped && pruned > 0 {
+        let suffix = if vacuumed { " + vacuum" } else { "" };
+        tracing::info!("sessions db auto-maintenance pruned {pruned} session(s){suffix}");
+    }
 }

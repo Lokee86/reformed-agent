@@ -1,0 +1,32 @@
+# Release image: packages the release's own Linux binaries; it compiles nothing.
+# The build context holds one binary per buildx TARGETARCH: amd64/reformed,
+# arm/reformed (arm/v7), 386/reformed and riscv64/reformed (the static musl
+# builds), arm64/reformed (the glibc build, which needs glibc 2.39 or later,
+# as Debian 13 has) and the licence files.
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+
+ARG TARGETARCH
+ARG VERSION
+ARG REVISION
+LABEL org.opencontainers.image.source="https://github.com/yungSNAT/reformed-agent" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+
+# The local terminal runs commands with sh (some with bash, which the base
+# has); checkpoints and the git tools need git; the gateway uses ps and kill
+# (procps); tini reaps the processes those commands leave behind.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git procps tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 10000 hermes \
+    && useradd -u 10000 -g 10000 -m -s /bin/sh hermes \
+    && install -d -o 10000 -g 10000 -m 0755 /data
+
+COPY --chmod=0755 ${TARGETARCH}/reformed /usr/local/bin/reformed
+COPY --chmod=0644 LICENSE NOTICE UPSTREAM_ATTRIBUTION.md /usr/share/doc/reformed-agent/
+
+ENV HERMES_HOME=/data
+VOLUME ["/data"]
+USER 10000:10000
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/reformed"]

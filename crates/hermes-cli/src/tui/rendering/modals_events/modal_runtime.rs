@@ -248,7 +248,7 @@ fn provider_auth_detail(provider: &str, token_store_providers: &HashSet<String>)
     }
 }
 
-async fn disconnect_provider_credentials(provider: &str) -> Result<(bool, bool), AgentError> {
+async fn disconnect_provider_credentials(provider: &str) -> (bool, bool) {
     let normalized = provider.trim().to_ascii_lowercase();
     let path = hermes_config::paths::hermes_home()
         .join("auth")
@@ -265,7 +265,24 @@ async fn disconnect_provider_credentials(provider: &str) -> Result<(bool, bool),
     let removed_oauth = crate::auth::clear_provider_auth_state_async(&normalized)
         .await
         .unwrap_or(false);
-    Ok((removed_vault, removed_oauth))
+    (removed_vault, removed_oauth)
+}
+
+fn format_provider_modal_detail(
+    description: &str,
+    entry: Option<(usize, &[String])>,
+    auth_detail: &str,
+) -> String {
+    match entry {
+        Some((total_models, [])) => {
+            format!("{description} • {total_models} models • {auth_detail}")
+        }
+        Some((total_models, models)) => format!(
+            "{description} • {total_models} models • {} • {auth_detail}",
+            models.join(", ")
+        ),
+        None => format!("{description} • catalog unavailable • {auth_detail}"),
+    }
 }
 
 async fn open_model_provider_modal(state: &mut TuiState, app: &App) {
@@ -279,24 +296,11 @@ async fn open_model_provider_modal(state: &mut TuiState, app: &App) {
             .find(|entry| entry.provider.eq_ignore_ascii_case(provider));
         let auth_detail = provider_auth_detail(provider, &token_store_providers);
         let description = crate::model_switch::provider_picker_description(provider);
-        let detail = if let Some(entry) = entry {
-            if entry.models.is_empty() {
-                format!(
-                    "{} • {} models • {}",
-                    description, entry.total_models, auth_detail
-                )
-            } else {
-                format!(
-                    "{} • {} models • {} • {}",
-                    description,
-                    entry.total_models,
-                    entry.models.join(", "),
-                    auth_detail
-                )
-            }
-        } else {
-            format!("{} • catalog unavailable • {}", description, auth_detail)
-        };
+        let detail = format_provider_modal_detail(
+            description,
+            entry.map(|e| (e.total_models, e.models.as_slice())),
+            &auth_detail,
+        );
         items.push(PickerItem {
             label: provider.to_string(),
             detail,
@@ -423,27 +427,20 @@ async fn process_modal_disconnect(state: &mut TuiState, app: &mut App) -> Result
         return Ok(());
     }
     let provider = item.value.trim().to_ascii_lowercase();
-    match disconnect_provider_credentials(&provider).await {
-        Ok((removed_vault, removed_oauth)) => {
-            if removed_vault || removed_oauth {
-                state.status_message = format!(
-                    "Disconnected `{provider}` (vault={}, oauth={})",
-                    removed_vault, removed_oauth
-                );
-                app.push_ui_assistant(format!(
-                    "Disconnected provider `{}` (vault={}, oauth={}).",
-                    provider, removed_vault, removed_oauth
-                ));
-            } else {
-                state.status_message =
-                    format!("No stored credential found for `{provider}` to disconnect");
-            }
-            open_model_provider_modal(state, app).await;
-        }
-        Err(err) => {
-            state.status_message = format!("Disconnect failed for `{provider}`: {err}");
-        }
+    let (removed_vault, removed_oauth) = disconnect_provider_credentials(&provider).await;
+    if removed_vault || removed_oauth {
+        state.status_message = format!(
+            "Disconnected `{provider}` (vault={}, oauth={})",
+            removed_vault, removed_oauth
+        );
+        app.push_ui_assistant(format!(
+            "Disconnected provider `{}` (vault={}, oauth={}).",
+            provider, removed_vault, removed_oauth
+        ));
+    } else {
+        state.status_message = format!("No stored credential found for `{provider}` to disconnect");
     }
+    open_model_provider_modal(state, app).await;
     Ok(())
 }
 
@@ -465,9 +462,13 @@ async fn process_modal_confirm(state: &mut TuiState, app: &mut App) -> Result<()
             let warning = app.model_switch_preflight_warning(&provider_model);
             if let Err(err) = app.try_switch_model(&provider_model) {
                 let previous = app.current_model.clone();
-                let notice = format!(
-                    "Model switch to {} failed ({}); staying on {}.",
-                    provider_model, err, previous
+                let notice = hermes_config::i18n::t(
+                    "gateway.model.err_switch_failed",
+                    &[
+                        ("model", &provider_model),
+                        ("error", &err),
+                        ("current", &previous),
+                    ],
                 );
                 app.push_ui_assistant(notice.clone());
                 state.close_modal();
@@ -825,8 +826,10 @@ fn process_stream_lane_event(app: &mut App, state: &mut TuiState, event: Event) 
                                     .and_then(|v| v.as_str())
                                     .unwrap_or("")
                                     .trim();
-                                let index = extra.get("index").and_then(|v| v.as_u64()).unwrap_or(0);
-                                let count = extra.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
+                                let index =
+                                    extra.get("index").and_then(|v| v.as_u64()).unwrap_or(0);
+                                let count =
+                                    extra.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
                                 if !text.is_empty() {
                                     let heading = if index > 0 && count > 0 {
                                         format!("MoA reference {index}/{count} {label}")
@@ -920,6 +923,6 @@ fn process_stream_lane_event(app: &mut App, state: &mut TuiState, event: Event) 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "modal_runtime_coverage_gen.rs"]
 mod coverage_gen_tui_rendering_modals_events_modal_runtime;

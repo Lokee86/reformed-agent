@@ -1,27 +1,68 @@
 //! Real Home Assistant backend: REST API calls.
 
+use std::time::Duration;
+
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::{Client, Response};
 use serde_json::{json, Value};
 
+use super::delegation::{
+    build_backend_http_client, read_bounded_error_body, read_bounded_response_bytes,
+    validate_backend_http_url,
+};
 use crate::tools::homeassistant::HomeAssistantBackend;
 use hermes_core::ToolError;
 
 const BLOCKED_SERVICE_DOMAINS: &[&str] = &["shell_command", "python_script", "hassio"];
+const HA_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const HA_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const HA_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const HA_MAX_ERROR_BODY_BYTES: usize = 4 * 1024;
 
 /// Home Assistant backend using the REST API.
 pub struct HaRestBackend {
-    client: Client,
-    base_url: String,
+    transport: Result<(Client, String), String>,
     token: String,
+    max_response_bytes: usize,
+    max_error_bytes: usize,
 }
 
 impl HaRestBackend {
     pub fn new(base_url: String, token: String) -> Self {
-        Self {
-            client: Client::new(),
-            base_url: base_url.trim_end_matches('/').to_string(),
+        Self::with_limits(
+            base_url,
             token,
+            HA_CONNECT_TIMEOUT,
+            HA_REQUEST_TIMEOUT,
+            HA_MAX_RESPONSE_BYTES,
+            HA_MAX_ERROR_BODY_BYTES,
+        )
+    }
+
+    fn with_limits(
+        base_url: String,
+        token: String,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+        max_response_bytes: usize,
+        max_error_bytes: usize,
+    ) -> Self {
+        let transport = validate_backend_http_url(&base_url, "Home Assistant base", false)
+            .and_then(|(url, is_loopback)| {
+                let normalized = url.as_str().trim_end_matches('/').to_string();
+                build_backend_http_client(
+                    is_loopback,
+                    connect_timeout,
+                    request_timeout,
+                    "Home Assistant",
+                )
+                .map(|client| (client, normalized))
+            });
+        Self {
+            transport,
+            token,
+            max_response_bytes,
+            max_error_bytes,
         }
     }
 
@@ -32,58 +73,64 @@ impl HaRestBackend {
         let token = std::env::var("HASS_TOKEN").map_err(|_| {
             ToolError::ExecutionFailed("HASS_TOKEN environment variable not set".into())
         })?;
-        Ok(Self::new(base_url, token))
+        let backend = Self::new(base_url, token);
+        if let Err(err) = &backend.transport {
+            return Err(ToolError::ExecutionFailed(err.clone()));
+        }
+        Ok(backend)
+    }
+
+    fn require_transport(&self) -> Result<(&Client, &str), ToolError> {
+        self.transport
+            .as_ref()
+            .map(|(client, base_url)| (client, base_url.as_str()))
+            .map_err(|e| ToolError::ExecutionFailed(e.clone()))
+    }
+
+    async fn parse_response(&self, resp: Response) -> Result<Value, ToolError> {
+        let status = resp.status();
+        if status.is_redirection() {
+            return Err(ToolError::ExecutionFailed(format!(
+                "HA API redirect blocked ({status})"
+            )));
+        }
+        if !status.is_success() {
+            let text = read_bounded_error_body(resp, self.max_error_bytes).await;
+            return Err(ToolError::ExecutionFailed(format!(
+                "HA API error ({status}): {text}"
+            )));
+        }
+        let body = read_bounded_response_bytes(
+            resp,
+            self.max_response_bytes,
+            "Failed to read HA response",
+        )
+        .await?;
+        serde_json::from_slice(&body)
+            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to parse HA response: {e}")))
     }
 
     async fn get(&self, path: &str) -> Result<Value, ToolError> {
-        let resp = self
-            .client
-            .get(format!("{}{}", self.base_url, path))
+        let (client, base_url) = self.require_transport()?;
+        let resp = client
+            .get(format!("{base_url}{path}"))
             .header("Authorization", format!("Bearer {}", self.token))
             .send()
             .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("HA API request failed: {}", e)))?;
-
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read HA response: {}", e))
-        })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "HA API error ({}): {}",
-                status, text
-            )));
-        }
-
-        serde_json::from_str(&text)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to parse HA response: {}", e)))
+            .map_err(|e| ToolError::ExecutionFailed(format!("HA API request failed: {e}")))?;
+        self.parse_response(resp).await
     }
 
     async fn post(&self, path: &str, body: &Value) -> Result<Value, ToolError> {
-        let resp = self
-            .client
-            .post(format!("{}{}", self.base_url, path))
+        let (client, base_url) = self.require_transport()?;
+        let resp = client
+            .post(format!("{base_url}{path}"))
             .header("Authorization", format!("Bearer {}", self.token))
             .json(body)
             .send()
             .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("HA API request failed: {}", e)))?;
-
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to read HA response: {}", e))
-        })?;
-
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "HA API error ({}): {}",
-                status, text
-            )));
-        }
-
-        serde_json::from_str(&text)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to parse HA response: {}", e)))
+            .map_err(|e| ToolError::ExecutionFailed(format!("HA API request failed: {e}")))?;
+        self.parse_response(resp).await
     }
 }
 
@@ -181,10 +228,11 @@ impl HomeAssistantBackend for HaRestBackend {
     }
 
     async fn get_state(&self, entity_id: &str) -> Result<String, ToolError> {
-        let _ = parse_entity_id(entity_id)?;
-        let state: Value = self.get(&format!("/api/states/{}", entity_id)).await?;
-        Ok(serde_json::to_string_pretty(&state)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize state: {}", e)))?)
+        let (domain, object_id) = parse_entity_id(entity_id)?;
+        let state: Value = self
+            .get(&format!("/api/states/{domain}.{object_id}"))
+            .await?;
+        Ok(format!("{state:#}"))
     }
 
     async fn list_services(&self, domain: Option<&str>) -> Result<String, ToolError> {
@@ -218,14 +266,17 @@ impl HomeAssistantBackend for HaRestBackend {
         entity_id: &str,
         data: Option<&Value>,
     ) -> Result<String, ToolError> {
-        let (entity_domain, _) = parse_entity_id(entity_id)?;
+        let (entity_domain, entity_object_id) = parse_entity_id(entity_id)?;
         // Parse service as "domain.service" or just "service" with domain from entity_id.
         let (domain, svc) = parse_service(entity_domain, service)?;
         validate_service_domain(&domain)?;
 
         let mut body = data.cloned().unwrap_or(json!({}));
         if let Some(obj) = body.as_object_mut() {
-            obj.insert("entity_id".to_string(), json!(entity_id));
+            obj.insert(
+                "entity_id".to_string(),
+                json!(format!("{entity_domain}.{entity_object_id}")),
+            );
         }
 
         let result = self
@@ -236,175 +287,9 @@ impl HomeAssistantBackend for HaRestBackend {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use wiremock::matchers::{body_json, header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+#[path = "homeassistant_tests.rs"]
+mod tests;
 
-    fn loopback_backend(server: &MockServer) -> HaRestBackend {
-        let mut backend = HaRestBackend::new(format!("{}/", server.uri()), "ha-fixture".into());
-        backend.client = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(5))
-            .build()
-            .unwrap();
-        backend
-    }
-
-    #[tokio::test]
-    async fn loopback_discovery_filters_states_and_services_without_changing_them() {
-        let server = MockServer::start().await;
-        let backend = loopback_backend(&server);
-        let temperature = json!({
-            "entity_id": "sensor.temperature",
-            "state": "21",
-            "attributes": {"friendly_name": "Temperature", "unit_of_measurement": "°C"},
-        });
-        Mock::given(method("GET"))
-            .and(path("/api/states"))
-            .and(header("authorization", "Bearer ha-fixture"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                temperature.clone(),
-                {"entity_id": "light.fixture", "state": "off"},
-            ])))
-            .expect(2)
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/api/states/sensor.temperature"))
-            .and(header("authorization", "Bearer ha-fixture"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&temperature))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let sensor_services = json!({"domain": "sensor", "services": {"refresh": {}}});
-        Mock::given(method("GET"))
-            .and(path("/api/services"))
-            .and(header("authorization", "Bearer ha-fixture"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                sensor_services.clone(),
-                {"domain": "light", "services": {"inspect": {}}},
-            ])))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let all: Value = serde_json::from_str(&backend.list_entities(None).await.unwrap()).unwrap();
-        assert_eq!(all["total"], 2);
-        assert_eq!(all["entities"][1]["friendly_name"], "");
-        let sensors: Value =
-            serde_json::from_str(&backend.list_entities(Some("sensor")).await.unwrap()).unwrap();
-        assert_eq!(
-            sensors,
-            json!({
-                "entities": [{"entity_id": "sensor.temperature", "state": "21", "friendly_name": "Temperature"}],
-                "total": 1,
-            })
-        );
-        let detail = backend.get_state("sensor.temperature").await.unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&detail).unwrap(), temperature);
-        let services = backend.list_services(Some("sensor")).await.unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&services).unwrap(),
-            json!({"services": [sensor_services], "total": 1})
-        );
-        let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 4);
-        assert!(requests
-            .iter()
-            .all(|request| request.method.as_str() == "GET"));
-    }
-
-    #[tokio::test]
-    async fn loopback_service_preserves_parameters_and_reports_response_errors() {
-        let server = MockServer::start().await;
-        let backend = loopback_backend(&server);
-        let route = "/api/services/light/inspect";
-        let result = json!([{"entity_id": "light.fixture", "state": "off"}]);
-        Mock::given(method("POST"))
-            .and(path(route))
-            .and(header("authorization", "Bearer ha-fixture"))
-            .and(body_json(
-                json!({"entity_id": "light.fixture", "detail": true}),
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&result))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let data = json!({"detail": true});
-        let response = backend
-            .call_service("inspect", "light.fixture", Some(&data))
-            .await
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&response).unwrap(),
-            json!({"status": "ok", "result": result})
-        );
-        server.verify().await;
-        server.reset().await;
-
-        for (template, expected) in [
-            (
-                ResponseTemplate::new(409).set_body_string("fixture is busy"),
-                "HA API error (409 Conflict): fixture is busy",
-            ),
-            (
-                ResponseTemplate::new(200).set_body_string("not a JSON reply"),
-                "Failed to parse HA response:",
-            ),
-        ] {
-            Mock::given(method("POST"))
-                .and(path(route))
-                .and(body_json(json!({"entity_id": "light.fixture"})))
-                .respond_with(template)
-                .expect(1)
-                .mount(&server)
-                .await;
-            let error = backend
-                .call_service("light.inspect", "light.fixture", None)
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(&error, ToolError::ExecutionFailed(detail) if detail.starts_with(expected)),
-                "{error}"
-            );
-            server.verify().await;
-            server.reset().await;
-        }
-    }
-
-    #[test]
-    fn parse_entity_id_accepts_valid_ids() {
-        let (domain, object_id) = parse_entity_id("light.living_room").unwrap();
-        assert_eq!(domain, "light");
-        assert_eq!(object_id, "living_room");
-    }
-
-    #[test]
-    fn parse_entity_id_rejects_invalid_ids() {
-        assert!(parse_entity_id("light").is_err());
-        assert!(parse_entity_id("Light.LivingRoom").is_err());
-        assert!(parse_entity_id("../etc/passwd").is_err());
-    }
-
-    #[test]
-    fn parse_service_uses_entity_domain_when_missing_prefix() {
-        let (domain, action) = parse_service("light", "turn_on").unwrap();
-        assert_eq!(domain, "light");
-        assert_eq!(action, "turn_on");
-    }
-
-    #[test]
-    fn parse_service_rejects_invalid_names() {
-        assert!(parse_service("light", "light.turn-on").is_err());
-        assert!(parse_service("light", "shell command.run").is_err());
-    }
-
-    #[test]
-    fn validate_service_domain_blocks_sensitive_domains() {
-        assert!(validate_service_domain("shell_command").is_err());
-        assert!(validate_service_domain("python_script").is_err());
-        assert!(validate_service_domain("light").is_ok());
-    }
-}
+#[cfg(test)]
+#[path = "homeassistant_mutants_tests.rs"]
+mod mutants_tests;

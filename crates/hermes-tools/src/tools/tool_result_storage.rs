@@ -1,3 +1,4 @@
+use hermes_core::sync::MutexExt;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,10 +19,6 @@ pub const HEREDOC_MARKER: &str = "HERMES_PERSIST_EOF";
 pub const DEFAULT_PREVIEW_SIZE_CHARS: usize = 2_000;
 const BUDGET_ENFORCEMENT_TOOL: &str = "__budget_enforcement__";
 
-#[cfg(test)]
-pub(crate) static STORAGE_ENV_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
     pub content: String,
@@ -38,9 +35,6 @@ pub fn char_count(content: &str) -> usize {
 }
 
 fn byte_index_at_char(content: &str, max_chars: usize) -> usize {
-    if max_chars == 0 {
-        return 0;
-    }
     content
         .char_indices()
         .nth(max_chars)
@@ -81,12 +75,7 @@ pub fn heredoc_marker(content: &str) -> String {
     if !content.contains(HEREDOC_MARKER) {
         return HEREDOC_MARKER.to_string();
     }
-    loop {
-        let candidate = format!("HERMES_PERSIST_{}", Uuid::new_v4().simple());
-        if !content.contains(&candidate) {
-            return candidate;
-        }
-    }
+    format!("HERMES_PERSIST_{}", Uuid::new_v4().simple())
 }
 
 pub fn shell_quote(value: &str) -> String {
@@ -140,9 +129,7 @@ fn persisted_file_path(tool_use_id: &str) -> PathBuf {
 }
 
 fn write_to_local_storage(content: &str, path: &Path) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    path.parent().map(fs::create_dir_all).transpose()?;
     fs::write(path, content)
 }
 
@@ -232,10 +219,11 @@ pub fn maybe_persist_tool_result(
             build_persisted_message(&preview.content, preview.has_more, content_size, &file_path)
         }
         Err(err) => {
+            let file_path_display = file_path.display();
             tracing::warn!(
                 tool_name,
                 tool_use_id,
-                path = %file_path.display(),
+                path = %file_path_display,
                 error = %err,
                 "failed to persist oversized tool result; falling back to inline truncation"
             );
@@ -296,18 +284,12 @@ impl ToolHandler for ToolResultStorageHandler {
             "set" => {
                 let value = params.get("value").and_then(|v| v.as_str()).unwrap_or("");
                 self.store
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+                    .lock_or_recover()
                     .insert(key.to_string(), value.to_string());
                 Ok(json!({"status":"stored","key":key}).to_string())
             }
             _ => {
-                let value = self
-                    .store
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
-                    .get(key)
-                    .cloned();
+                let value = self.store.lock_or_recover().get(key).cloned();
                 Ok(json!({"key":key,"value":value}).to_string())
             }
         }
@@ -396,7 +378,7 @@ mod tests {
 
     #[test]
     fn maybe_persist_writes_full_output_or_falls_back_to_inline_preview() {
-        let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::test_env::lock_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", tmp.path());
 
@@ -430,7 +412,7 @@ mod tests {
 
     #[test]
     fn threshold_none_never_persists_and_zero_forces_persist() {
-        let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::test_env::lock_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", tmp.path());
 
@@ -453,7 +435,7 @@ mod tests {
 
     #[test]
     fn enforce_turn_budget_spills_largest_first_and_skips_existing() {
-        let _guard = STORAGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::test_env::lock_env();
         let tmp = tempfile::tempdir().expect("tempdir");
         std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", tmp.path());
 
@@ -483,5 +465,51 @@ mod tests {
         );
 
         std::env::remove_var("HERMES_TOOL_RESULT_STORAGE_DIR");
+    }
+
+    #[tokio::test]
+    async fn storage_handler_preview_zero_stem_and_write_fallback() {
+        assert_eq!(
+            generate_preview("abc", 0),
+            Preview {
+                content: String::new(),
+                has_more: true
+            }
+        );
+        assert_eq!(safe_file_stem("a/b:c"), "a_b_c");
+        assert_eq!(safe_file_stem("..."), "tool_result");
+
+        {
+            let _guard = crate::test_env::lock_env();
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let blocker = tmp.path().join("not_a_dir");
+            fs::write(&blocker, "file").unwrap();
+            std::env::set_var("HERMES_TOOL_RESULT_STORAGE_DIR", &blocker);
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(std::io::sink)
+                .finish();
+            let truncated = tracing::subscriber::with_default(subscriber, || {
+                maybe_persist_tool_result("0123456789", "terminal", "id1", Some(2))
+            });
+            std::env::remove_var("HERMES_TOOL_RESULT_STORAGE_DIR");
+            assert!(truncated.contains("[Truncated:"));
+        }
+
+        let handler = ToolResultStorageHandler::default();
+        assert!(matches!(
+            handler.execute(json!({})).await,
+            Err(ToolError::InvalidParams(_))
+        ));
+        let stored = handler
+            .execute(json!({"action": "set", "key": "k1", "value": "v1"}))
+            .await
+            .unwrap();
+        assert!(stored.contains("stored"));
+        let fetched = handler
+            .execute(json!({"action": "get", "key": "k1"}))
+            .await
+            .unwrap();
+        assert!(fetched.contains("v1"));
     }
 }

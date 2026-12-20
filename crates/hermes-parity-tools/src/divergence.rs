@@ -237,6 +237,13 @@ pub fn validate_item(item: &Py, all_paths: &BTreeSet<String>, now: Date) -> Py {
     ])
 }
 
+// Give maintainers notice without changing strict validation or the overdue gate.
+fn review_due_soon(item: &Py, today: Date) -> Option<Date> {
+    let date = parse_iso_date(py::strip(&str_field(item, "review_date")))?;
+    let end = today.checked_add(jiff::Span::new().days(14)).ok()?;
+    (today..=end).contains(&date).then_some(date)
+}
+
 fn ls_tree_paths(repo_root: &Path, rev: &str) -> Result<BTreeSet<String>, String> {
     let out = git(repo_root, &["ls-tree", "-r", "--name-only", rev])?;
     Ok(py::strip(&out.stdout)
@@ -266,11 +273,8 @@ pub fn run(args: DivergenceArgs) -> Result<i32, String> {
 
     ensure_remote(&repo_root, &args.upstream_remote, &args.upstream_url)?;
     if !args.no_fetch {
-        fetch_remote_branch(
-            &repo_root,
-            &args.upstream_remote,
-            branch_from_remote_ref(&args.upstream_remote, &args.upstream_ref),
-        )?;
+        let branch = branch_from_remote_ref(&args.upstream_remote, &args.upstream_ref);
+        fetch_remote_branch(&repo_root, &args.upstream_remote, branch)?;
     }
 
     let local_paths = ls_tree_paths(&repo_root, "HEAD")?;
@@ -299,12 +303,16 @@ pub fn run(args: DivergenceArgs) -> Result<i32, String> {
                 py::repr(item)
             ));
         }
+        if let Some(date) = review_due_soon(item, now) {
+            eprintln!(
+                "warning: divergence {} is due for review on {date}",
+                str_field(item, "id")
+            );
+        }
         rows.push(validate_item(item, &all_paths, now));
     }
-    let list_len = |row: &Py, key: &str| match row.get(key) {
-        Some(Py::List(items)) => items.len(),
-        _ => 0,
-    };
+    let list_len =
+        |row: &Py, key: &str| crate::report_io::py_list(row.get(key)).map_or(0, <[Py]>::len);
     let errors: usize = rows.iter().map(|r| list_len(r, "errors")).sum();
     let warnings: usize = rows.iter().map(|r| list_len(r, "warnings")).sum();
     let unowned = rows
@@ -335,10 +343,7 @@ pub fn run(args: DivergenceArgs) -> Result<i32, String> {
         ("items", Py::List(rows)),
     ]);
 
-    if let Some(parent) = out_json.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-    }
+    crate::report_io::ensure_parent(&out_json)?;
     std::fs::write(&out_json, py::dumps(&payload, Some(2), true) + "\n")
         .map_err(|e| format!("could not write {}: {e}", out_json.display()))?;
 

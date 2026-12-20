@@ -267,7 +267,7 @@ impl PlatformAdapter for WeComAdapter {
         let part = reqwest::multipart::Part::bytes(file_bytes)
             .file_name(file_name.to_string())
             .mime_str(mime)
-            .map_err(|e| GatewayError::SendFailed(format!("MIME error: {e}")))?;
+            .expect("static MIME type is valid");
         let form = reqwest::multipart::Form::new().part("media", part);
 
         let resp = self
@@ -421,19 +421,8 @@ impl PlatformAdapter for WeComAdapter {
         };
 
         let file_name = remote_image_file_name(image_url, content_type.as_deref());
-        let suffix = std::path::Path::new(&file_name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| format!(".{e}"))
-            .unwrap_or_else(|| ".png".to_string());
-        let temp_path = std::env::temp_dir().join(format!(
-            "hermes_wecom_img_{}{}",
-            uuid::Uuid::new_v4(),
-            suffix
-        ));
-        tokio::fs::write(&temp_path, &bytes).await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to write temp image file: {e}"))
-        })?;
+        let temp_path =
+            super::helpers::write_temp_image_file("hermes_wecom_img", &file_name, &bytes).await?;
 
         let temp_path_str = temp_path.to_string_lossy().to_string();
         let send_result = self.send_file(chat_id, &temp_path_str, caption).await;
@@ -674,5 +663,205 @@ mod tests {
     fn image_fallback_text_with_caption() {
         let text = image_fallback_text("https://cdn.example.com/path/diagram", Some("Figure 1"));
         assert_eq!(text, "Figure 1\nhttps://cdn.example.com/path/diagram");
+    }
+
+    #[test]
+    fn wecom_image_mime_and_filename_edge_cases() {
+        assert_eq!(normalized_image_content_type(Some("text/plain")), None);
+        for (mime, expected) in [
+            ("image/png", Some("png")),
+            ("image/gif", Some("gif")),
+            ("image/webp", Some("webp")),
+            ("image/bmp", Some("bmp")),
+            ("image/tiff", Some("tiff")),
+            ("image/svg+xml", Some("svg")),
+            ("image/heic", Some("heic")),
+            ("image/heif", Some("heif")),
+            ("image/avif", Some("avif")),
+            ("image/x-unknown", None),
+        ] {
+            assert_eq!(image_extension_from_content_type(Some(mime)), expected);
+        }
+        assert_eq!(remote_image_file_name("///", None), "image.png");
+        assert_eq!(
+            image_fallback_text("https://cdn.example.com/a.png", None),
+            "https://cdn.example.com/a.png"
+        );
+    }
+
+    #[tokio::test]
+    async fn wecom_error_and_trait_edge_branches() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let server = MockServer::start().await;
+        let mut adapter = fixture_adapter(&server);
+        *adapter.access_token.write().await = Some("tok".into());
+
+        // edit_message no-op + send_file missing file
+        PlatformAdapter::edit_message(&adapter, "u1", "m1", "x")
+            .await
+            .expect("edit");
+        assert!(
+            PlatformAdapter::send_file(&adapter, "u1", "/nonexistent/wecom.txt", None)
+                .await
+                .is_err()
+        );
+
+        // send_text HTTP 500
+        Mock::given(method("POST"))
+            .and(path("/message/send"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("server boom"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert!(adapter.send_text("u1", "hi").await.is_err());
+
+        // send_file invalid JSON on upload
+        Mock::given(method("POST"))
+            .and(path("/media/upload"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let tmp = tempfile::Builder::new()
+            .suffix(".txt")
+            .tempfile()
+            .expect("tmp");
+        std::fs::write(tmp.path(), b"abc").expect("write");
+        assert!(
+            PlatformAdapter::send_file(&adapter, "u1", tmp.path().to_str().unwrap(), None)
+                .await
+                .is_err()
+        );
+
+        // send_image_url file:// invalid percent-encoding + http download failure fallback
+        assert!(
+            PlatformAdapter::send_image_url(&adapter, "u1", "file:///%FF", None)
+                .await
+                .is_err()
+        );
+        Mock::given(method("POST"))
+            .and(path("/message/send"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"errcode": 0})))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        PlatformAdapter::send_image_url(&adapter, "u1", "http://127.0.0.1:1/img.png", None)
+            .await
+            .expect("fallback text");
+
+        // transport error on send_text and send_file upload (closed port)
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = listener.local_addr().unwrap();
+        drop(listener);
+        adapter.api_base = format!("http://{closed_addr}");
+        assert!(adapter.send_text("u1", "hi").await.is_err());
+        assert!(
+            PlatformAdapter::send_file(&adapter, "u1", tmp.path().to_str().unwrap(), None)
+                .await
+                .is_err()
+        );
+
+        // transport error on send_file step 2 (/message/send): 1st conn returns media_id, 2nd drops
+        let drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let drop_addr = drop_listener.local_addr().unwrap();
+        let mut srv = tokio::spawn(async move {
+            let accept_timeout = std::time::Duration::from_secs(5);
+            let (mut s1, _) = tokio::time::timeout(accept_timeout, drop_listener.accept())
+                .await
+                .expect("accept upload timed out")
+                .expect("accept upload");
+            let mut buf = [0u8; 4096];
+            let _ = s1.read(&mut buf).await;
+            let body = r#"{"media_id":"m1"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = s1.write_all(resp.as_bytes()).await;
+            drop(s1);
+            let (s2, _) = tokio::time::timeout(accept_timeout, drop_listener.accept())
+                .await
+                .expect("accept send timed out")
+                .expect("accept send");
+            drop(s2);
+        });
+        adapter.api_base = format!("http://{drop_addr}");
+        assert!(
+            PlatformAdapter::send_file(&adapter, "u1", tmp.path().to_str().unwrap(), None)
+                .await
+                .is_err()
+        );
+        let res = tokio::time::timeout(std::time::Duration::from_secs(5), &mut srv).await;
+        srv.abort();
+        res.expect("drop server task timed out")
+            .expect("drop server task failed");
+
+        assert!(PlatformAdapter::send_image_url(
+            &adapter,
+            "u1",
+            "file:///nonexistent/img%201.png",
+            None
+        )
+        .await
+        .is_err());
+
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy_task = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let (mut sock, _) = proxy_listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut sock);
+            let mut req = String::new();
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).await.unwrap();
+                assert!(n > 0, "unexpected EOF reading proxy headers");
+                req.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!";
+            let _ = reader.into_inner().write_all(raw.as_bytes()).await;
+            req
+        });
+        let mut proxied = WeComAdapter::new(WeComConfig {
+            corp_id: "fixture-company".into(),
+            agent_id: "42".into(),
+            secret: "fixture".into(),
+            proxy: AdapterProxyConfig {
+                http_proxy: Some(format!("http://{proxy_addr}")),
+                socks_proxy: None,
+            },
+        })
+        .unwrap();
+        proxied.api_base = "http://127.0.0.1:1".into();
+        proxied.client = Client::builder().no_proxy().build().unwrap();
+        let (send_res, req_res) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let res = PlatformAdapter::send_image_url(
+                &proxied,
+                "u1",
+                "http://93.184.216.34/pic.png",
+                None,
+            )
+            .await;
+            let req = proxy_task.await.unwrap();
+            (res, req)
+        })
+        .await
+        .expect("proxy exchange timed out");
+        assert!(
+            req_res.starts_with("GET http://93.184.216.34/pic.png "),
+            "unexpected proxy req: {req_res}"
+        );
+        assert!(
+            matches!(
+                &send_res,
+                Err(GatewayError::Auth(msg)) if msg.starts_with("WeCom auth failed:")
+            ),
+            "unexpected downstream error: {send_res:?}"
+        );
     }
 }

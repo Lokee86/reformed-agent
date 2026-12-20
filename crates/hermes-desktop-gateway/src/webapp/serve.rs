@@ -240,14 +240,18 @@ impl Webapp {
     }
 
     fn serving(&self) -> Result<(&str, &Credential), String> {
-        match (&self.status, &self.credential) {
-            (Status::Off(_), _) => Err(
+        match &self.status {
+            Status::Off(_) => Err(
                 "The Webapp is off. Set webapp.enabled: true in config.yaml and restart the gateway."
                     .into(),
             ),
-            (Status::Unavailable(reason), _) => Err(format!("The Webapp is unavailable: {reason}")),
-            (Status::Serving(url), Some(credential)) => Ok((url, credential)),
-            (Status::Serving(_), None) => Err("The Webapp is unavailable".into()),
+            Status::Unavailable(reason) => Err(format!("The Webapp is unavailable: {reason}")),
+            Status::Serving(url) => Ok((
+                url,
+                self.credential
+                    .as_ref()
+                    .expect("serving always has a credential"),
+            )),
         }
     }
 
@@ -882,5 +886,62 @@ mod tests {
             webapp.mint_ticket(Kind::Socket, current),
             Some(Ok(_))
         ));
+
+        // Non-browser callers are refused on browser-only ticket handlers.
+        let native_ctx = || Ctx {
+            api: Arc::clone(&api),
+            caller: Caller::Native,
+        };
+        assert_eq!(
+            window_ticket(State(Arc::clone(&webapp)), native_ctx())
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            socket_ticket(
+                State(Arc::clone(&webapp)),
+                native_ctx(),
+                gateway(),
+                Body::empty()
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Control verb edge cases, window_page, Debug, and unavailable credential state.
+        assert!(webapp.control("webapp-status", &Map::new(), true).is_ok());
+        let mut bad_params = Map::new();
+        bad_params.insert("params".into(), json!(123));
+        assert!(webapp
+            .control("webapp-status", &bad_params, true)
+            .unwrap_err()
+            .contains("params must be an object"));
+        assert!(webapp
+            .control("unknown-verb", &Map::new(), true)
+            .unwrap_err()
+            .contains("unknown verb"));
+        assert_eq!(window_page().await.status(), StatusCode::OK);
+        assert!(format!("{webapp:?}").contains("Webapp"));
+
+        let broken_home = tempfile::tempdir().unwrap();
+        std::fs::write(broken_home.path().join(credential::FOLDER), "not-a-dir").unwrap();
+        let (_l, unavailable) = bind_with(broken_home.path(), on(free_port()), None).unwrap();
+        assert!(unavailable
+            .launch(&Map::new())
+            .unwrap_err()
+            .contains("The Webapp is unavailable:"));
+        let origin = unavailable.native_origin();
+        let host = origin.strip_prefix("http://").unwrap();
+        let req = Request::builder()
+            .header(header::HOST, host)
+            .header(header::ORIGIN, &origin)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            window_session(State(unavailable), req).await.status(),
+            StatusCode::FORBIDDEN
+        );
     }
 }

@@ -14,7 +14,7 @@ Infographics: 21 layouts x 21 styles (信息图, 可视化).
 
 | | |
 |---|---|
-| Source | Bundled (installed by default) |
+| Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/baoyu-infographic` |
 | Version | `1.56.1` |
 | Author | 宝玉 (JimLiu) |
@@ -25,8 +25,10 @@ Infographics: 21 layouts x 21 styles (信息图, 可视化).
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
+
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 # Infographic Generator
 

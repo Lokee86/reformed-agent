@@ -1,5 +1,6 @@
 use super::{
-    parse_proc_stat, proc_stat_live_in_group, proc_stats, proc_stats_in, unreadable_stat, ProcStat,
+    group_has_exited_in, group_has_exited_with, hidden_pid_blocks_group_exit, parse_proc_stat,
+    proc_stat_live_in_group, proc_stats, proc_stats_in, read_getpgid, unreadable_stat, ProcStat,
     ProcessTree,
 };
 use std::io;
@@ -366,4 +367,50 @@ fn proc_stat_parser_skips_non_utf8_comm_and_fails_closed() {
     ));
     assert!(proc_stat_live_in_group(b"123 (truncated", 42));
     assert!(proc_stat_live_in_group(b"123 (bad) S 1 badpgrp\n", 42));
+}
+
+#[test]
+fn group_has_exited_in_handles_missing_proc_unreadable_and_hidden_stats() {
+    assert!(!hidden_pid_blocks_group_exit(42, -1, Some(libc::ESRCH)));
+    assert!(hidden_pid_blocks_group_exit(42, 42, None));
+    assert!(hidden_pid_blocks_group_exit(42, -1, Some(libc::EPERM)));
+    assert!(!hidden_pid_blocks_group_exit(42, 99, None));
+    assert!(read_getpgid(0).0 >= 0);
+
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!group_has_exited_in(&dir.path().join("missing"), 42));
+
+    // A stat entry that is a directory fails with EISDIR even as root.
+    let dir_stat = dir.path().join("1234").join("stat");
+    std::fs::create_dir_all(&dir_stat).unwrap();
+    assert!(!group_has_exited_in(dir.path(), 42));
+    std::fs::remove_dir_all(dir.path().join("1234")).unwrap();
+
+    // Inject PermissionDenied + getpgid results so the hidepid fallback works under root too.
+    let hidden_dir = dir.path().join("5678");
+    std::fs::create_dir(&hidden_dir).unwrap();
+    assert!(group_has_exited_with(
+        dir.path(),
+        42,
+        |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        |_| (-1, Some(libc::ESRCH)),
+    ));
+    assert!(!group_has_exited_with(
+        dir.path(),
+        42,
+        |_| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        |_| (42, None),
+    ));
+}
+
+#[test]
+fn kill_group_refuses_the_callers_group() {
+    // Signal zero only checks permissions, even if the guard regresses.
+    // SAFETY: getpgrp takes no arguments and always succeeds.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let own = unsafe { libc::getpgrp() };
+    for group in [0, own] {
+        let err = super::kill_group(group, 0).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
 }

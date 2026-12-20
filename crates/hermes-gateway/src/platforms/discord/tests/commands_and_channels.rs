@@ -1,3 +1,5 @@
+use super::*;
+
 #[test]
 fn discord_connect_policy_matches_members_intent_and_sync_opt_out() {
     assert!(!discord_members_intent_required(["769524422783664158"]));
@@ -497,4 +499,29 @@ fn discord_non_conversational_tracker_persists_and_keeps_newest() {
 
     let reloaded = DiscordNonConversationalMessageTracker::from_path(&path, 3);
     assert_eq!(reloaded.entries(), vec!["2", "3", "4"]);
+}
+
+#[test]
+fn discord_prompt_skills_and_trackers_edge_cases() {
+    let mut prompts = BTreeMap::new();
+    prompts.insert("chan-1".to_string(), "   ".to_string());
+    prompts.insert("parent-1".to_string(), "Parent prompt".to_string());
+    assert_eq!(
+        discord_resolve_channel_prompt(&prompts, "chan-1", Some("parent-1")),
+        Some("Parent prompt")
+    );
+    assert_eq!(discord_resolve_channel_prompt(&prompts, "   ", None), None);
+
+    let binding = DiscordChannelSkillBinding::from_json(&serde_json::json!({
+        "id": "chan-1",
+        "skills": ["alpha", "alpha", null]
+    }))
+    .unwrap();
+    assert_eq!(binding.skills, vec!["alpha".to_string()]);
+
+    let mut thread_tracker = DiscordThreadParticipationTracker::from_path(PathBuf::from(""), 2);
+    assert!(thread_tracker.mark("t1").is_err());
+
+    let mut nonconv = DiscordNonConversationalMessageTracker::from_path(PathBuf::from(""), 2);
+    assert!(nonconv.mark_many(["m1"]).is_err());
 }

@@ -39,6 +39,37 @@ pub(crate) fn draw_slash_command_frame(
     Ok(key)
 }
 
+#[cfg(unix)]
+async fn wait_for_unix_signal(
+    sigint: std::io::Result<tokio::signal::unix::Signal>,
+    sigterm: std::io::Result<tokio::signal::unix::Signal>,
+    sighup: std::io::Result<tokio::signal::unix::Signal>,
+) {
+    if let (Ok(mut sigint), Ok(mut sigterm), Ok(mut sighup)) = (sigint, sigterm, sighup) {
+        tokio::select! {
+            _ = sigint.recv() => {}
+            _ = sigterm.recv() => {}
+            _ = sighup.recv() => {}
+        }
+    }
+}
+
+async fn shutdown_event() -> TerminalEvent {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        wait_for_unix_signal(
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        )
+        .await;
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+    TerminalEvent::Shutdown
+}
+
 /// Run the interactive TUI with the given App.
 ///
 /// This is the main entry point for the interactive TUI mode.
@@ -67,11 +98,9 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                 continue;
             };
             if crossterm::event::poll(Duration::from_millis(16)).unwrap_or(false) {
-                if let Ok(event) = crossterm::event::read() {
-                    if let Some(msg) = tui_event(event) {
-                        if event_sender.send(msg).is_err() {
-                            break;
-                        }
+                if let Some(msg) = crossterm::event::read().ok().and_then(tui_event) {
+                    if event_sender.send(msg).is_err() {
+                        break;
                     }
                 }
             }
@@ -80,41 +109,7 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     // Spawn OS signal bridge so terminal close / signal-driven shutdowns
     // unwind the TUI and return control cleanly.
     let signal_task = tokio::spawn(async move {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{signal, SignalKind};
-            let mut sigint = signal(SignalKind::interrupt()).ok();
-            let mut sigterm = signal(SignalKind::terminate()).ok();
-            let mut sighup = signal(SignalKind::hangup()).ok();
-            tokio::select! {
-                _ = async {
-                    if let Some(sig) = sigint.as_mut() {
-                        let _ = sig.recv().await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => {}
-                _ = async {
-                    if let Some(sig) = sigterm.as_mut() {
-                        let _ = sig.recv().await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => {}
-                _ = async {
-                    if let Some(sig) = sighup.as_mut() {
-                        let _ = sig.recv().await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => {}
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
-        }
-        let _ = signal_sender.send(TerminalEvent::Shutdown);
+        let _ = signal_sender.send(shutdown_event().await);
     });
 
     let mut frame_tick = tokio::time::interval(Duration::from_millis(60));
@@ -162,52 +157,20 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         continue;
                     }
                     TerminalEvent::Key(key) => {
-                        // Ctrl+C cancels the active turn before restoring the terminal.
-                        if is_ctrl_c(&key) {
-                            if state.processing {
-                                app.interrupt_controller.interrupt(None);
-                                abort_and_join_task(&mut active_agent_task).await;
-                                finalize_interrupted_tui_session(&mut app, &mut state, "ctrl_c");
-                            }
-                            app.running = false;
-                            break 'main_loop;
-                        }
-
-                        if state.modal_active() {
-                            match state.handle_modal_key(key) {
-                                ModalAction::Close => {
-                                    state.close_modal();
-                                    state.status_message = "Picker closed".to_string();
-                                }
-                                ModalAction::Confirm => {
-                                    let input_before_confirm = state.input.clone();
-                                    process_modal_confirm(&mut state, &mut app).await?;
-                                    if state.input != input_before_confirm {
-                                        persist_tui_composer_draft(&app, &state);
-                                    }
-                                }
-                                ModalAction::DisconnectProvider => {
-                                    process_modal_disconnect(&mut state, &mut app).await?;
-                                }
-                                ModalAction::None => {}
-                            }
+                        let ctrl_c = is_ctrl_c(&key);
+                        if !ctrl_c && state.modal_active() {
+                            let action = state.handle_modal_key(key);
+                            dispatch_modal_action(action, &mut app, &mut state).await?;
                             needs_redraw = true;
                             continue;
                         }
-
                         let input_before_key = state.input.clone();
-                        let should_quit = state.handle_key(key, &mut app);
-                        if should_quit {
-                            app.interrupt_controller.interrupt(None);
-                            abort_and_join_task(&mut active_agent_task).await;
-                            if state.processing {
-                                finalize_interrupted_tui_session(
-                                    &mut app,
-                                    &mut state,
-                                    "tui_quit",
-                                );
-                            }
-                            app.running = false;
+                        let quit_reason = if ctrl_c {
+                            Some("ctrl_c")
+                        } else {
+                            state.handle_key(key, &mut app).then_some("tui_quit")
+                        };
+                        if maybe_finish_tui_quit(quit_reason, &mut app, &mut state, &mut active_agent_task).await {
                             break 'main_loop;
                         }
                         let input_changed_by_key = state.input != input_before_key;
@@ -231,95 +194,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                             clear_tui_composer_draft(&app);
 
                             if !input.is_empty() {
-                                let mut handled_by_tui = false;
-                                if let Some((cmd, args)) = parse_slash_parts(&input) {
-                                    if cmd.eq_ignore_ascii_case("/ask")
-                                        || cmd.eq_ignore_ascii_case("/question")
-                                    {
-                                        match parse_interactive_question_request(&input) {
-                                            Ok(request) => {
-                                                open_interactive_question_modal(
-                                                    &mut state,
-                                                    request,
-                                                );
-                                                state.status_message = "Interactive question ready. Choose an answer.".to_string();
-                                            }
-                                            Err(message) => {
-                                                state.status_message = message.clone();
-                                                app.push_ui_assistant(message);
-                                            }
-                                        }
-                                        handled_by_tui = true;
-                                    } else if cmd.eq_ignore_ascii_case("/timestamps")
-                                        || cmd.eq_ignore_ascii_case("/ts")
-                                    {
-                                        let (mut message, persist) =
-                                            state.apply_timestamps_command(&args);
-                                        if let Some(show_timestamps) = persist {
-                                            let value =
-                                                if show_timestamps { "true" } else { "false" };
-                                            if let Err(err) = hermes_config::set_user_config_value(
-                                                &app.state_root,
-                                                "display.timestamps",
-                                                value,
-                                            ) {
-                                                message.push_str(&format!(
-                                                    "\nFailed to save display.timestamps: {err}"
-                                                ));
-                                            }
-                                        }
-                                        app.push_ui_assistant(message);
-                                        handled_by_tui = true;
-                                    } else if cmd.eq_ignore_ascii_case("/model") {
-                                        if args.is_empty() || (args.len() == 1 && args[0].eq_ignore_ascii_case("list")) {
-                                            open_model_provider_modal(&mut state, &app).await;
-                                            state.status_message = "Choose provider, then model".to_string();
-                                            handled_by_tui = true;
-                                        } else if args.len() == 1 {
-                                            let providers = crate::model_switch::curated_provider_slugs();
-                                            if providers.iter().any(|p| p.eq_ignore_ascii_case(&args[0])) {
-                                                open_provider_model_modal(&mut state, &app, &args[0].to_ascii_lowercase()).await;
-                                                state.status_message = format!("Choose {} model", args[0].to_ascii_lowercase());
-                                                handled_by_tui = true;
-                                            }
-                                        }
-                                    } else if cmd.eq_ignore_ascii_case("/personality")
-                                        && (args.is_empty() || (args.len() == 1 && args[0].eq_ignore_ascii_case("list")))
-                                    {
-                                        open_personality_modal(&mut state, &app);
-                                        state.status_message = "Choose personality".to_string();
-                                        handled_by_tui = true;
-                                    } else if (cmd.eq_ignore_ascii_case("/skin")
-                                        || cmd.eq_ignore_ascii_case("/skins"))
-                                        && (args.is_empty()
-                                            || (args.len() == 1
-                                                && (args[0].eq_ignore_ascii_case("list")
-                                                    || args[0].eq_ignore_ascii_case("status")
-                                                    || args[0].eq_ignore_ascii_case("show"))))
-                                    {
-                                        open_skin_modal(&mut state);
-                                        state.status_message = "Choose skin".to_string();
-                                        handled_by_tui = true;
-                                    } else if cmd.eq_ignore_ascii_case("/toolcards")
-                                        && args.first().is_some_and(|a| a.eq_ignore_ascii_case("export"))
-                                    {
-                                        let export_path = hermes_config::hermes_home().join("logs/toolcards-export.txt");
-                                        let mut out = String::new();
-                                        for msg in app.transcript_messages().iter().filter(|m| m.role == hermes_core::MessageRole::Tool) {
-                                            if let Some(content) = msg.content.as_deref() {
-                                                out.push_str(content);
-                                                out.push_str("\n\n---\n\n");
-                                            }
-                                        }
-                                        if let Err(err) = std::fs::write(&export_path, out) {
-                                            state.status_message = format!("Export failed: {}", err);
-                                        } else {
-                                            state.status_message = format!("Exported tool cards to {}", export_path.display());
-                                            app.push_ui_assistant(format!("Exported tool cards to `{}`.", export_path.display()));
-                                        }
-                                        handled_by_tui = true;
-                                    }
-                                }
+                                let handled_by_tui =
+                                    try_handle_tui_slash_command(&mut app, &mut state, &input).await;
 
                                 if !handled_by_tui {
                                     let trimmed = input.trim().to_string();
@@ -343,11 +219,8 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                                         ));
                                         state.status_message =
                                             format!("Running {command_name}…");
-                                        let prepared_charge_key = draw_slash_command_frame(
-                                            &mut app, &mut state, &input, |app, state| {
-                                                draw_frame_now(&mut tui, app, state)
-                                            },
-                                        )?;
+                                        let draw_fn = |a: &App, s: &mut TuiState| draw_frame_now(&mut tui, a, s);
+                                        let prepared_charge_key = draw_slash_command_frame(&mut app, &mut state, &input, draw_fn)?;
                                         let session_before_command = app.session_id.clone();
                                         match app.handle_input_with_charge_key(&input, prepared_charge_key.as_deref()).await {
                                             Ok(_) => {
@@ -471,33 +344,22 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                     }
                 }
             }
-            stream_event = tui.stream_events.recv() => {
-                if let Some(first) = stream_event {
-                    let mut task_completed =
-                        stream_event_completes_background_task(&first);
-                    let mut redraw = process_stream_lane_event(&mut app, &mut state, first);
-                    let (drain_cap, drain_budget) =
-                        stream_lane_budget(state.processing, state.stream_chunk_count);
-                    let drain_started = Instant::now();
-                    for _ in 0..drain_cap {
-                        match tui.stream_events.try_recv() {
-                            Ok(next) => {
-                                task_completed |= stream_event_completes_background_task(&next);
-                                redraw |= process_stream_lane_event(&mut app, &mut state, next);
-                                if drain_started.elapsed() >= drain_budget {
-                                    break;
-                                }
-                            }
-                            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
-                            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => break,
-                        }
-                    }
-                    if task_completed {
-                        active_agent_task = None;
-                    }
-                    if redraw {
-                        needs_redraw = true;
-                    }
+            Some(first) = tui.stream_events.recv() => {
+                let (drain_cap, drain_budget) =
+                    stream_lane_budget(state.processing, state.stream_chunk_count);
+                let (task_completed, redraw) = drain_stream_lane_events(
+                    &mut app,
+                    &mut state,
+                    &mut tui.stream_events,
+                    first,
+                    drain_cap,
+                    drain_budget,
+                );
+                if task_completed {
+                    active_agent_task = None;
+                }
+                if redraw {
+                    needs_redraw = true;
                 }
             }
             _ = frame_tick.tick() => {
@@ -533,19 +395,9 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
     app.interrupt_controller.interrupt(None);
     abort_and_join_task(&mut active_agent_task).await;
     app.discard_current_session_if_empty();
-    if let Some(summary) = app.tool_registry.disk_cleanup_session_end() {
-        tracing::debug!(
-            deleted = summary.deleted,
-            empty_dirs = summary.empty_dirs,
-            freed = summary.freed,
-            errors = summary.errors.len(),
-            "Rust disk-cleanup session-end quick pass completed"
-        );
-    }
+    log_disk_cleanup_session_end(app.tool_registry.disk_cleanup_session_end());
     event_shutdown.store(true, std::sync::atomic::Ordering::Relaxed);
-    if event_thread.is_finished() {
-        let _ = event_thread.join();
-    }
+    let _ = event_thread.is_finished().then(|| event_thread.join());
     signal_task.abort();
     let _ = signal_task.await;
 
@@ -554,6 +406,207 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
         .map_err(|e| AgentError::Config(e.to_string()))?;
 
     Ok(())
+}
+
+fn log_disk_cleanup_session_end(
+    summary: Option<hermes_tools::tools::disk_cleanup::CleanupSummary>,
+) {
+    if let Some(summary) = summary {
+        let errors = summary.errors.len();
+        tracing::debug!(
+            deleted = summary.deleted,
+            empty_dirs = summary.empty_dirs,
+            freed = summary.freed,
+            errors,
+            "Rust disk-cleanup session-end quick pass completed"
+        );
+    }
+}
+
+async fn finish_tui_quit(
+    app: &mut App,
+    state: &mut TuiState,
+    active_agent_task: &mut Option<JoinHandle<()>>,
+    reason: &str,
+) {
+    app.interrupt_controller.interrupt(None);
+    abort_and_join_task(active_agent_task).await;
+    if state.processing {
+        finalize_interrupted_tui_session(app, state, reason);
+    }
+    app.running = false;
+}
+
+async fn maybe_finish_tui_quit(
+    reason: Option<&str>,
+    app: &mut App,
+    state: &mut TuiState,
+    active_agent_task: &mut Option<JoinHandle<()>>,
+) -> bool {
+    if let Some(reason) = reason {
+        finish_tui_quit(app, state, active_agent_task, reason).await;
+    }
+    reason.is_some()
+}
+
+async fn dispatch_modal_action(
+    action: ModalAction,
+    app: &mut App,
+    state: &mut TuiState,
+) -> Result<(), AgentError> {
+    match action {
+        ModalAction::Close => {
+            state.close_modal();
+            state.status_message = "Picker closed".to_string();
+        }
+        ModalAction::Confirm => {
+            let input_before_confirm = state.input.clone();
+            process_modal_confirm(state, app).await?;
+            if state.input != input_before_confirm {
+                persist_tui_composer_draft(app, state);
+            }
+        }
+        ModalAction::DisconnectProvider => {
+            process_modal_disconnect(state, app).await?;
+        }
+        ModalAction::None => {}
+    }
+    Ok(())
+}
+
+/// The picker provider `/model <arg>` names: the argument itself when the
+/// curated table lists it, else its canonical id (so `togetherai` opens
+/// `together`).
+fn model_command_provider(arg: &str) -> Option<String> {
+    let providers = crate::model_switch::curated_provider_slugs();
+    let raw = arg.to_ascii_lowercase();
+    let canonical = hermes_core::providers::canonical_provider_id(&raw);
+    [raw, canonical]
+        .into_iter()
+        .find(|candidate| providers.iter().any(|p| p.eq_ignore_ascii_case(candidate)))
+}
+
+async fn try_handle_tui_slash_command(app: &mut App, state: &mut TuiState, input: &str) -> bool {
+    let Some((cmd, args)) = parse_slash_parts(input) else {
+        return false;
+    };
+    if cmd.eq_ignore_ascii_case("/ask") || cmd.eq_ignore_ascii_case("/question") {
+        match parse_interactive_question_request(input) {
+            Ok(request) => {
+                open_interactive_question_modal(state, request);
+                state.status_message = "Interactive question ready. Choose an answer.".to_string();
+            }
+            Err(message) => {
+                state.status_message = message.clone();
+                app.push_ui_assistant(message);
+            }
+        }
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case("/timestamps") || cmd.eq_ignore_ascii_case("/ts") {
+        let (mut message, persist) = state.apply_timestamps_command(&args);
+        if let Some(show_timestamps) = persist {
+            let value = if show_timestamps { "true" } else { "false" };
+            if let Err(err) =
+                hermes_config::set_user_config_value(&app.state_root, "display.timestamps", value)
+            {
+                message.push_str(&format!("\nFailed to save display.timestamps: {err}"));
+            }
+        }
+        app.push_ui_assistant(message);
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case("/model") {
+        if args.is_empty() || (args.len() == 1 && args[0].eq_ignore_ascii_case("list")) {
+            open_model_provider_modal(state, app).await;
+            state.status_message = "Choose provider, then model".to_string();
+            return true;
+        }
+        if let [arg] = args.as_slice() {
+            if let Some(provider) = model_command_provider(arg) {
+                open_provider_model_modal(state, app, &provider).await;
+                state.status_message = format!("Choose {provider} model");
+                return true;
+            }
+        }
+        return false;
+    }
+    if cmd.eq_ignore_ascii_case("/personality")
+        && (args.is_empty() || (args.len() == 1 && args[0].eq_ignore_ascii_case("list")))
+    {
+        open_personality_modal(state, app);
+        state.status_message = "Choose personality".to_string();
+        return true;
+    }
+    if (cmd.eq_ignore_ascii_case("/skin") || cmd.eq_ignore_ascii_case("/skins"))
+        && (args.is_empty()
+            || (args.len() == 1
+                && (args[0].eq_ignore_ascii_case("list")
+                    || args[0].eq_ignore_ascii_case("status")
+                    || args[0].eq_ignore_ascii_case("show"))))
+    {
+        open_skin_modal(state);
+        state.status_message = "Choose skin".to_string();
+        return true;
+    }
+    if cmd.eq_ignore_ascii_case("/toolcards")
+        && args
+            .first()
+            .is_some_and(|a| a.eq_ignore_ascii_case("export"))
+    {
+        let export_path = hermes_config::hermes_home().join("logs/toolcards-export.txt");
+        let mut out = String::new();
+        for msg in app
+            .transcript_messages()
+            .iter()
+            .filter(|m| m.role == hermes_core::MessageRole::Tool)
+        {
+            if let Some(content) = msg.content.as_deref() {
+                out.push_str(content);
+                out.push_str("\n\n---\n\n");
+            }
+        }
+        if let Err(err) = tokio::fs::write(&export_path, out).await {
+            state.status_message = format!("Export failed: {}", err);
+        } else {
+            state.status_message = format!("Exported tool cards to {}", export_path.display());
+            app.push_ui_assistant(format!(
+                "Exported tool cards to `{}`.",
+                export_path.display()
+            ));
+        }
+        return true;
+    }
+    false
+}
+
+fn drain_stream_lane_events(
+    app: &mut App,
+    state: &mut TuiState,
+    rx: &mut mpsc::UnboundedReceiver<Event>,
+    first: Event,
+    drain_cap: usize,
+    drain_budget: Duration,
+) -> (bool, bool) {
+    let mut task_completed = stream_event_completes_background_task(&first);
+    let mut redraw = process_stream_lane_event(app, state, first);
+    let drain_started = Instant::now();
+    for _ in 0..drain_cap {
+        match rx.try_recv() {
+            Ok(next) => {
+                task_completed |= stream_event_completes_background_task(&next);
+                redraw |= process_stream_lane_event(app, state, next);
+                if drain_started.elapsed() >= drain_budget {
+                    break;
+                }
+            }
+            Err(
+                tokio::sync::mpsc::error::TryRecvError::Empty
+                | tokio::sync::mpsc::error::TryRecvError::Disconnected,
+            ) => break,
+        }
+    }
+    (task_completed, redraw)
 }
 
 /// Queue a non-managed interactive prompt on a background Tokio task so stream
@@ -607,6 +660,6 @@ fn spawn_tui_direct_agent_turn(
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "run_loop_coverage_gen.rs"]
 mod coverage_gen_tui_run_loop;

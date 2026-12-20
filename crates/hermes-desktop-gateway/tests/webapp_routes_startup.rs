@@ -192,6 +192,11 @@ async fn plugin_listing_stays_inside_the_plugins_root() {
     .await
     .unwrap();
     assert_eq!(listed.status(), 200);
+    let missing_path = call(&origin, "GET", "/api/desktop-plugins/list", &auth)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_path.status(), 422);
     for outside in [home.to_str().unwrap().to_owned(), format!("{root}/../..")] {
         let reply = call(
             &origin,

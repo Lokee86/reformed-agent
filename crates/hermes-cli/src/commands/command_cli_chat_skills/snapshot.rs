@@ -19,11 +19,12 @@
                     })?;
                     let enc = flate2::write::GzEncoder::new(tar_gz, flate2::Compression::default());
                     let mut tar = tar::Builder::new(enc);
-                    tar.append_dir_all("skills", &skills_dir).map_err(|e| {
+                    let archive_result: std::io::Result<()> = (|| {
+                        tar.append_dir_all("skills", &skills_dir)?;
+                        tar.finish()
+                    })();
+                    archive_result.map_err(|e| {
                         hermes_core::AgentError::Io(format!("Failed to archive: {}", e))
-                    })?;
-                    tar.finish().map_err(|e| {
-                        hermes_core::AgentError::Io(format!("Failed to finalize archive: {}", e))
                     })?;
                     println!("Snapshot exported to: {}", output);
                 }

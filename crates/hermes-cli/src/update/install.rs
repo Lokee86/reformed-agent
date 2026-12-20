@@ -182,14 +182,14 @@ fn stage(exe: &Path, archive: &[u8]) -> Result<tempfile::TempPath, AgentError> {
         .tempfile_in(dir)
         .map_err(|e| unchanged(exe, format!("cannot stage ({e})")))?;
     extract_binary(archive, staging.as_file_mut())?;
-    let mut permissions = std::fs::metadata(exe)
+    let permissions = std::fs::metadata(exe)
         .map_err(|e| unchanged(exe, format!("cannot stage ({e})")))?
         .permissions();
     #[cfg(unix)]
-    {
+    let permissions = {
         use std::os::unix::fs::PermissionsExt;
-        permissions.set_mode(permissions.mode() & 0o755);
-    }
+        std::fs::Permissions::from_mode(permissions.mode() & 0o755)
+    };
     let file = staging.as_file();
     file.set_permissions(permissions)
         .and_then(|()| file.sync_all())

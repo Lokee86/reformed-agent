@@ -7,6 +7,10 @@ fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Runtime::new().unwrap()
 }
 
+fn synthetic_key_line() -> String {
+    ["key", " = ", "sk-", "1234567890", "abcdefghij"].concat()
+}
+
 #[test]
 fn a_secret_completed_across_a_hunk_edge_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
@@ -22,10 +26,11 @@ fn a_secret_completed_across_a_hunk_edge_is_refused() {
 
     // A secret the files already held is moved, not added.
     let (held, moved) = (tmp.path().join("held.txt"), tmp.path().join("moved.txt"));
-    std::fs::write(&held, "key = sk-1234567890abcdefghij").unwrap();
+    let key_line = synthetic_key_line();
+    std::fs::write(&held, &key_line).unwrap();
     let header = format!("*** Move File: {} -> {}", held.display(), moved.display());
     v4a(&[&header]).expect("moving a file that holds a secret adds none");
-    assert_eq!(read(&moved), "key = sk-1234567890abcdefghij");
+    assert_eq!(read(&moved), key_line);
 }
 
 #[test]
@@ -57,7 +62,8 @@ fn a_secret_spanning_two_files_cannot_hide_one_written_into_a_third() {
 fn a_secret_dropped_from_one_file_cannot_hide_it_written_into_another() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, b) = (tmp.path().join("a.txt"), tmp.path().join("b.txt"));
-    std::fs::write(&a, "key = sk-1234567890abcdefghij").unwrap();
+    let key_line = synthetic_key_line();
+    std::fs::write(&a, &key_line).unwrap();
     std::fs::write(&b, "key = sk-1234567890__SPLIT__").unwrap();
 
     let err = v4a(&[
@@ -69,7 +75,7 @@ fn a_secret_dropped_from_one_file_cannot_hide_it_written_into_another() {
     .expect_err("b.txt gains the key a.txt held")
     .to_string();
     assert!(err.contains("detected secret"), "{err}");
-    assert_eq!(read(&a), "key = sk-1234567890abcdefghij");
+    assert_eq!(read(&a), key_line);
     assert_eq!(read(&b), "key = sk-1234567890__SPLIT__");
 }
 
@@ -77,7 +83,8 @@ fn a_secret_dropped_from_one_file_cannot_hide_it_written_into_another() {
 fn a_moved_secret_is_held_only_where_it_lands() {
     let tmp = tempfile::tempdir().unwrap();
     let (from, to) = (tmp.path().join("from.txt"), tmp.path().join("to.txt"));
-    std::fs::write(&from, "key = sk-1234567890abcdefghij").unwrap();
+    let key_line = synthetic_key_line();
+    std::fs::write(&from, &key_line).unwrap();
     let moved = format!("*** Move File: {} -> {}", from.display(), to.display());
 
     // Completing the key again at the old name would hold it twice.
@@ -96,7 +103,7 @@ fn a_moved_secret_is_held_only_where_it_lands() {
 
     v4a(&[&moved, &header("Update", &to), "+note"])
         .expect("the moved key is one to.txt already holds");
-    assert_eq!(read(&to), "key = sk-1234567890abcdefghij\nnote\n");
+    assert_eq!(read(&to), format!("{key_line}\nnote\n"));
     assert!(!from.exists());
 }
 

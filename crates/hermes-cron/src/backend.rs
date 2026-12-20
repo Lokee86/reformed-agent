@@ -22,6 +22,7 @@ use crate::scheduler::{CronError, CronScheduler};
 pub struct ScheduledCronjobBackend {
     scheduler: Arc<CronScheduler>,
     run_refusal: Option<String>,
+    creator: Option<crate::CronJobOwner>,
 }
 
 impl ScheduledCronjobBackend {
@@ -29,7 +30,14 @@ impl ScheduledCronjobBackend {
         Self {
             scheduler,
             run_refusal: None,
+            creator: None,
         }
+    }
+
+    /// Bind the trusted caller at registration. Never take ownership from tool arguments.
+    pub fn with_creator(mut self, creator: crate::CronJobOwner) -> Self {
+        self.creator = Some(creator);
+        self
     }
 
     /// Refuse the `run` action with `reason`; the other actions are unchanged.
@@ -227,6 +235,20 @@ impl CronjobBackend for ScheduledCronjobBackend {
             self.validate_context_refs_exist(refs).await?;
         }
         job.context_from = context_from.clone();
+        let creator = self.creator.as_ref().ok_or_else(|| {
+            ToolError::ExecutionFailed(
+                "This session has no authorised cron creator. Create the job from the local CLI."
+                    .into(),
+            )
+        })?;
+        crate::validate_owner_identity_and_delivery(Some(creator), job.deliver.as_ref())
+            .map_err(cron_err_to_tool)?;
+        if (job.no_agent || job.script.is_some()) && !creator.is_local_cli() {
+            return Err(ToolError::InvalidParams(
+                "Script jobs require a local CLI creator".into(),
+            ));
+        }
+        job.owner = Some(creator.clone());
 
         let id = self
             .scheduler
@@ -407,10 +429,49 @@ mod tests {
 
     use crate::cli_support::cron_scheduler_for_data_dir;
 
+    #[tokio::test]
+    async fn create_requires_a_trusted_creator_and_round_trips_the_scope() {
+        let dir = tempdir().unwrap();
+        let scheduler = Arc::new(cron_scheduler_for_data_dir(dir.path().to_owned()));
+        let backend = ScheduledCronjobBackend::new(scheduler.clone());
+        let create = async |backend: &ScheduledCronjobBackend| {
+            backend
+                .create(
+                    "daily",
+                    "0 * * * *",
+                    "summarise",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+        };
+        assert!(create(&backend).await.is_err());
+        assert!(scheduler.list_jobs().await.is_empty());
+        let owner = crate::CronJobOwner::local_cli(vec!["read_file".into()]);
+        let response: Value =
+            serde_json::from_str(&create(&backend.with_creator(owner.clone())).await.unwrap())
+                .unwrap();
+        let other = cron_scheduler_for_data_dir(dir.path().to_owned());
+        other.load_persisted_jobs().await.unwrap();
+        let job = other
+            .get_job(response["id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::validate_owner_identity_and_delivery(job.owner.as_ref(), job.deliver.as_ref())
+                .unwrap(),
+            &owner
+        );
+    }
+
     fn make_backend() -> ScheduledCronjobBackend {
         let dir = tempdir().expect("tempdir");
         let scheduler = Arc::new(cron_scheduler_for_data_dir(dir.path().to_path_buf()));
         ScheduledCronjobBackend::new(scheduler)
+            .with_creator(crate::CronJobOwner::local_cli(vec!["read_file".into()]))
     }
 
     #[tokio::test]
@@ -477,7 +538,8 @@ mod tests {
         };
         let data_dir = std::path::PathBuf::from(home).join("cron");
         let scheduler = Arc::new(cron_scheduler_for_data_dir(data_dir.clone()));
-        let backend = ScheduledCronjobBackend::new(scheduler.clone());
+        let backend = ScheduledCronjobBackend::new(scheduler.clone())
+            .with_creator(crate::CronJobOwner::local_cli(vec!["read_file".into()]));
         for (context, workdir, schedule, message) in [
             (
                 Some(json!(["missing"])),
@@ -765,5 +827,25 @@ mod tests {
             let err = validate_tool_script_reference(script).expect_err(script);
             assert!(err.to_string().contains("relative path"), "{script}: {err}");
         }
+    }
+
+    #[tokio::test]
+    async fn null_inputs_already_exists_error_and_missing_update_are_handled() {
+        assert_eq!(normalize_context_from_refs(&Value::Null).unwrap(), None);
+        assert_eq!(normalize_workdir_value(&Value::Null).unwrap(), None);
+        assert!(matches!(
+            cron_err_to_tool(CronError::JobAlreadyExists("dup-1".into())),
+            ToolError::ExecutionFailed(msg) if msg.contains("cron job already exists: dup-1")
+        ));
+
+        let backend = make_backend();
+        let err = backend
+            .update("missing-id", None, None, None, None, None, None, None)
+            .await
+            .expect_err("missing job");
+        assert!(matches!(
+            err,
+            ToolError::ExecutionFailed(msg) if msg.contains("cron job not found: missing-id")
+        ));
     }
 }

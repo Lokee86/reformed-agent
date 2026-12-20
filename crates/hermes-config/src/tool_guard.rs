@@ -308,9 +308,12 @@ async fn ask(guard: &ToolGuardConfig, codex: bool, event: &str) -> Result<(), St
         .suppress_windows_console();
     let run = async {
         let mut child = command.spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(event.as_bytes()).await?;
-        }
+        child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(event.as_bytes())
+            .await?;
         child.wait_with_output().await
     };
     match tokio::time::timeout(Duration::from_secs(guard.timeout_secs), run).await {
@@ -721,5 +724,37 @@ mod tests {
             event["tool_input"]["command"],
             format!("*** Update File: {drive_path}\\x.txt\n")
         );
+    }
+
+    #[tokio::test]
+    async fn guard_in_and_landing_edge_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = guard_in(dir.path()).await.unwrap_err();
+        assert!(err.contains("could not be read"), "{err}");
+
+        let err = check_form(Path::new("a\nb")).unwrap_err();
+        assert!(err.contains("control character"), "{err}");
+
+        let err = landing(Path::new("nonexistent-relative-hermes-guard/child"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("no part of the path exists"), "{err}");
+
+        #[cfg(unix)]
+        {
+            let file = dir.path().join("regular");
+            std::fs::write(&file, "x").unwrap();
+            let err = landing(&file.join("child")).await.unwrap_err();
+            assert!(err.contains("could not be followed"), "{err}");
+        }
+
+        #[cfg(windows)]
+        {
+            let (home, _record) = profile("cat > \"$0\"", 15);
+            assert_eq!(
+                check_write_in(home.path(), Path::new(r"\\server\share\x.txt")).await,
+                Ok(())
+            );
+        }
     }
 }

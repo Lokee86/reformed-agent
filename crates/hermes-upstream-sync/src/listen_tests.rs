@@ -49,6 +49,14 @@ impl Publisher for Failing {
     }
 }
 
+struct Panicking;
+
+impl Publisher for Panicking {
+    fn enqueue(&self, _: &SyncEvent, _: &str) -> Result<bool, String> {
+        panic!("queue panicked");
+    }
+}
+
 async fn start(secret: &str, queue: Arc<dyn Publisher>) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -56,6 +64,7 @@ async fn start(secret: &str, queue: Arc<dyn Publisher>) -> SocketAddr {
         listener,
         config(secret, "127.0.0.1", secret.is_empty()),
         queue,
+        std::future::pending(),
     ));
     addr
 }
@@ -317,6 +326,9 @@ async fn the_cap_applies_whilst_the_body_is_read() {
         declared_length(&headers),
         Err((StatusCode::PAYLOAD_TOO_LARGE, "payload too large"))
     );
+    let with_trailers = Full::new(Bytes::from_static(b"ok"))
+        .with_trailers(std::future::ready(Some(Ok(HeaderMap::new()))));
+    assert_eq!(read_body(with_trailers, 2).await.unwrap(), b"ok");
 }
 
 #[tokio::test]
@@ -557,6 +569,127 @@ async fn a_queue_failure_answers_500_without_detail() {
         send(addr, push(PUSH, "d-5", None)).await,
         (500, "could not queue delivery".into())
     );
+    let addr = start(SECRET, Arc::new(Panicking)).await;
+    assert_eq!(
+        send(addr, push(PUSH, "d-5p", None)).await,
+        (500, "could not queue delivery".into())
+    );
+}
+
+#[tokio::test]
+async fn a_fifth_concurrent_body_from_one_peer_gets_503_busy() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let shared = Shared::new(
+        config(SECRET, "127.0.0.1", false),
+        Arc::new(Recorder::default()),
+    );
+    tokio::spawn(run_with(
+        listener,
+        Arc::clone(&shared),
+        std::future::pending(),
+        Duration::from_secs(1),
+    ));
+    let mut held = Vec::new();
+    for _ in 0..MAX_PEER_SLOTS {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let head = format!("POST {PATH} HTTP/1.1\r\nHost: t\r\nContent-Length: 10\r\n\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        held.push(stream);
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while shared.slots.available_permits() > MAX_SLOTS - MAX_PEER_SLOTS {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        send(addr, push(PUSH, "d-busy", None)).await,
+        (503, "busy".into())
+    );
+    drop(held);
+}
+
+#[tokio::test]
+async fn serve_and_run_handle_accept_errors_and_shutdown() {
+    let err = serve(
+        &[],
+        config(SECRET, "127.0.0.1", false),
+        Arc::new(Recorder::default()),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.starts_with("could not listen on "));
+
+    tokio::time::timeout(
+        Duration::from_millis(20),
+        serve(
+            &["127.0.0.1:0".parse().unwrap()],
+            config(SECRET, "127.0.0.1", false),
+            Arc::new(Recorder::default()),
+        ),
+    )
+    .await
+    .unwrap_err();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    run(
+        listener,
+        config(SECRET, "127.0.0.1", false),
+        Arc::new(Recorder::default()),
+        std::future::ready(Ok(())),
+    )
+    .await
+    .unwrap();
+
+    struct FailingOnce {
+        failed: bool,
+        stop: Arc<tokio::sync::Notify>,
+    }
+
+    impl Accept for FailingOnce {
+        fn local_port(&self) -> Option<u16> {
+            None
+        }
+
+        fn accept(
+            &mut self,
+        ) -> impl std::future::Future<Output = std::io::Result<(tokio::net::TcpStream, SocketAddr)>> + Send
+        {
+            let fail = !self.failed;
+            self.failed = true;
+            let stop = Arc::clone(&self.stop);
+            async move {
+                if fail {
+                    Err(std::io::Error::other("too many open files"))
+                } else {
+                    stop.notify_one();
+                    std::future::pending().await
+                }
+            }
+        }
+    }
+
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let wait = Arc::clone(&stop);
+    run_with(
+        FailingOnce {
+            failed: false,
+            stop,
+        },
+        Shared::new(
+            config(SECRET, "127.0.0.1", false),
+            Arc::new(Recorder::default()),
+        ),
+        async move {
+            wait.notified().await;
+            Ok(())
+        },
+        Duration::from_millis(1),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -592,6 +725,9 @@ fn an_empty_secret_needs_allow_unsigned_and_a_loopback_host() {
     assert!(check("", "0.0.0.0", true)
         .unwrap_err()
         .contains("not loopback"));
+    assert!(resolve("invalid host with spaces", 8099)
+        .unwrap_err()
+        .contains("could not resolve --host"));
 }
 
 #[test]

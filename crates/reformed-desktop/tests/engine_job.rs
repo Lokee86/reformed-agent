@@ -9,7 +9,15 @@ use reformed_desktop::engine::Job;
 
 fn fixture() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_engine-fixture"));
-    command.stdin(Stdio::null()).stdout(Stdio::null());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        // engine-fixture is intentionally terminated mid-run by a Windows Job Object; suppress
+        // raw LLVM profile emission so killed children cannot leave truncated .profraw files.
+        .env(
+            "LLVM_PROFILE_FILE",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        );
     command
 }
 

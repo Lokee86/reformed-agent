@@ -203,7 +203,7 @@ async fn gateway_auth_lifecycle_uses_the_isolated_profile() {
     qqbot
         .extra
         .insert("markdown_support".into(), serde_json::json!(false));
-    save_config_yaml(&path, &disk).unwrap();
+    hermes_config::save_config_yaml(&path, &disk).unwrap();
     gateway_fixture_auth(&cli, "login", "qqbot").await.unwrap();
     let disk = load_user_config_file(&path).unwrap();
     assert_eq!(

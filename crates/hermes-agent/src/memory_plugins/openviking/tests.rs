@@ -39,6 +39,16 @@ fn name() {
 }
 
 #[test]
+fn initialize_handles_client_build_error() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let p = OpenVikingMemoryPlugin::new();
+    p.initialize_with_client("s1", tmp.path().to_str().expect("home"), || {
+        Err("client build failed".into())
+    });
+    assert!(p.state.lock().unwrap().is_none());
+}
+
+#[test]
 fn config_file_activates_provider_and_loads_values() {
     let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -1095,7 +1105,7 @@ fn add_resource_payload_uploads_existing_local_file_and_file_uri() {
     assert_eq!(body["source_name"], "sample file.md");
     assert_eq!(upload.as_deref(), Some(sample.as_path()));
 
-    let uri = format!("file://{}", sample.to_string_lossy().replace(' ', "%20"));
+    let uri = url::Url::from_file_path(&sample).unwrap().to_string();
     let (body, upload) = add_resource_payload_for_source(&uri, &json!({"reason": "file uri"}))
         .expect("file uri payload");
     assert_eq!(body["source_name"], "sample file.md");

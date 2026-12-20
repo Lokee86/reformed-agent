@@ -1,5 +1,7 @@
 //! Fixture Hermes homes with fake secrets only.
 
+mod mcp;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

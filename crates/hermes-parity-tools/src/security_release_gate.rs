@@ -1,6 +1,5 @@
 //! Run the local release scanner, SBOM inventory and security regression checks.
 
-use std::fs;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Instant;
@@ -8,7 +7,7 @@ use std::time::Instant;
 use clap::Args;
 
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, write_report};
 
 #[derive(Args, Debug)]
 #[command(args_override_self = true, infer_long_args = true)]
@@ -161,9 +160,7 @@ fn list_len(value: Option<&Py>, key: &str) -> Result<usize, String> {
 }
 
 fn write_json(path: &Path, report: &Py) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
+    ensure_parent(path)?;
     write_report(path, py::dumps(report, Some(2), false) + "\n")
 }
 
@@ -306,5 +303,35 @@ mod tests {
         let text = format!("prefix{}!", "é".repeat(5999));
         assert_eq!(tail(&text), &text["prefix".len()..]);
         assert_eq!(tail("short"), "short");
+
+        let dir = tempfile::tempdir().unwrap();
+        let sbom_path = dir.path().join("sbom.json");
+        assert!(super::write_sbom_inventory(&sbom_path, "[]").is_err());
+        assert!(super::write_sbom_inventory(&sbom_path, r#"{"packages": 1}"#).is_err());
+        assert!(super::run(super::SecurityReleaseGateArgs {
+            repo_root: dir.path().join("missing").to_string_lossy().into_owned(),
+            sbom_output: "sbom.json".into(),
+            report: String::new(),
+            json: false,
+            secret_scan_cmd: "git --version".into(),
+            signature_tests_cmd: "git --version".into(),
+            redaction_tests_cmd: "git --version".into(),
+            multimodal_tests_cmd: "git --version".into(),
+        })
+        .is_err());
+        assert_eq!(
+            super::run(super::SecurityReleaseGateArgs {
+                repo_root: dir.path().to_string_lossy().into_owned(),
+                sbom_output: "sbom.json".into(),
+                report: String::new(),
+                json: false,
+                secret_scan_cmd: "git --version".into(),
+                signature_tests_cmd: "git --version".into(),
+                redaction_tests_cmd: "git --version".into(),
+                multimodal_tests_cmd: "git --version".into(),
+            })
+            .unwrap(),
+            1
+        );
     }
 }

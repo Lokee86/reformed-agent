@@ -11,15 +11,16 @@ pub mod bedrock;
 pub mod budget;
 pub mod code_index;
 pub mod coding_context;
-pub mod compression;
 pub mod context;
 pub mod context_files;
 pub mod context_references;
 pub mod credential_pool;
 pub mod embed;
+pub mod explicit_state;
 pub mod fallback;
 pub(crate) use hermes_config::file_safety;
 pub mod gemini_schema;
+pub mod handoff;
 pub mod honcho_provider;
 pub mod interrupt;
 pub mod local_backends;
@@ -37,6 +38,7 @@ pub mod providers_extra;
 pub mod python_alignment;
 pub mod rate_limit;
 pub mod reasoning;
+pub mod resource_meter;
 pub mod session_persistence;
 pub mod skill_orchestrator;
 pub mod smart_model_routing;
@@ -46,6 +48,7 @@ pub mod sub_agent_orchestrator;
 pub mod subdirectory_hints;
 pub mod tool_call_args;
 pub mod vertex;
+pub mod workspace_delegation;
 
 // Re-export primary agent types
 pub use agent_loop::{
@@ -54,7 +57,6 @@ pub use agent_loop::{
 };
 
 // Re-export context management
-pub use compression::summarize_messages_with_llm;
 pub use context::{
     builtin_personality_descriptions, builtin_personality_names, ensure_default_soul_md,
     is_legacy_template_soul, load_context_files, load_soul_md, load_soul_md_from,
@@ -82,6 +84,10 @@ pub use providers_extra::{
     CopilotProvider, KimiProvider, MiniMaxProvider, NousProvider, QwenProvider,
 };
 pub use vertex::VertexProvider;
+pub use workspace_delegation::{
+    DelegationPauseController, DelegationPauseStatus, SessionWorkspaceMover,
+    SessionWorkspaceRecord, WorkspaceMoveError,
+};
 
 // Re-export rate limiting, credential pool, and fallback chain
 pub use credential_pool::CredentialPool;

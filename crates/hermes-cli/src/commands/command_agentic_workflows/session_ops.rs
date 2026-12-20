@@ -194,7 +194,9 @@ fn render_integrations_repair_steps(
     out.push_str("------------------------\n");
     let _ = writeln!(out, "provider: {}", provider);
     if !auth_ok {
-        out.push_str("- auth: FAIL -> run `/auth status` then `/auth verify` (or `reformed auth add`).\n");
+        out.push_str(
+            "- auth: FAIL -> run `/auth status` then `/auth verify` (or `reformed auth add`).\n",
+        );
     } else {
         out.push_str("- auth: PASS\n");
     }
@@ -264,24 +266,20 @@ async fn handle_integrations_command(
         .ok()
         .or_else(|| std::env::var("MEMMCP_ORCHESTRATOR_URL").ok())
         .unwrap_or_else(|| "http://127.0.0.1:8075".to_string());
-    let memory_probe = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-    {
-        Ok(client) => {
-            let health_url = format!("{}/health", memory_url.trim_end_matches('/'));
-            match client.get(&health_url).send().await {
-                Ok(resp) if resp.status().is_success() => format!("PASS ({})", health_url),
-                Ok(resp) => format!("WARN ({} status={})", health_url, resp.status()),
-                Err(err) => format!(
-                    "WARN ({} error={})",
-                    health_url,
-                    truncate_chars(&err.to_string(), 96)
-                ),
-            }
-        }
+    let health_url = format!("{}/health", memory_url.trim_end_matches('/'));
+    let probe_res: Result<reqwest::Response, reqwest::Error> = async {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(2))
+            .build()?;
+        client.get(&health_url).send().await
+    }
+    .await;
+    let memory_probe = match probe_res {
+        Ok(resp) if resp.status().is_success() => format!("PASS ({})", health_url),
+        Ok(resp) => format!("WARN ({} status={})", health_url, resp.status()),
         Err(err) => format!(
-            "WARN (client build failed: {})",
+            "WARN ({} error={})",
+            health_url,
             truncate_chars(&err.to_string(), 96)
         ),
     };
@@ -301,11 +299,10 @@ async fn handle_integrations_command(
 
     if action == "snapshot" {
         let path = integrations_snapshot_path(&app.session_id);
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                AgentError::Io(format!("Failed to create {}: {}", parent.display(), e))
-            })?;
-        }
+        let parent = path.parent().unwrap_or(std::path::Path::new("."));
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
         let payload = serde_json::json!({
             "captured_at": hermes_core::time::now_rfc3339(),
             "session_id": app.session_id,
@@ -571,10 +568,9 @@ fn handle_feedback_command(app: &mut App, args: &[&str]) -> Result<CommandResult
         return Ok(CommandResult::Handled);
     }
     let path = feedback_log_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
-    }
+    let parent = path.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
     let record = serde_json::json!({
         "at": hermes_core::time::now_rfc3339(),
         "session_id": app.session_id,
@@ -593,18 +589,8 @@ fn handle_feedback_command(app: &mut App, args: &[&str]) -> Result<CommandResult
     Ok(CommandResult::Handled)
 }
 
-fn handle_restart_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    let preserve_model = args.first().is_some_and(|v| {
-        matches!(
-            v.to_ascii_lowercase().as_str(),
-            "keep-model" | "--keep-model"
-        )
-    });
-    let previous_model = app.current_model.clone();
+fn handle_restart_command(app: &mut App, _args: &[&str]) -> Result<CommandResult, AgentError> {
     app.new_session();
-    if preserve_model && !previous_model.eq_ignore_ascii_case(&app.current_model) {
-        app.switch_model(&previous_model);
-    }
     emit_command_output(
         app,
         format!(
@@ -616,10 +602,21 @@ fn handle_restart_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
 }
 
 async fn handle_update_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
+    handle_update_command_with(app, args, crate::update::check_for_updates()).await
+}
+
+async fn handle_update_command_with<F>(
+    app: &mut App,
+    args: &[&str],
+    check: F,
+) -> Result<CommandResult, AgentError>
+where
+    F: std::future::Future<Output = Result<String, AgentError>>,
+{
     let check_only = args
         .first()
         .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "check" | "--check"));
-    let report = crate::update::check_for_updates().await?;
+    let report = check.await?;
     let mut out = String::new();
     let _ = writeln!(out, "Update status");
     if check_only {
@@ -639,18 +636,36 @@ fn handle_redraw_command(app: &mut App) -> Result<CommandResult, AgentError> {
     Ok(CommandResult::Handled)
 }
 
-fn handle_paste_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    let text = if let Some(mock) = std::env::var("HERMES_TEST_CLIPBOARD_TEXT")
-        .ok()
+fn resolve_clipboard_text_with(
+    override_val: Option<String>,
+    fallback: impl FnOnce() -> Result<String, AgentError>,
+) -> Result<String, AgentError> {
+    if let Some(mock) = override_val
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
     {
-        mock
+        Ok(mock)
     } else {
-        arboard::Clipboard::new()
-            .and_then(|mut cb| cb.get_text())
-            .map_err(|e| AgentError::Config(format!("Clipboard unavailable: {}", e)))?
-    };
+        fallback()
+    }
+}
+
+fn handle_paste_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
+    handle_paste_command_with(app, args, || {
+        resolve_clipboard_text_with(std::env::var("HERMES_TEST_CLIPBOARD_TEXT").ok(), || {
+            arboard::Clipboard::new()
+                .and_then(|mut cb| cb.get_text())
+                .map_err(|e| AgentError::Config(format!("Clipboard unavailable: {}", e)))
+        })
+    })
+}
+
+fn handle_paste_command_with(
+    app: &mut App,
+    args: &[&str],
+    read_clipboard: impl FnOnce() -> Result<String, AgentError>,
+) -> Result<CommandResult, AgentError> {
+    let text = read_clipboard()?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         emit_command_output(app, "Clipboard is empty.");
@@ -659,7 +674,10 @@ fn handle_paste_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
     let pastes_dir = hermes_config::hermes_home().join("pastes");
     std::fs::create_dir_all(&pastes_dir)
         .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", pastes_dir.display(), e)))?;
-    let file_name = format!("paste-{}.txt", jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S"));
+    let file_name = format!(
+        "paste-{}.txt",
+        jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S")
+    );
     let path = pastes_dir.join(file_name);
     std::fs::write(&path, trimmed)
         .map_err(|e| AgentError::Io(format!("Failed to write {}: {}", path.display(), e)))?;
@@ -963,6 +981,6 @@ fn handle_mouse_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
 
 include!("session_ops/catalog_readiness_walkthrough.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "session_ops_coverage_gen.rs"]
 mod coverage_gen_commands_command_agentic_workflows_session_ops;

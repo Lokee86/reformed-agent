@@ -21,3 +21,9 @@ url = { workspace = true }
 
 [dev-dependencies]
 wiremock = "0.6"
+
+[features]
+coverage-gen = []
+
+[lints]
+workspace = true

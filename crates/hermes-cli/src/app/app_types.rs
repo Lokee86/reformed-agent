@@ -171,17 +171,13 @@ fn list_session_snapshot_entries(sessions_dir: &Path) -> Vec<SessionSnapshotEntr
         if path.extension().and_then(|v| v.to_str()) != Some("json") {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
+        if let Some(meta) = entry.metadata().ok().filter(|meta| meta.is_file()) {
+            entries.push(SessionSnapshotEntry {
+                path,
+                modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                size_bytes: meta.len(),
+            });
         }
-        entries.push(SessionSnapshotEntry {
-            path,
-            modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-            size_bytes: meta.len(),
-        });
     }
     entries.sort_by_key(|row| row.modified);
     entries
@@ -431,6 +427,6 @@ pub struct UiTranscriptMessage {
 // App implementation
 // ---------------------------------------------------------------------------
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "app_types_coverage_gen.rs"]
 mod coverage_gen_app_app_types;

@@ -21,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use sha2::{Digest, Sha256};
 
+use super::defaults::{DefaultsStoreError, FieldPatch, SessionDefaults, TurnModelConfig};
 use super::session::Queued;
 use crate::attach::StagedImage;
 
@@ -42,20 +43,36 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS desktop_admissions (
         admission_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, input_id TEXT,
         canonical INTEGER NOT NULL, sequence INTEGER NOT NULL, text TEXT NOT NULL,
         images TEXT NOT NULL, status TEXT NOT NULL, generation INTEGER,
-        updated_at INTEGER NOT NULL, digest TEXT NOT NULL, model TEXT, error TEXT);
+        updated_at INTEGER NOT NULL, digest TEXT NOT NULL, model TEXT, error TEXT,
+        reasoning_effort TEXT, settings_revision INTEGER NOT NULL DEFAULT 0);
     CREATE UNIQUE INDEX IF NOT EXISTS desktop_admissions_input
-        ON desktop_admissions (session_id, input_id);";
+        ON desktop_admissions (session_id, input_id);
+    CREATE TABLE IF NOT EXISTS desktop_session_policy (
+        session_id TEXT PRIMARY KEY,
+        allow_workspace_instructions INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS desktop_session_defaults (
+        session_id TEXT PRIMARY KEY,
+        model TEXT,
+        reasoning_effort TEXT,
+        settings_revision INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+    );";
 
 const COLUMNS: &str = "SELECT admission_id, session_id, input_id, canonical, sequence, text, \
                        images, status, generation, digest, model, error, \
                        COALESCE((SELECT MAX(generation) FROM desktop_admissions AS turns \
-                                 WHERE turns.session_id = desktop_admissions.session_id), 0) \
+                                 WHERE turns.session_id = desktop_admissions.session_id), 0), \
+                       reasoning_effort, settings_revision \
                        FROM desktop_admissions";
 
 /// How long a settled admission is kept as a receipt, and how many are kept at most. A prompt
 /// left waiting longer is not run after a restart.
 pub(super) const KEEP_SECONDS: i64 = 7 * 24 * 60 * 60;
 pub(super) const KEEP_RECEIPTS: i64 = 1024;
+
+/// A completed model call whose transcript did not commit. Never store the
+/// storage error or the reply itself in the admission journal.
+pub(super) const UNSAVED_REPLY: &str = "reply_not_saved";
 
 /// Drops settled rows past [`KEEP_SECONDS`] (`?1`) at time `?3`, or beyond [`KEEP_RECEIPTS`]
 /// (`?2`).
@@ -72,7 +89,9 @@ const SET: &str = "UPDATE desktop_admissions SET status = ?2,
         generation = COALESCE(?3, generation), updated_at = ?4,
         text = CASE WHEN ?5 THEN '' ELSE text END,
         images = CASE WHEN ?5 THEN '[]' ELSE images END,
-        model = CASE WHEN ?5 THEN NULL ELSE model END, error = ?6
+        model = CASE WHEN ?5 THEN NULL ELSE model END,
+        reasoning_effort = CASE WHEN ?5 THEN NULL ELSE reasoning_effort END,
+        error = ?6
     WHERE admission_id = ?1 AND status IN ('queued', 'started')";
 
 /// A turn left `started` at time `?1` is `unknown`: it may have reached the model.
@@ -125,7 +144,11 @@ pub(super) struct Row {
     pub(super) digest: String,
     /// The model its session chose when it was admitted or since (none: the gateway's).
     pub(super) model: Option<String>,
-    /// Why a prompt settled at start-up was not run.
+    /// The reasoning effort captured at prompt admission, if any.
+    pub(super) reasoning_effort: Option<String>,
+    /// The session settings revision captured at prompt admission.
+    pub(super) settings_revision: u64,
+    /// A reason for a failed admission or a completed but unsaved reply.
     pub(super) error: Option<String>,
     /// The highest generation recorded for its session in any state, settled ones included.
     pub(super) highest: u64,
@@ -180,12 +203,24 @@ pub fn forget(home: &Path, session_id: &str) -> Result<(), String> {
     }
     open(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .and_then(|db| {
+            let _ = db.execute(
+                "DELETE FROM desktop_session_policy WHERE session_id = ?1",
+                [session_id],
+            );
             db.execute(
                 "DELETE FROM desktop_admissions WHERE session_id = ?1",
                 [session_id],
-            )
+            )?;
+            if let Err(err) = db.execute(
+                "DELETE FROM desktop_session_defaults WHERE session_id = ?1",
+                [session_id],
+            ) {
+                if !err.to_string().starts_with("no such table") {
+                    return Err(err);
+                }
+            }
+            Ok(())
         })
-        .map(drop)
         .or_else(|e| match e.to_string() {
             // A file whose gateway stopped before its first statement holds nothing.
             text if text.starts_with("no such table") => Ok(()),
@@ -228,21 +263,155 @@ impl Admissions {
         work: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> Result<T, String> {
         open(&self.db, OpenFlags::default())
-            .and_then(|db| db.execute_batch(SCHEMA).map(|()| db))
+            .and_then(|db| {
+                db.execute_batch(SCHEMA)?;
+                // Upgrade pre-M1 databases idempotently; ignore only duplicate-column errors.
+                for ddl in [
+                    "ALTER TABLE desktop_admissions ADD COLUMN reasoning_effort TEXT",
+                    "ALTER TABLE desktop_admissions ADD COLUMN settings_revision INTEGER NOT NULL DEFAULT 0",
+                ] {
+                    if let Err(err) = db.execute(ddl, []) {
+                        if !err.to_string().contains("duplicate column name") {
+                            return Err(err);
+                        }
+                    }
+                }
+                Ok(db)
+            })
             .and_then(|db| work(&db))
             .map_err(|e| e.to_string())
     }
 
-    /// Records `prompt`, admitted to session `session_id` as its `sequence`th to run on
-    /// `model`: `started` as turn `generation` when given, else `queued`. A path that is not
-    /// UTF-8 cannot be recorded.
+    /// Persists the creator's workspace-instruction capability for `session_id` so restarts never
+    /// escalate a restricted session.
+    pub(super) fn set_workspace_policy(&self, session_id: &str, allow: bool) {
+        let _ = self.with(|db| {
+            db.execute(
+                "INSERT OR REPLACE INTO desktop_session_policy (session_id, allow_workspace_instructions)
+                 VALUES (?1, ?2)",
+                params![session_id, i64::from(allow)],
+            )
+        });
+    }
+
+    /// Reads the persisted workspace-instruction capability for `session_id`, failing closed
+    /// (`false`) for unknown or unreadable sessions.
+    pub(super) fn workspace_policy(&self, session_id: &str) -> bool {
+        self.with(|db| {
+            db.query_row(
+                "SELECT allow_workspace_instructions FROM desktop_session_policy WHERE session_id = ?1",
+                [session_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .is_some_and(|v| v != 0)
+    }
+
+    /// Loads durable defaults for `session_id`, if any have been persisted.
+    pub(super) fn load_session_defaults(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionDefaults>, String> {
+        self.with(|db| {
+            db.query_row(
+                "SELECT model, reasoning_effort, settings_revision
+                 FROM desktop_session_defaults WHERE session_id = ?1",
+                [session_id],
+                |r| {
+                    Ok(SessionDefaults {
+                        model: r.get(0)?,
+                        reasoning_effort: r.get(1)?,
+                        settings_revision: r.get::<_, i64>(2)? as u64,
+                    })
+                },
+            )
+            .optional()
+        })
+    }
+
+    /// Atomically updates `desktop_session_defaults` for `session_id` in one `BEGIN IMMEDIATE`
+    /// transaction, checking `expected_revision` when supplied and incrementing
+    /// `settings_revision`.
+    pub(super) fn update_session_defaults(
+        &self,
+        session_id: &str,
+        expected_revision: Option<u64>,
+        model_patch: &FieldPatch,
+        effort_patch: &FieldPatch,
+    ) -> Result<SessionDefaults, DefaultsStoreError> {
+        let now = (self.now)();
+        let mut db = open(&self.db, OpenFlags::default())
+            .and_then(|db| {
+                db.execute_batch(SCHEMA)?;
+                Ok(db)
+            })
+            .map_err(|e| DefaultsStoreError::Storage(e.to_string()))?;
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| DefaultsStoreError::Storage(e.to_string()))?;
+        let current = tx
+            .query_row(
+                "SELECT model, reasoning_effort, settings_revision
+                 FROM desktop_session_defaults WHERE session_id = ?1",
+                [session_id],
+                |r| {
+                    Ok(SessionDefaults {
+                        model: r.get(0)?,
+                        reasoning_effort: r.get(1)?,
+                        settings_revision: r.get::<_, i64>(2)? as u64,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| DefaultsStoreError::Storage(e.to_string()))?
+            .unwrap_or_default();
+        if let Some(expected) = expected_revision {
+            if current.settings_revision != expected {
+                return Err(DefaultsStoreError::RevisionConflict {
+                    current_revision: current.settings_revision,
+                });
+            }
+        }
+        let next = SessionDefaults {
+            model: model_patch.apply(current.model.as_deref()),
+            reasoning_effort: effort_patch.apply(current.reasoning_effort.as_deref()),
+            settings_revision: current.settings_revision.saturating_add(1),
+        };
+        tx.execute(
+            "INSERT INTO desktop_session_defaults
+                (session_id, model, reasoning_effort, settings_revision, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(session_id) DO UPDATE SET
+                model = excluded.model,
+                reasoning_effort = excluded.reasoning_effort,
+                settings_revision = excluded.settings_revision,
+                updated_at = excluded.updated_at",
+            params![
+                session_id,
+                next.model,
+                next.reasoning_effort,
+                next.settings_revision as i64,
+                now,
+            ],
+        )
+        .map_err(|e| DefaultsStoreError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| DefaultsStoreError::Storage(e.to_string()))?;
+        Ok(next)
+    }
+
+    /// Records `prompt`, admitted to session `session_id` as its `sequence`th to run with its
+    /// captured `turn_config`: `started` as turn `generation` when given, else `queued`.
     pub(super) fn insert(
         &self,
         session_id: &str,
         prompt: &Queued,
         sequence: u64,
         generation: Option<u64>,
-        model: Option<&str>,
+        turn_config: &TurnModelConfig,
     ) -> Result<(), String> {
         let admission = prompt.admission.as_deref();
         let images: Vec<_> = prompt
@@ -259,8 +428,9 @@ impl Admissions {
         self.with(|db| {
             db.execute(
                 "INSERT INTO desktop_admissions (admission_id, session_id, input_id, canonical,
-                    sequence, text, images, status, generation, updated_at, digest, model)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    sequence, text, images, status, generation, updated_at, digest, model,
+                    reasoning_effort, settings_revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     prompt.receipt,
                     session_id,
@@ -273,7 +443,9 @@ impl Admissions {
                     generation.map(|g| g as i64),
                     (self.now)(),
                     digest(&prompt.text),
-                    model,
+                    turn_config.model.as_deref(),
+                    turn_config.reasoning_effort.as_deref(),
+                    turn_config.settings_revision as i64,
                 ],
             )
         })
@@ -288,6 +460,7 @@ impl Admissions {
         receipt: &str,
         status: &str,
         generation: Option<u64>,
+        reason: Option<&str>,
     ) -> Result<(), String> {
         let settled = status != "started";
         let changed = self.with(|db| {
@@ -299,7 +472,7 @@ impl Admissions {
                     generation.map(|g| g as i64),
                     (self.now)(),
                     settled,
-                    None::<String>
+                    reason
                 ],
             )
         })?;
@@ -309,16 +482,47 @@ impl Admissions {
         }
     }
 
-    /// Session `session_id`'s waiting prompts run on `model` (none: the gateway's).
-    pub(super) fn choose(&self, session_id: &str, model: Option<&str>) -> Result<(), String> {
+    /// Session `session_id`'s waiting prompts run on `model` (none: the gateway's) and clear
+    /// any prior reasoning-effort override so queued turns never pair a new model with an
+    /// incompatible effort level.
+    pub(super) fn choose(
+        &self,
+        session_id: &str,
+        model: Option<&str>,
+    ) -> Result<Option<u64>, String> {
         self.with(|db| {
-            db.execute(
-                "UPDATE desktop_admissions SET model = ?2
-                 WHERE session_id = ?1 AND status = 'queued'",
+            let tx = db.unchecked_transaction()?;
+            tx.execute(
+                "UPDATE desktop_session_defaults
+                 SET model = ?2, reasoning_effort = NULL, settings_revision = settings_revision + 1
+                 WHERE session_id = ?1",
                 params![session_id, model],
-            )
+            )?;
+            let new_rev: Option<u64> = tx
+                .query_row(
+                    "SELECT settings_revision FROM desktop_session_defaults WHERE session_id = ?1",
+                    params![session_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .map(|v| v.max(0) as u64);
+            if let Some(rev) = new_rev {
+                tx.execute(
+                    "UPDATE desktop_admissions
+                     SET model = ?2, reasoning_effort = NULL, settings_revision = ?3
+                     WHERE session_id = ?1 AND status = 'queued'",
+                    params![session_id, model, rev as i64],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE desktop_admissions SET model = ?2, reasoning_effort = NULL
+                     WHERE session_id = ?1 AND status = 'queued'",
+                    params![session_id, model],
+                )?;
+            }
+            tx.commit()?;
+            Ok(new_rev)
         })
-        .map(drop)
     }
 
     /// Drops settled admissions past the receipt window or beyond the newest
@@ -407,5 +611,33 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         model: row.get(10)?,
         error: row.get(11)?,
         highest: row.get::<_, i64>(12)? as u64,
+        reasoning_effort: row.get(13)?,
+        settings_revision: row.get::<_, Option<i64>>(14)?.unwrap_or(0) as u64,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alter_table_non_duplicate_error_propagates() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Admissions::claim(home.path()).unwrap();
+        let noop = |_: &Connection| Ok(());
+        store.with(noop).unwrap();
+        let conn = Connection::open(&store.db).unwrap();
+        conn.execute("DROP TABLE desktop_admissions", []).unwrap();
+        let extra_cols: String = (0..1998).map(|i| format!(", c{i} INTEGER")).collect();
+        conn.execute(
+            &format!(
+                "CREATE TABLE desktop_admissions (session_id TEXT, input_id TEXT{extra_cols})"
+            ),
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let err = store.with(noop).unwrap_err();
+        assert!(err.contains("too many columns"), "{err}");
+    }
 }

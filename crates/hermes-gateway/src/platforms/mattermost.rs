@@ -7,7 +7,6 @@ use futures::{SinkExt, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
 
@@ -250,7 +249,23 @@ impl MattermostAdapter {
         let file_bytes = tokio::fs::read(file_path)
             .await
             .map_err(|e| GatewayError::SendFailed(format!("Failed to read file: {e}")))?;
+        self.send_file_bytes_with_thread(
+            chat_id, file_name, mime, file_bytes, caption, thread_id, notify,
+        )
+        .await
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn send_file_bytes_with_thread(
+        &self,
+        chat_id: &str,
+        file_name: &str,
+        mime: &str,
+        file_bytes: Vec<u8>,
+        caption: Option<&str>,
+        thread_id: Option<&str>,
+        notify: bool,
+    ) -> Result<(), GatewayError> {
         let upload_url = format!("{}/api/v4/files", self.config.server_url);
         let part = reqwest::multipart::Part::bytes(file_bytes)
             .file_name(file_name.to_string())
@@ -411,7 +426,7 @@ impl MattermostAdapter {
         F: FnMut(IncomingMattermostMessage) + Send,
     {
         let url = self.websocket_url();
-        let (mut socket, _) = connect_async(url.as_str())
+        let (mut socket, _) = hermes_tools::tls::connect_ws_with_platform_tls(url.as_str(), None)
             .await
             .map_err(Self::map_ws_error)?;
 
@@ -839,27 +854,14 @@ impl PlatformAdapter for MattermostAdapter {
         };
 
         let file_name = remote_image_file_name(image_url, content_type.as_deref());
-        let suffix = std::path::Path::new(&file_name)
+        let ext = std::path::Path::new(&file_name)
             .extension()
             .and_then(|e| e.to_str())
-            .map(|e| format!(".{e}"))
-            .unwrap_or_else(|| ".png".to_string());
-
-        let temp_path =
-            std::env::temp_dir().join(format!("hermes_mm_img_{}{}", uuid::Uuid::new_v4(), suffix));
-        tokio::fs::write(&temp_path, &bytes).await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to write temp image file: {e}"))
-        })?;
-
-        let temp_path_str = temp_path.to_string_lossy().to_string();
-        let send_result = self.send_file(chat_id, &temp_path_str, caption).await;
-        if let Err(err) = tokio::fs::remove_file(&temp_path).await {
-            warn!(
-                path = %temp_path.display(),
-                error = %err,
-                "Failed to remove temporary Mattermost image file"
-            );
-        }
+            .unwrap_or("png");
+        let mime = crate::platforms::helpers::mime_from_extension(ext);
+        let send_result = self
+            .send_file_bytes_with_thread(chat_id, &file_name, mime, bytes, caption, None, false)
+            .await;
 
         match send_result {
             Ok(()) => Ok(()),
@@ -1526,8 +1528,191 @@ mod tests {
         let text = image_fallback_text("https://cdn.example.com/path/diagram", Some("Figure 1"));
         assert_eq!(text, "Figure 1\nhttps://cdn.example.com/path/diagram");
     }
+
+    #[tokio::test]
+    async fn mattermost_send_text_file_parse_error_and_ws_loop_paths() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v4/posts"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"id":"post-ok"}"#))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v4/files"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"{"file_infos":[{"id":"f1"}]}"#),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let adapter = MattermostAdapter::new(MattermostConfig {
+            server_url: server.uri(),
+            token: "tok".into(),
+            team_id: None,
+            proxy: AdapterProxyConfig::default(),
+            reply_to_mode: "off".into(),
+        })
+        .unwrap();
+        assert_eq!(adapter.send_text("ch1", "hello").await.unwrap(), "post-ok");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.txt");
+        tokio::fs::write(&file, b"hello").await.unwrap();
+        adapter
+            .send_file("ch1", file.to_str().unwrap(), None)
+            .await
+            .unwrap();
+
+        let bad_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v4/posts"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .mount(&bad_server)
+            .await;
+        let bad_adapter = MattermostAdapter::new(MattermostConfig {
+            server_url: bad_server.uri(),
+            token: "tok".into(),
+            team_id: None,
+            proxy: AdapterProxyConfig::default(),
+            reply_to_mode: "off".into(),
+        })
+        .unwrap();
+        assert!(bad_adapter.send_text("ch1", "hello").await.is_err());
+
+        // WS error frame in ws_connect_and_listen.
+        struct AbortOnDrop(tokio::task::JoinHandle<()>);
+        impl AbortOnDrop {
+            async fn finish(mut self) {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut self.0)
+                    .await
+                    .expect("mock server timed out");
+            }
+        }
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+
+        let err_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let err_addr = err_listener.local_addr().unwrap();
+        let err_task = AbortOnDrop(tokio::spawn(async move {
+            let (stream, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), err_listener.accept())
+                    .await
+                    .expect("accept timed out")
+                    .unwrap();
+            let ws = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tokio_tungstenite::accept_async(stream),
+            )
+            .await
+            .expect("ws accept timed out")
+            .unwrap();
+            let mut raw = ws.into_inner();
+            let _ = raw.write_all(&[0x81, 0x02, 0xFF, 0xFE]).await;
+            let _ = raw.shutdown().await;
+        }));
+        let err_ws_adapter = MattermostAdapter::new(MattermostConfig {
+            server_url: format!("http://{err_addr}"),
+            token: "tok".into(),
+            team_id: None,
+            proxy: AdapterProxyConfig::default(),
+            reply_to_mode: "off".into(),
+        })
+        .unwrap();
+        assert!(err_ws_adapter
+            .ws_connect_and_listen(&mut |_| {})
+            .await
+            .is_err());
+        err_task.finish().await;
+
+        // ws_loop: first connection closes cleanly (reconnects), second rejects with 401 (Auth).
+        let loop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let loop_addr = loop_listener.local_addr().unwrap();
+        let loop_task = AbortOnDrop(tokio::spawn(async move {
+            let (stream1, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), loop_listener.accept())
+                    .await
+                    .expect("accept 1 timed out")
+                    .unwrap();
+            let mut ws1 = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tokio_tungstenite::accept_async(stream1),
+            )
+            .await
+            .expect("ws accept 1 timed out")
+            .unwrap();
+            let _ = ws1.close(None).await;
+
+            let (mut stream2, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), loop_listener.accept())
+                    .await
+                    .expect("accept 2 timed out")
+                    .unwrap();
+            let _ = stream2
+                .write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            let _ = stream2.shutdown().await;
+        }));
+        let loop_adapter = MattermostAdapter::new(MattermostConfig {
+            server_url: format!("http://{loop_addr}"),
+            token: "tok".into(),
+            team_id: None,
+            proxy: AdapterProxyConfig::default(),
+            reply_to_mode: "off".into(),
+        })
+        .unwrap();
+        loop_adapter.start().await.unwrap();
+        let err = loop_adapter.ws_loop(|_| {}).await.unwrap_err();
+        assert!(matches!(err, GatewayError::Auth(_)));
+        assert!(!loop_adapter.is_running());
+        loop_task.finish().await;
+
+        // Clean disconnect after stop() takes the non-running Ok(()) branch in ws_loop.
+        let stop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stop_addr = stop_listener.local_addr().unwrap();
+        let stop_adapter = Arc::new(
+            MattermostAdapter::new(MattermostConfig {
+                server_url: format!("http://{stop_addr}"),
+                token: "tok".into(),
+                team_id: None,
+                proxy: AdapterProxyConfig::default(),
+                reply_to_mode: "off".into(),
+            })
+            .unwrap(),
+        );
+        stop_adapter.start().await.unwrap();
+        let stopper = stop_adapter.clone();
+        let stop_task = tokio::spawn(async move {
+            let (stream, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), stop_listener.accept())
+                    .await
+                    .expect("accept timed out")
+                    .unwrap();
+            let mut ws = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                tokio_tungstenite::accept_async(stream),
+            )
+            .await
+            .expect("ws accept timed out")
+            .unwrap();
+            stopper.stop().await.unwrap();
+            let _ = ws.close(None).await;
+        });
+        stop_adapter.ws_loop(drop).await.unwrap();
+        stop_task.await.unwrap();
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "mattermost_coverage_gen.rs"]
 mod coverage_gen_platforms_mattermost;

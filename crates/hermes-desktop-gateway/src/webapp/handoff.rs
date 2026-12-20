@@ -173,8 +173,12 @@ fn is_wsl() -> bool {
 /// The owner uid of the client end of a loopback TCP connection, from `/proc/net/tcp` and
 /// `/proc/net/tcp6`: the row whose local address is `client` and remote address `server`.
 pub fn loopback_peer_uid(client: SocketAddr, server: SocketAddr) -> Option<u32> {
+    peer_uid_in_tables(&["/proc/net/tcp", "/proc/net/tcp6"], client, server)
+}
+
+fn peer_uid_in_tables(tables: &[&str], client: SocketAddr, server: SocketAddr) -> Option<u32> {
     let wanted = (normal(client), normal(server));
-    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+    for table in tables {
         let Ok(text) = std::fs::read_to_string(table) else {
             continue;
         };
@@ -433,6 +437,46 @@ mod tests {
         assert_eq!(uid_in_table(&table, ((lo, 40000), (lo, 9120))), Some(1000));
         assert_eq!(uid_in_table(&table, ((lo, 9120), (lo, 40000))), Some(0));
         assert_eq!(uid_in_table(&table, ((lo, 1), (lo, 9120))), None);
+
+        // IPv6 16-byte address row and malformed 8-byte address row.
+        let v6 = format!(
+            "{:08X}{:08X}{:08X}{:08X}",
+            0u32,
+            0u32,
+            0u32,
+            u32::from_ne_bytes([0, 0, 0, 1])
+        );
+        let v6_table = format!(
+            "  sl  local_address rem_address st tx rx tr tm ret uid\n\
+             0: {v6}:9C40 {v6}:23A0 01 00:00 00:00 00 42 0 1\n\
+             1: 0100007F0100007F:9C40 {v6}:23A0 01 00:00 00:00 00 42 0 2\n"
+        );
+        let lo6: IpAddr = "::1".parse().unwrap();
+        assert_eq!(
+            uid_in_table(&v6_table, ((lo6, 40000), (lo6, 9120))),
+            Some(42)
+        );
+        assert_eq!(row_address("0100007F0100007F:9C40"), None);
+
+        // Missing proc table is skipped; live loopback connection resolves to our uid on Linux
+        // (where `/proc/net/tcp*` exists; on macOS and Windows `loopback_peer_uid` returns None).
+        let dummy: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        assert_eq!(
+            peer_uid_in_tables(&["/nonexistent/proc/net/tcp"], dummy, dummy),
+            None
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let server = listener.local_addr().unwrap();
+            let stream = std::net::TcpStream::connect(server).unwrap();
+            let client = stream.local_addr().unwrap();
+            // SAFETY: getuid has no preconditions and cannot fail.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let uid = unsafe { libc::getuid() };
+            assert_eq!(loopback_peer_uid(client, server), Some(uid));
+        }
+        assert_eq!(loopback_peer_uid(dummy, dummy), None);
     }
 
     #[test]

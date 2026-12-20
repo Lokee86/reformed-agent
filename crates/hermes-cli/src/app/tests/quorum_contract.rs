@@ -14,6 +14,8 @@ fn configure_quorum_fixture_environment(home: &Path) -> EnvSnapshot {
         "HERMES_QUORUM_VOTER_PASSES",
         "HERMES_QUORUM_VOTER_TOOLS",
         "HERMES_QUORUM_SYNTHESIS_TOOLS",
+        "HERMES_SKILL_GUARD_MODE",
+        "HERMES_GUARD_MODE",
     ]);
     for name in ["HOME", "USERPROFILE", "HERMES_HOME", "HERMES_MANAGED_DIR"] {
         std::env::set_var(name, home);
@@ -169,7 +171,10 @@ async fn quorum_defers_to_the_normal_run_when_voters_resolve_to_one_model() {
         ..survey_quorum_policy()
     };
 
-    assert!(!app.run_quorum_fanout_turn(Instant::now(), policy).await.unwrap());
+    assert!(!app
+        .run_quorum_fanout_turn(Instant::now(), policy)
+        .await
+        .unwrap());
     assert_eq!(app.current_model, "custom:survey-summary");
     assert!(App::extract_last_assistant_output(&app.messages).is_empty());
     assert!(!temp.path().join("quorum").exists());
@@ -407,9 +412,15 @@ async fn quorum_retries_rejected_tool_schemas_once_and_preserves_voter_outcomes(
     assert_eq!(report["synthesis"], synthesis);
     assert_eq!(report["voters"][0]["status"], "ok");
     assert_eq!(report["voters"][0]["output"], recovered);
-    assert!(report["voters"][0]["error"].as_str().unwrap().contains("retried this voter pass"));
+    assert!(report["voters"][0]["error"]
+        .as_str()
+        .unwrap()
+        .contains("retried this voter pass"));
     assert_eq!(report["voters"][1]["status"], "error");
-    assert!(report["voters"][1]["error"].as_str().unwrap().contains("fixture rejected the retry"));
+    assert!(report["voters"][1]["error"]
+        .as_str()
+        .unwrap()
+        .contains("fixture rejected the retry"));
     assert_eq!(report["voters"][2]["output"], corroborating);
 }
 
@@ -431,14 +442,9 @@ async fn quorum_keeps_synthesis_when_the_voter_artifact_cannot_be_parsed() {
         ],
     )
     .await;
-    let home = temp.path().to_path_buf();
     let incomplete = b"{\"voters\": [";
     quorum_survey_request("survey-summary", &fixture_key)
-        .respond_with(move |_: &wiremock::Request| {
-            let path = quorum_artifact_path(&home);
-            std::fs::write(path, incomplete).unwrap();
-            quorum_survey_response("survey-summary", synthesis)
-        })
+        .respond_with(overwrite_artifact_then_reply(temp.path(), incomplete, synthesis))
         .expect(1)
         .mount(&server)
         .await;
@@ -446,10 +452,20 @@ async fn quorum_keeps_synthesis_when_the_voter_artifact_cannot_be_parsed() {
     let mut app = survey_quorum_app(temp.path(), &server, fixture_key);
     assert!(run_survey_quorum(&mut app, &server).await.unwrap());
     assert_eq!(App::extract_last_assistant_output(&app.messages), synthesis);
-    assert_eq!(
-        std::fs::read(quorum_artifact_path(temp.path())).unwrap(),
-        incomplete
-    );
+    let artifact = tokio::fs::read(quorum_artifact_path(temp.path())).await;
+    assert_eq!(artifact.unwrap(), incomplete);
+}
+
+fn overwrite_artifact_then_reply(
+    home: &Path,
+    bytes: &'static [u8],
+    synthesis: &'static str,
+) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+    let home = home.to_path_buf();
+    move |_| {
+        std::fs::write(quorum_artifact_path(&home), bytes).unwrap();
+        quorum_survey_response("survey-summary", synthesis)
+    }
 }
 
 #[test]
@@ -498,3 +514,5 @@ async fn assert_quorum_requests(server: &MockServer) {
             && body.contains("Report the fixture survey evidence.")
     }));
 }
+
+include!("quorum_auth_refresh.rs");

@@ -797,11 +797,204 @@ fn run_isolated_with_stdin(test: &str, stdin: std::process::Stdio) -> bool {
         .stdin(stdin)
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
+}
+
+#[test]
+fn install_bootstrap_remaining_branches_and_prompt_io_error() {
+    if run_isolated("install_bootstrap_remaining_branches_and_prompt_io_error") {
+        return;
+    }
+
+    // prompt_bootstrap_yes_no_from I/O error returns default
+    struct FailRead;
+    impl std::io::Read for FailRead {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("broken stdin"))
+        }
+    }
+    assert!(prompt_bootstrap_yes_no_from(
+        &mut std::io::BufReader::new(FailRead),
+        "p",
+        true,
+    ));
+    assert!(!prompt_bootstrap_yes_no_from(
+        &mut std::io::BufReader::new(FailRead),
+        "p",
+        false,
+    ));
+
+    // Blank script value in object + non-.sh/.py relative script executable
+    let mut cmds = Vec::new();
+    collect_bootstrap_commands_from_value(&serde_json::json!({"script": "   "}), &mut cmds);
+    assert!(cmds.is_empty());
+    let parsed = parse_bootstrap_command("scripts/run-tool --flag").unwrap();
+    assert_eq!(parsed.executable, "scripts/run-tool");
+
+    // Denied approval policy command + forced confirmation branch
+    let tmp = tempfile::tempdir().unwrap();
+    let _guard = EnvGuard::new();
+    set_env("HERMES_SKILL_BOOTSTRAP_FORCE", Some("1"));
+    let denied_files = vec![(
+        "SKILL.md".to_string(),
+        skill_md("bootstrap: \"bash -c 'rm -rf /'\"\n"),
+    )];
+    block_on(maybe_run_skill_bootstrap("demo", tmp.path(), &denied_files)).unwrap();
+
+    // Command requiring confirmation with force_yes=true (hits running (forced) branch)
+    set_env("HERMES_YOLO_MODE", Some("0"));
+    let forced_files = vec![(
+        "SKILL.md".to_string(),
+        skill_md("bootstrap: \"bash -c 'mkdir forced_ok'\"\n"),
+    )];
+    let _ = block_on(maybe_run_skill_bootstrap("demo", tmp.path(), &forced_files));
+
+    // fetch_registry_install_source and github 2-segment fallback against closed local proxy
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(&proxy_url).unwrap())
+        .build()
+        .unwrap();
+    let two_seg_github: SkillHubInstalledEntry = serde_json::from_value(serde_json::json!({
+        "name": "demo",
+        "source": "github",
+        "identifier": "owner/repo",
+        "trust_level": "builtin",
+        "scan_verdict": "clean",
+        "content_hash": "sha256:fixture",
+        "install_path": "demo",
+        "installed_at": "2025-01-01T00:00:00Z",
+        "updated_at": "2025-01-01T00:00:00Z"
+    }))
+    .unwrap();
+    assert!(block_on(fetch_bundle_for_lock_entry(&client, &two_seg_github, &[])).is_err());
+    assert!(block_on(fetch_registry_install_source(
+        &client,
+        RegistryInstallSource::GitRepo(ResolvedSkillSource {
+            repo: "owner/repo".to_string(),
+            branch: String::new(),
+            skill_dir: "skills/demo".to_string(),
+        }),
+    ))
+    .is_err());
+    assert!(block_on(fetch_registry_install_source(
+        &client,
+        RegistryInstallSource::LobeRegistry {
+            slug: "demo".to_string(),
+        },
+    ))
+    .is_err());
+    assert!(block_on(fetch_registry_install_source(
+        &client,
+        RegistryInstallSource::ClawRegistry {
+            slug: "demo".to_string(),
+            version: Some("1.0.0".to_string()),
+        },
+    ))
+    .is_err());
+
+    // Local wiremock covers tap repo-skill resolution, custom registry hit, and empty-branch lookup
+    let https_blocked_client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::https(&proxy_url).unwrap())
+        .build()
+        .unwrap();
+    block_on(async {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"default_branch": "develop"})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/index.json"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "skills": [
+                    {
+                        "name": "demo",
+                        "identifier": "demo",
+                        "source": "custom",
+                        "repo": "owner/repo",
+                        "path": "skills/demo"
+                    },
+                    {
+                        "name": "lobe-demo",
+                        "identifier": "lobe-demo",
+                        "source": "lobehub"
+                    }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let index_url = format!("{}/index.json", server.uri());
+        let mut tap_entry = two_seg_github.clone();
+        tap_entry.source = "tap".to_string();
+        tap_entry.identifier = "owner/repo/skills/demo".to_string();
+        assert!(matches!(
+            resolve_lock_entry_source_with_bases(
+                &https_blocked_client,
+                &tap_entry,
+                &[],
+                &server.uri(),
+                &index_url,
+            )
+            .await
+            .unwrap(),
+            RegistryInstallSource::GitRepo(ResolvedSkillSource {
+                repo,
+                branch,
+                skill_dir,
+            }) if repo == "owner/repo" && branch == "develop" && skill_dir == "skills/demo"
+        ));
+
+        let mut custom_entry = two_seg_github.clone();
+        custom_entry.source = "custom".to_string();
+        custom_entry.identifier = "demo".to_string();
+        assert!(matches!(
+            resolve_lock_entry_source_with_bases(
+                &https_blocked_client,
+                &custom_entry,
+                &[],
+                &server.uri(),
+                &index_url,
+            )
+            .await
+            .unwrap(),
+            RegistryInstallSource::GitRepo(ResolvedSkillSource {
+                repo,
+                branch,
+                skill_dir,
+            }) if repo == "owner/repo" && branch == "develop" && skill_dir == "skills/demo"
+        ));
+
+        let mut custom_lobe_entry = two_seg_github.clone();
+        custom_lobe_entry.source = "LobeHub".to_string();
+        custom_lobe_entry.identifier = "lobe-demo".to_string();
+        assert!(matches!(
+            resolve_lock_entry_source_with_bases(
+                &https_blocked_client,
+                &custom_lobe_entry,
+                &[],
+                &server.uri(),
+                &index_url,
+            )
+            .await
+            .unwrap(),
+            RegistryInstallSource::LobeRegistry { slug } if slug == "lobe-demo"
+        ));
+    });
 }

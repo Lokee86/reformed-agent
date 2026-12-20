@@ -116,6 +116,7 @@ impl StoreLock {
             }
         }
         let lock = StoreLock { dir, token };
+        seam("created");
         if std::fs::write(lock.dir.join("owner"), &lock.token).is_err() {
             return Err(format!("{what} is busy"));
         }
@@ -242,7 +243,7 @@ thread_local! {
 
 /// Runs the step a test armed for `at`; a no-op outside tests.
 #[cfg_attr(not(test), allow(unused_variables))]
-fn seam(at: &str) {
+pub(super) fn seam(at: &str) {
     #[cfg(test)]
     {
         let step = SEAMS.with(|seams| {

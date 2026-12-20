@@ -80,10 +80,7 @@ fn random_wechat_uin() -> String {
 }
 
 fn pkcs7_pad(data: &[u8], block_size: usize) -> Vec<u8> {
-    let mut pad_len = block_size - (data.len() % block_size);
-    if pad_len == 0 {
-        pad_len = block_size;
-    }
+    let pad_len = block_size - (data.len() % block_size);
     let mut out = data.to_vec();
     out.extend(std::iter::repeat_n(pad_len as u8, pad_len));
     out
@@ -154,9 +151,7 @@ fn parse_aes_key(aes_key_b64: &str) -> Result<[u8; 16], GatewayError> {
                 .map(|i| u8::from_str_radix(&text[i * 2..i * 2 + 2], 16))
                 .collect::<Result<Vec<u8>, _>>()
                 .map_err(|_| GatewayError::Platform("weixin: invalid hex in aes key".into()))?;
-            if let Ok(key) = <[u8; 16]>::try_from(bytes.as_slice()) {
-                return Ok(key);
-            }
+            return Ok(bytes.try_into().expect("16 hex bytes"));
         }
     }
     Err(GatewayError::Platform(format!(
@@ -478,18 +473,11 @@ impl WeChatAdapter {
         {
             if hexs.len() == 32 && hexs.chars().all(|c| c.is_ascii_hexdigit()) {
                 let mut raw = [0u8; 16];
-                let mut ok = true;
-                for i in 0..16 {
-                    if let Ok(b) = u8::from_str_radix(&hexs[i * 2..i * 2 + 2], 16) {
-                        raw[i] = b;
-                    } else {
-                        ok = false;
-                        break;
-                    }
+                for (i, slot) in raw.iter_mut().enumerate() {
+                    *slot = u8::from_str_radix(&hexs[i * 2..i * 2 + 2], 16)
+                        .expect("validated ascii hex");
                 }
-                if ok {
-                    return Some(base64::engine::general_purpose::STANDARD.encode(raw));
-                }
+                return Some(base64::engine::general_purpose::STANDARD.encode(raw));
             }
         }
         Self::media_map(item, "image_item")?
@@ -596,9 +584,8 @@ impl WeChatAdapter {
                         Self::write_media_cache(cache_dir, &ext, &data)
                             .map(|p| format!("[文件 {name}: {p}]"))
                     }
-                    ITEM_VOICE => Self::write_media_cache(cache_dir, ".silk", &data)
+                    _ => Self::write_media_cache(cache_dir, ".silk", &data)
                         .map(|p| format!("[语音: {p}]")),
-                    _ => return None,
                 };
                 match line {
                     Ok(s) => Some(s),
@@ -874,10 +861,8 @@ impl WeChatAdapter {
                 "group",
                 if !room_id.is_empty() {
                     room_id.to_string()
-                } else if !to_user.is_empty() {
-                    to_user.to_string()
                 } else {
-                    from_user.to_string()
+                    to_user.to_string()
                 },
             )
         } else {
@@ -1399,19 +1384,8 @@ impl PlatformAdapter for WeChatAdapter {
         };
 
         let file_name = remote_image_file_name(image_url, content_type.as_deref());
-        let suffix = std::path::Path::new(&file_name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| format!(".{e}"))
-            .unwrap_or_else(|| ".png".to_string());
-        let temp_path = std::env::temp_dir().join(format!(
-            "hermes_weixin_img_{}{}",
-            uuid::Uuid::new_v4(),
-            suffix
-        ));
-        tokio::fs::write(&temp_path, &bytes).await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to write temp image file: {e}"))
-        })?;
+        let temp_path =
+            super::helpers::write_temp_image_file("hermes_weixin_img", &file_name, &bytes).await?;
 
         let temp_path_str = temp_path.to_string_lossy().to_string();
         let send_result = self.send_file(chat_id, &temp_path_str, caption).await;
@@ -1453,6 +1427,6 @@ impl PlatformAdapter for WeChatAdapter {
 
 include!("weixin/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "weixin_coverage_gen.rs"]
 mod coverage_gen_platforms_weixin;

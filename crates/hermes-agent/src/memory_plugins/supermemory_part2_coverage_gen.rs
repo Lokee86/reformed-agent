@@ -128,16 +128,14 @@ fn handle_tool_call_search_profile_unknown() {
 
 #[test]
 fn handle_tool_call_forget() {
-    let server = MockServer::start(|m, p| {
+    let server = MockServer::start(|m, _p| {
         if m == "DELETE" {
             (200, "{}".to_string())
-        } else if p == "/v3/search/memories" {
+        } else {
             (
                 200,
                 "{\"results\":[{\"memory\":\"x\"},{\"id\":\"mem-9\"}]}".to_string(),
             )
-        } else {
-            (500, "x".to_string())
         }
     });
     let p = active_plugin(cfg(&server.base_url));

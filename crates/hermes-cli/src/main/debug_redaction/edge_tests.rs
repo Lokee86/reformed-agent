@@ -97,8 +97,14 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         "Bearer [REDACTED] Basic [REDACTED] Bearer [REDACTED_TOKEN]"
     );
     // Asymmetric escaped-quote runs must never panic on byte-slice boundaries.
-    assert_eq!(redact_debug_report(r#"Bearer \\\"\\""#), r#"Bearer \\\"\\""#);
-    assert_eq!(redact_debug_report(r#"Bearer \\\"é\\""#), r#"Bearer \\\"é\\""#);
+    assert_eq!(
+        redact_debug_report(r#"Bearer \\\"\\""#),
+        r#"Bearer \\\"\\""#
+    );
+    assert_eq!(
+        redact_debug_report(r#"Bearer \\\"é\\""#),
+        r#"Bearer \\\"é\\""#
+    );
     // Unclosed quoted Bearer values must fail closed even when starting with an auth-param.
     assert_eq!(
         redact_debug_report(r#"Bearer "realm=api; Bearer canaryTailQzx"#),

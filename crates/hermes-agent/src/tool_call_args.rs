@@ -45,25 +45,17 @@ pub fn repair_tool_call_arguments(raw: &str) -> (String, ToolArgumentRepair) {
         return (raw.to_string(), ToolArgumentRepair::Unchanged);
     }
 
-    let control_escaped = escape_control_chars_in_strings(trimmed);
-    if control_escaped != trimmed {
-        if let Some(canonical) = parse_canonical_json(&control_escaped) {
-            return (canonical, ToolArgumentRepair::Repaired);
-        }
-    }
-
-    let mut candidate = trimmed.to_string();
-    replace_python_none_literals(&mut candidate);
-    candidate = strip_trailing_commas(&candidate);
-    candidate = balance_json_delimiters(&candidate);
-    candidate = strip_trailing_commas(&candidate);
-
-    if let Some(canonical) = parse_canonical_json(&candidate) {
+    if let Some(canonical) = parse_with_escaped_controls(trimmed) {
         return (canonical, ToolArgumentRepair::Repaired);
     }
 
-    let escaped = escape_control_chars_in_strings(&candidate);
-    if let Some(canonical) = parse_canonical_json(&escaped) {
+    let candidate = repair_tokens(trimmed, true);
+    let balanced = balance_json_delimiters(&candidate);
+    // Removing an unmatched closer can expose a trailing comma. Never join fragments into None.
+    let candidate = repair_tokens(&balanced, false);
+    if let Some(canonical) =
+        parse_canonical_json(&candidate).or_else(|| parse_with_escaped_controls(&candidate))
+    {
         return (canonical, ToolArgumentRepair::Repaired);
     }
 
@@ -79,100 +71,37 @@ fn parse_canonical_json(raw: &str) -> Option<String> {
         .and_then(|value| serde_json::to_string(&value).ok())
 }
 
-fn replace_python_none_literals(candidate: &mut String) {
-    let mut out = String::with_capacity(candidate.len());
-    let mut in_string = false;
-    let mut escape = false;
-    let chars: Vec<char> = candidate.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if in_string {
-            out.push(ch);
-            if escape {
-                escape = false;
-            } else if ch == '\\' {
-                escape = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-        if ch == '"' {
-            in_string = true;
-            out.push(ch);
-            i += 1;
-            continue;
-        }
-        if starts_word_at(&chars, i, "None") {
-            out.push_str("null");
-            i += 4;
-            continue;
-        }
-        out.push(ch);
-        i += 1;
-    }
-    *candidate = out;
-}
-
-fn starts_word_at(chars: &[char], start: usize, word: &str) -> bool {
-    let word_chars: Vec<char> = word.chars().collect();
-    if start + word_chars.len() > chars.len() {
-        return false;
-    }
-    for (idx, expected) in word_chars.iter().enumerate() {
-        if chars[start + idx] != *expected {
-            return false;
-        }
-    }
-    let prev = start
-        .checked_sub(1)
-        .and_then(|i| chars.get(i))
-        .copied()
-        .unwrap_or(' ');
-    let next = chars.get(start + word_chars.len()).copied().unwrap_or(' ');
-    !prev.is_ascii_alphanumeric() && prev != '_' && !next.is_ascii_alphanumeric() && next != '_'
-}
-
-fn strip_trailing_commas(raw: &str) -> String {
+fn repair_tokens(raw: &str, replace_none: bool) -> String {
+    let word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
     let mut out = String::with_capacity(raw.len());
     let mut in_string = false;
-    let mut escape = false;
-    let chars: Vec<char> = raw.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let ch = chars[i];
-        if in_string {
-            out.push(ch);
-            if escape {
-                escape = false;
-            } else if ch == '\\' {
-                escape = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-        if ch == '"' {
-            in_string = true;
-            out.push(ch);
-            i += 1;
-            continue;
-        }
-        if ch == ',' {
-            let mut j = i + 1;
-            while j < chars.len() && chars[j].is_whitespace() {
-                j += 1;
-            }
-            if j == chars.len() || matches!(chars.get(j), Some('}' | ']')) {
-                i += 1;
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => in_string = !in_string,
+            '\\' if in_string => {
+                out.push(ch);
+                out.extend(chars.next());
                 continue;
             }
+            'N' if !in_string && replace_none && !out.as_bytes().last().is_some_and(word) => {
+                if let Some(rest) = chars.as_str().strip_prefix("one") {
+                    if !rest.as_bytes().first().is_some_and(word) {
+                        out.push_str("null");
+                        chars = rest.chars();
+                        continue;
+                    }
+                }
+            }
+            ',' if !in_string => {
+                let rest = chars.as_str().trim_start();
+                if rest.is_empty() || rest.starts_with(['}', ']']) {
+                    continue;
+                }
+            }
+            _ => {}
         }
         out.push(ch);
-        i += 1;
     }
     out
 }
@@ -201,18 +130,16 @@ fn balance_json_delimiters(raw: &str) -> String {
                 in_string = true;
                 out.push(ch);
             }
-            '{' | '[' => {
-                stack.push(ch);
+            '{' => {
+                stack.push('}');
                 out.push(ch);
             }
-            '}' => {
-                if matches!(stack.last(), Some('{')) {
-                    stack.pop();
-                    out.push(ch);
-                }
+            '[' => {
+                stack.push(']');
+                out.push(ch);
             }
-            ']' => {
-                if matches!(stack.last(), Some('[')) {
+            '}' | ']' => {
+                if stack.last() == Some(&ch) {
                     stack.pop();
                     out.push(ch);
                 }
@@ -225,17 +152,16 @@ fn balance_json_delimiters(raw: &str) -> String {
         return raw.to_string();
     }
 
-    while let Some(ch) = stack.pop() {
-        out.push(match ch {
-            '{' => '}',
-            '[' => ']',
-            _ => unreachable!(),
-        });
+    while let Some(close) = stack.pop() {
+        out.push(close);
     }
     out
 }
 
-fn escape_control_chars_in_strings(raw: &str) -> String {
+fn parse_with_escaped_controls(raw: &str) -> Option<String> {
+    if !raw.chars().any(char::is_control) {
+        return None;
+    }
     let mut out = String::with_capacity(raw.len());
     let mut in_string = false;
     let mut escape = false;
@@ -270,7 +196,10 @@ fn escape_control_chars_in_strings(raw: &str) -> String {
             out.push(ch);
         }
     }
-    out
+    if out == raw {
+        return None;
+    }
+    parse_canonical_json(&out)
 }
 
 #[cfg(test)]
@@ -335,12 +264,44 @@ mod tests {
     }
 
     #[test]
+    fn only_standalone_none_outside_strings_is_replaced() {
+        assert_eq!(
+            repair_tokens(
+                r#"["None,]", "quote\"None", None, None2, _None, xNone, None_, éNoneé,]"#,
+                true
+            ),
+            r#"["None,]", "quote\"None", null, None2, _None, xNone, None_, énullé]"#
+        );
+        assert_eq!(parsed("[None,  , ]"), json!([null]));
+        assert_eq!(
+            repair_tool_call_arguments("[No}ne]").1,
+            ToolArgumentRepair::ReplacedWithEmptyObject
+        );
+    }
+
+    #[test]
+    fn a_backslash_outside_a_string_escapes_nothing() {
+        assert_eq!(repair_tokens("\\,", false), "\\");
+    }
+
+    #[test]
     fn trailing_commas_and_missing_closers_are_repaired() {
         assert_eq!(parsed(r#"{"key": "value",}"#), json!({"key": "value"}));
+        assert_eq!(repair_tokens(r#"{"a": 1},"#, false), r#"{"a": 1}"#);
         assert_eq!(parsed(r#"{"a": [1, 2,]}"#), json!({"a": [1, 2]}));
+        assert_eq!(parsed("[\n  None,\n  2,\n]"), json!([null, 2]));
         assert_eq!(
             parsed(r#"{"command": "ls -la", "timeout": 30"#),
             json!({"command": "ls -la", "timeout": 30})
+        );
+        assert_eq!(parsed(r#"{"items": [1, 2"#), json!({"items": [1, 2]}));
+        assert_eq!(
+            arguments_value_to_string(None),
+            ("{}".to_string(), ToolArgumentRepair::EmptyInput)
+        );
+        assert_eq!(
+            arguments_value_to_string(Some(&Value::Null)),
+            ("{}".to_string(), ToolArgumentRepair::EmptyInput)
         );
     }
 

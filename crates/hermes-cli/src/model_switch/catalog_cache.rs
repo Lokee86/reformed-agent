@@ -222,20 +222,30 @@ fn persist_provider_catalog_cache(provider: &str, models: &[String]) {
         generated_at: hermes_core::time::now_rfc3339(),
         models: models.to_vec(),
     };
-    let Ok(payload_bytes) = serde_json::to_vec_pretty(&record) else {
-        return;
+    persist_catalog_cache_record(&cache_path, &sig_path, &record, sign_cache_payload);
+}
+
+fn persist_catalog_cache_record<R: serde::Serialize, S: serde::Serialize>(
+    cache_path: &std::path::Path,
+    sig_path: &std::path::Path,
+    record: &R,
+    signer: impl FnOnce(&[u8]) -> Option<S>,
+) -> bool {
+    let Ok(payload_bytes) = serde_json::to_vec_pretty(record) else {
+        return false;
     };
-    let Some(signature) = sign_cache_payload(&payload_bytes) else {
-        return;
+    let Some(signature) = signer(&payload_bytes) else {
+        return false;
     };
     let Ok(sig_bytes) = serde_json::to_vec_pretty(&signature) else {
-        return;
+        return false;
     };
     if let Some(parent) = cache_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    write_by_rename(&cache_path, &payload_bytes);
-    write_by_rename(&sig_path, &sig_bytes);
+    let payload_ok = write_by_rename(cache_path, &payload_bytes);
+    let sig_ok = write_by_rename(sig_path, &sig_bytes);
+    payload_ok && sig_ok
 }
 
 /// Writes `bytes` to a new, randomly named owner-only file beside `path`,

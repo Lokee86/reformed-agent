@@ -22,6 +22,17 @@ fn run_in_test_home(case: &str, boot_profile: Option<&str>, extra_env: &[(&str, 
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .envs(extra_env.iter().copied());
+    #[cfg(windows)]
+    for name in [
+        "SystemRoot",
+        "SystemDrive",
+        "ProgramData",
+        "ALLUSERSPROFILE",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         command.env("LLVM_PROFILE_FILE", profile);
     }
@@ -31,11 +42,11 @@ fn run_in_test_home(case: &str, boot_profile: Option<&str>, extra_env: &[(&str, 
 
     let output = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
-        "{test_name} ({case}, {boot_profile:?}) returned {}:\n{stdout}\n{}",
+        "{test_name} ({case}, {boot_profile:?}) returned {}:\n{stdout}\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stderr),
     );
 }
 
@@ -95,6 +106,7 @@ fn malformed_default_oauth_manifest_falls_back_to_builtin() {
 #[test]
 fn walkthrough_persistence_and_insights_follow_recorded_progress() {
     run_in_test_home("walkthrough", None, &[]);
+    run_in_test_home("edges", None, &[]);
 }
 
 #[tokio::test]
@@ -136,9 +148,7 @@ async fn boot_readiness_reports_local_probe_outcomes() {
 #[tokio::test]
 #[ignore = "invoked in a subprocess with a temporary Hermes home"]
 async fn isolated_catalog_readiness_case() {
-    let Ok(case) = std::env::var(CHILD_CASE) else {
-        return;
-    };
+    let case = std::env::var(CHILD_CASE).expect("isolated test case env");
     let home = PathBuf::from(std::env::var_os("HERMES_HOME").unwrap());
     assert_eq!(hermes_config::hermes_home(), home);
 
@@ -147,17 +157,62 @@ async fn isolated_catalog_readiness_case() {
         "manifest" => check_manifest_fallback(&home),
         "walkthrough" => check_walkthrough_files(&home),
         "probe" => check_boot_probe().await,
+        "edges" => check_readiness_and_walkthrough_edges(&home).await,
         _ => panic!("unexpected isolated test case: {case}"),
     }
+}
+
+async fn check_readiness_and_walkthrough_edges(home: &Path) {
+    let cli = crate::cli::Cli::try_parse_from(["hermes"]).unwrap();
+    let mut app = App::new(cli).await.expect("initialize the isolated app");
+    app.tool_registry = std::sync::Arc::new(hermes_tools::ToolRegistry::new());
+    std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", "http://[");
+
+    // Empty walkthrough state defaults to quick mode on `next` and `done`, and `reset` errors on a dir.
+    let _ = fs::remove_file(walkthrough_state_path());
+    assert!(handle_walkthrough_command(&mut app, &["next"]).is_ok());
+    let _ = fs::remove_file(walkthrough_state_path());
+    assert!(handle_walkthrough_command(&mut app, &["done", "auth-verify"]).is_ok());
+    let state_path = walkthrough_state_path();
+    let _ = fs::remove_file(&state_path);
+    fs::create_dir_all(&state_path).unwrap();
+    assert!(handle_walkthrough_command(&mut app, &["reset"]).is_err());
+
+    // Strict oauth gate failure + auth pass + empty tool registry warn.
+    fs::write(
+        home.join("oauth-gate-manifest.json"),
+        r#"{"default_min_version":"99.99.99","required_oauth_provider_ids":["google-gemini-cli"]}"#,
+    )
+    .unwrap();
+    std::env::set_var("GEMINI_API_KEY", "test-key");
+    app.current_model = "google-gemini-cli:gemini-test".to_string();
+    let checks = collect_boot_readiness_checks(&app, false).await;
+    assert!(checks
+        .iter()
+        .any(|c| c.name.starts_with("Auth (") && c.state == ReadinessState::Pass));
+    assert!(checks
+        .iter()
+        .any(|c| c.name.starts_with("OAuth runtime gate") && c.state == ReadinessState::Fail));
+    assert!(checks
+        .iter()
+        .any(|c| c.name == "Tool registry" && c.state == ReadinessState::Warn));
+
+    // Missing HERMES_HOME + non-oauth provider (oauth_gate None).
+    app.current_model = "ollama:llama3".to_string();
+    std::env::set_var("HERMES_HOME", home.join("missing-subdir"));
+    let missing_checks = collect_boot_readiness_checks(&app, true).await;
+    assert!(missing_checks
+        .iter()
+        .any(|c| c.name == "Hermes home" && c.state == ReadinessState::Fail));
 }
 
 async fn check_boot_probe() {
     let cli = crate::cli::Cli::try_parse_from(["hermes"]).unwrap();
     let app = App::new(cli).await.expect("initialize the isolated app");
     let quick = collect_boot_readiness_checks(&app, true).await;
-    assert!(
-        quick.iter().all(|check| check.name != "ContextLattice probe")
-    );
+    assert!(quick
+        .iter()
+        .all(|check| check.name != "ContextLattice probe"));
 
     let full = collect_boot_readiness_checks(&app, false).await;
     let probe = full
@@ -167,7 +222,7 @@ async fn check_boot_probe() {
     let url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL").unwrap();
     let result = std::env::var("HERMES_TEST_BOOT_PROBE_RESULT").unwrap();
     if result == "200" {
-        assert_eq!(probe.state, ReadinessState::Pass);
+        assert_eq!(probe.state, ReadinessState::Pass, "{}", probe.detail);
         assert_eq!(probe.detail, format!("{url}/health"));
     } else {
         assert_eq!(probe.state, ReadinessState::Warn);
@@ -177,7 +232,9 @@ async fn check_boot_probe() {
             assert_eq!(result, "error");
             "error="
         };
-        assert!(probe.detail.starts_with(&format!("{url}/health {diagnostic}")));
+        assert!(probe
+            .detail
+            .starts_with(&format!("{url}/health {diagnostic}")));
     }
 }
 

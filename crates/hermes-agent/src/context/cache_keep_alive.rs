@@ -97,12 +97,12 @@ pub fn remember(session_id: &str, request: CachedRequest) {
     // Lock order everywhere: ARMED, then LAST_REQUEST. Both are held whilst
     // the evicted session's handle is detached, so a session remembered and
     // armed again meanwhile keeps its new task.
-    let Ok(mut armed) = ARMED.lock() else {
-        return;
-    };
-    let Ok(mut last) = LAST_REQUEST.lock() else {
-        return;
-    };
+    let mut armed = ARMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut last = LAST_REQUEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(evicted) = remember_in(&mut last, session_id, request, SESSIONS_MAX) {
         if let Some((_, handle)) = armed.remove(&evicted) {
             handle.abort();
@@ -176,9 +176,9 @@ fn warmable(request: &CachedRequest) -> bool {
 pub fn arm(session_id: &str, plan: KeepAlivePlan) {
     // Held until the new task is registered: a `cancel` cannot fall between
     // the spawn and the insert. Taken before `LAST_REQUEST`, as in `remember`.
-    let Ok(mut armed) = ARMED.lock() else {
-        return;
-    };
+    let mut armed = ARMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((_, handle)) = armed.remove(session_id) {
         handle.abort();
     }
@@ -203,7 +203,10 @@ pub fn arm(session_id: &str, plan: KeepAlivePlan) {
     let task = runtime.spawn(async move {
         let stop = warm(&session, request, &plan).await;
         tracing::info!(session = %session, ?stop, "prompt cache keep-alive stopped");
-        if let Ok(mut armed) = ARMED.lock() {
+        {
+            let mut armed = ARMED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if armed.get(&session).is_some_and(|(g, _)| *g == generation) {
                 armed.remove(&session);
             }

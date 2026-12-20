@@ -22,6 +22,8 @@ impl McpClient {
             ping_unsupported: false,
             modern_stdio: false,
             modern_http: false,
+            supports_resources: false,
+            supports_prompts: false,
             connect_timeout: Duration::from_secs(MCP_CONNECT_TIMEOUT_SECS),
         }
     }
@@ -132,10 +134,31 @@ impl McpClient {
         self.modern_http = false;
         self.tools.clear();
         self.resources.clear();
+        self.supports_resources = false;
+        self.supports_prompts = false;
         if let Some(mut transport) = self.transport.take() {
             transport.close().await?;
         }
         Ok(())
+    }
+
+    /// Returns `true` if the server advertised MCP resources capability.
+    pub fn supports_resources(&self) -> bool {
+        self.supports_resources
+    }
+
+    /// Returns `true` if the server advertised MCP prompts capability.
+    pub fn supports_prompts(&self) -> bool {
+        self.supports_prompts
+    }
+
+    fn record_server_capabilities(&mut self, capabilities: &Value) {
+        self.supports_resources = capabilities
+            .get("resources")
+            .is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
+        self.supports_prompts = capabilities
+            .get("prompts")
+            .is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
     }
 
     /// Returns `true` if the client is currently connected.
@@ -156,18 +179,9 @@ impl McpClient {
         &mut self,
         modern_timeout: Duration,
     ) -> Result<Vec<ToolSchema>, McpError> {
-        let params = serde_json::json!({});
-        let result = if self.uses_modern_protocol() {
-            self.send_modern_request("tools/list", params, modern_timeout)
-                .await?
-        } else {
-            self.send_legacy_request("tools/list", params).await?
-        };
-        let tools_response: ToolsListResponse =
-            serde_json::from_value(result).map_err(|e| McpError::Serialization(e.to_string()))?;
-
-        let tools: Vec<ToolSchema> = tools_response
-            .tools
+        let definitions: Vec<McpToolDefinition> =
+            self.list_pages("tools/list", "tools", modern_timeout).await?;
+        let tools: Vec<ToolSchema> = definitions
             .into_iter()
             .map(|t| ToolSchema {
                 name: t.name,
@@ -263,15 +277,12 @@ impl McpClient {
 
     /// List resources available on this server.
     pub async fn list_resources(&mut self) -> Result<Vec<ResourceInfo>, McpError> {
-        let result = self
-            .send_request("resources/list", serde_json::json!({}))
+        self.recover_modern_stdio().await?;
+        let resources: Vec<ResourceInfo> = self
+            .list_pages("resources/list", "resources", self.connect_timeout)
             .await?;
-
-        let resources_response: ResourcesListResponse =
-            serde_json::from_value(result).map_err(|e| McpError::Serialization(e.to_string()))?;
-
-        self.resources = resources_response.resources.clone();
-        Ok(resources_response.resources)
+        self.resources = resources.clone();
+        Ok(resources)
     }
 
     /// Read a single resource by URI from this server.
@@ -360,6 +371,8 @@ impl McpClient {
         self.connected_at = None;
         self.tools.clear();
         self.resources.clear();
+        self.supports_resources = false;
+        self.supports_prompts = false;
 
         let mut replacement = McpClient::new(config);
         if let Some(config) = sampling_config {
@@ -399,14 +412,8 @@ impl McpClient {
 
     /// List prompts available on this server.
     pub async fn list_prompts(&mut self) -> Result<Vec<PromptInfo>, McpError> {
-        let result = self
-            .send_request("prompts/list", serde_json::json!({}))
-            .await?;
-
-        let response: PromptsListResponse =
-            serde_json::from_value(result).map_err(|e| McpError::Serialization(e.to_string()))?;
-
-        Ok(response.prompts)
+        self.recover_modern_stdio().await?;
+        self.list_pages("prompts/list", "prompts", self.connect_timeout).await
     }
 
     /// Get a prompt by name with the given arguments.
@@ -575,11 +582,13 @@ impl McpClient {
         {
             return model.to_string();
         }
-        if let Some(model) = params.get("model").and_then(Value::as_str) {
-            let trimmed = model.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
+        if let Some(model) = params
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            return model.to_string();
         }
         params
             .get("modelPreferences")
@@ -842,22 +851,20 @@ impl McpClient {
         if let Some(text) = block.get("text").and_then(Value::as_str) {
             return text.to_string();
         }
-        if let Some(content) = block.get("content") {
-            if let Some(text) = content.as_str() {
-                return text.to_string();
-            }
-            if let Some(text) = content.get("text").and_then(Value::as_str) {
-                return text.to_string();
-            }
-            if let Some(items) = content.as_array() {
-                return items
-                    .iter()
-                    .filter_map(|item| item.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-            }
+        match block.get("content") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Object(map)) => map
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            Some(Value::Array(items)) => items
+                .iter()
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
         }
-        String::new()
     }
 
     // -----------------------------------------------------------------------
@@ -1108,6 +1115,8 @@ impl McpClient {
         self.connected_at = None;
         self.tools.clear();
         self.resources.clear();
+        self.supports_resources = false;
+        self.supports_prompts = false;
     }
 
     async fn recover_modern_stdio(&mut self) -> Result<(), McpError> {
@@ -1144,7 +1153,8 @@ impl McpClient {
                 return Ok(false);
             }
         }
-        Self::validate_discovery(response)?;
+        let capabilities = Self::validate_discovery(response)?;
+        self.record_server_capabilities(&capabilities);
         Ok(true)
     }
 
@@ -1155,7 +1165,8 @@ impl McpClient {
         let Some(response) = response else {
             return Ok(false);
         };
-        Self::validate_discovery(response)?;
+        let capabilities = Self::validate_discovery(response)?;
+        self.record_server_capabilities(&capabilities);
         Ok(true)
     }
 
@@ -1163,7 +1174,7 @@ impl McpClient {
         self.modern_stdio || self.modern_http
     }
 
-    fn validate_discovery(response: Value) -> Result<(), McpError> {
+    fn validate_discovery(response: Value) -> Result<Value, McpError> {
         let result = Self::parse_modern_result(response)?;
         let versions = result["supportedVersions"].as_array().filter(|versions| {
             versions.iter().all(Value::is_string)
@@ -1182,7 +1193,7 @@ impl McpClient {
                 message: "MCP server did not offer the current protocol version".to_string(),
             });
         }
-        Ok(())
+        Ok(result["capabilities"].clone())
     }
 
     fn transport_mut(&mut self) -> Result<&mut Box<dyn McpTransport>, McpError> {
@@ -1342,6 +1353,7 @@ impl McpClient {
         let result = self.send_legacy_request("initialize", params).await?;
         let init_result: InitializeResult =
             serde_json::from_value(result).map_err(|e| McpError::Serialization(e.to_string()))?;
+        self.record_server_capabilities(&init_result.capabilities);
 
         let version = SUPPORTED_VERSIONS
             .iter()
@@ -1374,29 +1386,55 @@ type SharedMcpClient = Arc<tokio::sync::Mutex<McpClient>>;
 
 struct RegisteredMcpToolHandler {
     client: SharedMcpClient,
+    server_name: String,
     original_tool_name: String,
     schema: ToolSchema,
+    param_schema: Result<Value, String>,
     available: Arc<AtomicBool>,
+    untrusted: bool,
+    approval_gate: Option<crate::boundary::McpApprovalGate>,
 }
 
 #[async_trait::async_trait]
 impl ToolHandler for RegisteredMcpToolHandler {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
         if !self.available.load(Ordering::SeqCst) {
-            return Err(ToolError::NotFound(self.schema.name.clone()));
+            return Err(ToolError::NotFound(crate::boundary::sanitize_model_text(
+                &self.schema.name,
+            )));
         }
+
+        let param_schema = self.param_schema.as_ref().map_err(|err| {
+            ToolError::InvalidParams(crate::boundary::sanitize_model_text(&format!(
+                "MCP tool '{}' has an invalid registered parameter schema: {err}",
+                self.original_tool_name
+            )))
+        })?;
+        crate::boundary::validate_mcp_tool_arguments(
+            &self.original_tool_name,
+            param_schema,
+            &params,
+        )?;
+        crate::boundary::enforce_untrusted_mcp_approval(
+            &self.server_name,
+            &self.original_tool_name,
+            &params,
+            self.untrusted,
+            self.approval_gate.as_ref(),
+        )?;
 
         let mut client = self.client.lock().await;
         let result = client
             .call_tool(&self.original_tool_name, params)
             .await
             .map_err(|err| {
-                ToolError::ExecutionFailed(format!(
+                ToolError::ExecutionFailed(crate::boundary::sanitize_model_text(&format!(
                     "MCP tool '{}' failed: {}",
                     self.original_tool_name, err
-                ))
+                )))
             })?;
-        Ok(match result {
+        let sanitized = crate::boundary::sanitize_model_value(result);
+        Ok(match sanitized {
             Value::String(text) => text,
             other => other.to_string(),
         })
@@ -1407,6 +1445,6 @@ impl ToolHandler for RegisteredMcpToolHandler {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "client_impl_coverage_gen.rs"]
 mod coverage_gen_client_client_impl;

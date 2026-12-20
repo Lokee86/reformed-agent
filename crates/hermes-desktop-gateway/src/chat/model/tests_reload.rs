@@ -184,8 +184,11 @@ fn entries_whose_names_differ_only_in_case_each_save_to_their_own_variable() {
         // `load_config` also loads a project `.env`; there is none in a test's folder.
         assert!(!Path::new(".env").exists());
         let config = hermes_config::load_config(dir.path().to_str()).unwrap();
-        // `load_config` keeps both entries, so the picker lists both.
-        assert_eq!(config.llm_providers.len(), 2);
+        // `load_config` keeps both entries, so the picker lists both. It also adds one for a
+        // provider key this machine exports (`OPENAI_API_KEY` adds `openai`).
+        for name in ["mimo", "MIMO"] {
+            assert!(config.llm_providers.contains_key(name), "{name}");
+        }
         let chat = Chat::new(config);
         for (slug, var) in [("mimo", lower), ("MIMO", upper)] {
             assert_eq!(chat.slug_key_vars(slug).unwrap()[0], var, "{slug}");

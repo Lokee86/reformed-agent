@@ -195,15 +195,34 @@ mod tests {
 
         // Give the producer a moment to enqueue.
         tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(dispatcher.pending().await, 1);
         let pending = dispatcher
             .take_next()
             .await
             .expect("expected one pending clarify");
+        assert_eq!(dispatcher.pending().await, 0);
         assert_eq!(pending.question, "pick one?");
         pending.respond("a").unwrap();
 
         let answer = ask.await.unwrap().unwrap();
         assert!(answer.contains("\"answer\":\"a\""));
+    }
+
+    #[tokio::test]
+    async fn messaging_backend_maps_gateway_error() {
+        let gateway = Arc::new(Gateway::new(
+            Arc::new(crate::session::SessionManager::new(
+                crate::session::SessionConfig::default(),
+            )),
+            crate::dm::DmManager::with_pair_behavior(),
+            crate::gateway::GatewayConfig::default(),
+        ));
+        let backend = GatewayMessagingBackend::new(gateway);
+        let err = backend
+            .send("unregistered-platform", "chat-1", "hi", None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("gateway send failed:"));
     }
 
     #[tokio::test]

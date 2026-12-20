@@ -77,15 +77,19 @@ impl Default for MigrateOptions {
 /// known name in the home folder that is a folder. A lookup that fails other
 /// than with not-found is an error, so a folder that cannot be looked up is
 /// never taken for a missing one.
-pub fn find_openclaw_dir(explicit_source: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    let candidates = match (explicit_source, dirs::home_dir()) {
+fn openclaw_candidates(explicit_source: Option<&Path>, home: Option<PathBuf>) -> Vec<PathBuf> {
+    match (explicit_source, home) {
         (Some(source), _) => vec![source.to_path_buf()],
         (None, Some(home)) => OPENCLAW_DIR_NAMES
             .iter()
             .map(|name| home.join(name))
             .collect(),
         (None, None) => Vec::new(),
-    };
+    }
+}
+
+pub fn find_openclaw_dir(explicit_source: Option<&Path>) -> Result<Option<PathBuf>, String> {
+    let candidates = openclaw_candidates(explicit_source, dirs::home_dir());
     for candidate in candidates {
         match std::fs::metadata(&candidate) {
             Ok(meta) if meta.is_dir() => return Ok(Some(candidate)),
@@ -131,19 +135,7 @@ pub fn run_migration(options: &MigrateOptions) -> MigrationResult {
         }
     };
 
-    let hermes_home = match get_hermes_home() {
-        Some(h) => h,
-        None => {
-            result.errors.push(MigrationItem {
-                kind: "target".to_string(),
-                source: None,
-                destination: None,
-                status: MigrationStatus::Error,
-                reason: Some("Could not determine home directory".to_string()),
-            });
-            return result;
-        }
-    };
+    let hermes_home = hermes_config::hermes_home();
 
     // Ensure hermes home exists
     if !options.dry_run {
@@ -460,15 +452,16 @@ fn merge_env_files(src_content: &str, dst: &Path) -> Result<usize, String> {
     let mut count = 0;
 
     for line in src_content.lines() {
-        if line.starts_with('#') || !line.contains('=') {
+        let Some((key, _)) = line.split_once('=') else {
+            continue;
+        };
+        if line.starts_with('#') {
             continue;
         }
-        if let Some(key) = line.split('=').next() {
-            let key = key.trim();
-            if !existing_keys.contains(key) {
-                new_lines.push(line.to_string());
-                count += 1;
-            }
+        let key = key.trim();
+        if !existing_keys.contains(key) {
+            new_lines.push(line.to_string());
+            count += 1;
         }
     }
 
@@ -582,6 +575,13 @@ mod tests {
     }
 
     /// Migrates `source` into `home` (as `HERMES_HOME`) and returns the result.
+    fn restore_env(key: &str, saved: Option<std::ffi::OsString>) {
+        match saved {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+
     fn migrate_into(source: &Path, home: &Path) -> MigrationResult {
         let _lock = crate::test_env_lock::lock();
         let saved = std::env::var_os("HERMES_HOME");
@@ -590,10 +590,7 @@ mod tests {
             source: Some(source.to_path_buf()),
             ..Default::default()
         });
-        match saved {
-            Some(value) => std::env::set_var("HERMES_HOME", value),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
+        restore_env("HERMES_HOME", saved);
         result
     }
 
@@ -692,13 +689,10 @@ mod tests {
 
         let result = migrate_into(&source, &home);
         std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if !unreadable {
-            return; // running as root: permissions do not stop reads
-        }
+        let report = items(&result);
         assert!(
-            result.errors.iter().any(|item| item.kind == "skills"),
-            "{}",
-            items(&result)
+            !unreadable || result.errors.iter().any(|item| item.kind == "skills"),
+            "{report}"
         );
     }
 
@@ -720,64 +714,67 @@ mod tests {
 
         let result = migrate_into(&source, &home);
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if !unreadable {
-            return; // running as root: permissions do not stop lookups
-        }
         let report = items(&result);
-        assert!(result.migrated.is_empty(), "{report}");
-        assert!(!report.contains("Source file not found"), "{report}");
-        for kind in [
-            "personality:SOUL.md",
-            "skills",
-            "api-keys",
-            "config:config.yaml",
-        ] {
-            assert!(
-                result.errors.iter().any(|item| item.kind == kind),
-                "no error for {kind}: {report}"
-            );
-        }
+        assert!(
+            !unreadable
+                || (result.migrated.is_empty()
+                    && !report.contains("Source file not found")
+                    && [
+                        "personality:SOUL.md",
+                        "skills",
+                        "api-keys",
+                        "config:config.yaml",
+                    ]
+                    .iter()
+                    .all(|kind| result.errors.iter().any(|item| item.kind == *kind))),
+            "{report}"
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn a_fifo_in_the_source_is_an_error_not_a_hang() {
-        use crate::agent_import::fifo_fixture::{make_fifo, run_unblocking};
-        let tmp = tempfile::tempdir().unwrap();
-        let source = tmp.path().join("openclaw");
-        let home = tmp.path().join("home");
-        std::fs::create_dir_all(source.join("skills/piped")).unwrap();
-        std::fs::create_dir_all(source.join("sessions")).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(source.join("skills/piped/SKILL.md"), "piped\n").unwrap();
-        let fifos = [
-            "SOUL.md",
-            ".env",
-            "config.yaml",
-            "sessions/s1.jsonl",
-            "skills/piped/pipe",
-        ]
-        .map(|name| source.join(name));
-        for fifo in &fifos {
-            make_fifo(fifo);
-        }
+        use crate::agent_import::fifo_fixture::{make_fifo, run_in_bounded_subprocess};
+        run_in_bounded_subprocess(
+            module_path!(),
+            "a_fifo_in_the_source_is_an_error_not_a_hang",
+            || {
+                let tmp = tempfile::tempdir().unwrap();
+                let source = tmp.path().join("openclaw");
+                let home = tmp.path().join("home");
+                std::fs::create_dir_all(source.join("skills/piped")).unwrap();
+                std::fs::create_dir_all(source.join("sessions")).unwrap();
+                std::fs::create_dir_all(&home).unwrap();
+                std::fs::write(source.join("skills/piped/SKILL.md"), "piped\n").unwrap();
+                let fifos = [
+                    "SOUL.md",
+                    ".env",
+                    "config.yaml",
+                    "sessions/s1.jsonl",
+                    "skills/piped/pipe",
+                ]
+                .map(|name| source.join(name));
+                for fifo in &fifos {
+                    make_fifo(fifo);
+                }
 
-        let (from, to) = (source.clone(), home.clone());
-        let result = run_unblocking(fifos.to_vec(), move || migrate_into(&from, &to)).unwrap();
-        let report = items(&result);
-        assert!(result.migrated.is_empty(), "{report}");
-        for kind in [
-            "personality:SOUL.md",
-            "api-keys",
-            "config:config.yaml",
-            "session:s1.jsonl",
-            "skill:piped",
-        ] {
-            assert!(
-                result.errors.iter().any(|item| item.kind == kind),
-                "no error for {kind}: {report}"
-            );
-        }
+                let result = migrate_into(&source, &home);
+                let report = items(&result);
+                assert!(result.migrated.is_empty(), "{report}");
+                for kind in [
+                    "personality:SOUL.md",
+                    "api-keys",
+                    "config:config.yaml",
+                    "session:s1.jsonl",
+                    "skill:piped",
+                ] {
+                    assert!(
+                        result.errors.iter().any(|item| item.kind == kind),
+                        "no error for {kind}: {report}"
+                    );
+                }
+            },
+        );
     }
 
     #[cfg(unix)]
@@ -804,25 +801,20 @@ mod tests {
                 dry_run: true,
                 ..Default::default()
             });
-            match saved {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
+            restore_env("HOME", saved);
             result
         };
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if !unreadable {
-            return; // running as root: permissions do not stop lookups
-        }
         for result in [named, searched] {
             let report = items(&result);
-            assert!(!report.contains("not found"), "{report}");
             assert!(
-                result.errors.iter().any(|item| item.kind == "source"
-                    && item
-                        .reason
-                        .as_deref()
-                        .is_some_and(|reason| reason.contains("could not look up"))),
+                !unreadable
+                    || (!report.contains("not found")
+                        && result.errors.iter().any(|item| item.kind == "source"
+                            && item
+                                .reason
+                                .as_deref()
+                                .is_some_and(|reason| reason.contains("could not look up")))),
                 "{report}"
             );
         }
@@ -929,12 +921,9 @@ mod tests {
         std::os::unix::fs::symlink(&outside, source.join("sessions/x.json")).unwrap();
 
         let result = migrate_into(&source, &home);
+        let report = items(&result);
         assert!(!all_text(&home).contains("outside text"));
-        assert!(
-            has(&result.skipped, "session:x.json", "link"),
-            "{}",
-            items(&result)
-        );
+        assert!(has(&result.skipped, "session:x.json", "link"), "{report}");
     }
 
     #[cfg(unix)]
@@ -946,14 +935,14 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, home.join("sessions/a.json")).unwrap();
 
         let result = migrate_into(&source, &home);
+        let report = items(&result);
         assert!(!elsewhere.exists(), "written through the home's link");
         assert!(
             result
                 .errors
                 .iter()
                 .any(|item| item.kind == "session:a.json"),
-            "{}",
-            items(&result)
+            "{report}"
         );
     }
 
@@ -967,16 +956,15 @@ mod tests {
         let unreadable = std::fs::read(&session).is_err();
 
         let result = migrate_into(&source, &home);
-        if !unreadable {
-            return; // running as root: permissions do not stop reads
-        }
+        std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let report = items(&result);
         assert!(
-            result
-                .errors
-                .iter()
-                .any(|item| item.kind == "session:u.json"),
-            "{}",
-            items(&result)
+            !unreadable
+                || result
+                    .errors
+                    .iter()
+                    .any(|item| item.kind == "session:u.json"),
+            "{report}"
         );
     }
 
@@ -1044,20 +1032,67 @@ mod tests {
             })
         };
 
-        let mut followed = Vec::new();
-        for run in 0..300 {
+        struct StopOnDrop {
+            stop: Arc<AtomicBool>,
+            handle: Option<std::thread::JoinHandle<()>>,
+        }
+        impl StopOnDrop {
+            fn stop_and_join(&mut self) -> std::thread::Result<()> {
+                self.stop.store(true, Ordering::Relaxed);
+                self.handle
+                    .take()
+                    .map_or(Ok(()), std::thread::JoinHandle::join)
+            }
+        }
+        impl Drop for StopOnDrop {
+            fn drop(&mut self) {
+                let _ = self.stop_and_join();
+            }
+        }
+        let mut flipper_guard = StopOnDrop {
+            stop,
+            handle: Some(flipper),
+        };
+        let followed = (0..300).find(|&run| {
             let home = tmp.path().join(format!("home-{run}"));
             std::fs::create_dir_all(&home).unwrap();
             migrate_into(&source, &home);
-            if all_text(&home).contains("OUTSIDE") {
-                followed.push(run);
-            }
-        }
-        stop.store(true, Ordering::Relaxed);
-        flipper.join().unwrap();
+            all_text(&home).contains("OUTSIDE")
+        });
+        flipper_guard.stop_and_join().unwrap();
         assert!(
-            followed.is_empty(),
-            "a link was followed in runs {followed:?}"
+            followed.is_none(),
+            "a link was followed in run {followed:?}"
+        );
+    }
+
+    #[test]
+    fn openclaw_candidates_without_home_is_empty() {
+        assert!(openclaw_candidates(None, None).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_source_dir_reports_open_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("openclaw");
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = std::fs::read_dir(&source).is_err();
+        let result = migrate_into(&source, &home);
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let report = items(&result);
+        assert!(
+            !unreadable
+                || result.errors.iter().any(|item| item.kind == "source"
+                    && item
+                        .reason
+                        .as_deref()
+                        .is_some_and(|r| r.contains("could not open it"))),
+            "{report}"
         );
     }
 
@@ -1068,6 +1103,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "claw_migrate_coverage_gen.rs"]
 mod coverage_gen_claw_migrate;

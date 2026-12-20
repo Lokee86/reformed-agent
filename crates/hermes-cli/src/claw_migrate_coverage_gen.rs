@@ -172,9 +172,14 @@ fn a_collection_that_is_not_a_directory_is_reported_without_visiting_entries() {
         errors: Vec::new(),
     };
 
-    for_each_entry(&root, source, "skills", "skill", &mut result, |_, _| {
-        panic!("a collection file must not reach the visitor");
-    });
+    let visited = std::cell::Cell::new(0usize);
+    let mut visit = |_: Entry, _: &std::ffi::OsStr| {
+        visited.set(visited.get() + 1);
+        (None, Ok(None))
+    };
+
+    for_each_entry(&root, source, "skills", "skill", &mut result, &mut visit);
+    assert_eq!(visited.get(), 0);
 
     assert_eq!(result.errors.len(), 1, "{result:?}");
     assert_item(
@@ -196,9 +201,15 @@ fn a_collection_that_is_not_a_directory_is_reported_without_visiting_entries() {
         fs::write(actual.join("entry.jsonl"), "fixture\n").unwrap();
         std::os::unix::fs::symlink(&actual, &link).unwrap();
 
-        for_each_entry(&root, source, "sessions", "session", &mut result, |_, _| {
-            panic!("a linked collection must not reach the visitor")
-        });
+        for_each_entry(
+            &root,
+            source,
+            "sessions",
+            "session",
+            &mut result,
+            &mut visit,
+        );
+        assert_eq!(visited.get(), 0);
 
         assert_eq!(result.errors.len(), 1, "{result:?}");
         assert_eq!(result.skipped.len(), 1, "{result:?}");
@@ -212,6 +223,12 @@ fn a_collection_that_is_not_a_directory_is_reported_without_visiting_entries() {
         );
         assert!(result.migrated.is_empty());
     }
+
+    let ok_dir = source.join("valid");
+    fs::create_dir(&ok_dir).unwrap();
+    fs::write(ok_dir.join("one.txt"), "ok").unwrap();
+    for_each_entry(&root, source, "valid", "valid", &mut result, &mut visit);
+    assert_eq!(visited.get(), 1);
 }
 
 #[test]
@@ -431,11 +448,11 @@ fn run_isolated(test: &str) -> bool {
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
 }

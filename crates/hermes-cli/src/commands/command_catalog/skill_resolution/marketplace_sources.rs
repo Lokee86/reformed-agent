@@ -100,13 +100,8 @@ async fn resolve_official_skill_source(
     client: &reqwest::Client,
     requested: &str,
 ) -> Result<ResolvedSkillSource, AgentError> {
-    resolve_official_skill_source_from_catalog(
-        requested,
-        client,
-        client,
-        HERMES_SKILLS_INDEX_URL,
-    )
-    .await
+    resolve_official_skill_source_from_catalog(requested, client, client, HERMES_SKILLS_INDEX_URL)
+        .await
 }
 
 async fn resolve_official_skill_source_from_catalog(
@@ -153,24 +148,24 @@ async fn resolve_official_skill_source_from_catalog(
     candidate_queries.dedup();
 
     for query in candidate_queries {
-        if let Ok(record) =
-            resolve_registry_index(index_client.get(index_url), &query, Some("official")).await
+        if let Ok(RegistrySkillRecord {
+            install_source: RegistryInstallSource::GitRepo(source),
+            ..
+        }) = resolve_registry_index(index_client.get(index_url), &query, Some("official")).await
         {
-            if let RegistryInstallSource::GitRepo(source) = record.install_source {
-                let mut candidates = official_skill_path_candidates(&source.skill_dir);
-                for c in official_skill_path_candidates(&normalized) {
-                    if !candidates.iter().any(|existing| existing == &c) {
-                        candidates.push(c);
-                    }
+            let mut candidates = official_skill_path_candidates(&source.skill_dir);
+            for c in official_skill_path_candidates(&normalized) {
+                if !candidates.iter().any(|existing| existing == &c) {
+                    candidates.push(c);
                 }
-                for candidate in candidates {
-                    if has_skill_dir(&candidate) {
-                        return Ok(ResolvedSkillSource {
-                            repo: OFFICIAL_SKILLS_REPO.to_string(),
-                            branch: branch.clone(),
-                            skill_dir: candidate,
-                        });
-                    }
+            }
+            for candidate in candidates {
+                if has_skill_dir(&candidate) {
+                    return Ok(ResolvedSkillSource {
+                        repo: OFFICIAL_SKILLS_REPO.to_string(),
+                        branch: branch.clone(),
+                        skill_dir: candidate,
+                    });
                 }
             }
         }
@@ -214,6 +209,25 @@ async fn resolve_skills_sh_source(
     client: &reqwest::Client,
     requested: &str,
 ) -> Result<ResolvedSkillSource, AgentError> {
+    resolve_skills_sh_source_with(
+        requested,
+        client,
+        client,
+        GITHUB_API_BASE,
+        HERMES_SKILLS_INDEX_URL,
+        SKILLS_SH_SEARCH_URL,
+    )
+    .await
+}
+
+async fn resolve_skills_sh_source_with(
+    requested: &str,
+    tap_source: &impl SkillTapSource,
+    client: &reqwest::Client,
+    github_api_base: &str,
+    index_url: &str,
+    search_url: &str,
+) -> Result<ResolvedSkillSource, AgentError> {
     let req = requested.trim().trim_matches('/');
     if req.is_empty() {
         return Err(AgentError::Config(
@@ -221,7 +235,7 @@ async fn resolve_skills_sh_source(
         ));
     }
     if let Some((repo, _, skill_dir)) = parse_explicit_github_skill(req) {
-        let branch = github_default_branch(client, &repo).await?;
+        let branch = github_default_branch_with_base(client, github_api_base, &repo).await?;
         return Ok(ResolvedSkillSource {
             repo,
             branch,
@@ -229,14 +243,16 @@ async fn resolve_skills_sh_source(
         });
     }
 
-    if let Ok(resolved) = resolve_skill_via_registry_index(client, req, Some("skills.sh")).await {
-        if let RegistryInstallSource::GitRepo(source) = resolved.install_source {
-            let branch = github_default_branch(client, &source.repo).await?;
-            return Ok(ResolvedSkillSource { branch, ..source });
-        }
+    if let Ok(RegistrySkillRecord {
+        install_source: RegistryInstallSource::GitRepo(source),
+        ..
+    }) = resolve_registry_index(client.get(index_url), req, Some("skills.sh")).await
+    {
+        let branch = github_default_branch_with_base(client, github_api_base, &source.repo).await?;
+        return Ok(ResolvedSkillSource { branch, ..source });
     }
 
-    let payload = fetch_skills_sh_search_results(client, SKILLS_SH_SEARCH_URL, req, 20).await?;
+    let payload = fetch_skills_sh_search_results(client, search_url, req, 20).await?;
     let req_l = req.to_ascii_lowercase();
     for hit in payload.skills {
         let source = hit.source.trim();
@@ -249,11 +265,12 @@ async fn resolve_skills_sh_source(
             hit.skill_id.trim().to_string()
         };
         let repo = source.to_string();
-        let branch = github_default_branch(client, &repo).await?;
-        if let Ok(found) = resolve_skill_in_repo(client, &repo, &skill_id, Some("skills")).await {
+        let branch = github_default_branch_with_base(client, github_api_base, &repo).await?;
+        if let Ok(found) = resolve_skill_in_repo(tap_source, &repo, &skill_id, Some("skills")).await
+        {
             return Ok(found);
         }
-        if let Ok(found) = resolve_skill_in_repo(client, &repo, &req_l, Some("skills")).await {
+        if let Ok(found) = resolve_skill_in_repo(tap_source, &repo, &req_l, Some("skills")).await {
             return Ok(found);
         }
         if let Some((repo2, _, dir)) = parse_explicit_github_skill(&hit.id) {
@@ -335,10 +352,40 @@ async fn resolve_install_via_fallback_router(
     skill_name: &str,
     taps: &[String],
 ) -> Result<(ResolvedSkillSource, InstallFallbackSource), AgentError> {
-    if let Ok(resolved) = resolve_skills_sh_source(client, skill_name).await {
+    resolve_install_via_fallback_router_with(
+        skill_name,
+        taps,
+        client,
+        client,
+        GITHUB_API_BASE,
+        HERMES_SKILLS_INDEX_URL,
+        SKILLS_SH_SEARCH_URL,
+    )
+    .await
+}
+
+async fn resolve_install_via_fallback_router_with(
+    skill_name: &str,
+    taps: &[String],
+    tap_source: &impl SkillTapSource,
+    client: &reqwest::Client,
+    github_api_base: &str,
+    index_url: &str,
+    search_url: &str,
+) -> Result<(ResolvedSkillSource, InstallFallbackSource), AgentError> {
+    if let Ok(resolved) = resolve_skills_sh_source_with(
+        skill_name,
+        tap_source,
+        client,
+        github_api_base,
+        index_url,
+        search_url,
+    )
+    .await
+    {
         return Ok((resolved, InstallFallbackSource::SkillsSh));
     }
-    let resolved = resolve_skill_via_taps(client, taps, skill_name).await?;
+    let resolved = resolve_skill_via_taps(tap_source, taps, skill_name).await?;
     Ok((resolved, InstallFallbackSource::Tap))
 }
 
@@ -350,11 +397,7 @@ fn parse_repo_skill_identifier(identifier: &str) -> Option<(String, String)> {
     }
     let repo = format!("{}/{}", pieces[0], pieces[1]);
     let skill_dir = pieces[2..].join("/");
-    if skill_dir.is_empty() {
-        None
-    } else {
-        Some((repo, skill_dir))
-    }
+    Some((repo, skill_dir))
 }
 
 fn canonicalize_skills_sh_identifier(identifier: &str) -> String {
@@ -365,6 +408,6 @@ fn canonicalize_skills_sh_identifier(identifier: &str) -> String {
         .to_string()
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "marketplace_sources_coverage_gen.rs"]
 mod coverage_gen_commands_command_catalog_skill_resolution_marketplace_sources;

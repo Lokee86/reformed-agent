@@ -1,6 +1,8 @@
 const CLI_SESSIONS_ACTIONS: &str =
     "list, export, delete, prune, optimize, repair, stats, rename, browse";
 
+pub const INTERACTIVE_SESSION_LOCK_FILE: &str = "interactive.session.lock";
+
 pub struct CliSessionsOptions {
     pub action: Option<String>,
     pub session: Option<String>,
@@ -16,9 +18,11 @@ pub struct CliSessionsOptions {
     pub older_than: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct SessionSnapshotEntry {
     id: String,
+    linked_ids: Option<Vec<String>>,
+    content_hash: Option<[u8; 32]>,
     path: PathBuf,
     modified: SystemTime,
     source: Option<String>,
@@ -36,9 +40,7 @@ fn session_subject(session: Option<String>, id: Option<String>) -> Option<String
         .filter(|value| !value.is_empty())
 }
 
-fn read_session_snapshot_source(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+fn session_snapshot_source(value: &serde_json::Value) -> Option<String> {
     value
         .get("source")
         .or_else(|| value.pointer("/session_info/source"))
@@ -68,15 +70,33 @@ fn list_session_snapshot_entries(
         if !path.extension().map(|e| e == "json").unwrap_or(false) {
             continue;
         }
-        let Some(id) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
-            continue;
-        };
+        let id = path
+            .file_stem()
+            .expect("path with .json extension has file_stem")
+            .to_string_lossy()
+            .into_owned();
         let modified = std::fs::metadata(&path)
             .and_then(|meta| meta.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
+        let contents = std::fs::read(&path).ok();
+        let snapshot = contents
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+            .unwrap_or_default();
+        // An unreadable named copy has unknown links. An object with no IDs
+        // is a valid legacy snapshot that can be checked by filename alone.
+        let linked_ids = snapshot.as_object().and_then(|_| {
+            ["/session_info/session_id", "/session_id", "/id"]
+                .into_iter()
+                .filter_map(|key| snapshot.pointer(key))
+                .map(|id| id.as_str().map(|s| s.trim().to_owned()))
+                .collect()
+        });
         entries.push(SessionSnapshotEntry {
             id,
-            source: read_session_snapshot_source(&path),
+            linked_ids,
+            content_hash: contents.map(|bytes| Sha256::digest(bytes).into()),
+            source: session_snapshot_source(&snapshot),
             path,
             modified,
         });
@@ -360,15 +380,16 @@ fn render_sessions_jsonl(
     let mut lines = Vec::new();
     if prompts_only {
         for record in iter_user_prompt_records(sessions) {
-            lines.push(serde_json::to_string(&record).map_err(|e| {
-                hermes_core::AgentError::Io(format!("Failed to render prompt JSONL: {}", e))
-            })?);
+            lines.push(
+                serde_json::to_string(&record).expect("serializing serde_json::Map is infallible"),
+            );
         }
     } else {
         for session in sessions {
-            lines.push(serde_json::to_string(&session.data).map_err(|e| {
-                hermes_core::AgentError::Io(format!("Failed to render session JSONL: {}", e))
-            })?);
+            lines.push(
+                serde_json::to_string(&session.data)
+                    .expect("serializing serde_json::Value is infallible"),
+            );
         }
     }
     Ok(if lines.is_empty() {
@@ -827,19 +848,32 @@ fn prompt_session_confirmation(prompt: &str, yes: bool) -> bool {
     print!("{} [y/N]: ", prompt);
     let _ = std::io::stdout().flush();
     let mut input = String::new();
-    match std::io::stdin().read_line(&mut input) {
-        Ok(0) | Err(_) => false,
-        Ok(_) => session_confirm_response_is_yes(Some(input.as_str())),
-    }
+    let _ = std::io::stdin().read_line(&mut input);
+    session_confirm_response_is_yes(Some(input.as_str()))
 }
 
 fn prune_cutoff_for_sessions(
     source: Option<&str>,
-    older_than: Option<u64>,
+    mut older_than: Option<u64>,
+    positional_days: Option<&str>,
     legacy_days: Option<&str>,
-) -> Option<u64> {
-    let explicit = older_than.or_else(|| legacy_days.and_then(|value| value.parse::<u64>().ok()));
-    explicit.or_else(|| source.is_none().then_some(90))
+) -> Result<Option<u64>, hermes_core::AgentError> {
+    if source.is_some_and(|value| value.trim().is_empty()) {
+        return Err(hermes_core::AgentError::Config(
+            "The session source cannot be blank.".into(),
+        ));
+    }
+    for value in [positional_days, legacy_days].into_iter().flatten() {
+        if older_than.is_some() {
+            return Err(hermes_core::AgentError::Config(
+                "Specify the session age only once.".into(),
+            ));
+        }
+        older_than = Some(value.parse().map_err(|_| {
+            hermes_core::AgentError::Config("Expected a non-negative number of days.".into())
+        })?);
+    }
+    Ok(older_than.or_else(|| source.is_none().then_some(90)))
 }
 
 fn prune_session_snapshot_candidates(
@@ -848,9 +882,13 @@ fn prune_session_snapshot_candidates(
     older_than_days: Option<u64>,
 ) -> Result<Vec<SessionSnapshotEntry>, hermes_core::AgentError> {
     let source = source.map(str::trim).filter(|value| !value.is_empty());
-    let cutoff = older_than_days.and_then(|days| {
-        SystemTime::now().checked_sub(Duration::from_secs(days.saturating_mul(86_400)))
-    });
+    let cutoff = older_than_days
+        .map(|days| {
+            days.checked_mul(86_400)
+                .and_then(|seconds| SystemTime::now().checked_sub(Duration::from_secs(seconds)))
+                .ok_or_else(|| hermes_core::AgentError::Config("Session age is too large.".into()))
+        })
+        .transpose()?;
     let candidates = list_session_snapshot_entries(sessions_dir)?
         .into_iter()
         .filter(|entry| {
@@ -864,6 +902,193 @@ fn prune_session_snapshot_candidates(
         .filter(|entry| cutoff.is_none_or(|cutoff| entry.modified < cutoff))
         .collect();
     Ok(candidates)
+}
+
+fn prune_status_error(error: rusqlite::Error) -> AgentError {
+    AgentError::Io(format!("Cannot check session status: {error}"))
+}
+
+fn snapshot_in_use(
+    db: &rusqlite::Connection,
+    entry: &SessionSnapshotEntry,
+) -> Result<bool, AgentError> {
+    let ids = entry.linked_ids.as_ref().ok_or_else(|| {
+        AgentError::Io(format!(
+            "Cannot verify session IDs in {}",
+            entry.path.display()
+        ))
+    })?;
+    let mut active = db
+        .prepare_cached(
+            "SELECT 1 FROM sessions WHERE id = ?1 AND NULLIF(TRIM(ended_at), '') IS NULL",
+        )
+        .map_err(prune_status_error)?;
+    for id in std::iter::once(&entry.id).chain(ids) {
+        if active.exists([id]).map_err(prune_status_error)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn check_interactive_session(home: &Path) -> Result<(), AgentError> {
+    // Older interactive clients publish a PID but no session ID.
+    if home.join(INTERACTIVE_SESSION_LOCK_FILE).try_exists()? {
+        return Err(AgentError::Config(
+            "An interactive session lock is present. Close the session before pruning snapshots. \
+             If it already stopped, start and quit an interactive session to clear the stale lock."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn prune_ended_snapshots(
+    home: &Path,
+    candidates: Vec<SessionSnapshotEntry>,
+) -> Result<Vec<SessionSnapshotEntry>, AgentError> {
+    check_interactive_session(home)?;
+    let store = SessionPersistence::new(home);
+    if !store.db_path().try_exists()? {
+        return Ok(candidates);
+    }
+
+    // Validate the full selection before asking or deleting anything.
+    let mut db = rusqlite::Connection::open_with_flags(
+        store.db_path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(prune_status_error)?;
+    let read = db.transaction().map_err(prune_status_error)?;
+    let mut eligible = Vec::new();
+    for entry in candidates {
+        if !snapshot_in_use(&read, &entry)? {
+            eligible.push(entry);
+        }
+    }
+    Ok(eligible)
+}
+
+fn confirmed_prune_selection(
+    home: &Path,
+    source: Option<&str>,
+    days: Option<u64>,
+    confirm: Option<impl FnOnce() -> bool>,
+) -> Result<Vec<SessionSnapshotEntry>, AgentError> {
+    let sessions_dir = home.join("sessions");
+    let select = || {
+        let matches = prune_session_snapshot_candidates(&sessions_dir, source, days)?;
+        let mut eligible = prune_ended_snapshots(home, matches)?;
+        eligible.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        Ok::<_, AgentError>(eligible)
+    };
+    let candidates = select()?;
+    if candidates.is_empty() && !sessions_dir.exists() {
+        println!("No sessions directory.");
+        return Ok(candidates);
+    }
+    println!("{}", render_prune_preview(&candidates));
+    if let Some(ask) = confirm.filter(|_| !candidates.is_empty()) {
+        if !ask() {
+            println!("Cancelled.");
+            return Ok(Vec::new());
+        }
+        if select()? != candidates {
+            return Err(AgentError::Io(
+                "Sessions changed during confirmation. Review the selection again.".into(),
+            ));
+        }
+    }
+    Ok(candidates)
+}
+
+fn prepare_prune_writer(conn: &rusqlite::Connection) -> Result<(), AgentError> {
+    // SQLite can silently fall back to a read-only handle even with READ_WRITE.
+    if conn
+        .is_readonly(rusqlite::MAIN_DB)
+        .map_err(prune_status_error)?
+    {
+        return Err(AgentError::Io(
+            "Cannot prune snapshots while the session database is read-only.".into(),
+        ));
+    }
+    // A busy writer may be resuming the session. Do not wait per file.
+    conn.busy_timeout(Duration::ZERO)
+        .map_err(prune_status_error)
+}
+
+fn prune_selected_snapshots(
+    home: &Path,
+    candidates: Vec<SessionSnapshotEntry>,
+    mut remove: impl FnMut(&Path) -> std::io::Result<()>,
+) -> Result<(), AgentError> {
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let store = SessionPersistence::new(home);
+    let mut db = store
+        .db_path()
+        .try_exists()?
+        .then(|| {
+            rusqlite::Connection::open_with_flags(
+                store.db_path(),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            )
+        })
+        .transpose()
+        .map_err(prune_status_error)?;
+    if let Some(conn) = &db {
+        prepare_prune_writer(conn)?;
+    }
+    // Release both locks before terminal output or the next snapshot. Read
+    // large copies before taking SQLite's writer slot so other work can save.
+    let mut remove_ended = |entry: &SessionSnapshotEntry| -> Result<(), AgentError> {
+        let _snapshots = store.lock_snapshots(true)?;
+        // A named copy can change its embedded session ID without changing
+        // its length or timestamp. Only unlink the bytes we checked.
+        let current = Sha256::digest(std::fs::read(&entry.path)?);
+        let writer = db
+            .as_mut()
+            .map(|db| db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))
+            .transpose()
+            .map_err(prune_status_error)?;
+        if let Some(conn) = writer.as_ref() {
+            if snapshot_in_use(conn, entry)? {
+                return Err(AgentError::Io("The session is active.".into()));
+            }
+        } else if store.db_path().try_exists()? {
+            return Err(AgentError::Io("A session database appeared.".into()));
+        }
+        check_interactive_session(home)?;
+        if entry.content_hash != Some(current.into())
+            || std::fs::metadata(&entry.path)?.modified()? != entry.modified
+        {
+            return Err(AgentError::Io("The snapshot changed.".into()));
+        }
+        remove(&entry.path).map_err(AgentError::from)
+    };
+    let total = candidates.len();
+    let mut pruned = 0usize;
+    let mut first_failure = None;
+    for entry in candidates {
+        match remove_ended(&entry) {
+            Ok(()) => {
+                println!("  Pruned: {}", entry.id);
+                pruned += 1;
+            }
+            Err(error) => {
+                first_failure.get_or_insert((entry.id, error));
+            }
+        }
+    }
+    println!("Pruned {pruned} session(s).");
+    if let Some((id, error)) = first_failure {
+        return Err(AgentError::Io(format!(
+            "Failed to prune {} session(s). First failure for {id:?}: {error}",
+            total - pruned
+        )));
+    }
+    Ok(())
 }
 
 fn session_time_epoch_seconds(time: SystemTime) -> u64 {
@@ -908,7 +1133,8 @@ fn default_sessions_action(stdin_is_terminal: bool, stdout_is_terminal: bool) ->
 pub async fn handle_cli_sessions(
     options: CliSessionsOptions,
 ) -> Result<(), hermes_core::AgentError> {
-    let sessions_dir = hermes_config::hermes_home().join("sessions");
+    let home = hermes_config::hermes_home();
+    let sessions_dir = home.join("sessions");
     let CliSessionsOptions {
         action,
         session,
@@ -1127,30 +1353,36 @@ pub async fn handle_cli_sessions(
             println!("  Directory:      {}", sessions_dir.display());
         }
         "prune" => {
-            if !sessions_dir.exists() {
-                println!("No sessions directory.");
-                return Ok(());
+            if id.is_some() || session_id.is_some() {
+                return Err(hermes_core::AgentError::Config(
+                    "Prune does not accept a session ID. Use sessions delete for one session."
+                        .into(),
+                ));
             }
-            let max_age_days =
-                prune_cutoff_for_sessions(source.as_deref(), older_than, name.as_deref());
-            let candidates =
-                prune_session_snapshot_candidates(&sessions_dir, source.as_deref(), max_age_days)?;
-            println!("{}", render_prune_preview(&candidates));
-            if candidates.is_empty() {
-                return Ok(());
+            if only.is_some() || format.is_some() || output.is_some() || redact {
+                return Err(hermes_core::AgentError::Config(
+                    "Prune does not accept export options.".into(),
+                ));
             }
-            if !prompt_session_confirmation("Prune matching sessions?", yes) {
-                println!("Cancelled.");
-                return Ok(());
-            }
-            let mut pruned = 0u32;
-            for entry in candidates {
-                if tokio::fs::remove_file(&entry.path).await.is_ok() {
-                    println!("  Pruned: {}", entry.id);
-                    pruned += 1;
-                }
-            }
-            println!("Pruned {} session(s).", pruned);
+            let max_age_days = prune_cutoff_for_sessions(
+                source.as_deref(),
+                older_than,
+                session.as_deref(),
+                name.as_deref(),
+            )?;
+            tokio::task::spawn_blocking(move || {
+                let candidates = confirmed_prune_selection(
+                    &home,
+                    source.as_deref(),
+                    max_age_days,
+                    (!yes).then_some(|| {
+                        prompt_session_confirmation("Prune matching sessions?", false)
+                    }),
+                )?;
+                prune_selected_snapshots(&home, candidates, |path| std::fs::remove_file(path))
+            })
+            .await
+            .map_err(std::io::Error::other)??;
         }
         "optimize" => {
             let persistence = SessionPersistence::new(hermes_config::hermes_home());
@@ -1185,26 +1417,12 @@ pub async fn handle_cli_sessions(
                     println!("{} has a malformed schema: {}", db_path.display(), reason);
                     println!("Repairing with a raw backup first...");
                     let report = persistence.repair_malformed_schema(true);
-                    if report.repaired {
-                        println!(
-                            "Repaired sessions.db (strategy: {}).",
-                            report.strategy.as_deref().unwrap_or("unknown")
-                        );
-                        if let Some(path) = report.backup_path {
-                            println!("Backup: {}", path.display());
-                        }
-                    } else {
-                        println!(
-                            "Repair failed: {}",
-                            report
-                                .error
-                                .as_deref()
-                                .unwrap_or("repair did not return a concrete error")
-                        );
-                        if let Some(path) = report.backup_path {
-                            println!("Backup preserved: {}", path.display());
-                        }
-                    }
+                    print_session_repair_outcome(
+                        report.repaired,
+                        report.strategy.as_deref(),
+                        report.error.as_deref(),
+                        report.backup_path.as_deref(),
+                    );
                 }
                 Some(reason) => {
                     println!(
@@ -1463,6 +1681,10 @@ pub async fn handle_cli_whatsapp(action: Option<String>) -> Result<(), hermes_co
 
 /// Interactive setup: collect credentials, persist to config.yaml, verify.
 async fn whatsapp_setup() -> Result<(), hermes_core::AgentError> {
+    whatsapp_setup_with_base("https://graph.facebook.com/v21.0").await
+}
+
+async fn whatsapp_setup_with_base(api_base: &str) -> Result<(), hermes_core::AgentError> {
     use std::io::{self, BufRead, Write};
 
     println!("WhatsApp Cloud API Setup");
@@ -1522,10 +1744,7 @@ async fn whatsapp_setup() -> Result<(), hermes_core::AgentError> {
     }
 
     println!("\nVerifying token against WhatsApp Cloud API...");
-    let url = format!(
-        "https://graph.facebook.com/v21.0/{}/messages",
-        urlencoding::encode(&phone_number_id)
-    );
+    let url = format!("{api_base}/{}/messages", urlencoding::encode(&phone_number_id));
     let client = reqwest::Client::new();
     match client
         .get(&url)
@@ -1534,18 +1753,7 @@ async fn whatsapp_setup() -> Result<(), hermes_core::AgentError> {
         .send()
         .await
     {
-        Ok(resp) => {
-            let status = resp.status();
-            if status.is_success() || status.as_u16() == 400 {
-                // 400 means the endpoint is reachable (POST required for actual messages)
-                println!("  API reachable (HTTP {}).", status);
-            } else if status.as_u16() == 401 || status.as_u16() == 403 {
-                println!("  Warning: API returned {} — token may be invalid.", status);
-                println!("  Saving anyway; you can re-run setup later.");
-            } else {
-                println!("  API returned HTTP {}. Saving config anyway.", status);
-            }
-        }
+        Ok(resp) => report_whatsapp_api_status(resp.status()),
         Err(e) => {
             println!("  Could not reach API: {}", e);
             println!("  Saving config anyway — verify network connectivity.");
@@ -1553,14 +1761,7 @@ async fn whatsapp_setup() -> Result<(), hermes_core::AgentError> {
     }
 
     let config_path = hermes_config::hermes_home().join("config.yaml");
-    let mut config: serde_yaml::Value = if config_path.exists() {
-        let content = tokio::fs::read_to_string(&config_path)
-            .await
-            .map_err(|e| hermes_core::AgentError::Io(format!("Read error: {}", e)))?;
-        serde_yaml::from_str(&content).unwrap_or(serde_yaml::Value::Mapping(Default::default()))
-    } else {
-        serde_yaml::Value::Mapping(Default::default())
-    };
+    let mut config = load_or_empty_yaml_config(&config_path).await?;
 
     let platforms = config
         .as_mapping_mut()
@@ -1661,16 +1862,15 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
                 let token = wa_cfg.get("access_token").unwrap().as_str().unwrap();
                 let url = format!("https://graph.facebook.com/v21.0/{}/messages", phone_id);
                 print!("  API Connectivity: ");
-                match reqwest::Client::new()
+                let connectivity = reqwest::Client::new()
                     .get(&url)
                     .bearer_auth(token)
                     .timeout(std::time::Duration::from_secs(10))
                     .send()
                     .await
-                {
-                    Ok(resp) => println!("reachable (HTTP {})", resp.status()),
-                    Err(e) => println!("unreachable ({})", e),
-                }
+                    .map(|resp| resp.status())
+                    .map_err(|e| e.to_string());
+                print_whatsapp_connectivity(connectivity);
             }
         }
     }
@@ -1680,22 +1880,7 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
 /// Connect to local bridge, fetch QR data, and render in terminal.
 async fn whatsapp_qr() -> Result<(), hermes_core::AgentError> {
     let config_path = hermes_config::hermes_home().join("config.yaml");
-    let bridge_url = if config_path.exists() {
-        let content = tokio::fs::read_to_string(&config_path)
-            .await
-            .unwrap_or_default();
-        let config: serde_yaml::Value = serde_yaml::from_str(&content)
-            .unwrap_or(serde_yaml::Value::Mapping(Default::default()));
-        config
-            .get("platforms")
-            .and_then(|p| p.get("whatsapp"))
-            .and_then(|w| w.get("bridge_url"))
-            .and_then(|u| u.as_str())
-            .unwrap_or("http://localhost:3000")
-            .to_string()
-    } else {
-        "http://localhost:3000".to_string()
-    };
+    let bridge_url = whatsapp_bridge_url_from_config(&config_path).await;
 
     let qr_url = format!("{}/qr", bridge_url);
     println!("Fetching QR code from {}...", qr_url);
@@ -1868,20 +2053,10 @@ pub async fn handle_cli_pairing(
             match store.approve(&did) {
                 Ok(dev) => {
                     println!("Device '{}' approved.", dev.device_id);
-                    if let Some(secret) = &dev.shared_secret {
-                        if secret_stdout_allowed() {
-                            println!("  Shared secret: {}", secret);
-                            println!(
-                                "  (plaintext output enabled via HERMES_ALLOW_SECRET_STDOUT=1)"
-                            );
-                        } else {
-                            println!("  Shared secret: {}", mask_secret_value(secret));
-                            println!(
-                                "  (set HERMES_ALLOW_SECRET_STDOUT=1 to reveal plaintext once)"
-                            );
-                        }
-                        println!("  (Store this securely — it will not be shown again)");
-                    }
+                    print_approved_device_secret(
+                        dev.shared_secret.as_deref(),
+                        secret_stdout_allowed(),
+                    );
                 }
                 Err(e) => println!("Failed to approve device: {}", e),
             }
@@ -1947,7 +2122,189 @@ fn claw_status_cmd() {
 
     let home = dirs::home_dir();
 
-    match find_openclaw_dir(None) {
+    report_openclaw_dir_status(find_openclaw_dir(None), home.as_deref());
+
+    // Also check for PATH entries in shell configs
+    let found_refs = find_openclaw_shell_refs(home.as_deref());
+    if !found_refs.is_empty() {
+        println!("\n  Shell config references found:");
+        for f in &found_refs {
+            println!("    ~/{}", f);
+        }
+    }
+}
+
+/// Run the full migration using `claw_migrate::run_migration`.
+fn claw_migrate_cmd() -> Result<(), hermes_core::AgentError> {
+    use crate::claw_migrate::{find_openclaw_dir, run_migration, MigrateOptions};
+
+    println!("OpenClaw → Hermes Migration");
+    println!("===========================\n");
+
+    let Some(source_dir) = find_openclaw_dir(None).map_err(hermes_core::AgentError::Config)? else {
+        println!("No OpenClaw directory found. Nothing to migrate.");
+        return Ok(());
+    };
+    println!("Source: {}", source_dir.display());
+    println!("Target: {}\n", hermes_config::hermes_home().display());
+
+    let options = MigrateOptions {
+        source: Some(source_dir),
+        dry_run: false,
+        preset: "full".to_string(),
+        overwrite: false,
+    };
+
+    let result = run_migration(&options);
+    print_claw_migration_result(&result);
+
+    Ok(())
+}
+
+/// Remove legacy OpenClaw files after confirmation.
+fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
+    use crate::claw_migrate::find_openclaw_dir;
+    use std::io::{self, BufRead, Write};
+
+    let Some(source_dir) = find_openclaw_dir(None).map_err(hermes_core::AgentError::Config)? else {
+        println!("No OpenClaw directory found. Nothing to clean up.");
+        return Ok(());
+    };
+
+    println!("OpenClaw Cleanup");
+    println!("================\n");
+    println!("The following will be PERMANENTLY deleted:");
+    println!("  Directory: {}", source_dir.display());
+
+    // Count contents
+    let file_count = count_files_recursive(&source_dir);
+    println!("  Contains:  ~{} file(s)\n", file_count);
+
+    // Check shell configs
+    let home = dirs::home_dir();
+    let affected_shells = find_openclaw_shell_refs(home.as_deref());
+    for f in &affected_shells {
+        println!("  Shell config: ~/{} (contains openclaw references)", f);
+    }
+
+    print!("\nProceed with cleanup? [y/N]: ");
+    io::stdout().flush().ok();
+    let answer = io::stdin()
+        .lock()
+        .lines()
+        .next()
+        .and_then(|l| l.ok())
+        .unwrap_or_default();
+
+    if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+        println!("Cleanup cancelled.");
+        return Ok(());
+    }
+
+    // Remove the directory
+    remove_openclaw_dir(&source_dir);
+
+    // Clean shell configs
+    clean_openclaw_shell_refs(home.as_deref(), &affected_shells);
+
+    println!("\nCleanup complete.");
+    Ok(())
+}
+
+fn print_session_repair_outcome(
+    repaired: bool,
+    strategy: Option<&str>,
+    error: Option<&str>,
+    backup_path: Option<&Path>,
+) {
+    if repaired {
+        println!(
+            "Repaired sessions.db (strategy: {}).",
+            strategy.unwrap_or("unknown")
+        );
+        if let Some(path) = backup_path {
+            println!("Backup: {}", path.display());
+        }
+    } else {
+        println!(
+            "Repair failed: {}",
+            error.unwrap_or("repair did not return a concrete error")
+        );
+        if let Some(path) = backup_path {
+            println!("Backup preserved: {}", path.display());
+        }
+    }
+}
+
+fn report_whatsapp_api_status(status: reqwest::StatusCode) {
+    if status.is_success() || status.as_u16() == 400 {
+        // 400 means the endpoint is reachable (POST required for actual messages)
+        println!("  API reachable (HTTP {}).", status);
+    } else if status.as_u16() == 401 || status.as_u16() == 403 {
+        println!("  Warning: API returned {} — token may be invalid.", status);
+        println!("  Saving anyway; you can re-run setup later.");
+    } else {
+        println!("  API returned HTTP {}. Saving config anyway.", status);
+    }
+}
+
+fn print_whatsapp_connectivity(result: Result<reqwest::StatusCode, String>) {
+    match result {
+        Ok(status) => println!("reachable (HTTP {})", status),
+        Err(e) => println!("unreachable ({})", e),
+    }
+}
+
+async fn load_or_empty_yaml_config(
+    config_path: &Path,
+) -> Result<serde_yaml::Value, hermes_core::AgentError> {
+    if config_path.exists() {
+        let content = tokio::fs::read_to_string(config_path)
+            .await
+            .map_err(|e| hermes_core::AgentError::Io(format!("Read error: {}", e)))?;
+        Ok(
+            serde_yaml::from_str(&content)
+                .unwrap_or(serde_yaml::Value::Mapping(Default::default())),
+        )
+    } else {
+        Ok(serde_yaml::Value::Mapping(Default::default()))
+    }
+}
+
+async fn whatsapp_bridge_url_from_config(config_path: &Path) -> String {
+    if config_path.exists() {
+        let content = tokio::fs::read_to_string(config_path)
+            .await
+            .unwrap_or_default();
+        let config: serde_yaml::Value = serde_yaml::from_str(&content)
+            .unwrap_or(serde_yaml::Value::Mapping(Default::default()));
+        config
+            .get("platforms")
+            .and_then(|p| p.get("whatsapp"))
+            .and_then(|w| w.get("bridge_url"))
+            .and_then(|u| u.as_str())
+            .unwrap_or("http://localhost:3000")
+            .to_string()
+    } else {
+        "http://localhost:3000".to_string()
+    }
+}
+
+fn print_approved_device_secret(shared_secret: Option<&str>, allow_plaintext: bool) {
+    if let Some(secret) = shared_secret {
+        if allow_plaintext {
+            println!("  Shared secret: {}", secret);
+            println!("  (plaintext output enabled via HERMES_ALLOW_SECRET_STDOUT=1)");
+        } else {
+            println!("  Shared secret: {}", mask_secret_value(secret));
+            println!("  (set HERMES_ALLOW_SECRET_STDOUT=1 to reveal plaintext once)");
+        }
+        println!("  (Store this securely — it will not be shown again)");
+    }
+}
+
+fn report_openclaw_dir_status(found: Result<Option<PathBuf>, String>, home: Option<&Path>) {
+    match found {
         Err(err) => println!("  OpenClaw directory: {err}"),
         Ok(Some(dir)) => {
             println!("  OpenClaw directory: {} (found)", dir.display());
@@ -1996,7 +2353,7 @@ fn claw_status_cmd() {
         }
         Ok(None) => {
             println!("  No OpenClaw directory found.");
-            if let Some(h) = &home {
+            if let Some(h) = home {
                 println!(
                     "  Checked: ~/.openclaw, ~/.clawdbot, ~/.moldbot under {}",
                     h.display()
@@ -2005,51 +2362,26 @@ fn claw_status_cmd() {
             println!("\n  Nothing to migrate.");
         }
     }
+}
 
-    // Also check for PATH entries in shell configs
-    if let Some(h) = &home {
-        let shell_files = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
-        let mut found_refs = Vec::new();
-        for f in &shell_files {
-            let path = h.join(f);
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                if content.contains("openclaw") || content.contains("clawdbot") {
-                    found_refs.push(f.to_string());
-                }
-            }
-        }
-        if !found_refs.is_empty() {
-            println!("\n  Shell config references found:");
-            for f in &found_refs {
-                println!("    ~/{}", f);
+fn find_openclaw_shell_refs(home: Option<&Path>) -> Vec<String> {
+    let Some(h) = home else {
+        return Vec::new();
+    };
+    let shell_files = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
+    let mut found_refs = Vec::new();
+    for f in &shell_files {
+        let path = h.join(f);
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            if content.contains("openclaw") || content.contains("clawdbot") {
+                found_refs.push(f.to_string());
             }
         }
     }
+    found_refs
 }
 
-/// Run the full migration using `claw_migrate::run_migration`.
-fn claw_migrate_cmd() -> Result<(), hermes_core::AgentError> {
-    use crate::claw_migrate::{find_openclaw_dir, run_migration, MigrateOptions};
-
-    println!("OpenClaw → Hermes Migration");
-    println!("===========================\n");
-
-    let Some(source_dir) = find_openclaw_dir(None).map_err(hermes_core::AgentError::Config)? else {
-        println!("No OpenClaw directory found. Nothing to migrate.");
-        return Ok(());
-    };
-    println!("Source: {}", source_dir.display());
-    println!("Target: {}\n", hermes_config::hermes_home().display());
-
-    let options = MigrateOptions {
-        source: Some(source_dir),
-        dry_run: false,
-        preset: "full".to_string(),
-        overwrite: false,
-    };
-
-    let result = run_migration(&options);
-
+fn print_claw_migration_result(result: &crate::claw_migrate::MigrationResult) {
     if !result.migrated.is_empty() {
         println!("Migrated:");
         for item in &result.migrated {
@@ -2090,88 +2422,36 @@ fn claw_migrate_cmd() -> Result<(), hermes_core::AgentError> {
         result.skipped.len(),
         result.errors.len()
     );
-
-    Ok(())
 }
 
-/// Remove legacy OpenClaw files after confirmation.
-fn claw_cleanup_cmd() -> Result<(), hermes_core::AgentError> {
-    use crate::claw_migrate::find_openclaw_dir;
-    use std::io::{self, BufRead, Write};
-
-    let Some(source_dir) = find_openclaw_dir(None).map_err(hermes_core::AgentError::Config)? else {
-        println!("No OpenClaw directory found. Nothing to clean up.");
-        return Ok(());
-    };
-
-    println!("OpenClaw Cleanup");
-    println!("================\n");
-    println!("The following will be PERMANENTLY deleted:");
-    println!("  Directory: {}", source_dir.display());
-
-    // Count contents
-    let file_count = count_files_recursive(&source_dir);
-    println!("  Contains:  ~{} file(s)\n", file_count);
-
-    // Check shell configs
-    let home = dirs::home_dir();
-    let shell_files = [".bashrc", ".zshrc", ".profile", ".bash_profile"];
-    let mut affected_shells: Vec<String> = Vec::new();
-    if let Some(h) = &home {
-        for f in &shell_files {
-            let path = h.join(f);
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                if content.contains("openclaw") || content.contains("clawdbot") {
-                    affected_shells.push(f.to_string());
-                    println!("  Shell config: ~/{} (contains openclaw references)", f);
-                }
-            }
-        }
-    }
-
-    print!("\nProceed with cleanup? [y/N]: ");
-    io::stdout().flush().ok();
-    let answer = io::stdin()
-        .lock()
-        .lines()
-        .next()
-        .and_then(|l| l.ok())
-        .unwrap_or_default();
-
-    if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
-        println!("Cleanup cancelled.");
-        return Ok(());
-    }
-
-    // Remove the directory
-    match std::fs::remove_dir_all(&source_dir) {
+fn remove_openclaw_dir(source_dir: &Path) {
+    match std::fs::remove_dir_all(source_dir) {
         Ok(_) => println!("  ✓ Removed {}", source_dir.display()),
         Err(e) => println!("  ✗ Failed to remove {}: {}", source_dir.display(), e),
     }
+}
 
-    // Clean shell configs
-    if let Some(h) = &home {
-        for f in &affected_shells {
-            let path = h.join(f);
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                let cleaned: Vec<&str> = content
-                    .lines()
-                    .filter(|line| {
-                        let lower = line.to_lowercase();
-                        !lower.contains("openclaw") && !lower.contains("clawdbot")
-                    })
-                    .collect();
-                let new_content = cleaned.join("\n") + "\n";
-                match std::fs::write(&path, new_content) {
-                    Ok(_) => println!("  ✓ Cleaned ~/{}", f),
-                    Err(e) => println!("  ✗ Failed to clean ~/{}: {}", f, e),
-                }
+fn clean_openclaw_shell_refs(home: Option<&Path>, affected_shells: &[String]) {
+    let Some(h) = home else {
+        return;
+    };
+    for f in affected_shells {
+        let path = h.join(f);
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            let cleaned: Vec<&str> = content
+                .lines()
+                .filter(|line| {
+                    let lower = line.to_lowercase();
+                    !lower.contains("openclaw") && !lower.contains("clawdbot")
+                })
+                .collect();
+            let new_content = cleaned.join("\n") + "\n";
+            match std::fs::write(&path, new_content) {
+                Ok(_) => println!("  ✓ Cleaned ~/{}", f),
+                Err(e) => println!("  ✗ Failed to clean ~/{}: {}", f, e),
             }
         }
     }
-
-    println!("\nCleanup complete.");
-    Ok(())
 }
 
 /// Recursively count files in a directory.
@@ -2192,7 +2472,7 @@ fn count_files_recursive(dir: &std::path::Path) -> usize {
 
 include!("command_cli_sessions_acp/acp_backup.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_sessions_acp_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_sessions_acp;
 

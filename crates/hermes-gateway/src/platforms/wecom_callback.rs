@@ -378,7 +378,7 @@ impl WeComCallbackAdapter {
         let path = self.config.path.clone();
         let inbound_tx = self.inbound_tx.clone();
         let seen = self.seen.clone();
-        let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         *self.shutdown_tx.write().await = Some(shutdown_tx);
 
         let task = tokio::spawn(async move {
@@ -389,27 +389,24 @@ impl WeComCallbackAdapter {
                     return;
                 }
             };
-            loop {
-                tokio::select! {
-                    accept = listener.accept() => {
-                        match accept {
-                            Ok((stream, peer)) => {
-                                let apps = apps.clone();
-                                let path = path.clone();
-                                let inbound_tx = inbound_tx.clone();
-                                let seen = seen.clone();
-                                tokio::spawn(async move {
-                                    if let Err(e) = handle_callback_request(stream, peer, &apps, &path, inbound_tx, seen).await {
-                                        debug!("WeCom callback request error from {peer}: {e}");
-                                    }
-                                });
-                            }
-                            Err(e) => warn!("WeCom callback accept error: {e}"),
-                        }
-                    }
-                    _ = &mut shutdown_rx => break,
-                }
-            }
+            super::listener::serve_connections(
+                shutdown_rx,
+                || listener.accept(),
+                |stream, peer| {
+                    let apps = apps.clone();
+                    let path = path.clone();
+                    let inbound_tx = inbound_tx.clone();
+                    let seen = seen.clone();
+                    tokio::spawn(async move {
+                        let res =
+                            handle_callback_request(stream, peer, &apps, &path, inbound_tx, seen)
+                                .await;
+                        log_callback_connection_result(peer, res);
+                    });
+                },
+                log_callback_accept_error,
+            )
+            .await;
         });
 
         self.base.mark_running();
@@ -525,7 +522,7 @@ impl PlatformAdapter for WeComCallbackAdapter {
         let part = reqwest::multipart::Part::bytes(file_bytes)
             .file_name(file_name.to_string())
             .mime_str(mime)
-            .map_err(|e| GatewayError::SendFailed(format!("MIME error: {e}")))?;
+            .expect("static MIME type is valid");
         let form = reqwest::multipart::Form::new().part("media", part);
         let resp = self
             .client
@@ -638,19 +635,9 @@ impl PlatformAdapter for WeComCallbackAdapter {
         };
 
         let file_name = remote_image_file_name(image_url, content_type.as_deref());
-        let suffix = std::path::Path::new(&file_name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| format!(".{e}"))
-            .unwrap_or_else(|| ".png".to_string());
-        let temp_path = std::env::temp_dir().join(format!(
-            "hermes_wecom_callback_img_{}{}",
-            uuid::Uuid::new_v4(),
-            suffix
-        ));
-        tokio::fs::write(&temp_path, &bytes).await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to write temp image file: {e}"))
-        })?;
+        let temp_path =
+            super::helpers::write_temp_image_file("hermes_wecom_callback_img", &file_name, &bytes)
+                .await?;
 
         let temp_path_str = temp_path.to_string_lossy().to_string();
         let send_result = self.send_file(chat_id, &temp_path_str, caption).await;
@@ -843,6 +830,19 @@ async fn handle_callback_request(
     Ok(())
 }
 
+fn log_callback_connection_result(
+    peer: SocketAddr,
+    result: Result<(), Box<dyn std::error::Error + Send + Sync>>,
+) {
+    if let Err(e) = result {
+        debug!("WeCom callback request error from {peer}: {e}");
+    }
+}
+
+fn log_callback_accept_error(e: &std::io::Error) {
+    warn!("WeCom callback accept error: {e}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1002,9 +1002,13 @@ mod tests {
     fn body_start_counts_bytes_not_lossy_characters() {
         let req = b"POST /wecom/callback HTTP/1.1\r\nX-Junk: \xff\xff\xff\r\n\r\n<xml/>";
         assert_eq!(&req[http_body_start(req)..], b"<xml/>");
+
+        let peer: SocketAddr = "127.0.0.1:9998".parse().unwrap();
+        log_callback_connection_result(peer, Err(std::io::Error::other("callback boom").into()));
+        log_callback_accept_error(&std::io::Error::other("accept boom"));
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "wecom_callback_coverage_gen.rs"]
 mod coverage_gen_platforms_wecom_callback;

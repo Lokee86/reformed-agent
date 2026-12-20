@@ -68,6 +68,7 @@
             let home = user_home.join(".reformed-agent");
             std::fs::create_dir_all(&home).unwrap();
             std::fs::write(home.join("config.yaml"), "model: own\n").unwrap();
+            std::fs::write(home.join("state.db"), b"sqlite").unwrap();
 
             let message = uninstall_home(&home, false).expect("dry run");
 

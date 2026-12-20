@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
 mod manager_contract;
+mod resource_prompt_tools_tests;
+mod security_w2_tests;
 
 struct FakeTransport {
     responses: VecDeque<serde_json::Value>,
@@ -22,6 +24,7 @@ struct FakeTransport {
     sent: Arc<Mutex<Vec<serde_json::Value>>>,
     /// Fail each `tools/call` write, as a pipe to an exited server does.
     broken_pipe: bool,
+    page_delay: std::time::Duration,
 }
 
 #[test]
@@ -57,6 +60,7 @@ impl FakeTransport {
             closed,
             sent,
             broken_pipe: false,
+            page_delay: std::time::Duration::ZERO,
         }
     }
 }
@@ -78,6 +82,9 @@ impl McpTransport for FakeTransport {
     }
 
     async fn receive(&mut self) -> Result<serde_json::Value, McpError> {
+        if !self.page_delay.is_zero() {
+            tokio::time::sleep(self.page_delay).await;
+        }
         self.responses
             .pop_front()
             .ok_or_else(|| McpError::ConnectionError("no fake response".to_string()))
@@ -87,6 +94,110 @@ impl McpTransport for FakeTransport {
         self.closed.store(true, Ordering::SeqCst);
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn discovery_follows_opaque_cursors_and_preserves_complete_caches_on_error() {
+    for modern in [false, true] {
+        let mut client = McpClient::new(McpServerConfig::stdio("fake", Vec::new()));
+        client.modern_stdio = modern;
+        client.connected = true;
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let pages = [
+            json!({"tools": [], "nextCursor": "a +/?="}),
+            json!({"tools": [{"name":"later", "inputSchema":{"type":"object"}}]}),
+            json!({"resources": [], "nextCursor": "b"}),
+            json!({"resources": [{"name":"report", "uri":"test://report"}]}),
+            json!({"prompts": [{"name":"first"}], "nextCursor":"c"}),
+            json!({"prompts": [{"name":"second"}]}),
+            json!({"tools": [], "nextCursor":"loop"}),
+            json!({"tools": [], "nextCursor":"loop"}),
+            json!({"resources": [], "nextCursor":"late"}),
+            json!({"resources": [] , "nextCursor": 9}),
+            json!({"tools": [], "nextCursor":"missing"}),
+            json!({"invalid": []}),
+        ];
+        let responses = pages
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut page)| {
+                if modern {
+                    page["resultType"] = json!("complete");
+                }
+                json!({"jsonrpc": "2.0", "id": i + 1, "result": page})
+            })
+            .collect();
+        client.transport = Some(Box::new(FakeTransport::new_with_sent(
+            responses,
+            Arc::new(AtomicBool::new(false)),
+            sent.clone(),
+        )));
+        assert_eq!(client.list_tools().await.unwrap()[0].name, "later");
+        assert_eq!(sent.lock().unwrap()[1]["params"]["cursor"], "a +/?=");
+        assert_eq!(client.list_resources().await.unwrap()[0].name, "report");
+        assert_eq!(client.list_prompts().await.unwrap()[1].name, "second");
+        assert!(client
+            .list_tools()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("repeated cursor"));
+        assert!(client.list_resources().await.is_err());
+        assert_eq!(client.resources[0].name, "report");
+        assert!(client.list_tools().await.is_err());
+        assert_eq!(client.tools[0].name, "later");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_shares_a_deadline_across_pages() {
+    use std::time::Duration;
+    let mut client = McpClient::new(McpServerConfig::stdio("fake", Vec::new()));
+    client.connected = true;
+    let mut transport = FakeTransport::new(
+        vec![
+            json!({"jsonrpc":"2.0","id":1,"result":{"tools":[],"nextCursor":"next"}}),
+            json!({"jsonrpc":"2.0","id":2,"result":{"tools":[]}}),
+        ],
+        Arc::new(AtomicBool::new(false)),
+    );
+    transport.page_delay = Duration::from_secs(3);
+    let sent = transport.sent.clone();
+    client.transport = Some(Box::new(transport));
+    let error = client
+        .list_pages::<serde_json::Value>("tools/list", "tools", Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("tools/list timed out"),
+        "{error}"
+    );
+    assert_eq!(sent.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn discovery_bounds_the_entire_request_even_when_cursors_keep_changing() {
+    let mut client = McpClient::new(McpServerConfig::stdio("fake", Vec::new()));
+    client.connected = true;
+    let pages = (1..=256)
+        .map(
+            |id| json!({"jsonrpc":"2.0","id":id,"result":{"tools":[],"nextCursor":id.to_string()}}),
+        )
+        .collect();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    client.transport = Some(Box::new(FakeTransport::new_with_sent(
+        pages,
+        Arc::new(AtomicBool::new(false)),
+        sent.clone(),
+    )));
+    let err = client.list_tools().await.unwrap_err();
+    assert!(err.to_string().contains("exceeded 256 pages"), "{err}");
+    assert_eq!(sent.lock().unwrap().len(), 256);
+    let err = client
+        .list_pages::<serde_json::Value>("tools/list", "tools", std::time::Duration::ZERO)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("tools/list timed out"), "{err}");
 }
 
 #[tokio::test]

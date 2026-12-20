@@ -3,7 +3,7 @@
 //! Upstream Python keeps this behavior in provider plugin profiles. Reformed Agent
 //! runs the loop in Rust, so the request-shaping contracts live here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -15,6 +15,35 @@ use crate::local_backends;
 
 static HYDRATED_OAUTH_ENV_TOKENS: Mutex<BTreeMap<String, [u8; 32]>> = Mutex::new(BTreeMap::new());
 static OAUTH_FINGERPRINT_KEY: OnceLock<[u8; 32]> = OnceLock::new();
+/// Reka models whose latest listing in this process declared no reasoning
+/// level Reka recognises; upstream's Reka plugin sends them no
+/// `reasoning_effort`.
+static REKA_MODELS_WITHOUT_REASONING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Records the reasoning levels a Reka listing row declared for `model`. Only
+/// rows that carry a `reasoning_efforts` list are recorded; a model never
+/// recorded keeps the default.
+pub fn record_reka_reasoning_levels(model: &str, levels: &[&str]) {
+    let mut models = REKA_MODELS_WITHOUT_REASONING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if levels
+        .iter()
+        .any(|level| OPENAI_COMPAT_WIRE_EFFORTS.contains(level))
+    {
+        models.remove(model);
+    } else {
+        models.insert(model.to_string());
+    }
+}
+
+/// Whether `model`'s latest Reka listing declared no recognised reasoning level.
+pub fn reka_model_declares_no_reasoning(model: &str) -> bool {
+    REKA_MODELS_WITHOUT_REASONING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(model)
+}
 
 /// Computes an ephemeral per-process keyed HMAC-SHA256 fingerprint for an
 /// OAuth token so provenance maps never retain plaintext tokens or unsalted
@@ -111,6 +140,12 @@ pub const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com/v1";
 pub const DEEPINFRA_BASE_URL: &str = "https://api.deepinfra.com/v1/openai";
 pub const FIREWORKS_BASE_URL: &str = "https://api.fireworks.ai/inference/v1";
 pub const UPSTAGE_BASE_URL: &str = "https://api.upstage.ai/v1";
+pub const COREWEAVE_BASE_URL: &str = "https://api.inference.wandb.ai/v1";
+pub const TOGETHER_BASE_URL: &str = "https://api.together.ai/v1";
+pub const REKA_BASE_URL: &str = "https://api.reka.ai/v1";
+pub const BF16_BASE_URL: &str = "https://api.bf16.ai/v1";
+/// The User-Agent the upstream Together provider plugin sends.
+pub const TOGETHER_USER_AGENT: &str = "HermesAgent (hermes-together-provider)";
 
 pub fn is_kimi_code_base_url(base_url: &str) -> bool {
     base_url
@@ -167,6 +202,10 @@ pub fn canonical_provider_profile_id(provider: &str) -> Option<&'static str> {
         "deepinfra" | "deep-infra" | "deepinfra-ai" => Some("deepinfra"),
         "fireworks" | "fireworks-ai" | "fw" => Some("fireworks"),
         "upstage" | "solar" => Some("upstage"),
+        "coreweave" => Some("coreweave"),
+        "together" | "together-ai" | "togetherai" => Some("together"),
+        "reka" | "reka-ai" => Some("reka"),
+        "bf16" | "bf16.ai" | "bf16-ai" => Some("bf16"),
         "custom"
         | "ollama"
         | "ollama-local"
@@ -230,7 +269,10 @@ pub fn supports_vision(profile: &str) -> bool {
 }
 
 pub fn supports_vision_tool_messages(profile: &str) -> bool {
-    !matches!(canonical_provider_profile_id(profile), Some("xiaomi"))
+    !matches!(
+        canonical_provider_profile_id(profile),
+        Some("xiaomi" | "reka")
+    )
 }
 
 pub fn profile_auth_type(profile: &str) -> Option<&'static str> {
@@ -238,7 +280,8 @@ pub fn profile_auth_type(profile: &str) -> Option<&'static str> {
         "nous" => Some("oauth_device_code"),
         "qwen-oauth" => Some("oauth_external"),
         "nvidia" | "kimi-coding" | "kimi-coding-cn" | "openrouter" | "minimax" | "xiaomi"
-        | "deepinfra" | "fireworks" | "upstage" | "custom" => Some("api_key"),
+        | "deepinfra" | "fireworks" | "upstage" | "coreweave" | "together" | "reka" | "bf16"
+        | "custom" => Some("api_key"),
         _ => None,
     }
 }
@@ -256,21 +299,66 @@ pub fn profile_base_url(profile: &str) -> Option<&'static str> {
         "deepinfra" => Some(DEEPINFRA_BASE_URL),
         "fireworks" => Some(FIREWORKS_BASE_URL),
         "upstage" => Some(UPSTAGE_BASE_URL),
+        "coreweave" => Some(COREWEAVE_BASE_URL),
+        "together" => Some(TOGETHER_BASE_URL),
+        "reka" => Some(REKA_BASE_URL),
+        "bf16" => Some(BF16_BASE_URL),
         _ => None,
     }
+}
+
+pub(crate) const CANONICAL_STORE_PROVIDER_IDS: &[&str] = &[
+    "openai",
+    "anthropic",
+    "nous",
+    "openai-codex",
+    "qwen-oauth",
+    "google-gemini-cli",
+];
+
+fn canonical_store_provider_id_normalized(normalized: &str) -> Option<&'static str> {
+    if !matches!(
+        normalized,
+        "openai"
+            | "openai-codex"
+            | "codex"
+            | "nous"
+            | "qwen-oauth"
+            | "qwen-cli"
+            | "qwen-portal"
+            | "anthropic"
+            | "claude"
+            | "claude-code"
+            | "google-gemini-cli"
+            | "gemini-cli"
+            | "gemini-oauth"
+    ) {
+        return None;
+    }
+    let canonical = hermes_core::providers::canonical_provider_id(normalized);
+    CANONICAL_STORE_PROVIDER_IDS
+        .iter()
+        .copied()
+        .find(|id| *id == canonical.as_str())
+}
+
+/// Canonical provider identifier for the local credential store, shared by
+/// runtime provider normalization and store lookup/refresh.
+pub fn canonical_store_provider_id(provider: &str) -> Option<&'static str> {
+    let normalized = provider.trim().to_ascii_lowercase();
+    canonical_store_provider_id_normalized(&normalized)
 }
 
 /// Canonical runtime name for a provider alias, shared by the primary provider
 /// builder and the agent loop's runtime routes.
 pub fn normalize_runtime_provider_name(provider: &str) -> String {
     let normalized = provider.trim().to_ascii_lowercase();
+    if let Some(canonical) = canonical_store_provider_id_normalized(&normalized) {
+        return canonical.to_string();
+    }
     match normalized.as_str() {
-        "codex" => "openai-codex".to_string(),
-        "claude" | "claude-code" => "anthropic".to_string(),
         "mixture" | "mixture-of-agents" | "mixture_of_agents" => "moa".to_string(),
         "nous_api" | "nousapi" | "nous-portal-api" => "nous-api".to_string(),
-        "qwen-cli" | "qwen-portal" => "qwen-oauth".to_string(),
-        "gemini-cli" | "gemini-oauth" => "google-gemini-cli".to_string(),
         "google" | "google-gemini" | "google-ai-studio" => "gemini".to_string(),
         "google-vertex" | "vertex-ai" | "gcp-vertex" | "vertexai" => {
             crate::vertex::VERTEX_PROVIDER_ID.to_string()
@@ -346,6 +434,9 @@ pub fn provider_base_url_from_env(provider: &str) -> Option<String> {
             "arcee" => "ARCEE_BASE_URL",
             "deepinfra" => "DEEPINFRA_BASE_URL",
             "upstage" => "UPSTAGE_BASE_URL",
+            "together" => "TOGETHER_BASE_URL",
+            "reka" => "REKA_BASE_URL",
+            "bf16" => "BF16_BASE_URL",
             "tencent-tokenhub" => "TOKENHUB_BASE_URL",
             "deepseek" => "DEEPSEEK_BASE_URL",
             _ => return None,
@@ -389,6 +480,10 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "deepinfra" | "deep-infra" | "deepinfra-ai" => Some(DEEPINFRA_BASE_URL),
         "fireworks" | "fireworks-ai" | "fw" => Some(FIREWORKS_BASE_URL),
         "upstage" | "solar" => Some(UPSTAGE_BASE_URL),
+        "coreweave" => Some(COREWEAVE_BASE_URL),
+        "together" | "together-ai" | "togetherai" => Some(TOGETHER_BASE_URL),
+        "reka" | "reka-ai" => Some(REKA_BASE_URL),
+        "bf16" | "bf16.ai" | "bf16-ai" => Some(BF16_BASE_URL),
         "tencent-tokenhub" | "tencent" | "tokenhub" | "tencent-cloud" | "tencentmaas" => {
             Some(TENCENT_TOKENHUB_BASE_URL)
         }
@@ -560,7 +655,7 @@ pub fn local_control_key_for_profile(profile: Option<&str>, key: &str) -> bool {
     match profile.and_then(canonical_provider_profile_id) {
         Some(
             "kimi-coding" | "kimi-coding-cn" | "nous" | "openrouter" | "deepseek" | "deepinfra"
-            | "fireworks" | "upstage",
+            | "fireworks" | "upstage" | "reka",
         ) => {
             matches!(key, "reasoning" | "reasoning_effort")
         }
@@ -677,7 +772,10 @@ pub fn apply_profile_to_body(
         "qwen-oauth" => apply_qwen_profile(body, extra_body),
         "deepseek" => apply_deepseek_profile(body, effective_model, extra_body),
         "custom" => apply_custom_profile(body, extra_body),
-        "deepinfra" => apply_deepinfra_profile(body, extra_body),
+        // A Reka model that declares no reasoning levels is sent none.
+        "reka" if reka_model_declares_no_reasoning(effective_model) => {}
+        // Otherwise Reka's top-level `reasoning_effort` follows DeepInfra's rules.
+        "deepinfra" | "reka" => apply_deepinfra_profile(body, extra_body),
         "fireworks" => apply_fireworks_profile(body, extra_body),
         "upstage" => apply_upstage_profile(body, effective_model, extra_body),
         "nvidia" => {}
@@ -953,8 +1051,8 @@ fn requested_reasoning(extra_body: Option<&Value>) -> (Option<bool>, Option<Stri
     (enabled, effort)
 }
 
-/// DeepInfra takes a top-level `reasoning_effort`; `none` is its only off switch,
-/// and an unset effort is omitted so each model keeps its own default.
+/// DeepInfra and Reka take a top-level `reasoning_effort`; `none` is the only off
+/// switch, and an unset effort is omitted so each model keeps its own default.
 fn apply_deepinfra_profile(body: &mut Value, extra_body: Option<&Value>) {
     remove_key(body, "reasoning");
     remove_key(body, "reasoning_effort");
@@ -1137,6 +1235,10 @@ fn remove_key(body: &mut Value, key: &str) {
 }
 
 #[cfg(test)]
+#[path = "provider_profiles_alias_tests.rs"]
+mod alias_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1188,6 +1290,13 @@ mod tests {
             ("deepinfra", DEEPINFRA_BASE_URL),
             ("fireworks", FIREWORKS_BASE_URL),
             ("upstage", UPSTAGE_BASE_URL),
+            ("coreweave", COREWEAVE_BASE_URL),
+            ("together", TOGETHER_BASE_URL),
+            ("togetherai", TOGETHER_BASE_URL),
+            ("reka-ai", REKA_BASE_URL),
+            ("bf16", BF16_BASE_URL),
+            ("bf16.ai", BF16_BASE_URL),
+            ("bf16-ai", BF16_BASE_URL),
         ] {
             assert_eq!(profile_auth_type(profile), Some("api_key"));
             assert_eq!(profile_base_url(profile), Some(url));
@@ -1201,6 +1310,10 @@ mod tests {
         assert!(profile_base_url("mimo").unwrap().contains("xiaomimimo.com"));
         assert!(supports_vision("xiaomi"));
         assert!(!supports_vision_tool_messages("xiaomi"));
+        // Upstream's Reka profile sends images in tool results as text.
+        assert!(!supports_vision_tool_messages("reka-ai"));
+        assert!(supports_vision_tool_messages("together"));
+        assert!(supports_vision_tool_messages("bf16"));
         assert!(!supports_vision("kimi"));
         assert!(is_kimi_code_base_url(KIMI_CODE_BASE_URL));
         assert_eq!(
@@ -1393,6 +1506,8 @@ mod tests {
             Some(&extra)
         )
         .is_empty());
+        assert!(extra_headers_for_profile(Some("openai"), "x-ai/grok-4", Some(&extra)).is_empty());
+        assert!(extra_headers_for_profile(None, "x-ai/grok-4", Some(&extra)).is_empty());
     }
 
     fn minimax_thinking(model: &str, base_url: &str, enabled: bool) -> Option<Value> {
@@ -1424,5 +1539,29 @@ mod tests {
             minimax_thinking("MiniMax-M4", "https://api.minimax.io/anthropic", false),
             None
         );
+    }
+
+    #[test]
+    fn local_control_key_for_profile_strips_reasoning_for_reasoning_profiles() {
+        for profile in [
+            "kimi-coding",
+            "kimi-coding-cn",
+            "nous",
+            "openrouter",
+            "deepseek",
+            "deepinfra",
+            "fireworks",
+            "upstage",
+            "reka",
+        ] {
+            assert!(local_control_key_for_profile(Some(profile), "reasoning"));
+            assert!(local_control_key_for_profile(
+                Some(profile),
+                "reasoning_effort"
+            ));
+            assert!(!local_control_key_for_profile(Some(profile), "temperature"));
+        }
+        assert!(!local_control_key_for_profile(Some("openai"), "reasoning"));
+        assert!(!local_control_key_for_profile(None, "reasoning_effort"));
     }
 }

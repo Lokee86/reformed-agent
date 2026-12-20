@@ -485,12 +485,10 @@ impl FalImageGenBackend {
                 spec.display, spec.id
             ))
         })?;
-        let max_refs = spec.max_reference_images;
-        let clamped_sources: Vec<String> = if max_refs > 0 {
-            source_images.into_iter().take(max_refs).collect()
-        } else {
-            source_images
-        };
+        let clamped_sources: Vec<String> = source_images
+            .into_iter()
+            .take(spec.max_reference_images)
+            .collect();
         Ok(FalPreparedRequest {
             endpoint: edit_endpoint.to_string(),
             body: build_fal_edit_payload(spec, request, &clamped_sources),
@@ -546,6 +544,13 @@ impl OpenAICodexImageGenConfig {
     }
 }
 
+fn build_image_http_client(timeout_secs: u64) -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .expect("image HTTP client builder with timeout")
+}
+
 impl OpenAICodexImageGenBackend {
     pub fn new(access_token: String) -> Self {
         Self::from_config(OpenAICodexImageGenConfig::new(Some(access_token)))
@@ -553,13 +558,7 @@ impl OpenAICodexImageGenBackend {
 
     pub fn from_config(config: OpenAICodexImageGenConfig) -> Self {
         Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(300))
-                .build()
-                .unwrap_or_else(|err| {
-                    tracing::warn!("failed to build Codex image HTTP client: {}", err);
-                    Client::new()
-                }),
+            client: build_image_http_client(300),
             config,
         }
     }
@@ -625,13 +624,7 @@ impl OpenAiImageGenBackend {
 
     pub fn from_config(config: OpenAiImageGenConfig) -> Self {
         Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(300))
-                .build()
-                .unwrap_or_else(|err| {
-                    tracing::warn!("failed to build OpenAI image HTTP client: {}", err);
-                    Client::new()
-                }),
+            client: build_image_http_client(300),
             config,
         }
     }
@@ -712,16 +705,7 @@ impl OpenRouterCompatImageGenConfig {
 impl OpenRouterCompatImageGenBackend {
     pub fn from_config(config: OpenRouterCompatImageGenConfig) -> Self {
         Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(OPENROUTER_COMPAT_TIMEOUT_SECS))
-                .build()
-                .unwrap_or_else(|err| {
-                    tracing::warn!(
-                        "failed to build OpenRouter-compatible image HTTP client: {}",
-                        err
-                    );
-                    Client::new()
-                }),
+            client: build_image_http_client(OPENROUTER_COMPAT_TIMEOUT_SECS),
             config,
         }
     }
@@ -840,13 +824,7 @@ impl KreaImageGenBackend {
 
     pub fn from_config(config: KreaImageGenConfig) -> Self {
         Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(KREA_SUBMIT_TIMEOUT_SECS))
-                .build()
-                .unwrap_or_else(|err| {
-                    tracing::warn!("failed to build Krea image HTTP client: {}", err);
-                    Client::new()
-                }),
+            client: build_image_http_client(KREA_SUBMIT_TIMEOUT_SECS),
             config,
         }
     }
@@ -926,13 +904,7 @@ impl XaiImageGenBackend {
 
     pub fn from_config(config: XaiImageGenConfig) -> Self {
         Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(XAI_IMAGE_TIMEOUT_SECS))
-                .build()
-                .unwrap_or_else(|err| {
-                    tracing::warn!("failed to build xAI image HTTP client: {}", err);
-                    Client::new()
-                }),
+            client: build_image_http_client(XAI_IMAGE_TIMEOUT_SECS),
             config,
         }
     }

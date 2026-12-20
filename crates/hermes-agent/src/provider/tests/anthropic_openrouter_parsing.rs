@@ -386,7 +386,10 @@ fn test_anthropic_parse_response_counts_cached_prompt_tokens() {
             "output_tokens": 5
         }
     });
-    let usage = AnthropicProvider::parse_response(&json).unwrap().usage.unwrap();
+    let usage = AnthropicProvider::parse_response(&json)
+        .unwrap()
+        .usage
+        .unwrap();
     assert_eq!(usage.prompt_tokens, 1210);
     assert_eq!(usage.cache_read_tokens, 1000);
     assert_eq!(usage.cache_write_tokens, 200);
@@ -450,7 +453,8 @@ async fn last_streamed_anthropic_usage(delta_usage: &'static str) -> UsageStats 
         socket.flush().await.unwrap();
     });
 
-    let provider = AnthropicProvider::new("sk-ant-api03-test").with_base_url(format!("http://{addr}"));
+    let provider =
+        AnthropicProvider::new("sk-ant-api03-test").with_base_url(format!("http://{addr}"));
     let mut stream =
         provider.chat_completion_stream(&[Message::user("hi")], &[], None, None, None, None);
     let mut last_usage = None;
@@ -486,4 +490,159 @@ async fn a_streamed_anthropic_message_delta_with_prompt_counts_wins() {
     assert_eq!(usage.cache_write_tokens, 0);
     assert_eq!(usage.completion_tokens, 7);
     assert_eq!(usage.total_tokens, 819);
+}
+
+#[tokio::test(start_paused = true)]
+async fn anthropic_provider_covers_rate_limit_stale_refresh_messages_and_parse_edges() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Rate limiter attach, update, and wait.
+    let tracker = Arc::new(RateLimitTracker::new());
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("retry-after", "1".parse().unwrap());
+    let provider = AnthropicProvider::new("k").with_rate_limiter(tracker);
+    provider.update_rate_limit(&headers);
+    provider.check_rate_limit().await;
+    // Fresh tracker with no active rate limit takes the no-wait branch.
+    AnthropicProvider::new("k")
+        .with_rate_limiter(Arc::new(RateLimitTracker::new()))
+        .check_rate_limit()
+        .await;
+
+    // Stale client refresh on recoverable connect error.
+    let closed_addr = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap()
+    };
+    *provider.client_refreshed_at.lock().unwrap() = Instant::now() - Duration::from_secs(600);
+    provider
+        .maybe_refresh_stale_client(&format!("http://{closed_addr}/"))
+        .await;
+
+    // URL normalization with /v1 suffix and strip_unsupported_anthropic_controls non-object.
+    assert_eq!(
+        AnthropicProvider::messages_url_for_base_url("https://api.anthropic.com/v1"),
+        "https://api.anthropic.com/v1/messages"
+    );
+    let mut non_obj = serde_json::json!(42);
+    AnthropicProvider::strip_unsupported_anthropic_controls(&mut non_obj, "claude-opus-4");
+    assert_eq!(non_obj, serde_json::json!(42));
+
+    // Message conversion cache_control and empty-content edge cases (lines 172, 514, 533, 575, 581, 591).
+    let mut empty_user = Message::user("x");
+    empty_user.content = None;
+    let ephemeral = || {
+        Some(hermes_core::CacheControl {
+            cache_type: hermes_core::CacheType::Ephemeral,
+        })
+    };
+    let mut ordered_asst = Message::assistant("a");
+    ordered_asst.anthropic_content_blocks =
+        Some(vec![serde_json::json!({"type": "text", "text": "a"})]);
+    ordered_asst.cache_control = ephemeral();
+    let mut cached_asst = Message::assistant("b");
+    cached_asst.cache_control = ephemeral();
+    let mut empty_asst = Message::assistant("");
+    empty_asst.content = None;
+    let mut cached_tool = Message::tool_result("call_1", "res");
+    cached_tool.cache_control = ephemeral();
+    let (_, converted) = AnthropicProvider::convert_messages(
+        &[
+            empty_user,
+            ordered_asst,
+            cached_asst,
+            empty_asst,
+            cached_tool,
+        ],
+        None,
+    );
+    assert!(converted.len() >= 4);
+    let mut body_no_msgs = serde_json::json!({});
+    add_anthropic_cache_breakpoints(&mut body_no_msgs, &[], None);
+
+    // parse_response multi-text, multi-thinking, missing text/thinking, missing content, other stop_reason.
+    let multi = AnthropicProvider::parse_response(&serde_json::json!({
+        "content": [
+            {"type": "text", "text": "line1"},
+            {"type": "text", "text": "line2"},
+            {"type": "text"},
+            {"type": "thinking", "thinking": "t1"},
+            {"type": "thinking", "thinking": "t2"},
+            {"type": "thinking"}
+        ],
+        "model": "claude-test",
+        "stop_reason": "max_tokens"
+    }))
+    .unwrap();
+    assert_eq!(multi.message.content.as_deref(), Some("line1\nline2"));
+    assert_eq!(multi.message.reasoning_content.as_deref(), Some("t1\nt2"));
+    assert_eq!(multi.finish_reason.as_deref(), Some("max_tokens"));
+    let empty_resp = AnthropicProvider::parse_response(&serde_json::json!({"model": "m"})).unwrap();
+    assert_eq!(empty_resp.message.content.as_deref(), Some(""));
+
+    // Truncated 500 body (line 808) and invalid JSON 200 (line 817).
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        for raw in [
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\n\r\nhi",
+            "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nnot-json",
+        ] {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(raw.as_bytes()).await;
+        }
+    });
+    let p = AnthropicProvider::new("k").with_base_url(format!("http://{addr}"));
+    assert!(p
+        .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+        .await
+        .is_err());
+    assert!(p
+        .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+        .await
+        .is_err());
+    srv.await.unwrap();
+}
+
+#[tokio::test]
+async fn openrouter_provider_covers_reasoning_and_http_errors() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Existing reasoning object removes reasoning_effort (lines 209-211).
+    let cleaned = OpenRouterProvider::merge_extra_body(Some(&serde_json::json!({
+        "reasoning": {"effort": "low"},
+        "reasoning_effort": "high"
+    })))
+    .unwrap();
+    assert!(cleaned.get("reasoning_effort").is_none());
+
+    // Truncated 500 body (line 351) and invalid JSON 200 (line 360).
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        for raw in [
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\n\r\nhi",
+            "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\nnot-json",
+        ] {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock.write_all(raw.as_bytes()).await;
+        }
+    });
+    let mut p = OpenRouterProvider::new("k");
+    p.inner.base_url = format!("http://{addr}");
+    assert!(p
+        .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+        .await
+        .is_err());
+    assert!(p
+        .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+        .await
+        .is_err());
+    srv.await.unwrap();
 }

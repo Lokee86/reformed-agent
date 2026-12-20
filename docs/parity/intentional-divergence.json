@@ -56,8 +56,8 @@
       "summary": "Track the upstream skills and optional-skills catalogues imported into this tree, the upstream skill paths kept elsewhere here or replaced in Rust, and the upstream skills not yet imported.",
       "owner": "yungSNAT",
       "ticket": 21,
-      "last_reviewed": "2026-11-10",
-      "review_date": "2026-12-10",
+      "last_reviewed": "2026-12-11",
+      "review_date": "2027-02-10",
       "rationale": "At upstream reference f64e4f4f5768, skills/ and optional-skills/ hold 917 local and 951 upstream files: 755 byte-identical (66 of them Python), 39 modified locally, 123 local only and 157 upstream files missing locally. The Rust runtime treats the catalogue as content: `hermes skills sync` copies skills/ into the user's skills directory, optional-skills/ is installed on request, and no Rust skill loader runs skill scripts. Python files in skills run only when the agent's terminal or code tools run them on the user's machine, or as a declared bootstrap command after approval when a skill is installed from a hub. Of the 157 missing files, 98 are present under another path: 96 files of 9 skills and the gaming category description, which upstream keeps under optional-skills/, are bundled here under skills/ (godmode under red-teaming/ rather than security/, obliteratus under mlops/inference/), so sync installs them by default; and the hermes-agent references native-mcp.md and webhooks.md correspond to the standalone native-mcp and webhook-subscriptions skills here. 2 are replaced for reasons recorded in queue-overrides.json: petdex by the Rust /pet catalogue (6fd839ac84d0) and the Cloudflare parse_deploy_output.py script by `hermes cloudflare parse-temporary-deploy-output` (ff08e60c63ad). 57 are absent with no recorded reason: optional-skills/security/unbroker (56 files) and skills/computer-use/SKILL.md (this tree has only the older skills/apple/macos-computer-use). They are the gap to close in the staged upstream refresh. The path prefixes name only these upstream paths, so other upstream skill drift fails the surface coverage gate.",
       "path_prefixes": [
         "optional-skills/creative/baoyu-comic/",
@@ -125,8 +125,8 @@
       "summary": "Track the upstream Raft Python platform plugin as non-runtime until a Rust-native Raft adapter is scoped.",
       "owner": "yungSNAT",
       "ticket": 570,
-      "last_reviewed": "2026-11-10",
-      "review_date": "2026-12-10",
+      "last_reviewed": "2026-12-11",
+      "review_date": "2027-02-10",
       "rationale": "No Rust gateway Raft adapter is registered locally. Ultra preserves Rust-only runtime behavior and does not vendor the upstream Python wake-bridge adapter; this remains an explicit platform-gap item rather than an unclassified missing plugin tree.",
       "path_prefixes": [
         "plugins/platforms/raft/"
@@ -139,8 +139,8 @@
       "summary": "Track upstream Python backend plugin trees that are not yet closed as Rust-native runtime surfaces.",
       "owner": "yungSNAT",
       "ticket": 319,
-      "last_reviewed": "2026-11-10",
-      "review_date": "2026-12-10",
+      "last_reviewed": "2026-12-11",
+      "review_date": "2027-02-10",
       "rationale": "dashboard_auth/nous, dashboard_auth/drain, and security-guidance remain upstream-only Python plugin trees after this review. Reformed Agent keeps runtime behavior Rust-native; these paths stay tracked for dedicated parity slices instead of being silently vendored.",
       "path_prefixes": [
         "plugins/dashboard_auth/nous/",
@@ -306,9 +306,9 @@
       "summary": "Upstream's DeepInfra image and video generation plugins are not ported.",
       "owner": "yungSNAT",
       "ticket": 3524,
-      "last_reviewed": "2026-11-17",
-      "review_date": "2026-12-17",
-      "rationale": "The Rust image and video tools have no DeepInfra backend; DeepInfra is available here for chat only. Port when a user needs DeepInfra media models.",
+      "last_reviewed": "2026-12-12",
+      "review_date": "2027-01-11",
+      "rationale": "DeepInfra chat is available. The Rust media tools still lack a DeepInfra backend. Retain the exception until image and video model support can be tested.",
       "path_prefixes": [
         "plugins/image_gen/deepinfra/",
         "plugins/video_gen/deepinfra/"
@@ -321,9 +321,9 @@
       "summary": "Upstream's model-written memory retrieval query is not ported.",
       "owner": "yungSNAT",
       "ticket": 3524,
-      "last_reviewed": "2026-11-17",
-      "review_date": "2026-12-17",
-      "rationale": "Upstream's plugins/memory/query_rewrite.py has an auxiliary model rewrite the latest user message into a memory search query. The Rust memory providers search with the message as written. Port with the auxiliary.memory_query_rewrite setting.",
+      "last_reviewed": "2026-12-12",
+      "review_date": "2027-01-11",
+      "rationale": "Upstream's plugins/memory/query_rewrite.py has an auxiliary model rewrite the latest user message into a memory search query. Rust still searches with the original message. Retain this exception pending an opt-in auxiliary.memory_query_rewrite setting and retrieval tests.",
       "path_prefixes": [
         "plugins/memory/query_rewrite.py"
       ]
@@ -335,9 +335,9 @@
       "summary": "Upstream's per-source profile routing for one gateway is not ported.",
       "owner": "yungSNAT",
       "ticket": 3524,
-      "last_reviewed": "2026-11-19",
-      "review_date": "2026-12-17",
-      "rationale": "Upstream's gateway/profile_routing.py picks a profile per platform, server, channel or thread; upstream removed its design note, docs/profile-routing.md, at v0.23.2. The Rust gateway serves one profile per run; run one gateway per profile instead.",
+      "last_reviewed": "2026-12-12",
+      "review_date": "2027-01-11",
+      "rationale": "Upstream's gateway/profile_routing.py picks a profile per platform, server, channel or thread; upstream removed its design note, docs/profile-routing.md, at v0.23.2. The Rust gateway still serves one profile per run. Keep that boundary until per-source state and delivery isolation are tested.",
       "path_prefixes": [
         "gateway/profile_routing.py"
       ]

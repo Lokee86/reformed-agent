@@ -123,13 +123,14 @@ mod commands {
                         (&["wait", "  Job-9 ", " queued "], "Job-9", "queued"),
                     ];
                     for &(args, expected_id, expected_reason) in cases {
-                        let ObjectiveWaitRequest::Session(id, reason) =
-                            parse_objective_wait_request(args).expect("valid session wait")
-                        else {
-                            panic!("expected a session wait for {args:?}");
-                        };
-                        assert_eq!(id, expected_id, "{args:?}");
-                        assert_eq!(reason, expected_reason, "{args:?}");
+                        assert_eq!(
+                            parse_objective_wait_request(args).expect("valid session wait"),
+                            ObjectiveWaitRequest::Session(
+                                expected_id.to_string(),
+                                expected_reason.to_string(),
+                            ),
+                            "{args:?}"
+                        );
                     }
                 }
 
@@ -149,26 +150,24 @@ mod commands {
                         (&["wait", "9sec"], 9, ""),
                     ];
                     for &(args, expected_seconds, expected_reason) in cases {
-                        let ObjectiveWaitRequest::Seconds(seconds, reason) =
-                            parse_objective_wait_request(args).expect("valid timer wait")
-                        else {
-                            panic!("expected a timer wait for {args:?}");
-                        };
-                        assert_eq!(seconds, expected_seconds, "{args:?}");
-                        assert_eq!(reason, expected_reason, "{args:?}");
+                        assert_eq!(
+                            parse_objective_wait_request(args).expect("valid timer wait"),
+                            ObjectiveWaitRequest::Seconds(
+                                expected_seconds,
+                                expected_reason.to_string(),
+                            ),
+                            "{args:?}"
+                        );
                     }
                 }
 
                 #[test]
                 fn wait_request_treats_an_unqualified_positive_integer_as_a_pid() {
                     let args = ["wait", " 4294967295 ", " process", "cleanup "];
-                    let ObjectiveWaitRequest::Pid(pid, reason) =
-                        parse_objective_wait_request(&args).expect("valid PID wait")
-                    else {
-                        panic!("an unqualified integer should select a PID wait");
-                    };
-                    assert_eq!(pid, u32::MAX);
-                    assert_eq!(reason, "process cleanup");
+                    assert_eq!(
+                        parse_objective_wait_request(&args).expect("valid PID wait"),
+                        ObjectiveWaitRequest::Pid(u32::MAX, "process cleanup".to_string())
+                    );
                 }
             }
         }

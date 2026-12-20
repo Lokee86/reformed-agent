@@ -10,6 +10,17 @@ use std::time::Duration;
 struct MockServer {
     endpoint: String,
     requests: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl MockServer {
@@ -25,69 +36,67 @@ fn find_subsequence(hay: &[u8], needle: &[u8]) -> Option<usize> {
 fn read_http_request(stream: &mut TcpStream) -> String {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
-    let header_end = loop {
-        if let Some(pos) = find_subsequence(&buf, b"\r\n\r\n") {
-            break pos + 4;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => return String::from_utf8_lossy(&buf).into_owned(),
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
-    let content_length = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length:"))
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(0);
-    let chunked = head.contains("transfer-encoding: chunked");
-    loop {
-        let complete = if chunked {
-            buf.ends_with(b"0\r\n\r\n")
-        } else {
-            buf.len() >= header_end + content_length
-        };
-        if complete {
-            break;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
+    let mut done = false;
+    while !done {
+        let n = stream.read(&mut chunk).unwrap_or(0);
+        buf.extend_from_slice(&chunk[..n]);
+        done = n == 0
+            || find_subsequence(&buf, b"\r\n\r\n").is_some_and(|pos| {
+                let header_end = pos + 4;
+                let head = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
+                let content_length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                buf.len() >= header_end + content_length
+            });
     }
     String::from_utf8_lossy(&buf).into_owned()
 }
 
 fn start_server(status: u16, body: &str) -> MockServer {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).expect("nonblocking");
     let addr = listener.local_addr().expect("addr");
     let requests = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&requests);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = Arc::clone(&stop);
     let body = body.to_string();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let recorded = Arc::clone(&recorded);
-            let body = body.clone();
-            std::thread::spawn(move || {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let request = read_http_request(&mut stream);
-                if request.is_empty() {
-                    return;
+    let handle = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut workers = Vec::new();
+        while !stop_flag.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let recorded = Arc::clone(&recorded);
+                    let body = body.clone();
+                    workers.push(std::thread::spawn(move || {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let request = read_http_request(&mut stream);
+                        recorded.lock().unwrap().push(request);
+                        let response = format!(
+                            "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                    }));
                 }
-                recorded.lock().unwrap().push(request);
-                let response = format!(
-                    "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(response.as_bytes());
-                let _ = stream.flush();
-            });
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        for worker in workers {
+            let _ = worker.join();
         }
     });
     MockServer {
         endpoint: format!("http://{addr}"),
         requests,
+        stop,
+        handle: Some(handle),
     }
 }
 
@@ -253,10 +262,8 @@ fn default_plugin_is_uninitialized() {
 fn spawn_session_writer_ignores_blank_session() {
     let plugin = OpenVikingMemoryPlugin::new();
     let flag = Arc::new(AtomicBool::new(false));
-    let flag_clone = Arc::clone(&flag);
-    plugin.spawn_session_writer("  ".to_string(), move || {
-        flag_clone.store(true, Ordering::SeqCst);
-    });
+    let f = Arc::clone(&flag);
+    plugin.spawn_session_writer("  ".into(), move || f.store(true, Ordering::SeqCst));
     assert!(plugin.inflight_writers.lock().unwrap().is_empty());
     assert!(!flag.load(Ordering::SeqCst));
 }
@@ -265,15 +272,10 @@ fn spawn_session_writer_ignores_blank_session() {
 fn initialize_replaces_previous_state() {
     let home = tempfile::tempdir().expect("tempdir");
     let home_str = home.path().to_string_lossy().to_string();
-    let expected = OpenVikingConfig::load(&home_str);
     let plugin = plugin_with_state(make_state("http://stale.invalid", "old"));
     plugin.initialize("sess-init", &home_str);
     let guard = plugin.state.lock().unwrap();
-    assert!(guard
-        .as_ref()
-        .is_none_or(|st| st.endpoint == expected.endpoint
-            && st.session_id == "sess-init"
-            && st.turn_count == 0));
+    assert!(guard.is_none());
 }
 
 #[test]
@@ -347,6 +349,138 @@ fn sync_turn_with_messages_posts_to_server() {
     let reqs = server.requests();
     assert!(!reqs.is_empty());
     assert!(reqs.iter().any(|r| r.contains("sess-sync")));
+}
+
+#[test]
+fn openviking_config_message_sync_and_resource_upload_edge_cases() {
+    assert_eq!(normalize_openviking_endpoint("   "), DEFAULT_ENDPOINT);
+    assert_eq!(nonempty_or("   ", "fallback"), "fallback");
+
+    assert!(is_truthy_sync_flag("yes"));
+    assert!(!is_truthy_sync_flag("no"));
+    assert_eq!(text_from_part(&json!("raw")), "raw");
+    assert_eq!(text_from_part(&json!({"type": "image"})), "");
+    assert_eq!(text_from_part(&json!({"type": "mystery"})), "");
+    assert_eq!(text_from_part(&Value::Null), "");
+    assert_eq!(text_from_part(&json!(42)), "42");
+    assert_eq!(message_text_from_content(None), "");
+    assert_eq!(message_text_from_content(Some(&Value::Null)), "");
+    assert_eq!(message_text_from_content(Some(&json!(7))), "7");
+
+    let batch = messages_to_openviking_batch(
+        &[
+            json!({"role": "system", "content": "sys"}),
+            json!({"role": "custom", "content": "skip"}),
+            json!({
+                "role": "assistant",
+                "content": "hi",
+                "tool_calls": [
+                    123,
+                    {"id": "t1", "function": {"name": "other_tool", "arguments": "{}"}},
+                    {"id": "", "function": {"name": "no_id", "arguments": "{}"}}
+                ]
+            }),
+        ],
+        None,
+    );
+    assert_eq!(batch.len(), 1);
+
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real.txt");
+        std::fs::write(&target, "hi").unwrap();
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = add_resource_payload_for_source(link.to_str().unwrap(), &json!({})).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+
+        let dev_err = add_resource_payload_for_source("/dev/null", &json!({})).unwrap_err();
+        assert!(
+            dev_err.contains("Unsupported local resource path"),
+            "{dev_err}"
+        );
+    }
+
+    // openviking.rs:270 (viking_forget URI with no filename segment).
+    assert!(validate_forget_memory_uri(Some("viking://user/memories")).is_err());
+
+    // openviking.rs:386 (commit_openviking_session HTTP 500), 404 & 408 (drain timeout),
+    // 496-497 (initialize health ok), 610-621 (sync trace), 899 & 915 (directory zip cleanup),
+    // recall.rs:65 (full read returning empty).
+    let server_500 = start_server(500, r#"{"error":"boom"}"#);
+    let st_500 = make_state(&server_500.endpoint, "s-500");
+    assert!(!commit_openviking_session(&st_500));
+
+    let blocked_writers: InflightWriters = Arc::new(Mutex::new(HashMap::from([(
+        "s-500".to_string(),
+        vec![std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+        })],
+    )])));
+    run_deferred_commit_with_timeout(&st_500, &blocked_writers, Duration::ZERO, "test");
+    log_sync_turn_trace(
+        "s1",
+        "s1",
+        &[json!({"role": "user", "content": "hi"})],
+        &[],
+        &[],
+        "u",
+        "a",
+    );
+
+    let upload_dir = tempfile::tempdir().unwrap();
+    std::fs::write(upload_dir.path().join("a.txt"), "hi").unwrap();
+    let plugin_500 = plugin_with_state(st_500);
+    let err_res = plugin_500.handle_tool_call(
+        "viking_add_resource",
+        &json!({"url": upload_dir.path().to_str().unwrap()}),
+    );
+    assert!(err_res.contains("error"), "{err_res}");
+
+    let server_ok = start_server(
+        200,
+        r#"{"status":"ok","result":{"temp_file_id":"tf-1","memories":[{"uri":"viking://user/memories/a.md","score":0.9,"level":2}]}}"#,
+    );
+    let st_ok = make_state(&server_ok.endpoint, "s-ok");
+    let plugin_ok = plugin_with_state(st_ok.clone());
+    let ok_res = plugin_ok.handle_tool_call(
+        "viking_add_resource",
+        &json!({"url": upload_dir.path().to_str().unwrap()}),
+    );
+    assert!(!ok_res.is_empty());
+
+    // Trace-enabled sync_turn (openviking.rs:644-652) + Recall expired deadline (recall.rs:65).
+    plugin_ok.sync_turn_with_messages_traced(
+        "hello",
+        "world",
+        "s-ok",
+        &[json!({"role": "user", "content": "hello"})],
+        true,
+    );
+    let _ = drain(&plugin_ok, "s-ok");
+    let expired_recall = OpenVikingRecallConfig {
+        timeout: Duration::ZERO,
+        ..Default::default()
+    };
+    let prefetch = OpenVikingPrefetch {
+        st: st_ok.clone(),
+        q: "query".into(),
+        session_id: "s-ok".into(),
+        recall: expired_recall,
+    };
+    let _ = prefetch.run();
+
+    // initialize succeeding against healthy server (496-497).
+    let init_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        init_dir.path().join("openviking.json"),
+        json!({"endpoint": server_ok.endpoint}).to_string(),
+    )
+    .unwrap();
+    let init_plugin = OpenVikingMemoryPlugin::new();
+    init_plugin.initialize("s-init-ok", init_dir.path().to_str().unwrap());
+    assert!(init_plugin.state.lock().unwrap().is_some());
 }
 
 include!("openviking_part2_coverage_gen.rs");

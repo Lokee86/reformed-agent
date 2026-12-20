@@ -1,3 +1,5 @@
+use super::*;
+
 #[tokio::test]
 async fn expired_tenant_token_triggers_refresh() {
     let adapter = adapter_without_token();
@@ -280,4 +282,46 @@ async fn trait_send_image_url_falls_back_and_errors() {
     let url = closed_local_url();
     let result = adapter.send_image_url("oc_1", &url, Some("caption")).await;
     assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn send_file_surfaces_message_post_transport_error() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let (mut s1, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = s1.read(&mut buf).await;
+        let body = r#"{"code":0,"data":{"file_key":"fk_1"}}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = s1.write_all(resp.as_bytes()).await;
+        drop(s1);
+        let (s2, _) = listener.accept().await.unwrap();
+        drop(s2);
+    });
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let doc = dir.path().join("notes.txt");
+    std::fs::write(&doc, "hello").expect("write");
+
+    let mut adapter = adapter_with_token().await;
+    adapter.api_base = format!("http://{addr}");
+    adapter.client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .expect("client");
+
+    let err = adapter
+        .send_file("oc_1", doc.to_str().expect("utf8"), None)
+        .await
+        .unwrap_err();
+    assert_send_failed(err, "Feishu file send failed:");
+    srv.await.unwrap();
 }

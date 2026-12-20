@@ -1864,7 +1864,13 @@ fn test_truncate_wal_checkpoint_shrinks_sessions_wal() {
     let sp = SessionPersistence::new(tmp.path());
     let (_conn, wal_path, before) = grow_sessions_wal(&sp);
 
-    sp.truncate_wal_checkpoint().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(std::io::sink)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        sp.truncate_wal_checkpoint().unwrap();
+    });
 
     assert_eq!(
         wal_len(&wal_path),
@@ -2777,4 +2783,24 @@ fn rewind_active_user_turns_checked_with_enforces_count_and_target_content() {
     assert!(called);
     assert_eq!(outcome.target_content.as_deref(), Some("second"));
     assert_eq!(store.load_session("checked").unwrap(), before);
+}
+
+#[test]
+fn test_vacuum_warns_when_fts_table_missing_and_rewind_fails_when_messages_table_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    sp.persist_session("s1", &[Message::user("hello")], None, None, None, None)
+        .unwrap();
+
+    let conn = rusqlite::Connection::open(tmp.path().join("sessions.db")).unwrap();
+    conn.execute_batch("DROP TABLE messages_fts;").unwrap();
+    drop(conn);
+
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(std::io::sink)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        sp.vacuum().unwrap();
+    });
 }

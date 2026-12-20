@@ -48,13 +48,13 @@ Save to any path, e.g. `~/diagrams/my_diagram.excalidraw`.
 
 ### Uploading for a Shareable Link
 
-Run the upload script (located in this skill's `scripts/` directory) via terminal:
+To share the diagram on excalidraw.com, run the following command from the directory containing this `SKILL.md`. The script needs the Python `cryptography` package.
 
 ```bash
-python skills/diagramming/excalidraw/scripts/upload.py ~/diagrams/my_diagram.excalidraw
+python scripts/upload.py ~/diagrams/my_diagram.excalidraw
 ```
 
-This uploads to excalidraw.com (no account needed) and prints a shareable URL. Requires the `cryptography` pip package (`pip install cryptography`).
+The script prints a shareable URL. Anyone with the URL can open the diagram.
 
 ---
 

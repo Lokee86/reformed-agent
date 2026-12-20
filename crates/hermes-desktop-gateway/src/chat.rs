@@ -24,7 +24,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use hermes_agent::{AgentLoop, InterruptController, SessionPersistence};
+use hermes_agent::{AgentLoop, CodeIndex, InterruptController, SessionPersistence};
 use hermes_config::GatewayConfig;
 use hermes_core::{AgentResult, Message, MessageRole, StreamChunk, ToolSchema};
 use hermes_tools::gateway_approval;
@@ -45,6 +45,12 @@ mod admissions_restart_tests;
 #[cfg(test)]
 mod admissions_tests;
 mod canonical;
+#[cfg(test)]
+mod code_index_tests;
+mod defaults;
+mod hello_catalog;
+#[cfg(test)]
+mod hello_catalog_tests;
 mod history;
 mod host;
 mod images;
@@ -54,7 +60,24 @@ mod interrupt_tests;
 mod model;
 mod oneshot;
 pub(crate) mod profiles;
+mod project_facts;
+#[cfg(test)]
+mod project_facts_tests;
+mod proposals;
+mod pty_buffer;
+#[cfg(test)]
+mod pty_concurrency_tests;
+mod pty_manager;
+mod pty_rpc;
+#[cfg(test)]
+mod pty_tests;
+#[cfg(unix)]
+mod pty_unix;
+#[cfg(all(test, unix))]
+mod pty_unix_tests;
 mod relay;
+#[cfg(test)]
+mod resume_tests;
 mod session;
 mod session_list;
 mod setup_status;
@@ -146,11 +169,29 @@ pub(crate) struct Conn {
     /// (lib.rs), for a connection with `host_input`, or a local token connection to a gateway
     /// its client launched privately ([`Chat::with_private_launch`]). Off by default.
     pub(crate) host_read: bool,
+    /// Every connection checks its live grant before dispatch.
+    pub(crate) auth_gate: Arc<crate::rpc_authorize::RpcAuthGate>,
 }
 
 impl Conn {
-    /// A connection with [`Origin::Remote`] until its listener sets `origin`.
+    #[cfg(test)]
     pub(crate) fn new(id: u64, outbox: Outbox, canonical: bool) -> Self {
+        // Handler tests exercise the separate origin and host capability checks.
+        Self::with_gate(
+            id,
+            outbox,
+            canonical,
+            crate::rpc_authorize::RpcAuthGate::for_gateway_connection(true, Arc::default()),
+        )
+    }
+
+    /// A connection with [`Origin::Remote`] until its listener sets `origin`.
+    pub(crate) fn with_gate(
+        id: u64,
+        outbox: Outbox,
+        canonical: bool,
+        gate: crate::rpc_authorize::RpcAuthGate,
+    ) -> Self {
         Self {
             id,
             outbox,
@@ -158,8 +199,98 @@ impl Conn {
             origin: Origin::default(),
             host_input: false,
             host_read: false,
+            auth_gate: Arc::new(gate),
         }
     }
+
+    pub(crate) fn allows_workspace_instructions(&self) -> bool {
+        self.host_read && self.origin == Origin::Local
+    }
+
+    pub(crate) fn authorize(
+        &self,
+        method: &str,
+        params: &Map<String, Value>,
+    ) -> Result<(), RpcError> {
+        use crate::rpc_authorize::RpcAuthError;
+        use crate::rpc_scope::RpcScope;
+
+        match self.auth_gate.authorize(method, params) {
+            Ok(_) => Ok(()),
+            Err(RpcAuthError::MissingSessionId(_) | RpcAuthError::InvalidSessionId { .. })
+                if self.auth_gate.caller().allowed_sessions.is_none()
+                    && !self.canonical
+                    && method == "session.events.since"
+                    && matches!(
+                        params.get("session_id"),
+                        None | Some(Value::Null) | Some(Value::String(_))
+                    )
+                    && params
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty) =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(match err {
+                RpcAuthError::UnknownMethod(_) => unknown_method(method),
+                // Keep the host methods' existing refusal on the wire.
+                RpcAuthError::MissingScope {
+                    required: RpcScope::HostExec,
+                    ..
+                } => (host::NOT_AVAILABLE, host::NOT_AVAILABLE_TEXT.into()),
+                RpcAuthError::MissingSessionId(_) | RpcAuthError::InvalidSessionId { .. }
+                    if self.auth_gate.caller().allowed_sessions.is_none()
+                        && !self.canonical
+                        && matches!(method, "session.resume" | "session.title")
+                        && matches!(
+                            params.get("session_id"),
+                            None | Some(Value::Null) | Some(Value::String(_))
+                        )
+                        && params
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty) =>
+                {
+                    (4006, "session_id required".into())
+                }
+                RpcAuthError::MissingSessionId(_) | RpcAuthError::InvalidSessionId { .. }
+                    if self.auth_gate.caller().allowed_sessions.is_none()
+                        && !self.canonical
+                        && method == "session.status"
+                        && matches!(
+                            params.get("session_id"),
+                            None | Some(Value::Null) | Some(Value::String(_))
+                        )
+                        && params
+                            .get("session_id")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty) =>
+                {
+                    (SESSION_NOT_FOUND, "session not found".into())
+                }
+                RpcAuthError::MissingSessionId(_) | RpcAuthError::InvalidSessionId { .. }
+                    if self.auth_gate.caller().allowed_sessions.is_none() =>
+                {
+                    let code = if self.canonical && method != "session.interrupt" {
+                        4001
+                    } else {
+                        INVALID_PARAMS
+                    };
+                    (code, "session_id must be a string".into())
+                }
+                other => (-32003, other.to_string()),
+            }),
+        }
+    }
+}
+
+// The desktop matches upstream's text to distinguish an absent method from a failed one.
+fn unknown_method(method: &str) -> RpcError {
+    (
+        METHOD_NOT_FOUND,
+        format!("unknown method: {method} \u{2014} not available on this Hermes backend"),
+    )
 }
 
 /// One request as a handler gets it. Absent params arrive as an empty map.
@@ -196,12 +327,17 @@ pub(crate) fn ready(result: Result<Value, RpcError>) -> Reply {
 /// Every area's methods; a new area adds its table here.
 const AREAS: &[&[(&str, Handler)]] = &[
     METHODS,
+    defaults::METHODS,
+    hello_catalog::METHODS,
     history::METHODS,
     images::METHODS,
     interrupt::METHODS,
     model::METHODS,
     oneshot::METHODS,
     profiles::METHODS,
+    project_facts::METHODS,
+    proposals::METHODS,
+    pty_rpc::METHODS,
     relay::METHODS,
     slash::METHODS,
     host::METHODS,
@@ -210,6 +346,20 @@ const AREAS: &[&[(&str, Handler)]] = &[
     verify_key::METHODS,
     crate::config_get::METHODS,
 ];
+
+/// The dispatch table for this wire. Individual calls still require authorisation.
+pub(crate) fn registered_method_names(canonical: bool) -> Vec<&'static str> {
+    let mut names: Vec<_> = AREAS
+        .iter()
+        .copied()
+        .chain(canonical.then_some(canonical::METHODS))
+        .flatten()
+        .map(|(name, _)| *name)
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
 
 /// The methods served on both wires.
 const METHODS: &[(&str, Handler)] = &[
@@ -326,6 +476,8 @@ pub struct Chat {
     write_timeout: Duration,
     /// Started as the private child of its local client ([`Chat::with_private_launch`]).
     private_launch: bool,
+    /// Optional explicit workspace directory for project instruction pinning.
+    workspace_dir: Option<PathBuf>,
     replay_epoch: Arc<str>,
     /// Key variables changed since start-up (`model.save_key`, `model.disconnect`,
     /// `reload.env`).
@@ -334,13 +486,18 @@ pub struct Chat {
     admissions: OnceLock<Arc<Admissions>>,
     /// The tools turns are offered, built when first needed.
     tools: OnceLock<tools::GatewayTools>,
-}
-
-/// The reply streamed so far and its length in UTF-16 units, the desktop's offsets.
-#[derive(Default)]
-struct Streamed {
-    text: String,
-    units: usize,
+    /// Live revocation generation for connection-level RPC authorization gates.
+    revocation_gen: Arc<std::sync::atomic::AtomicU64>,
+    /// Gateway-owned PTY terminal sessions for local native desktop clients.
+    pty: pty_manager::PtyManager,
+    /// Connections subscribed to `model_catalog.changed` notifications.
+    catalog_watchers: hello_catalog::CatalogWatchers,
+    /// The code index turns' agents reuse ([`AgentLoop::reuse_code_index`]), so a turn reads
+    /// only the files changed since the last instead of the whole working folder. One for the
+    /// gateway, as every session's turns index the same folder. A turn takes it until it ends
+    /// ([`Turn::run_agent`]), so no other turn refreshes it whilst that turn reads it; a turn
+    /// that overlaps builds its own.
+    code_index: Mutex<Option<Arc<Mutex<CodeIndex>>>>,
 }
 
 /// A prompt taken for a session: its turn started, or it waits behind the running turn.
@@ -408,12 +565,29 @@ impl Chat {
             turns: Arc::new(Semaphore::new(MAX_TURNS)),
             write_timeout: WRITE_TIMEOUT,
             private_launch: false,
+            workspace_dir: None,
             replay_epoch: uuid::Uuid::new_v4().simple().to_string().into(),
             keys: model::Keys::at_start_up(&home),
             home,
             admissions: OnceLock::new(),
             tools: OnceLock::new(),
+            revocation_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            pty: pty_manager::PtyManager::default(),
+            catalog_watchers: hello_catalog::CatalogWatchers::default(),
+            code_index: Mutex::default(),
         }
+    }
+
+    /// Returns the shared live revocation generation counter enforced by gateway auth gates.
+    pub(crate) fn revocation_generation(&self) -> Arc<std::sync::atomic::AtomicU64> {
+        Arc::clone(&self.revocation_gen)
+    }
+
+    /// Advances the live revocation generation, immediately invalidating older caller gates.
+    pub fn bump_revocation_generation(&self) -> u64 {
+        self.revocation_gen
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1
     }
 
     /// Identifies this process's event numbering (`gateway.ready`'s `replay_epoch`).
@@ -481,15 +655,28 @@ impl Chat {
                 } else {
                     queue.push_back(Queued {
                         owner: NO_CONNECTION,
+                        allow_workspace_instructions: false,
                         text: row.text,
                         images: row.images.unwrap_or_default(),
                         admission: admission.map(Box::new),
                         receipt: row.admission_id,
+                        turn_config: Box::new(defaults::TurnModelConfig {
+                            model: row.model,
+                            reasoning_effort: row.reasoning_effort,
+                            settings_revision: row.settings_revision,
+                        }),
                     });
                 }
             }
-            let session = self.new_session();
-            session.set_model(model);
+            let session = self.restore_session(&id);
+            // Only backfill a legacy queued model when no persisted desktop_session_defaults row
+            // exists yet (settings_revision == 0); an explicit model=NULL override stays cleared.
+            if session.defaults().settings_revision == 0
+                && session.model().is_none()
+                && model.is_some()
+            {
+                session.set_model(model);
+            }
             let waiting = session.recover(admitted, generation, unknown, queue);
             self.lock_sessions()
                 .insert(id.clone(), Arc::clone(&session));
@@ -503,8 +690,43 @@ impl Chat {
         LiveSession::new(Arc::clone(&self.budget))
     }
 
+    /// Creates a [`LiveSession`] for `id` and hydrates any persisted session defaults from SQLite.
+    pub(super) fn new_session_for(&self, id: &str) -> Arc<LiveSession> {
+        let session = self.new_session();
+        if let Some(store) = self.admissions.get() {
+            match store.load_session_defaults(id) {
+                Ok(Some(defaults)) => session.set_defaults(defaults),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!("could not restore session defaults for {id}: {error}");
+                }
+            }
+        }
+        session
+    }
+
+    fn new_session_with_policy(&self, id: &str, allow: bool) -> Arc<LiveSession> {
+        let session = self.new_session_for(id);
+        session.set_allow_workspace_instructions(allow);
+        if let Some(store) = self.admissions.get() {
+            store.set_workspace_policy(id, allow);
+        }
+        session
+    }
+
+    pub(super) fn restore_session(&self, id: &str) -> Arc<LiveSession> {
+        let allow = self
+            .admissions
+            .get()
+            .is_some_and(|store| store.workspace_policy(id));
+        let session = self.new_session_for(id);
+        session.set_allow_workspace_instructions(allow);
+        session
+    }
     /// Stops streaming to connection `id`, which has closed.
     pub(crate) fn disconnect(&self, id: u64) {
+        self.pty.detach_conn(id);
+        self.catalog_watchers.detach(id);
         let sessions: Vec<Arc<LiveSession>> = self.lock_sessions().values().cloned().collect();
         for session in sessions {
             session.unsubscribe(id);
@@ -529,6 +751,12 @@ impl Chat {
     /// never from anything a client sends.
     pub fn with_private_launch(mut self) -> Self {
         self.private_launch = true;
+        self
+    }
+
+    /// Sets the workspace directory used when local `host_read` sessions pin project instructions.
+    pub fn with_workspace_dir(mut self, dir: PathBuf) -> Self {
+        self.workspace_dir = Some(dir);
         self
     }
 
@@ -562,6 +790,11 @@ impl Chat {
                 return ready(Err(refused));
             }
         }
+        if let Ok(map) = &params {
+            if let Err(error) = conn.authorize(method, map) {
+                return ready(Err(error));
+            }
+        }
         let canonical = conn.canonical.then_some(canonical::METHODS);
         let handler = canonical
             .into_iter()
@@ -569,12 +802,7 @@ impl Chat {
             .flatten()
             .find(|(name, _)| *name == method);
         let Some((_, handler)) = handler else {
-            return ready(Err((
-                METHOD_NOT_FOUND,
-                // Upstream's text (tui_gateway/contracts/registry.py), which the desktop
-                // matches to tell a method this backend lacks from one that failed.
-                format!("unknown method: {method} \u{2014} not available on this Hermes backend"),
-            )));
+            return ready(Err(unknown_method(method)));
         };
         match params {
             Ok(params) => handler(Request {
@@ -617,7 +845,7 @@ impl Chat {
 
     fn create(&self, conn: &Conn) -> Value {
         let id = uuid::Uuid::new_v4().to_string();
-        let session = self.new_session();
+        let session = self.new_session_with_policy(&id, conn.allows_workspace_instructions());
         session.subscribe(conn.id, &conn.outbox);
         self.lock_sessions().insert(id.clone(), session);
         json!({
@@ -808,18 +1036,18 @@ impl Chat {
         );
         let prompt = Queued {
             owner: conn.id,
+            allow_workspace_instructions: conn.allows_workspace_instructions(),
             text,
             images,
             admission: admission.map(Box::new),
             receipt,
+            turn_config: Box::default(),
         };
         let slot = || Arc::clone(&self.turns).try_acquire_owned().ok();
-        // Written under the session's lock, which `config.set model` takes to record its
-        // choice: the model read here is the one the session has when the prompt is recorded.
+        // Written under the session's lock, which `session.defaults.update` and `config.set model`
+        // take: `prompt.turn_config` holds the immutable snapshot captured at admission time.
         let record = |prompt: &Queued, sequence, generation| match self.admissions.get() {
-            Some(store) => {
-                store.insert(id, prompt, sequence, generation, session.model().as_deref())
-            }
+            Some(store) => store.insert(id, prompt, sequence, generation, &prompt.turn_config),
             None => Ok(()),
         };
         let (refused, prompt) = match blocking(|| session.admit(slot, prompt, record)) {
@@ -836,7 +1064,7 @@ impl Chat {
                 });
             }
             Ok(Admitted::Queued { sequence }) => return Ok(Taken::Queued { sequence }),
-            Err(refusal) => refusal,
+            Err(refusal) => *refusal,
         };
         // Refused: the images wait for the next prompt again.
         session.images().splice(0..0, prompt.images);
@@ -890,10 +1118,14 @@ impl Chat {
                             break None;
                         }
                         // The prompt was accepted, so it waits for a slot rather than failing.
-                        Next::Wait => match Arc::clone(&chat.turns).acquire_owned().await {
-                            Ok(permit) => slot = Some(permit),
-                            Err(_) => break None,
-                        },
+                        Next::Wait => {
+                            slot = Some(
+                                Arc::clone(&chat.turns)
+                                    .acquire_owned()
+                                    .await
+                                    .expect("turns semaphore is never closed"),
+                            )
+                        }
                     }
                 };
                 let Some((prompt, slot)) = next.take() else {
@@ -902,7 +1134,7 @@ impl Chat {
                 // Recorded as started before it runs, so a gateway that stops during the turn
                 // is never taken to have left it waiting.
                 match chat
-                    .record(&prompt.receipt, "started", prompt.generation())
+                    .record(&prompt.receipt, "started", prompt.generation(), None)
                     .await
                 {
                     Ok(()) => next = Some((prompt, slot)),
@@ -911,7 +1143,7 @@ impl Chat {
                         let payload =
                             not_run("the prompt was not run: its start was not recorded".into());
                         chat.turn(&id, &prompt, None)
-                            .finish(&session, payload)
+                            .finish(&session, payload, None)
                             .await;
                     }
                 }
@@ -932,8 +1164,10 @@ impl Chat {
             turn_id: uuid::Uuid::new_v4().simple().to_string(),
             slot: slot.map(Arc::new),
             owner: prompt.owner,
+            allow_workspace_instructions: prompt.allow_workspace_instructions,
             admission: prompt.admission.as_deref().cloned(),
             receipt: prompt.receipt.clone(),
+            turn_config: (*prompt.turn_config).clone(),
         }
     }
 
@@ -954,7 +1188,7 @@ impl Chat {
         let task = tokio::spawn(turn.run(prompt.text, prompt.images, Arc::clone(session)));
         if task.await.is_err() {
             let payload = not_run("the turn stopped unexpectedly".into());
-            report.finish(session, payload).await;
+            report.finish(session, payload, None).await;
         }
     }
 
@@ -964,6 +1198,7 @@ impl Chat {
         receipt: &str,
         status: &'static str,
         generation: Option<u64>,
+        reason: Option<&'static str>,
     ) -> Result<(), String> {
         let Some(store) = self.admissions.get().cloned() else {
             return Ok(());
@@ -971,7 +1206,7 @@ impl Chat {
         let receipt = receipt.to_string();
         // Not behind the sessions database's writes: the admissions are a database of their own.
         tokio::task::spawn_blocking(move || {
-            store.set(&receipt, status, generation)?;
+            store.set(&receipt, status, generation, reason)?;
             if status != "started" {
                 tidy(&store);
             }
@@ -1124,12 +1359,12 @@ fn keep_words(rows: &mut [Message]) {
         .rev()
         .filter(|row| row.role == MessageRole::User)
     {
-        let parts = row
+        if let Some(parts) = row
             .content
             .as_deref()
             .and_then(|content| content.trim().strip_prefix(PARTS_PREFIX))
-            .and_then(|json| serde_json::from_str::<Vec<Value>>(json).ok());
-        if let Some(parts) = parts {
+            .and_then(|json| serde_json::from_str::<Vec<Value>>(json).ok())
+        {
             let text: Vec<&str> = parts
                 .iter()
                 .filter(|part| part["type"] == "text")
@@ -1203,10 +1438,14 @@ struct Turn {
     slot: Option<Arc<OwnedSemaphorePermit>>,
     /// The connection that prompted the turn.
     owner: u64,
+    /// Whether the prompting connection may read/pin workspace project instructions.
+    allow_workspace_instructions: bool,
     /// Set on the canonical wire.
     admission: Option<Admission>,
     /// Its admission's row in the store.
     receipt: String,
+    /// Immutable model and reasoning-effort snapshot captured when this turn was admitted.
+    turn_config: defaults::TurnModelConfig,
 }
 
 impl Turn {
@@ -1246,18 +1485,18 @@ impl Turn {
         if text == admissions_tests::PANIC_TURN {
             panic!("a turn that panics");
         }
-        let streamed = Arc::new(Mutex::new(Streamed::default()));
         let started = std::time::Instant::now();
-        let asked = self.ask(text, images, session, &streamed).await;
+        let mut publication = None;
+        let asked = self.ask(text, images, session, &mut publication).await;
         // A command approval granted before this turn began lapses with it.
         gateway_approval::end_turn(session.approval_key(), started);
         let payload = match asked {
             Ok((reply, None)) => json!({"text": reply, "status": "complete"}),
             Ok((reply, Some(warning))) => {
-                json!({"text": reply, "status": "complete", "warning": warning})
+                json!({"text": reply, "status": "complete", "warning": warning, "reply_saved": false})
             }
             Err(error) => {
-                let streamed = streamed_text(&streamed);
+                let streamed = session.streamed_text();
                 interrupt::stopped(&error, &streamed).unwrap_or_else(|| {
                     json!({
                         "text": streamed,
@@ -1268,17 +1507,29 @@ impl Turn {
                 })
             }
         };
-        self.finish(session, payload).await;
+        self.finish(session, payload, publication).await;
     }
 
     /// Ends the turn with `payload`: records its outcome, then sends `message.complete`.
-    async fn finish(mut self, session: &LiveSession, mut payload: Value) {
+    async fn finish<'a>(
+        mut self,
+        session: &'a LiveSession,
+        mut payload: Value,
+        publication: Option<tokio::sync::MutexGuard<'a, ()>>,
+    ) {
+        // An early failure, rejected queued start or panic never reached the
+        // transcript write. Its receipt and final events still share a cursor.
+        let _publication = match publication {
+            Some(guard) => guard,
+            None => session.publication.lock().await,
+        };
         let outcome = if payload["status"] == "complete" {
             "completed"
         } else {
             "failed"
         };
-        if let Err(error) = self.chat.record(&self.receipt, outcome, None).await {
+        let reason = (payload["reply_saved"] == false).then_some(admissions::UNSAVED_REPLY);
+        if let Err(error) = self.chat.record(&self.receipt, outcome, None, reason).await {
             // Left `started`: a gateway that starts again reports it `unknown`.
             tracing::warn!("the outcome of a desktop turn was not recorded: {error}");
         }
@@ -1301,17 +1552,45 @@ impl Turn {
         }
     }
 
+    // Keep the prompt and any reply already streamed, even on failure. The
+    // caller holds the publication lock until the terminal event is recorded.
+    async fn save_failed_turn(
+        &self,
+        mut transcript: Vec<Message>,
+        model: String,
+        partial: String,
+        error: String,
+    ) -> String {
+        if !partial.is_empty() {
+            transcript.push(Message::assistant(partial));
+        }
+        let id = self.id.clone();
+        let saved = self
+            .chat
+            .write_store(move |store| {
+                store.persist_session(&id, &transcript, Some(&model), Some("desktop"), None, None)
+            })
+            .await
+            .and_then(|saved| saved.map_err(|e| e.to_string()));
+        match saved {
+            Ok(()) => error,
+            Err(e) => format!("{error} (the prompt was not saved: {e})"),
+        }
+    }
+
     /// Runs the turn; returns the reply and a warning when it could not be saved.
-    async fn ask(
+    async fn ask<'a>(
         &self,
         text: String,
         images: Vec<StagedImage>,
-        session: &Arc<LiveSession>,
-        streamed: &Arc<Mutex<Streamed>>,
+        session: &'a Arc<LiveSession>,
+        publication: &mut Option<tokio::sync::MutexGuard<'a, ()>>,
     ) -> Result<(String, Option<String>), String> {
-        // The session's own choice (`config.set model`), else the gateway's.
-        let model = session
-            .model()
+        // Use the immutable model snapshot captured at prompt admission, else the gateway's.
+        let model = self
+            .turn_config
+            .model
+            .clone()
             .or_else(|| self.chat.model().map(str::to_string))
             .ok_or("no model is configured: run `hermes model`")?;
         let sent_images = !images.is_empty();
@@ -1345,45 +1624,26 @@ impl Turn {
         let answered = match content {
             Ok(content) => {
                 messages.push(Message::user(content));
-                self.run_agent(&model, messages, session, streamed).await
+                self.run_agent(&model, messages, session).await
             }
             Err(error) => Err(error),
         };
+        // A partial reply is also saved on failure. Keep the transcript, the
+        // admission receipt and the replay cursor together through finish().
+        *publication = Some(session.publication.lock().await);
         let mut result = match answered {
             Ok(result) => result,
             Err(error) => {
-                // As upstream keeps the user's row once a prompt is admitted, a failed turn
-                // keeps the prompt and what streamed, for the transcript and the next turn.
-                let partial = streamed_text(streamed);
-                if !partial.is_empty() {
-                    transcript.push(Message::assistant(partial));
-                }
-                let (id, model) = (self.id.clone(), model.clone());
-                let saved = self
-                    .chat
-                    .write_store(move |store| {
-                        store.persist_session(
-                            &id,
-                            &transcript,
-                            Some(&model),
-                            Some("desktop"),
-                            None,
-                            None,
-                        )
-                    })
-                    .await
-                    .and_then(|saved| saved.map_err(|e| e.to_string()));
-                return Err(match saved {
-                    Ok(()) => error,
-                    Err(e) => format!("{error} (the prompt was not saved: {e})"),
-                });
+                let partial = session.streamed_text();
+                return Err(self
+                    .save_failed_turn(transcript, model, partial, error)
+                    .await);
             }
         };
         if sent_images {
-            keep_words(&mut result.messages);
-            for replaced in &mut result.compressed_transcripts {
-                keep_words(replaced);
-            }
+            std::iter::once(&mut result.messages)
+                .chain(&mut result.compressed_transcripts)
+                .for_each(|rows| keep_words(rows));
         }
         let stopped = result.interrupted;
         if stopped {
@@ -1391,12 +1651,28 @@ impl Turn {
         }
         let reply = hermes_app_runtime::assistant_reply_from_result(&result);
         let id = self.id.clone();
+        let allow_ctx =
+            self.allow_workspace_instructions && session.allows_workspace_instructions();
         let unsaved = self
             .chat
             .write_store(move |store| {
-                store
-                    .persist_agent_result(&id, &result, Some(&model), Some("desktop"))
-                    .map_err(|e| e.to_string())
+                if allow_ctx {
+                    store
+                        .persist_agent_result(&id, &result, Some(&model), Some("desktop"))
+                        .map_err(|e| e.to_string())
+                } else {
+                    // Restricted turns must not overwrite a session's pinned privileged system prompt.
+                    store
+                        .persist_session_after_compression(
+                            &id,
+                            &result.compressed_transcripts,
+                            &result.messages,
+                            Some(&model),
+                            Some("desktop"),
+                            None,
+                        )
+                        .map_err(|e| e.to_string())
+                }
             })
             .await
             .and_then(|saved| saved)
@@ -1422,46 +1698,77 @@ impl Turn {
         model: &str,
         messages: Vec<Message>,
         session: &Arc<LiveSession>,
-        streamed: &Arc<Mutex<Streamed>>,
     ) -> Result<AgentResult, String> {
-        let (agent, offered, unfinished) = self.prepare(model, session).await?;
-        let run = self.answer(&agent, messages, offered, session, streamed);
+        let (agent, offered, unfinished, code_index) = self.prepare(model, session).await?;
+        let run = self.answer(&agent, messages, offered, session);
         let answered = interrupt::unless_stopped(session, &agent.interrupt, run).await;
         unfinished.close(|payload| {
             self.emit(session, "tool.complete", payload, None);
         });
+        *self
+            .chat
+            .code_index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = code_index;
         answered
     }
 
-    /// The turn's agent, with its tools ([`tools`]), the schemas its model is offered, and the
-    /// calls its tools start and have not finished. The agent starts no review agent once the
+    /// The turn's agent, with its tools ([`tools`]), the schemas its model is offered, the
+    /// calls its tools start and have not finished, and the code index it took ([`Chat`]). The agent starts no review agent once the
     /// turn ends: that would run the turn's tools unseen, and no stop could end it.
     async fn prepare(
         &self,
         model: &str,
         session: &Arc<LiveSession>,
-    ) -> Result<(AgentLoop, Vec<ToolSchema>, tools::Unfinished), String> {
+    ) -> Result<
+        (
+            AgentLoop,
+            Vec<ToolSchema>,
+            tools::Unfinished,
+            Option<Arc<Mutex<CodeIndex>>>,
+        ),
+        String,
+    > {
         let chat = &self.chat;
         // The gateway's configuration, with a key changed since start-up.
         let config = chat.turn_config(model)?;
-        let mut agent_config = hermes_app_runtime::build_agent_config(&config, model);
+        let mut agent_config = hermes_app_runtime::build_agent_config_with_reasoning(
+            &config,
+            model,
+            self.turn_config.reasoning_effort.as_deref(),
+        );
         agent_config.session_id = Some(self.id.clone());
         agent_config.background_review_enabled = false;
-        let home = chat.home.clone();
-        let agent_config = tokio::task::spawn_blocking(move || {
-            AgentLoop::hydrate_stored_system_prompt_from_hermes_home(&mut agent_config, &home)
-                .map(|()| agent_config)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+        let allow_ctx =
+            self.allow_workspace_instructions && session.allows_workspace_instructions();
+        let agent_config = if allow_ctx {
+            agent_config.workspace_dir = chat.workspace_dir.clone();
+            let home = chat.home.clone();
+            tokio::task::spawn_blocking(move || {
+                AgentLoop::hydrate_stored_system_prompt_from_hermes_home(&mut agent_config, &home)
+                    .map(|()| agent_config)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?
+        } else {
+            agent_config.skip_context_files = true;
+            agent_config.workspace_dir = None;
+            agent_config
+        };
         let provider = hermes_provider_runtime::build_provider(&config, model);
         let stop = InterruptController::new();
         let turn_tools = tools::for_turn(chat.gateway_tools(), &config, self, session, &stop);
         let tools = Arc::new(turn_tools.agent);
         let mut agent = AgentLoop::with_interrupt(agent_config, tools, provider, stop);
+        let kept = chat
+            .code_index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let code_index = agent.reuse_code_index(kept);
         agent.callbacks = Arc::new(turn_tools.callbacks);
-        Ok((agent, turn_tools.offered, turn_tools.unfinished))
+        Ok((agent, turn_tools.offered, turn_tools.unfinished, code_index))
     }
 
     /// `agent`'s run over `messages`, offering `offered` and streaming the reply as it comes.
@@ -1471,13 +1778,11 @@ impl Turn {
         messages: Vec<Message>,
         offered: Vec<ToolSchema>,
         session: &Arc<LiveSession>,
-        streamed: &Arc<Mutex<Streamed>>,
     ) -> Result<AgentResult, String> {
         let delta = DeltaSink {
             id: self.id.clone(),
             turn_id: self.turn_id.clone(),
             session: Arc::clone(session),
-            streamed: Arc::clone(streamed),
             admission: self.admission.clone(),
         };
         let on_chunk: Box<dyn Fn(StreamChunk) + Send + Sync> =
@@ -1502,21 +1807,12 @@ fn without_blank_reply(messages: &mut Vec<Message>) {
     }
 }
 
-fn streamed_text(streamed: &Mutex<Streamed>) -> String {
-    streamed
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .text
-        .clone()
-}
-
 /// Sends each streamed piece of the reply as `message.delta`, stamped with the turn, segment
 /// and UTF-16 offset the desktop uses to drop a piece it already has.
 struct DeltaSink {
     id: String,
     turn_id: String,
     session: Arc<LiveSession>,
-    streamed: Arc<Mutex<Streamed>>,
     admission: Option<Admission>,
 }
 
@@ -1529,17 +1825,10 @@ impl DeltaSink {
         else {
             return;
         };
-        let offset = {
-            let mut streamed = self.streamed.lock().unwrap_or_else(|e| e.into_inner());
-            let offset = streamed.units;
-            streamed.units += text.encode_utf16().count();
-            streamed.text.push_str(&text);
-            offset
-        };
         let mut params = json!({
             "type": "message.delta",
             "session_id": self.id,
-            "payload": {"text": text, "turn_id": self.turn_id, "segment": 0, "offset": offset},
+            "payload": {"text": text, "turn_id": self.turn_id, "segment": 0},
         });
         if let Some(admission) = &self.admission {
             admission.stamp(&mut params);
@@ -1817,5 +2106,318 @@ mod tests {
         assert!(!valid_session_id("../state"));
         assert!(!valid_session_id("a b"));
         assert!(!valid_session_id(&"a".repeat(MAX_SESSION_ID + 1)));
+    }
+
+    fn test_turn(chat: &Arc<Chat>, id: &str) -> Turn {
+        Turn {
+            chat: Arc::clone(chat),
+            id: id.to_owned(),
+            turn_id: "t1".into(),
+            slot: None,
+            owner: 1,
+            allow_workspace_instructions: false,
+            admission: None,
+            receipt: String::new(),
+            turn_config: defaults::TurnModelConfig::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn early_failure_cannot_publish_inside_a_resume_snapshot() {
+        use futures::FutureExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let chat = Arc::new(Chat::new(GatewayConfig {
+            home_dir: Some(home.path().to_string_lossy().into_owned()),
+            model: None,
+            ..GatewayConfig::default()
+        }));
+        let session = chat.new_session();
+        let reading = session.publication.lock().await;
+        let turn = test_turn(&chat, "early");
+        let mut run = Box::pin(turn.run("hello".into(), Vec::new(), Arc::clone(&session)));
+        assert!(run.as_mut().now_or_never().is_none());
+        let before = session.events_since(0);
+        assert_eq!(before.events.len(), 1);
+        assert_eq!(before.events[0]["type"], "message.start");
+        drop(reading);
+        run.await;
+        let after = session.events_since(before.latest_seq);
+        assert_eq!(after.events.len(), 1);
+        assert_eq!(after.events[0]["type"], "message.complete");
+        assert_eq!(after.events[0]["payload"]["status"], "error");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attach_events_since_and_partial_error_edge_cases() {
+        let home = tempfile::tempdir().unwrap();
+        let chat = chat_in(home.path());
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, false);
+        let id = chat.create(&conn)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // events_since with absent, null, empty, and non-string session_id across caller modes.
+        for payload in [
+            json!({}),
+            json!({"session_id": null}),
+            json!({"session_id": ""}),
+        ] {
+            let empty = chat
+                .call(&conn, "session.events.since", payload)
+                .await
+                .unwrap();
+            assert_eq!(empty["events"], json!([]));
+        }
+        let bad = chat
+            .call(&conn, "session.events.since", json!({"session_id": 123}))
+            .await
+            .unwrap_err();
+        assert_eq!(bad.0, INVALID_PARAMS);
+
+        let mut non_string_sid = Map::new();
+        non_string_sid.insert("session_id".into(), json!(123));
+        let req = Request {
+            chat: Arc::clone(&chat),
+            conn: conn.clone(),
+            params: non_string_sid.clone(),
+        };
+        assert_eq!(events_since(&req).unwrap_err().0, INVALID_PARAMS);
+        assert_eq!(chat.attach(&non_string_sid).unwrap_err().0, INVALID_PARAMS);
+        assert_eq!(
+            chat.attach_image(&non_string_sid).unwrap_err().0,
+            INVALID_PARAMS
+        );
+        assert_eq!(turn_request(&non_string_sid).unwrap_err().0, INVALID_PARAMS);
+        let (canon_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let canon_conn = Conn::new(2, canon_tx, true);
+        assert!(chat
+            .call(&canon_conn, "session.events.since", json!({}))
+            .await
+            .is_err());
+        let (rest_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut restricted_caller =
+            crate::rpc_authorize::RpcCallerPolicy::for_gateway_connection(true, 0);
+        restricted_caller.allowed_sessions = Some(std::collections::BTreeSet::from([id.clone()]));
+        let restricted_conn = Conn::with_gate(
+            3,
+            rest_tx,
+            false,
+            crate::rpc_authorize::RpcAuthGate::new(
+                restricted_caller,
+                Arc::default(),
+                Arc::new(|| 0),
+            ),
+        );
+        assert!(chat
+            .call(&restricted_conn, "session.events.since", json!({}))
+            .await
+            .is_err());
+        let (noscope_tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut noscope_caller =
+            crate::rpc_authorize::RpcCallerPolicy::for_gateway_connection(true, 0);
+        noscope_caller.scopes.clear();
+        let noscope_conn = Conn::with_gate(
+            4,
+            noscope_tx,
+            false,
+            crate::rpc_authorize::RpcAuthGate::new(noscope_caller, Arc::default(), Arc::new(|| 0)),
+        );
+        assert!(chat
+            .call(&noscope_conn, "session.events.since", json!({}))
+            .await
+            .is_err());
+
+        // file.attach on multi-threaded runtime with explicit name.
+        let attached = chat
+            .call(
+                &conn,
+                "file.attach",
+                json!({
+                    "session_id": id,
+                    "name": "note.txt",
+                    "data_url": "data:text/plain;base64,SGVsbG8="
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(attached["attached"], true);
+        if let Some(path) = attached["path"].as_str() {
+            let _ = std::fs::remove_file(path);
+        }
+
+        // image.attach_bytes on multi-threaded runtime: too large, full session bytes, write failure.
+        let huge = "A".repeat((MAX_IMAGE_BYTES / 3 + 1) * 4);
+        let err = chat
+            .call(
+                &conn,
+                "image.attach_bytes",
+                json!({"session_id": id, "content_base64": huge}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, IMAGE_TOO_LARGE);
+
+        let session = chat.lock_sessions().get(&id).cloned().unwrap();
+        let filler = StagedImage {
+            path: home.path().join("filler.png"),
+            mime: "image/png",
+            bytes: MAX_STAGED_BYTES,
+        };
+        assert!(session.stage_image(filler).is_ok());
+        let err = chat
+            .call(
+                &conn,
+                "image.attach_bytes",
+                json!({"session_id": id, "content_base64": "iVBORw0KGgoB"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, IMAGE_TOO_LARGE);
+
+        let write_home = tempfile::tempdir().unwrap();
+        let write_chat = chat_in(write_home.path());
+        let wid = write_chat.create(&conn)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        std::fs::write(write_home.path().join("images"), "not-a-dir").unwrap();
+        let err = write_chat
+            .call(
+                &conn,
+                "image.attach_bytes",
+                json!({"session_id": wid, "content_base64": "iVBORw0KGgoB"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, IMAGE_WRITE_FAILED);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_waits_for_a_failed_turn_to_publish_its_partial_reply() {
+        let home = tempfile::tempdir().unwrap();
+        let chat = chat_in(home.path());
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, false);
+        let (canon_tx, _canonical) = tokio::sync::mpsc::unbounded_channel();
+        let canon_conn = Conn::new(2, canon_tx, true);
+        let id = chat.create(&conn)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let session = chat.lock_sessions().get(&id).cloned().unwrap();
+
+        // Partial streamed text is persisted on a failed turn.
+        session.publish(
+            json!({"type":"message.delta", "payload":{"text":"partial"}}),
+            None,
+        );
+        let turn = test_turn(&chat, &id);
+        let mut publication = None;
+        assert!(turn
+            .ask("hello".into(), Vec::new(), &session, &mut publication)
+            .await
+            .is_err());
+        let saved = chat.history(&id).unwrap().unwrap();
+        for (role, text) in [("user", "hello"), ("assistant", "partial")] {
+            let rows = saved
+                .iter()
+                .filter(|m| m["role"] == role && m["content"] == text);
+            assert_eq!(rows.count(), 1, "{saved:?}");
+        }
+
+        // Force a resume after the database write but before the final event.
+        // Reading these rows with the previous cursor would replay the reply.
+        use futures::FutureExt as _;
+        let mut resume = chat.call(&canon_conn, "session.resume", json!({"session_id": id}));
+        assert!(resume.as_mut().now_or_never().is_none());
+        let other_id = chat.create(&conn)["session_id"].clone();
+        let other = chat.call(
+            &canon_conn,
+            "session.resume",
+            json!({"session_id": other_id}),
+        );
+        assert!(other.now_or_never().unwrap().is_ok());
+        turn.finish(
+            &session,
+            json!({"text":"partial", "status":"error"}),
+            publication,
+        )
+        .await;
+        let snapshot = resume.await.unwrap();
+        assert_eq!(snapshot["messages"], json!(saved));
+        assert_eq!(snapshot["last_sequence"], session.status(&id).0 .1);
+        assert!(snapshot["last_sequence"].as_u64().unwrap() > 0);
+    }
+
+    #[tokio::test]
+    async fn invalid_session_id_params_keep_words_and_unsaved_failed_turn() {
+        let home = tempfile::tempdir().unwrap();
+        let chat = chat_in(home.path());
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, false);
+
+        for method in [
+            "session.events.since",
+            "file.attach",
+            "image.attach_bytes",
+            "prompt.submit",
+            "session.status",
+            "session.resume",
+        ] {
+            let err = chat
+                .call(&conn, method, json!({"session_id": 123}))
+                .await
+                .unwrap_err();
+            assert_eq!(err.0, INVALID_PARAMS, "{method}: {}", err.1);
+        }
+
+        let err = chat
+            .call(&conn, "session.status", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, SESSION_NOT_FOUND, "{}", err.1);
+        let err = chat
+            .call(&conn, "session.resume", json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, 4006, "{}", err.1);
+
+        let mut plain = vec![Message::user("plain text without image parts")];
+        keep_words(&mut plain);
+        assert_eq!(
+            plain[0].content.as_deref(),
+            Some("plain text without image parts")
+        );
+
+        // Failed turn when the sessions database rejects inserts reports the save error.
+        {
+            let broken_home = tempfile::tempdir().unwrap();
+            let db_path = broken_home.path().join("sessions.db");
+            hermes_agent::SessionPersistence::new(broken_home.path())
+                .ensure_db()
+                .unwrap();
+            let broken_chat = chat_in(broken_home.path());
+            let bid = broken_chat.create(&conn)["session_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let bsession = broken_chat.lock_sessions().get(&bid).cloned().unwrap();
+            let db_conn = rusqlite::Connection::open(&db_path).unwrap();
+            db_conn
+                .execute_batch(
+                    "CREATE TRIGGER block_msg_insert BEFORE INSERT ON messages
+                     BEGIN SELECT RAISE(ABORT, 'read-only'); END;",
+                )
+                .unwrap();
+            drop(db_conn);
+            let turn = test_turn(&broken_chat, &bid);
+            let err = turn
+                .ask("hello".into(), Vec::new(), &bsession, &mut None)
+                .await
+                .unwrap_err();
+            assert!(err.contains("the prompt was not saved:"), "{err}");
+        }
     }
 }

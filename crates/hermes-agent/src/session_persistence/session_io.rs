@@ -10,7 +10,15 @@ impl SessionPersistence {
         system_prompt: Option<&str>,
     ) -> Result<(), AgentError> {
         self.write_session(|tx| {
-            Self::upsert_session(tx, session_id, messages, model, platform, title, system_prompt)
+            Self::upsert_session(
+                tx,
+                session_id,
+                messages,
+                model,
+                platform,
+                title,
+                system_prompt,
+            )
         })
     }
 
@@ -34,7 +42,13 @@ impl SessionPersistence {
         system_prompt: Option<&str>,
     ) -> Result<(), AgentError> {
         self.persist_session_with_capture(
-            session_id, compressed, messages, model, platform, system_prompt, |_, _| Ok(()),
+            session_id,
+            compressed,
+            messages,
+            model,
+            platform,
+            system_prompt,
+            |_, _| Ok(()),
         )
     }
 
@@ -385,20 +399,15 @@ impl SessionPersistence {
                     )));
                 }
             };
-            let candidates = match stmt.query_map(rusqlite::params![current.as_str()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            }) {
-                Ok(candidates) => candidates,
-                Err(e) => {
-                    return Err(AgentError::Io(format!(
-                        "Failed to resolve compression tip: {e}"
-                    )));
-                }
-            };
+            let candidates = stmt
+                .query_map(rusqlite::params![current.as_str()], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .map_err(|e| AgentError::Io(format!("Failed to resolve compression tip: {e}")))?;
             let mut next = None;
             for candidate in candidates {
                 let (child_id, model_config, platform) = candidate.map_err(|e| {
@@ -476,6 +485,24 @@ impl SessionPersistence {
         let mut conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
 
+        Self::rewind_active_user_turns_on_conn(
+            &mut conn,
+            session_id,
+            expected_active_user_turns,
+            expected_target_content,
+            user_turns_back,
+            record,
+        )
+    }
+
+    pub(super) fn rewind_active_user_turns_on_conn(
+        conn: &mut rusqlite::Connection,
+        session_id: &str,
+        expected_active_user_turns: Option<usize>,
+        expected_target_content: Option<Option<&str>>,
+        user_turns_back: usize,
+        record: impl FnOnce(&rusqlite::Transaction<'_>, &str, i64) -> Result<(), AgentError>,
+    ) -> Result<Option<RewindOutcome>, AgentError> {
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|e| AgentError::Io(format!("Failed to open rewind transaction: {e}")))?;
@@ -817,53 +844,25 @@ impl SessionPersistence {
 
     /// Load a previous session from SQLite.
     pub fn load_session(&self, session_id: &str) -> Result<Vec<Message>, AgentError> {
-        self.ensure_db()?;
-        let conn = Self::connect(&self.db_path)
-            .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-
-        let mut stmt = conn
-            .prepare(
-                "SELECT role, content, tool_call_id, name, tool_calls, reasoning_content
-                 FROM messages
-                 WHERE session_id = ?1 AND active = 1
-                 ORDER BY id ASC",
-            )
-            .map_err(|e| AgentError::Io(format!("Failed to prepare query: {e}")))?;
-
-        let messages = stmt
-            .query_map(rusqlite::params![session_id], |row| {
-                let role_str: String = row.get(0)?;
-                let content: Option<String> = row.get(1)?;
-                let tool_call_id: Option<String> = row.get(2)?;
-                let name: Option<String> = row.get(3)?;
-                let tool_calls_json: Option<String> = row.get(4)?;
-                let reasoning_content: Option<String> = row.get(5)?;
-
-                let role = match role_str.as_str() {
-                    "system" => MessageRole::System,
-                    "user" => MessageRole::User,
-                    "assistant" => MessageRole::Assistant,
-                    "tool" => MessageRole::Tool,
-                    _ => MessageRole::User,
-                };
-
-                let tool_calls = tool_calls_json.and_then(|json| serde_json::from_str(&json).ok());
-
-                Ok(Message {
-                    role,
-                    content,
-                    tool_calls,
-                    tool_call_id,
-                    name,
-                    reasoning_content,
-                    anthropic_content_blocks: None,
-                    cache_control: None,
-                })
-            })
-            .map_err(|e| AgentError::Io(format!("Failed to query messages: {e}")))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| AgentError::Io(format!("Failed to read messages: {e}")))?;
-
+        let mut messages = Vec::new();
+        self.visit_session_rows(session_id, |role, row| {
+            let content = row.get(1)?;
+            let tool_call_id = row.get(2)?;
+            let name = row.get(3)?;
+            let tool_calls_json: Option<String> = row.get(4)?;
+            let reasoning_content = row.get(5)?;
+            messages.push(Message {
+                role,
+                content,
+                tool_calls: tool_calls_json.and_then(|json| serde_json::from_str(&json).ok()),
+                tool_call_id,
+                name,
+                reasoning_content,
+                anthropic_content_blocks: None,
+                cache_control: None,
+            });
+            Ok(())
+        })?;
         Ok(messages)
     }
 }

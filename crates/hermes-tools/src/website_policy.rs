@@ -764,5 +764,17 @@ security:
                 .rule,
             "not_in_allowlist"
         );
+        let block = check_website_access_policy("https://other.example/", &policy).unwrap();
+        assert_eq!(block.to_json()["rule"], "not_in_allowlist");
+        assert_eq!(normalize_domain_rule("..."), None);
+
+        let non_str_shared = tmp.path().join("non_str.yaml");
+        std::fs::write(
+            &non_str_shared,
+            "security:\n  website_blocklist:\n    enabled: true\n    shared_files:\n      - 123\n",
+        )
+        .unwrap();
+        let bl = load_website_blocklist(Some(&non_str_shared)).unwrap();
+        assert!(bl.rules.is_empty());
     }
 }

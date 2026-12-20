@@ -123,13 +123,9 @@ fn route_health_tier_score_bands() {
 fn load_state_missing_file_returns_empty() {
     let dir = tempfile::tempdir().expect("tempdir");
     let p = dir.path().join("missing.json");
-    match load_route_learning_state_for_cli(&p) {
-        Ok(state) => {
-            assert_eq!(state.schema_version, 1);
-            assert!(state.entries.is_empty());
-        }
-        Err(_) => panic!("expected ok"),
-    }
+    let state = load_route_learning_state_for_cli(&p).expect("expected ok");
+    assert_eq!(state.schema_version, 1);
+    assert!(state.entries.is_empty());
 }
 
 #[test]
@@ -150,17 +146,13 @@ fn load_state_parses_valid_file() {
         }
     });
     std::fs::write(&p, serde_json::to_string(&body).expect("ser")).expect("write");
-    match load_route_learning_state_for_cli(&p) {
-        Ok(state) => {
-            assert_eq!(state.saved_at_unix_ms, 5);
-            assert_eq!(state.entries.len(), 1);
-            let s = state.entries.get("openai/gpt").expect("entry");
-            assert_eq!(s.samples, 7);
-            assert_eq!(s.updated_at_unix_ms, 42);
-            assert_eq!(s.consecutive_failures, 1);
-        }
-        Err(_) => panic!("expected ok"),
-    }
+    let state = load_route_learning_state_for_cli(&p).expect("expected ok");
+    assert_eq!(state.saved_at_unix_ms, 5);
+    assert_eq!(state.entries.len(), 1);
+    let s = state.entries.get("openai/gpt").expect("entry");
+    assert_eq!(s.samples, 7);
+    assert_eq!(s.updated_at_unix_ms, 42);
+    assert_eq!(s.consecutive_failures, 1);
 }
 
 #[test]
@@ -168,10 +160,11 @@ fn load_state_invalid_json_is_config_error() {
     let dir = tempfile::tempdir().expect("tempdir");
     let p = dir.path().join("route-learning.json");
     std::fs::write(&p, "not json {").expect("write");
-    match load_route_learning_state_for_cli(&p) {
-        Err(AgentError::Config(msg)) => assert!(msg.contains("parse")),
-        _ => panic!("expected config error"),
-    }
+    let err = load_route_learning_state_for_cli(&p).expect_err("expected config error");
+    assert!(
+        matches!(&err, AgentError::Config(msg) if msg.contains("parse")),
+        "got {err:?}"
+    );
 }
 
 #[test]
@@ -179,10 +172,11 @@ fn load_state_directory_is_io_error() {
     let dir = tempfile::tempdir().expect("tempdir");
     let p = dir.path().join("subdir");
     std::fs::create_dir_all(&p).expect("mkdir");
-    match load_route_learning_state_for_cli(&p) {
-        Err(AgentError::Io(msg)) => assert!(msg.contains("read")),
-        _ => panic!("expected io error"),
-    }
+    let err = load_route_learning_state_for_cli(&p).expect_err("expected io error");
+    assert!(
+        matches!(&err, AgentError::Io(msg) if msg.contains("read")),
+        "got {err:?}"
+    );
 }
 
 #[test]
@@ -286,38 +280,32 @@ fn autotune_plan_no_routes() {
     );
 }
 
+fn assert_config_err_contains(err: AgentError, needle: &str) {
+    assert!(
+        matches!(&err, AgentError::Config(msg) if msg.contains(needle)),
+        "expected Config error containing {needle:?}, got {err:?}"
+    );
+}
+
 #[test]
 fn run_route_learning_rejects_unknown_action() {
     let err = run_route_learning(test_cli(), Some("  Bogus ".to_string()), false)
         .expect_err("should fail");
-    match err {
-        AgentError::Config(msg) => {
-            assert!(msg.contains("route-learning: unsupported action 'bogus'"))
-        }
-        _ => panic!("expected config error"),
-    }
+    assert_config_err_contains(err, "route-learning: unsupported action 'bogus'");
 }
 
 #[test]
 fn run_route_health_rejects_unknown_action() {
     let err =
         run_route_health(test_cli(), Some("nope".to_string()), true).expect_err("should fail");
-    match err {
-        AgentError::Config(msg) => assert!(msg.contains("route-health: unsupported action 'nope'")),
-        _ => panic!("expected config error"),
-    }
+    assert_config_err_contains(err, "route-health: unsupported action 'nope'");
 }
 
 #[test]
 fn run_route_autotune_rejects_unknown_action() {
     let err = run_route_autotune(test_cli(), Some("WHAT".to_string()), false, false, false)
         .expect_err("should fail");
-    match err {
-        AgentError::Config(msg) => {
-            assert!(msg.contains("route-autotune: unsupported action 'what'"))
-        }
-        _ => panic!("expected config error"),
-    }
+    assert_config_err_contains(err, "route-autotune: unsupported action 'what'");
 }
 
 #[test]
@@ -326,10 +314,7 @@ fn run_incident_pack_missing_snapshot_errors() {
     let missing = dir.path().join("no-such-snapshot.json");
     let err = run_incident_pack(test_cli(), Some(missing.display().to_string()), None, false)
         .expect_err("should fail");
-    match err {
-        AgentError::Config(msg) => assert!(msg.contains("incident-pack snapshot not found")),
-        _ => panic!("expected config error"),
-    }
+    assert_config_err_contains(err, "incident-pack snapshot not found");
 }
 
 #[test]
@@ -338,4 +323,81 @@ fn route_autotune_state_path_is_under_logs() {
     let p = route_autotune_state_path_for_cli(&cli);
     assert!(p.ends_with(std::path::Path::new("logs").join("route-autotune.json")));
     assert_eq!(p.parent(), route_health_state_path_for_cli(&cli).parent());
+}
+
+fn cli_in_dir(dir: &std::path::Path) -> Cli {
+    <Cli as clap::Parser>::try_parse_from(["reformed", "--config-dir", dir.to_str().unwrap()])
+        .expect("parse cli")
+}
+
+fn write_learning_entry(cli: &Cli, success_rate: f64, latency_ms: f64, failures: u32) {
+    let path = route_learning_state_path_for_cli(cli);
+    ensure_parent_dir(&path).unwrap();
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+    let body = serde_json::json!({
+        "schema_version": 1,
+        "saved_at_unix_ms": now_ms,
+        "entries": {
+            "openai/gpt": {
+                "samples": 10,
+                "updated_at_unix_ms": now_ms,
+                "success_rate": success_rate,
+                "avg_latency_ms": latency_ms,
+                "consecutive_failures": failures,
+            }
+        }
+    });
+    std::fs::write(&path, body.to_string()).unwrap();
+}
+
+#[test]
+fn route_learning_autotune_incident_pack_and_rotate_key_branches() {
+    ensure_parent_dir(std::path::Path::new("bare-file.json")).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = cli_in_dir(dir.path());
+
+    // route-learning reset: missing file (human output), then existing file (human output)
+    run_route_learning(cli.clone(), Some("reset".into()), false).unwrap();
+    write_learning_entry(&cli, 0.95, 200.0, 0);
+    run_route_learning(cli.clone(), Some("reset".into()), false).unwrap();
+
+    // route-autotune overall tiers: healthy, watch, degraded, critical + apply + reset (present & absent)
+    for (sr, lat, fails) in [
+        (0.95, 200.0, 0),
+        (0.65, 2500.0, 1),
+        (0.56, 6000.0, 3),
+        (0.50, 6000.0, 2),
+    ] {
+        write_learning_entry(&cli, sr, lat, fails);
+        run_route_autotune(cli.clone(), Some("show".into()), false, false, false).unwrap();
+    }
+    run_route_autotune(cli.clone(), Some("apply".into()), true, false, false).unwrap();
+    run_route_autotune(cli.clone(), Some("reset".into()), false, false, false).unwrap();
+    run_route_autotune(cli.clone(), Some("reset".into()), false, false, false).unwrap();
+
+    // remove_file error on autotune_env_path when it is a directory (lines 584-585).
+    let env_path = route_autotune_env_path_for_cli(&cli);
+    std::fs::create_dir_all(&env_path).unwrap();
+    assert!(run_route_autotune(cli.clone(), Some("reset".into()), false, false, false).is_err());
+    std::fs::remove_dir_all(&env_path).unwrap();
+
+    // run_rotate_provenance_key on fresh dir (no existing key -> archived_path = None)
+    run_rotate_provenance_key(cli.clone(), false).unwrap();
+
+    // run_incident_pack with snapshot = None and json = false
+    run_incident_pack(cli, None, None, false).unwrap();
+
+    // Signing is best effort. Block key creation in a separate disposable profile.
+    let profile = dir.path().join("unsigned");
+    let cli = cli_in_dir(&profile);
+    let key = provenance_key_path_for_cli(&cli);
+    assert_eq!(key, profile.join("auth").join("provenance.key"));
+    std::fs::create_dir_all(key).unwrap();
+    let output = dir.path().join("unsigned.tar.gz");
+    run_incident_pack(cli, None, Some(output.display().to_string()), false).unwrap();
+    assert!(output.is_file());
+    assert!(!provenance_sidecar_path_for_artifact(&output)
+        .try_exists()
+        .unwrap());
 }

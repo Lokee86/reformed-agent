@@ -26,44 +26,26 @@ pub struct RedteamGateArgs {
     max_severity_allowed: String,
 }
 
-fn severity_rank(severity: &str) -> i32 {
-    match severity {
-        "none" => -1,
-        "info" => 0,
-        "low" => 1,
-        "medium" => 2,
-        "high" => 3,
-        "critical" => 4,
-        _ => i32::MIN,
-    }
+const SEVERITIES: [&str; 6] = ["none", "info", "low", "medium", "high", "critical"];
+
+fn severity_rank(severity: &str) -> Option<usize> {
+    SEVERITIES.iter().position(|s| *s == severity)
 }
 
 fn normalize_severity(raw: Option<&Py>) -> &'static str {
     let text = match raw {
-        Some(v) if crate::report_io::truth(v) => py::strip(&py::str_of(v)).to_lowercase(),
+        Some(v) if crate::report_io::truth(v) => py::str_of(v),
         _ => String::new(),
     };
-    match text.as_str() {
-        "none" => "none",
-        "info" => "info",
-        "low" => "low",
-        "medium" => "medium",
-        "high" => "high",
-        "critical" => "critical",
-        _ => "medium",
-    }
+    normalize_severity_str(&text)
 }
 
 fn normalize_severity_str(raw: &str) -> &'static str {
-    match py::strip(raw).to_lowercase().as_str() {
-        "none" => "none",
-        "info" => "info",
-        "low" => "low",
-        "medium" => "medium",
-        "high" => "high",
-        "critical" => "critical",
-        _ => "medium",
-    }
+    let text = py::strip(raw).to_lowercase();
+    SEVERITIES
+        .into_iter()
+        .find(|s| *s == text)
+        .unwrap_or("medium")
 }
 
 fn run_entry(entry: &Py, repo_root: &Path) -> Result<Py, String> {
@@ -72,24 +54,21 @@ fn run_entry(entry: &Py, repo_root: &Path) -> Result<Py, String> {
         .cloned()
         .unwrap_or_else(|| Py::from("unknown"));
     let cmd_list = match entry.get("cmd") {
-        Some(Py::List(items))
-            if !items.is_empty() && items.iter().all(|c| matches!(c, Py::Str(_))) =>
-        {
-            items
-                .iter()
-                .map(|c| match c {
-                    Py::Str(s) => s.clone(),
-                    _ => unreachable!(),
-                })
-                .collect::<Vec<_>>()
-        }
-        _ => {
-            return Ok(Py::dict([
-                ("id", entry_id),
-                ("ok", Py::from(false)),
-                ("error", Py::from("invalid command definition")),
-            ]));
-        }
+        Some(Py::List(items)) if !items.is_empty() => items
+            .iter()
+            .map(|c| match c {
+                Py::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let Some(cmd_list) = cmd_list else {
+        return Ok(Py::dict([
+            ("id", entry_id),
+            ("ok", Py::from(false)),
+            ("error", Py::from("invalid command definition")),
+        ]));
     };
 
     let timeout_sec = py_int(entry.get("timeout_sec"), 180)?.max(30) as u64;
@@ -97,8 +76,24 @@ fn run_entry(entry: &Py, repo_root: &Path) -> Result<Py, String> {
     let joined = shlex_join(&cmd_list);
     let res = run_process(&cmd_list, repo_root, Some(timeout_sec))?;
 
+    Ok(format_entry_result(
+        entry_id,
+        severity,
+        joined,
+        timeout_sec,
+        &res,
+    ))
+}
+
+fn format_entry_result(
+    entry_id: Py,
+    severity: &str,
+    joined: String,
+    timeout_sec: u64,
+    res: &crate::script_helpers::CaptureResult,
+) -> Py {
     if res.timed_out {
-        return Ok(Py::dict([
+        return Py::dict([
             ("id", entry_id),
             ("severity", Py::from(severity)),
             ("command", Py::from(joined)),
@@ -106,10 +101,10 @@ fn run_entry(entry: &Py, repo_root: &Path) -> Result<Py, String> {
             ("ok", Py::from(false)),
             ("elapsed_ms", Py::Int(res.elapsed_ms)),
             ("error", Py::from(format!("timeout after {timeout_sec}s"))),
-        ]));
+        ]);
     }
 
-    Ok(Py::dict([
+    Py::dict([
         ("id", entry_id),
         ("severity", Py::from(severity)),
         ("command", Py::from(joined)),
@@ -118,7 +113,7 @@ fn run_entry(entry: &Py, repo_root: &Path) -> Result<Py, String> {
         ("elapsed_ms", Py::Int(res.elapsed_ms)),
         ("stdout_tail", Py::strs(tail_lines(&res.stdout, 12))),
         ("stderr_tail", Py::strs(tail_lines(&res.stderr, 12))),
-    ]))
+    ])
 }
 
 pub fn run(args: RedteamGateArgs) -> Result<i32, String> {
@@ -133,18 +128,14 @@ pub fn run(args: RedteamGateArgs) -> Result<i32, String> {
         py::join(&repo_root, &args.suite)
     };
 
-    let suite_raw = fs::read_to_string(&suite_path).map_err(|e| {
+    let suite_err = |e: &dyn std::fmt::Display| {
         format!(
             "failed to parse suite file {}: {e}",
             py::path_str(&suite_path)
         )
-    })?;
-    let suite = py::loads(&suite_raw).map_err(|e| {
-        format!(
-            "failed to parse suite file {}: {e}",
-            py::path_str(&suite_path)
-        )
-    })?;
+    };
+    let suite_raw = fs::read_to_string(&suite_path).map_err(|e| suite_err(&e))?;
+    let suite = py::loads(&suite_raw).map_err(|e| suite_err(&e))?;
 
     let commands = match suite.get("commands") {
         Some(Py::List(items)) if !items.is_empty() => items,
@@ -235,4 +226,73 @@ pub fn run(args: RedteamGateArgs) -> Result<i32, String> {
     );
 
     Ok(i32::from(!blocking_failures.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redteam_gate_covers_invalid_entries_timeouts_and_report_paths() {
+        for (id, cmd) in [
+            (None, Py::Null),
+            (Some("empty"), Py::List(vec![])),
+            (Some("mixed"), Py::List(vec![Py::from("true"), Py::Int(1)])),
+            (Some("bare"), Py::from("true")),
+        ] {
+            let mut pairs = vec![("cmd", cmd)];
+            if let Some(id) = id {
+                pairs.push(("id", Py::from(id)));
+            }
+            let out = run_entry(&Py::dict(pairs), Path::new(".")).unwrap();
+            assert_eq!(out.get("ok"), Some(&Py::Bool(false)));
+        }
+        assert_eq!(normalize_severity(None), "medium");
+        let timed = crate::script_helpers::CaptureResult {
+            exit_code: 124,
+            ok: false,
+            timed_out: true,
+            started: jiff::Timestamp::UNIX_EPOCH,
+            finished: jiff::Timestamp::UNIX_EPOCH,
+            elapsed_ms: 5,
+            duration_seconds: 0.005,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        let to = format_entry_result(Py::from("t"), "high", "cmd".into(), 30, &timed);
+        assert_eq!(to.get("exit_code"), Some(&Py::Int(124)));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_str().unwrap().to_string();
+        fs::write(tmp.path().join("broken.json"), "{bad").unwrap();
+        fs::write(tmp.path().join("empty.json"), r#"{"commands":[]}"#).unwrap();
+        fs::write(
+            tmp.path().join("ok.json"),
+            r#"{"commands":[{"id":"v","cmd":["git","--version"]}]}"#,
+        )
+        .unwrap();
+        for suite in ["missing.json", "broken.json", "empty.json"] {
+            assert!(run(RedteamGateArgs {
+                repo_root: root.clone(),
+                suite: suite.into(),
+                report_path: String::new(),
+                max_severity_allowed: "none".into(),
+            })
+            .is_err());
+        }
+        for report_path in ["rel-report.json", ""] {
+            assert_eq!(
+                run(RedteamGateArgs {
+                    repo_root: root.clone(),
+                    suite: "ok.json".into(),
+                    report_path: report_path.into(),
+                    max_severity_allowed: "none".into(),
+                })
+                .unwrap(),
+                0
+            );
+        }
+        assert!(tmp.path().join("rel-report.json").is_file());
+        assert!(tmp.path().join(".sync-reports").is_dir());
+    }
 }

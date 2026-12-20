@@ -36,7 +36,7 @@ fn a_v4a_patch_updates_adds_deletes_and_moves_files() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, b, c) = (
         tmp.path().join("a.txt"),
-        tmp.path().join("new/dir/b.txt"),
+        tmp.path().join("new").join("dir").join("b.txt"),
         tmp.path().join("c.txt"),
     );
     let (from, to) = (tmp.path().join("d.txt"), tmp.path().join("e.txt"));

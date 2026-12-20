@@ -535,3 +535,30 @@ async fn hashline_tool_bridge_enforces_opt_in_and_applies_edits() {
     assert!(ok_read.unwrap().contains("\"addressing\":\"hashline\""));
     assert!(dir_read.unwrap_err().to_string().contains("regular file"));
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_reparse_point_symlink_is_rejected() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let file_path = tmp.path().join("target.txt");
+    std::fs::write(&file_path, "hello\n").unwrap();
+    let link_path = tmp.path().join("link.txt");
+    if let Err(err) = std::os::windows::fs::symlink_file(&file_path, &link_path) {
+        assert!(
+            err.raw_os_error() == Some(1314) && std::env::var_os("CI").is_none(),
+            "symlink_file failed: {err}"
+        );
+        return;
+    }
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(0x0020_0000)
+        .open(&link_path)
+        .unwrap();
+    assert!(read_opened_regular_file_bounded(opened, "link.txt", 1024)
+        .unwrap_err()
+        .to_string()
+        .contains("reparse point"));
+}

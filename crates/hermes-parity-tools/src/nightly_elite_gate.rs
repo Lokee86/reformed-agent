@@ -7,15 +7,17 @@
 //! after `git pull` tests the pulled code, not this binary.
 
 use std::fs::{self, File};
-use std::io::{self, Read as _, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use clap::Args;
 use jiff::Timestamp;
+
+use crate::sync_upstream::exit_code;
 
 const CHECKS: [&str; 6] = [
     "cargo test -p hermes-cli",
@@ -54,10 +56,7 @@ fn env_or(name: &str, default: &str) -> String {
 }
 
 pub(crate) fn home_dir() -> Result<String, String> {
-    match std::env::var("HOME") {
-        Ok(home) => Ok(home),
-        Err(_) => Err("HOME: unbound variable".to_string()),
-    }
+    std::env::var("HOME").map_err(|_| "HOME: unbound variable".to_string())
 }
 
 /// `basename` as the shell command prints it.
@@ -91,20 +90,6 @@ pub(crate) fn repo_root_arg(raw: Option<&str>) -> Result<String, String> {
 
 fn json_string(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
-}
-
-#[cfg(unix)]
-pub(crate) fn exit_code(status: ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    status
-        .code()
-        .or_else(|| status.signal().map(|s| 128 + s))
-        .unwrap_or(1)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn exit_code(status: ExitStatus) -> i32 {
-    status.code().unwrap_or(1)
 }
 
 /// How long a step's leftover background processes may keep writing to the
@@ -153,15 +138,7 @@ impl Tee {
             let tee = self.clone();
             let (done_tx, done_rx) = mpsc::channel();
             thread::spawn(move || {
-                let mut buf = [0u8; 8192];
-                loop {
-                    match reader.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => tee.bytes(&buf[..n]),
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                        Err(_) => break,
-                    }
-                }
+                drain_to_tee(&mut reader, &tee);
                 let _ = done_tx.send(());
             });
             let status = child.wait()?;
@@ -323,15 +300,28 @@ impl Run<'_> {
             json_string(&self.log_path),
             checks_json()
         );
-        if let Err(e) = fs::write(&self.summary_path, summary) {
-            tee.line(&format!(
-                "[elite-gate] error: cannot write {}: {e}",
-                self.summary_path
-            ));
-        }
+        write_or_tee_warn(&self.summary_path, summary, tee);
         tee.line("[elite-gate] complete");
         tee.line(&format!("[elite-gate] summary={}", self.summary_path));
         0
+    }
+}
+
+fn drain_to_tee(reader: &mut impl io::Read, tee: &Tee) {
+    let mut buf = [0u8; 8192];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => tee.bytes(&buf[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+}
+
+fn write_or_tee_warn(path: &str, contents: String, tee: &Tee) {
+    if let Err(e) = fs::write(path, contents) {
+        tee.line(&format!("[elite-gate] error: cannot write {path}: {e}"));
     }
 }
 
@@ -512,6 +502,37 @@ mod tests {
         let log = std::fs::read_to_string(log_path).expect("read gate log");
         assert!(log.contains(&format!("[elite-gate] error: cannot run {program}: ")));
         assert!(log.contains("[elite-gate] error: cannot run git: "));
+
+        struct FlakyReader(u8);
+        impl io::Read for FlakyReader {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                self.0 += 1;
+                if self.0 == 1 {
+                    Err(io::Error::from(io::ErrorKind::Interrupted))
+                } else {
+                    Err(io::Error::other("broken pipe"))
+                }
+            }
+        }
+        drain_to_tee(&mut FlakyReader(0), &tee);
+        write_or_warn(fixture.path().to_str().unwrap(), "x".into());
+        write_or_tee_warn(fixture.path().to_str().unwrap(), "x".into(), &tee);
+        let args = NightlyEliteGateArgs {
+            repo_root: None,
+            log_dir: None,
+            skip_pull: true,
+            allow_non_main: true,
+            allow_dirty: true,
+        };
+        let mut missing_run = Run {
+            repo_root: program,
+            root: &missing,
+            args: &args,
+            log_path: String::new(),
+            summary_path: String::new(),
+            failed_step: "bootstrap",
+        };
+        assert_eq!(missing_run.gate(&tee), 1);
     }
 
     #[test]

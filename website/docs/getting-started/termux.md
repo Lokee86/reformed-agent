@@ -12,9 +12,10 @@ used on Linux and macOS; on Termux it installs binaries into `$PREFIX/bin`.
 
 ## Installer
 
-This fork has published no release yet, so the installer builds from source
-and must run from a checkout with Rust installed. Install the packages listed
-under [Manual Source Build](#manual-source-build) first, then run:
+The installer looks for a release archive for the detected target (`uname -s`
+and `uname -m`) first. With none available, it builds from source with Cargo,
+which works only from a checkout with Rust installed. Install the packages
+listed under [Manual Source Build](#manual-source-build) first, then run:
 
 ```bash
 git clone https://github.com/yungSNAT/reformed-agent.git
@@ -84,9 +85,8 @@ Some tools are more useful when Termux packages are present:
 pkg install ripgrep ffmpeg nodejs-lts
 ```
 
-Node/browser automation on Android is experimental. Docker-based isolation is
-not available inside Termux, and Android may suspend long-running background
-jobs.
+Docker isolation is not available inside Termux, and Android may suspend
+long-running background jobs.
 
 ## Troubleshooting
 
@@ -94,7 +94,6 @@ jobs.
 |---|---|
 | `reformed: command not found` | Confirm `$PREFIX/bin` or `$HOME/.cargo/bin` is on `PATH`. |
 | Source build cannot find OpenSSL | Run `pkg install openssl pkg-config` and retry. |
-| `reformed doctor` reports missing `rg` or `ffmpeg` | Run `pkg install ripgrep ffmpeg`. |
 | Gateway stops when the phone sleeps | Disable battery optimization for Termux; Android background persistence is best-effort. |
 
 If you hit a new Android-specific issue, include:

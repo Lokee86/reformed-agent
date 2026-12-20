@@ -149,6 +149,20 @@ run_capture() (
   echo "${out}"
 )
 
+staged_asset_url() (
+  # Encode bytes, including curl glob characters, whilst keeping path separators.
+  local LC_ALL=C CDPATH='' i byte
+  cd -P -- "$1" >/dev/null || exit 1
+  printf 'file://'
+  for ((i = 0; i < ${#PWD}; i++)); do
+    byte=${PWD:i:1}
+    case "$byte" in
+      [a-zA-Z0-9._~/-]) printf '%s' "$byte" ;;
+      *) printf '%%%02X' "'$byte" ;;
+    esac
+  done
+)
+
 sha256_file() {
   if command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | awk '{print $1}'
@@ -205,7 +219,7 @@ chmod +x "${BIN_DIR}/hermes"
 
 if [[ -n "${ASSET_DIR}" ]]; then
   # Staged assets, before any release exists: the installer reads them as file:// URLs.
-  ASSET_BASE_URL="file://$(cd "${ASSET_DIR}" && pwd)"
+  ASSET_BASE_URL="$(staged_asset_url "${ASSET_DIR}")"
   export HERMES_RELEASE_BASE_URL="${ASSET_BASE_URL}"
   INSTALLER_URL="${ASSET_BASE_URL}/install.sh"
 else

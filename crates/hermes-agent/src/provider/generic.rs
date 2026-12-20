@@ -41,9 +41,11 @@ impl GenericProvider {
             base_url: base_url.into(),
             api_key: api_key.into(),
             model: model.into(),
-            client: Arc::new(Mutex::new(build_provider_http_client(request_timeout))),
+            client: Arc::new(Mutex::new(build_same_origin_provider_http_client(
+                request_timeout,
+            ))),
             request_timeout,
-            transport_policy: HttpTransportPolicy::Default,
+            transport_policy: HttpTransportPolicy::SameOriginRedirect,
             direct_endpoint: false,
             completion_response_limit: None,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
@@ -89,7 +91,10 @@ impl GenericProvider {
     }
 
     /// Apply a transport-level isolation policy (e.g. `LocalOnly` or `NoRedirect`).
-    pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
+    pub fn with_transport_policy(
+        mut self,
+        policy: HttpTransportPolicy,
+    ) -> Result<Self, AgentError> {
         self.transport_policy = policy;
         let client = self.build_client()?;
         self.client = Arc::new(Mutex::new(client));
@@ -266,15 +271,21 @@ impl GenericProvider {
             .clone()
     }
 
-    fn build_client(&self) -> Result<Client, AgentError> {
-        let policy = if self.transport_policy == HttpTransportPolicy::LocalOnly {
+    fn effective_transport_policy(&self) -> HttpTransportPolicy {
+        if self.transport_policy == HttpTransportPolicy::LocalOnly {
             HttpTransportPolicy::LocalOnly
         } else if self.direct_endpoint {
             HttpTransportPolicy::NoRedirectNoProxy
         } else {
             self.transport_policy
-        };
-        build_provider_http_client_with_policy(self.request_timeout, policy)
+        }
+    }
+
+    fn build_client(&self) -> Result<Client, AgentError> {
+        build_provider_http_client_with_policy(
+            self.request_timeout,
+            self.effective_transport_policy(),
+        )
     }
 
     fn refresh_client(&self, reason: &str) {
@@ -321,6 +332,9 @@ impl GenericProvider {
     }
 
     fn is_connection_recoverable(err: &reqwest::Error) -> bool {
+        if err.is_redirect() {
+            return false;
+        }
         if err.is_connect() || err.is_timeout() || err.is_request() {
             return true;
         }
@@ -374,9 +388,16 @@ impl GenericProvider {
         effective_model: &str,
         profile: Option<&str>,
         extra_body: Option<&Value>,
+        request_extra_body: Option<&Value>,
     ) -> Value {
         let model_supports_vision =
             Self::supports_multimodal_tool_results(profile, effective_model, extra_body);
+        // The model on the wire once `chat_request_body` merges `request_extra_body`.
+        let mut wire = serde_json::json!({ "model": effective_model });
+        Self::merge_extra_body_fields(&mut wire, request_extra_body);
+        Self::restore_model_over_dynamic_alias(&mut wire, effective_model);
+        let wire_model = wire["model"].as_str().unwrap_or(effective_model);
+        let keep_signature = strict_tool_call::consumes_thought_signature(wire_model);
         let mut out = Vec::with_capacity(messages.len());
         let keep_empty_reasoning =
             provider_profiles::echoes_empty_reasoning(profile, effective_model);
@@ -387,65 +408,39 @@ impl GenericProvider {
                     obj.remove("reasoning_content");
                 }
             }
-            if let Some(parts) = api_msg
-                .get("content")
-                .and_then(|v| v.as_str())
-                .and_then(parse_acp_multimodal_parts)
-            {
-                let is_tool_message = api_msg
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .is_some_and(|role| role.eq_ignore_ascii_case("tool"));
-                let supports_tool_multimodal = profile
-                    .map(provider_profiles::supports_vision_tool_messages)
-                    .unwrap_or(true);
-                api_msg["content"] =
-                    if model_supports_vision && (!is_tool_message || supports_tool_multimodal) {
-                        Value::Array(parts)
-                    } else {
-                        Value::String(flatten_multimodal_parts_text(&parts))
-                    };
-            }
-            if !enabled {
-                out.push(api_msg);
-                continue;
-            }
-            if let Some(tool_calls) = api_msg.get_mut("tool_calls").and_then(|v| v.as_array_mut()) {
-                for tc in tool_calls.iter_mut() {
-                    if let Some(obj) = tc.as_object_mut() {
-                        let id = obj.get("id").cloned();
-                        let function = obj.get("function").cloned().or_else(|| {
-                            let name = obj.get("name").and_then(|v| v.as_str())?.to_string();
-                            let args_raw = obj
-                                .get("arguments")
-                                .cloned()
-                                .unwrap_or_else(|| Value::String("{}".to_string()));
-                            let (args, _) = arguments_value_to_string(Some(&args_raw));
-                            Some(serde_json::json!({
-                                "name": name,
-                                "arguments": args,
-                            }))
-                        });
-                        let mut stripped = serde_json::Map::new();
-                        if let Some(v) = id {
-                            stripped.insert("id".to_string(), v);
-                        }
-                        stripped.insert(
-                            "type".to_string(),
-                            obj.get("type")
-                                .cloned()
-                                .unwrap_or_else(|| Value::String("function".to_string())),
-                        );
-                        if let Some(v) = function {
-                            stripped.insert("function".to_string(), v);
-                        }
-                        *obj = stripped;
-                    }
-                }
+            Self::decode_multimodal_content(&mut api_msg, model_supports_vision, profile);
+            if enabled {
+                strict_tool_call::sanitize_tool_calls(&mut api_msg, keep_signature);
             }
             out.push(api_msg);
         }
         Value::Array(out)
+    }
+
+    fn decode_multimodal_content(
+        api_msg: &mut Value,
+        model_supports_vision: bool,
+        profile: Option<&str>,
+    ) {
+        if let Some(parts) = api_msg
+            .get("content")
+            .and_then(|v| v.as_str())
+            .and_then(parse_acp_multimodal_parts)
+        {
+            let is_tool_message = api_msg
+                .get("role")
+                .and_then(Value::as_str)
+                .is_some_and(|role| role.eq_ignore_ascii_case("tool"));
+            let supports_tool_multimodal = profile
+                .map(provider_profiles::supports_vision_tool_messages)
+                .unwrap_or(true);
+            api_msg["content"] =
+                if model_supports_vision && (!is_tool_message || supports_tool_multimodal) {
+                    Value::Array(parts)
+                } else {
+                    Value::String(flatten_multimodal_parts_text(&parts))
+                };
+        }
     }
 
     fn supports_multimodal_tool_results(
@@ -481,6 +476,18 @@ impl GenericProvider {
         hermes_core::sanitize_tool_schemas(Some(&formatted)).unwrap_or(formatted)
     }
 
+    fn request_extra_body(
+        native_gemini: bool,
+        profile: Option<&str>,
+        extra_body: Option<&Value>,
+    ) -> Option<Value> {
+        if native_gemini {
+            provider_profiles::clean_extra_body_for_native_gemini(extra_body)
+        } else {
+            provider_profiles::clean_extra_body_for_profile(profile, extra_body)
+        }
+    }
+
     fn chat_request_body(&self, request: ChatRequestParams<'_>) -> Value {
         let ChatRequestParams {
             messages,
@@ -494,20 +501,16 @@ impl GenericProvider {
         let profile = self.profile_for_extra_body(extra_body);
         let native_gemini = provider_profiles::is_native_gemini_base_url(&self.base_url);
         let strict_tool_sanitize = Self::should_sanitize_tool_calls(extra_body);
-        let request_extra_body = if native_gemini {
-            provider_profiles::clean_extra_body_for_native_gemini(extra_body)
-        } else {
-            provider_profiles::clean_extra_body_for_profile(profile, extra_body)
-        };
+        let request_extra_body = Self::request_extra_body(native_gemini, profile, extra_body);
         let mut api_messages = Self::sanitize_messages_for_api(
             messages,
             strict_tool_sanitize,
             effective_model,
             profile,
             extra_body,
+            request_extra_body.as_ref(),
         );
         provider_profiles::normalize_messages_for_profile(profile, &mut api_messages);
-
         let mut body = serde_json::json!({
             "model": effective_model,
             "messages": api_messages,
@@ -515,17 +518,7 @@ impl GenericProvider {
         if stream {
             body["stream"] = Value::Bool(true);
         }
-
-        if let Some(mt) =
-            max_tokens.or_else(|| profile.and_then(provider_profiles::default_max_tokens))
-        {
-            body["max_tokens"] = serde_json::json!(mt);
-        }
-        if !profile.is_some_and(provider_profiles::omit_temperature) {
-            if let Some(temp) = temperature {
-                body["temperature"] = serde_json::json!(temp);
-            }
-        }
+        Self::apply_sampling_fields(&mut body, profile, max_tokens, temperature);
         if !tools.is_empty() {
             body["tools"] =
                 format_tools_for_openai_api_with_model(tools, effective_model, &self.base_url);
@@ -542,6 +535,29 @@ impl GenericProvider {
             );
         }
         self.apply_opencode_go_reasoning_controls(&mut body, effective_model);
+        Self::restore_model_over_dynamic_alias(&mut body, effective_model);
+        body
+    }
+
+    fn apply_sampling_fields(
+        body: &mut Value,
+        profile: Option<&str>,
+        max_tokens: Option<u32>,
+        temperature: Option<f64>,
+    ) {
+        if let Some(mt) =
+            max_tokens.or_else(|| profile.and_then(provider_profiles::default_max_tokens))
+        {
+            body["max_tokens"] = serde_json::json!(mt);
+        }
+        if !profile.is_some_and(provider_profiles::omit_temperature) {
+            if let Some(temp) = temperature {
+                body["temperature"] = serde_json::json!(temp);
+            }
+        }
+    }
+
+    fn restore_model_over_dynamic_alias(body: &mut Value, effective_model: &str) {
         if body
             .get("model")
             .and_then(Value::as_str)
@@ -550,7 +566,6 @@ impl GenericProvider {
         {
             body["model"] = serde_json::json!(effective_model);
         }
-        body
     }
 
     fn build_request(
@@ -583,10 +598,20 @@ impl GenericProvider {
         // Upstream's GMI and xAI profiles name Hermes in the User-Agent, each in its own form.
         match self.provider_profile.as_deref() {
             Some("gmi") => {
-                req = req.header("User-Agent", concat!("HermesAgent/", env!("CARGO_PKG_VERSION")));
+                req = req.header(
+                    "User-Agent",
+                    concat!("HermesAgent/", env!("CARGO_PKG_VERSION")),
+                );
             }
             Some("xai") => {
-                req = req.header("User-Agent", concat!("Hermes-Agent/", env!("CARGO_PKG_VERSION")));
+                req = req.header(
+                    "User-Agent",
+                    concat!("Hermes-Agent/", env!("CARGO_PKG_VERSION")),
+                );
+            }
+            // The Together provider plugin's profile sends its own User-Agent.
+            Some("together") => {
+                req = req.header("User-Agent", provider_profiles::TOGETHER_USER_AGENT);
             }
             _ => {}
         }
@@ -619,7 +644,10 @@ impl GenericProvider {
             Ok(resp) => Ok(resp),
             Err(e) => {
                 if !Self::is_connection_recoverable(&e) {
-                    return Err(AgentError::LlmApi(format!("HTTP request failed: {e}")));
+                    return Err(AgentError::LlmApi(format!(
+                        "HTTP request failed: {}",
+                        format_reqwest_error(&e)
+                    )));
                 }
                 self.refresh_client(&format!("recoverable transport error: {e}"));
                 let retry_client = self.current_client();
@@ -628,7 +656,8 @@ impl GenericProvider {
                     .await
                     .map_err(|e2| {
                         AgentError::LlmApi(format!(
-                            "HTTP request failed after reconnect retry: {e2}"
+                            "HTTP request failed after reconnect retry: {}",
+                            format_reqwest_error(&e2)
                         ))
                     })
             }
@@ -868,7 +897,10 @@ async fn bounded_completion_response(
         return Err(AgentError::LlmApi(format!("API error {status}")));
     }
     let too_large = || AgentError::LlmApi("Completion response exceeded its size limit.".into());
-    if response.content_length().is_some_and(|length| length > limit as u64) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
         return Err(too_large());
     }
     let mut body = Vec::new();
@@ -922,7 +954,12 @@ impl LlmProvider for GenericProvider {
             .await?;
 
         self.update_rate_limit(resp.headers());
-        mark_if_rate_limited(self.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
+        mark_if_rate_limited(
+            self.credential_pool.as_deref(),
+            &api_key,
+            resp.status(),
+            resp.headers(),
+        );
         self.capture_nous_credits_headers(resp.headers());
 
         if let Some(limit) = self.completion_response_limit {
@@ -956,111 +993,18 @@ impl LlmProvider for GenericProvider {
         model: Option<&str>,
         extra_body: Option<&Value>,
     ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-        let provider = self.clone();
-        let messages = messages.to_vec();
-        let tools = tools.to_vec();
-        let model = model.map(|s| s.to_string());
-        let extra_body = extra_body.cloned();
-
-        async_stream::stream! {
-            provider.check_rate_limit().await;
-
-            let api_key = provider.effective_api_key();
-            let effective_model = resolve_openai_compatible_dynamic_wire_model(
-                model.as_deref().unwrap_or(&provider.model),
-                &api_key,
-                &provider.base_url,
-            );
-            let mut body = provider.chat_request_body(ChatRequestParams {
-                messages: &messages,
-                tools: &tools,
+        generic_sse::stream_chat_completion(
+            self.clone(),
+            generic_sse::StreamRequest {
+                messages: messages.to_vec(),
+                tools: tools.to_vec(),
                 max_tokens,
                 temperature,
-                effective_model: effective_model.as_str(),
-                extra_body: extra_body.as_ref(),
-                stream: true,
-            });
-            // Request usage in the final streaming chunk
-            body["stream_options"] = serde_json::json!({"include_usage": true});
-
-            let url = format!("{}/chat/completions", provider.base_url.trim_end_matches('/'));
-
-            let resp = match provider
-                .send_with_dead_connection_recovery(&url, &api_key, &body)
-                .await
-            {
-                Ok(r) => r,
-                Err(e) => {
-                    yield Err(e);
-                    return;
-                }
-            };
-
-            provider.update_rate_limit(resp.headers());
-            mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
-            provider.capture_nous_credits_headers(resp.headers());
-
-            let mut events = match SseEvents::open(resp).await {
-                Ok(events) => events,
-                Err(e) => {
-                    yield Err(e);
-                    return;
-                }
-            };
-
-            // Process complete SSE events (separated by double newlines)
-            while let Some(event_block) = events.next().await {
-                let event_block = match event_block {
-                    Ok(block) => block,
-                    Err(e) => {
-                        yield Err(e);
-                        return;
-                    }
-                };
-                for line in event_block.lines() {
-                    let line = line.trim();
-                    if line.is_empty() || line.starts_with(':') {
-                        continue;
-                    }
-                    if let Some(data) = line.strip_prefix("data: ") {
-                        let data = data.trim();
-                        if data == "[DONE]" {
-                            // Stream finished
-                            return;
-                        }
-                        match serde_json::from_str::<Value>(data) {
-                            Ok(json) => {
-                                if let Some(chunk) = parse_sse_chunk(&json) {
-                                    yield Ok(chunk);
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!("Failed to parse SSE data: {e}");
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Process any remaining data in the buffer
-            let rest = events.rest();
-            if !rest.trim().is_empty() {
-                for line in rest.lines() {
-                    let line = line.trim();
-                    if let Some(data) = line.strip_prefix("data: ") {
-                        let data = data.trim();
-                        if data == "[DONE]" {
-                            return;
-                        }
-                        if let Ok(json) = serde_json::from_str::<Value>(data) {
-                            if let Some(chunk) = parse_sse_chunk(&json) {
-                                yield Ok(chunk);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .boxed()
+                model: model.map(str::to_string),
+                extra_body: extra_body.cloned(),
+            },
+        )
     }
 }
+
+mod generic_sse;

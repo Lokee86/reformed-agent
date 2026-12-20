@@ -56,10 +56,7 @@ async fn main() -> ExitCode {
         },
     };
     // Taken before any configuration is loaded, so children start from this environment.
-    let children = (!args.child)
-        .then(std::env::current_exe)
-        .and_then(Result::ok)
-        .map(ChildGateways::new);
+    let children = child_gateways(args.child, std::env::current_exe);
     let (token, generated) = match std::env::var(TOKEN_ENV) {
         Ok(token) if !token.is_empty() => {
             if token.chars().count() < MIN_TOKEN_LEN {
@@ -105,13 +102,9 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let addr = match listener.local_addr() {
-        Ok(addr) => addr,
-        Err(err) => {
-            eprintln!("cannot read the bound address: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let addr = listener
+        .local_addr()
+        .expect("bound listener has a local address");
     if generated {
         eprintln!("Connect Hermes Desktop with this URL and token:");
         eprintln!("  url: http://{addr}");
@@ -139,26 +132,49 @@ async fn main() -> ExitCode {
     if private_launch {
         chat = chat.with_private_launch();
     }
-    let served = async {
-        match children {
-            Some(children) => serve_with_profiles(listener, token, chat, children).await,
-            None if args.child => serve_child(listener, token, chat).await,
-            None => serve(listener, token, chat).await,
-        }
-    };
     tokio::select! {
-        served = served => match served {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                let _ = writeln!(std::io::stderr(), "server stopped: {err}");
-                ExitCode::FAILURE
-            }
-        },
-        () = stdin_closed => {
-            let _ = writeln!(std::io::stderr(), "standard input closed; stopping");
-            ExitCode::SUCCESS
+        served = serve_gateway(listener, token, chat, children, args.child) => exit_for(served),
+        () = stdin_closed => stdin_exit(),
+    }
+}
+
+fn child_gateways(
+    is_child: bool,
+    current_exe: impl FnOnce() -> std::io::Result<std::path::PathBuf>,
+) -> Option<ChildGateways> {
+    (!is_child)
+        .then(current_exe)
+        .and_then(Result::ok)
+        .map(ChildGateways::new)
+}
+
+fn serve_gateway(
+    listener: tokio::net::TcpListener,
+    token: String,
+    chat: Chat,
+    children: Option<ChildGateways>,
+    is_child: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>> {
+    match children {
+        Some(children) => Box::pin(serve_with_profiles(listener, token, chat, children)),
+        None if is_child => Box::pin(serve_child(listener, token, chat)),
+        None => Box::pin(serve(listener, token, chat)),
+    }
+}
+
+fn exit_for(served: std::io::Result<()>) -> ExitCode {
+    match served {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            let _ = writeln!(std::io::stderr(), "server stopped: {err}");
+            ExitCode::FAILURE
         }
     }
+}
+
+fn stdin_exit() -> ExitCode {
+    let _ = writeln!(std::io::stderr(), "standard input closed; stopping");
+    ExitCode::SUCCESS
 }
 
 /// Resolves once standard input reaches end of file or fails, when `watch` is set; never
@@ -173,4 +189,51 @@ async fn stdin_closed(watch: bool) {
         let _ = closed.send(());
     });
     let _ = wait.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn stdin_closed_without_watch_stays_pending_and_exit_codes_match() {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), stdin_closed(false))
+                .await
+                .is_err()
+        );
+        assert_eq!(exit_for(Ok(())), ExitCode::SUCCESS);
+        assert_eq!(
+            exit_for(Err(std::io::Error::other("boom"))),
+            ExitCode::FAILURE
+        );
+    }
+
+    #[tokio::test]
+    async fn child_gateways_and_three_way_dispatch_handle_current_exe_failure() {
+        assert!(child_gateways(false, || Ok(std::path::PathBuf::from("/bin/gw"))).is_some());
+        assert!(child_gateways(false, || Err(std::io::Error::other("no exe"))).is_none());
+        assert!(child_gateways(true, std::env::current_exe).is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let make_chat = || Chat::new(hermes_config::load_config(dir.path().to_str()).unwrap());
+        let cases = [
+            (
+                Some(ChildGateways::new(std::path::PathBuf::from("unused"))),
+                false,
+            ),
+            (None, true),
+            (None, false),
+        ];
+        for (children, is_child) in cases {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            assert!(tokio::time::timeout(
+                Duration::from_millis(20),
+                serve_gateway(listener, new_token(), make_chat(), children, is_child),
+            )
+            .await
+            .is_err());
+        }
+    }
 }

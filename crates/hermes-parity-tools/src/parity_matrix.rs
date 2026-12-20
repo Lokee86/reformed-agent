@@ -13,7 +13,7 @@ use crate::git::{
     ensure_remote, fetch_remote_branch, git_text, ls_tree_blobs, python_lines, python_words,
 };
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, write_report};
 
 mod markdown;
 
@@ -281,10 +281,9 @@ struct PatchCounts {
     represented: Vec<String>,
 }
 
-fn cherry(root: &Path, upstream: &str, local: &str) -> Result<PatchCounts, String> {
-    let text = git_text(root, &["cherry", upstream, local], false)?;
+fn parse_cherry(text: &str) -> PatchCounts {
     let mut counts = PatchCounts::default();
-    for line in python_lines(&text) {
+    for line in python_lines(text) {
         let mut parts = python_words(line);
         match (parts.next(), parts.next(), parts.next()) {
             (Some("+"), Some(hash), None) => counts.missing.push(hash.to_owned()),
@@ -292,17 +291,19 @@ fn cherry(root: &Path, upstream: &str, local: &str) -> Result<PatchCounts, Strin
             _ => (),
         }
     }
-    Ok(counts)
+    counts
+}
+
+fn cherry(root: &Path, upstream: &str, local: &str) -> Result<PatchCounts, String> {
+    let text = git_text(root, &["cherry", upstream, local], false)?;
+    Ok(parse_cherry(&text))
 }
 
 fn diff_stats(root: &Path, local: &str, upstream: &str) -> Result<[u64; 3], String> {
     let mut text = git_text(root, &["diff", "--shortstat", local, upstream], false)?;
     if text.is_empty() {
-        text = git_text(
-            root,
-            &["diff", "--shortstat", &format!("{local}...{upstream}")],
-            false,
-        )?;
+        let range = format!("{local}...{upstream}");
+        text = git_text(root, &["diff", "--shortstat", &range], false)?;
     }
     let mut stats = [0; 3];
     for (slot, pattern) in stats.iter_mut().zip([
@@ -401,24 +402,10 @@ pub fn run(args: ParityMatrixArgs) -> Result<i32, String> {
     let local_sha = git_text(&root, &["rev-parse", local], true)?;
     let upstream_sha = git_text(&root, &["rev-parse", &upstream], true)?;
     let merge_base = git_text(&root, &["merge-base", local, &upstream], false)?;
-    let counts = git_text(
-        &root,
-        &[
-            "rev-list",
-            "--left-right",
-            "--count",
-            &format!("{upstream}...{local}"),
-        ],
-        true,
-    )?;
-    let mut parts = python_words(&counts);
-    let (Some(behind), Some(ahead), None) = (parts.next(), parts.next(), parts.next()) else {
-        return Err(format!("unexpected rev-list output: {counts:?}"));
-    };
-    let (behind, ahead) = (
-        behind.parse::<usize>().map_err(|error| error.to_string())?,
-        ahead.parse::<usize>().map_err(|error| error.to_string())?,
-    );
+    let rev_range = format!("{upstream}...{local}");
+    let rev_args = ["rev-list", "--left-right", "--count", &rev_range];
+    let counts = git_text(&root, &rev_args, true)?;
+    let (behind, ahead) = parse_rev_list_counts(&counts)?;
     let local_tree = ls_tree_blobs(&root, local, true)?;
     let upstream_tree = ls_tree_blobs(&root, &upstream, true)?;
     let trees = TreeComparison::compare(&local_tree, &upstream_tree);
@@ -525,9 +512,7 @@ pub fn run(args: ParityMatrixArgs) -> Result<i32, String> {
     let json_path = py::join(&root, &args.output_json);
     let md_path = py::join(&root, &args.output_md);
     for path in [&json_path, &md_path] {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(path)?;
     }
     write_report(&json_path, py::dumps(&report, Some(2), false) + "\n")?;
     write_report(&md_path, markdown::render(&report, &args.top_n.label))?;
@@ -537,6 +522,87 @@ pub fn run(args: ParityMatrixArgs) -> Result<i32, String> {
     Ok(0)
 }
 
+fn parse_rev_list_counts(counts: &str) -> Result<(usize, usize), String> {
+    let mut parts = python_words(counts);
+    let (Some(behind), Some(ahead), None) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!("unexpected rev-list output: {counts:?}"));
+    };
+    Ok((
+        behind.parse::<usize>().map_err(|error| error.to_string())?,
+        ahead.parse::<usize>().map_err(|error| error.to_string())?,
+    ))
+}
+
 #[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn parse_helpers_handle_noise_and_fetch_path() {
+        const ISOLATED: &str = "HERMES_PARITY_MATRIX_EXTRA_ISOLATED";
+        if std::env::var_os(ISOLATED).is_some() {
+            assert!(parse_cherry("noise").missing.is_empty());
+            assert!(parse_rev_list_counts("bad").is_err());
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let git_run = |args: &[&str]| {
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(root)
+                    .args(args)
+                    .output()
+                    .unwrap()
+            };
+            assert!(git_run(&["init", "-q", "-b", "main"]).status.success());
+            fs::write(root.join("a.txt"), "hi\n").unwrap();
+            assert!(git_run(&["add", "-A"]).status.success());
+            assert!(git_run(&[
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ])
+            .status
+            .success());
+            let args = ParityMatrixArgs {
+                repo_root: root.to_string_lossy().into_owned(),
+                local_ref: "HEAD".into(),
+                upstream_remote: "origin".into(),
+                upstream_url: root.to_string_lossy().into_owned(),
+                upstream_branch: "main".into(),
+                no_fetch: false,
+                output_json: "out.json".into(),
+                output_md: "out.md".into(),
+                top_n: decimal_limit::parse("5").unwrap(),
+                intentional_divergence: "missing.json".into(),
+            };
+            assert_eq!(run(args).unwrap(), 0);
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let output = crate::script_helpers::rerun_test_isolated(
+            module_path!(),
+            "parse_helpers_handle_noise_and_fetch_path",
+            home.path(),
+            &[
+                (ISOLATED, std::ffi::OsStr::new("1")),
+                ("GIT_ALLOW_PROTOCOL", std::ffi::OsStr::new("file")),
+                ("GIT_TERMINAL_PROMPT", std::ffi::OsStr::new("0")),
+            ],
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let ok = output.status.success() && stdout.contains("1 passed");
+        assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    }
+}
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "parity_matrix_coverage_gen.rs"]
 mod coverage_gen;

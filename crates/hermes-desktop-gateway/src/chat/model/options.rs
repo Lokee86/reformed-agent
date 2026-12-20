@@ -209,7 +209,7 @@ pub(super) fn option_rows(
 
 /// A `config.set model` value: the model and the provider it names with `--provider`; `None`
 /// for a switch flag this gateway does not honour (`--global`, `--once` and others).
-pub(super) fn parse_switch(value: &str) -> Option<(String, Option<String>)> {
+pub(in crate::chat) fn parse_switch(value: &str) -> Option<(String, Option<String>)> {
     let mut words = value.split_whitespace();
     let mut model = Vec::new();
     let mut provider = None;

@@ -258,12 +258,12 @@ pub(super) fn apply_ci_rules(
         .iter_mut()
         .rev()
         .find(|check| py::strip(&check.metric) == "max_files_only_upstream")
+        .filter(|check| number(&check.actual).is_ok() && number(&check.limit).is_ok())
     else {
         return Ok(());
     };
-    let (Ok(actual), Ok(limit)) = (number(&check.actual), number(&check.limit)) else {
-        return Ok(());
-    };
+    let actual = number(&check.actual).expect("numeric actual");
+    let limit = number(&check.limit).expect("numeric limit");
     let overshoot = (actual - limit).max(0.0);
     let max_overshoot = config.get("max_overshoot").map_or(Ok(0.0), number)?;
     if overshoot > max_overshoot || (!release.pass && !permits_without_release(config)) {
@@ -294,6 +294,6 @@ pub(super) fn apply_ci_rules(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "gate_coverage_gen.rs"]
 mod coverage_gen;

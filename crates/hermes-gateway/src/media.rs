@@ -3,6 +3,7 @@
 //! Downloads and caches media files locally to avoid repeated downloads
 //! and to enable sending files through platform APIs that require local paths.
 
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -244,9 +245,10 @@ fn strip_model_path_wrapping(raw: &str) -> Option<String> {
         return None;
     }
 
-    let mut chars = candidate.chars();
-    if let (Some(first), Some(last)) = (chars.next(), candidate.chars().last()) {
-        if candidate.len() >= 2 && first == last && matches!(first, '`' | '"' | '\'') {
+    if candidate.len() >= 2 {
+        let first = candidate.chars().next().unwrap();
+        let last = candidate.chars().last().unwrap();
+        if first == last && matches!(first, '`' | '"' | '\'') {
             let start = first.len_utf8();
             let end = candidate.len() - last.len_utf8();
             candidate = candidate[start..end].trim();
@@ -323,16 +325,11 @@ fn file_is_recently_produced(path: &Path, window: Duration) -> bool {
     if window.is_zero() {
         return false;
     }
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    let Ok(modified) = metadata.modified() else {
-        return false;
-    };
-    SystemTime::now()
-        .duration_since(modified)
-        .map(|age| age <= window)
-        .unwrap_or(false)
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+        .is_some_and(|age| age <= window)
 }
 
 fn validate_media_delivery_path_with_policy(
@@ -435,6 +432,19 @@ pub struct MediaCache {
     client: reqwest::Client,
 }
 
+fn cache_err<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> GatewayError + '_ {
+    move |e| GatewayError::ConnectionFailed(format!("{context}: {e}"))
+}
+
+fn ensure_within(path: &Path, dir: &Path, safe_name: &str) -> Result<(), GatewayError> {
+    if !is_path_within(path, dir) {
+        return Err(GatewayError::ConnectionFailed(format!(
+            "Refusing to cache file outside cache directory: {safe_name}"
+        )));
+    }
+    Ok(())
+}
+
 impl MediaCache {
     /// Create a new `MediaCache` with the given configuration.
     pub fn new(config: &MediaCacheConfig) -> Result<Self, GatewayError> {
@@ -451,9 +461,7 @@ impl MediaCache {
         let client = reqwest::Client::builder()
             .redirect(checked_redirects())
             .build()
-            .map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Failed to build HTTP client: {}", e))
-            })?;
+            .map_err(cache_err("Failed to build HTTP client"))?;
 
         Ok(Self {
             cache_dir,
@@ -588,29 +596,15 @@ impl MediaCache {
         }
 
         let dest_dir = self.cache_dir.join(subdir);
-        fs::create_dir_all(&dest_dir).await.map_err(|e| {
-            GatewayError::ConnectionFailed(format!(
-                "Failed to create cache subdirectory {:?}: {}",
-                dest_dir, e
-            ))
-        })?;
+        fs::create_dir_all(&dest_dir)
+            .await
+            .map_err(cache_err("Failed to create cache subdirectory"))?;
         let safe_name = safe_leaf_name(display_name, "media");
         let dest_path = dest_dir.join(format!("{}-{}", uuid::Uuid::new_v4(), safe_name));
-        if !is_path_within(&dest_path, &dest_dir) {
-            return Err(GatewayError::ConnectionFailed(format!(
-                "Refusing to cache file outside cache directory: {}",
-                safe_name
-            )));
-        }
-        let mut file = fs::File::create(&dest_path).await.map_err(|e| {
-            GatewayError::ConnectionFailed(format!("Failed to create file {:?}: {}", dest_path, e))
-        })?;
-        file.write_all(data).await.map_err(|e| {
-            GatewayError::ConnectionFailed(format!("Failed to write file {:?}: {}", dest_path, e))
-        })?;
-        file.flush().await.map_err(|e| {
-            GatewayError::ConnectionFailed(format!("Failed to flush file {:?}: {}", dest_path, e))
-        })?;
+        ensure_within(&dest_path, &dest_dir, &safe_name)?;
+        fs::write(&dest_path, data)
+            .await
+            .map_err(cache_err("Failed to create file"))?;
         Ok(dest_path)
     }
 
@@ -643,6 +637,24 @@ impl MediaCache {
         file_name: &str,
         request: reqwest::RequestBuilder,
     ) -> Result<PathBuf, GatewayError> {
+        self.cache_file_from_request_with_modified(
+            url,
+            subdir,
+            file_name,
+            request,
+            Metadata::modified,
+        )
+        .await
+    }
+
+    async fn cache_file_from_request_with_modified(
+        &self,
+        url: &str,
+        subdir: &str,
+        file_name: &str,
+        request: reqwest::RequestBuilder,
+        modified_of: fn(&Metadata) -> std::io::Result<SystemTime>,
+    ) -> Result<PathBuf, GatewayError> {
         let dest_dir = self.cache_dir.join(subdir);
         fs::create_dir_all(&dest_dir).await.map_err(|e| {
             GatewayError::ConnectionFailed(format!(
@@ -653,27 +665,19 @@ impl MediaCache {
 
         let safe_name = sanitize_file_name(file_name)?;
         let dest_path = dest_dir.join(&safe_name);
-
-        if !is_path_within(&dest_path, &dest_dir) {
-            return Err(GatewayError::ConnectionFailed(format!(
-                "Refusing to cache file outside cache directory: {}",
-                safe_name
-            )));
-        }
+        ensure_within(&dest_path, &dest_dir, &safe_name)?;
 
         // If the file already exists and is not expired, return it
         if dest_path.exists() {
             if self.ttl_seconds > 0 {
-                if let Ok(metadata) = fs::metadata(&dest_path).await {
-                    if let Ok(modified) = metadata.modified() {
-                        let age = SystemTime::now()
-                            .duration_since(modified)
-                            .unwrap_or_default()
-                            .as_secs();
-                        if age < self.ttl_seconds {
-                            debug!("Cache hit for {}", file_name);
-                            return Ok(dest_path);
-                        }
+                if let Ok(modified) = fs::metadata(&dest_path).await.and_then(|m| modified_of(&m)) {
+                    let age = SystemTime::now()
+                        .duration_since(modified)
+                        .unwrap_or_default()
+                        .as_secs();
+                    if age < self.ttl_seconds {
+                        debug!("Cache hit for {}", file_name);
+                        return Ok(dest_path);
                     }
                 }
             } else {
@@ -717,25 +721,19 @@ impl MediaCache {
             safe_name,
             uuid::Uuid::new_v4().simple()
         ));
-        if !is_path_within(&tmp_path, &dest_dir) {
-            return Err(GatewayError::ConnectionFailed(format!(
-                "Refusing to cache temporary file outside cache directory: {}",
-                safe_name
-            )));
-        }
+        ensure_within(&tmp_path, &dest_dir, &safe_name)?;
 
         let download_result: Result<u64, GatewayError> = async {
-            let mut file = fs::File::create(&tmp_path).await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Failed to create file {:?}: {}",
-                    tmp_path, e
-                ))
-            })?;
+            let mut file = fs::File::create(&tmp_path)
+                .await
+                .map_err(cache_err("Failed to create file"))?;
             let mut response = response;
             let mut total = 0u64;
-            while let Some(chunk) = response.chunk().await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Failed to read response body: {}", e))
-            })? {
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(cache_err("Failed to read response body"))?
+            {
                 total = total.saturating_add(chunk.len() as u64);
                 self.validate_max_file_size(total, "downloaded body")?;
                 if self.max_size > 0 && current_size.saturating_add(total) > self.max_size {
@@ -744,16 +742,13 @@ impl MediaCache {
                         safe_name, current_size, total, self.max_size
                     )));
                 }
-                file.write_all(&chunk).await.map_err(|e| {
-                    GatewayError::ConnectionFailed(format!(
-                        "Failed to write file {:?}: {}",
-                        tmp_path, e
-                    ))
-                })?;
+                file.write_all(&chunk)
+                    .await
+                    .map_err(cache_err("Failed to write file"))?;
             }
-            file.flush().await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Failed to flush file {:?}: {}", tmp_path, e))
-            })?;
+            file.flush()
+                .await
+                .map_err(cache_err("Failed to flush file"))?;
             Ok(total)
         }
         .await;
@@ -764,19 +759,13 @@ impl MediaCache {
         }
 
         if fs::try_exists(&dest_path).await.unwrap_or(false) {
-            fs::remove_file(&dest_path).await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Failed to replace existing cached file {:?}: {}",
-                    dest_path, e
-                ))
-            })?;
+            fs::remove_file(&dest_path)
+                .await
+                .map_err(cache_err("Failed to replace existing cached file"))?;
         }
-        fs::rename(&tmp_path, &dest_path).await.map_err(|e| {
-            GatewayError::ConnectionFailed(format!(
-                "Failed to move cached file {:?} to {:?}: {}",
-                tmp_path, dest_path, e
-            ))
-        })?;
+        fs::rename(&tmp_path, &dest_path)
+            .await
+            .map_err(cache_err("Failed to move cached file"))?;
 
         debug!("Cached {} -> {:?}", url, dest_path);
         Ok(dest_path)
@@ -791,8 +780,14 @@ impl MediaCache {
         let mut removed = 0u64;
         let now = SystemTime::now();
 
-        self.cleanup_dir(&self.cache_dir, ttl_seconds, &now, &mut removed)
-            .await?;
+        self.cleanup_dir(
+            &self.cache_dir,
+            ttl_seconds,
+            &now,
+            &mut removed,
+            Metadata::modified,
+        )
+        .await?;
 
         Ok(removed)
     }
@@ -804,6 +799,7 @@ impl MediaCache {
         ttl_seconds: u64,
         now: &'a SystemTime,
         removed: &'a mut u64,
+        modified_of: fn(&Metadata) -> std::io::Result<SystemTime>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), GatewayError>> + Send + 'a>>
     {
         Box::pin(async move {
@@ -811,20 +807,19 @@ impl MediaCache {
                 GatewayError::ConnectionFailed(format!("Failed to read directory {:?}: {}", dir, e))
             })?;
 
-            while let Some(entry) = entries.next_entry().await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Failed to read directory entry: {}", e))
-            })? {
+            while let Some(entry) = entries
+                .next_entry()
+                .await
+                .map_err(cache_err("Failed to read directory entry"))?
+            {
                 let path = entry.path();
                 if path.is_dir() {
-                    self.cleanup_dir(&path, ttl_seconds, now, removed).await?;
-                } else {
-                    if let Ok(metadata) = entry.metadata().await {
-                        if let Ok(modified) = metadata.modified() {
-                            let age = now.duration_since(modified).unwrap_or_default().as_secs();
-                            if age > ttl_seconds && fs::remove_file(&path).await.is_ok() {
-                                *removed += 1;
-                            }
-                        }
+                    self.cleanup_dir(&path, ttl_seconds, now, removed, modified_of)
+                        .await?;
+                } else if let Ok(modified) = entry.metadata().await.and_then(|m| modified_of(&m)) {
+                    let age = now.duration_since(modified).unwrap_or_default().as_secs();
+                    if age > ttl_seconds && fs::remove_file(&path).await.is_ok() {
+                        *removed += 1;
                     }
                 }
             }
@@ -853,16 +848,16 @@ impl MediaCache {
                 GatewayError::ConnectionFailed(format!("Failed to read directory {:?}: {}", dir, e))
             })?;
 
-            while let Some(entry) = entries.next_entry().await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Failed to read directory entry: {}", e))
-            })? {
+            while let Some(entry) = entries
+                .next_entry()
+                .await
+                .map_err(cache_err("Failed to read directory entry"))?
+            {
                 let path = entry.path();
                 if path.is_dir() {
                     self.calculate_dir_size(&path, total_size).await?;
-                } else {
-                    if let Ok(metadata) = entry.metadata().await {
-                        *total_size += metadata.len();
-                    }
+                } else if let Ok(metadata) = entry.metadata().await {
+                    *total_size += metadata.len();
                 }
             }
 
@@ -1262,8 +1257,78 @@ mod tests {
             Some(std::fs::canonicalize(&report).unwrap())
         );
     }
+
+    #[test]
+    fn media_helpers_reject_outside_cache_and_handle_short_paths() {
+        assert_eq!(strip_model_path_wrapping("a").as_deref(), Some("a"));
+        let err =
+            ensure_within(Path::new("/etc/passwd"), Path::new("/tmp/cache"), "passwd").unwrap_err();
+        assert!(err.to_string().contains("outside cache directory"));
+        let io_err = cache_err("Failed to test")(std::io::Error::other("boom"));
+        assert!(io_err.to_string().contains("Failed to test: boom"));
+    }
+
+    #[tokio::test]
+    async fn cache_expired_ttl_falls_through_and_cleanup_skips_dangling_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(&MediaCacheConfig {
+            cache_dir: tmp.path().to_string_lossy().into_owned(),
+            ttl_seconds: 1,
+            ..MediaCacheConfig::default()
+        })
+        .unwrap();
+        let sub = tmp.path().join("images");
+        std::fs::create_dir_all(&sub).unwrap();
+        let stale = sub.join("old.bin");
+        let f = std::fs::File::create(&stale).unwrap();
+        f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))
+            .unwrap();
+        drop(f);
+
+        // Expired cached file falls through the TTL check and attempts the request (which fails on closed port).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let url = format!("http://{addr}/old.bin");
+        let req = cache.client.get(&url);
+        let err = cache
+            .cache_file_from_request(&url, "images", "old.bin", req)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to download"), "{err}");
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(sub.join("missing.bin"), sub.join("dangling.bin")).unwrap();
+        let removed = cache.cleanup_expired(1).await.unwrap();
+        assert_eq!(removed, 1);
+
+        // An unavailable modification time forces a fresh download and preserves the file on cleanup.
+        let missing_mtime =
+            |_: &Metadata| Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+        let unstat = sub.join("unstat.bin");
+        std::fs::write(&unstat, b"x").unwrap();
+        let err = cache
+            .cache_file_from_request_with_modified(
+                &url,
+                "images",
+                "unstat.bin",
+                cache.client.get(&url),
+                missing_mtime,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Failed to download"), "{err}");
+        let mut removed_err = 0;
+        let now = SystemTime::now() + Duration::from_secs(60);
+        cache
+            .cleanup_dir(&sub, 1, &now, &mut removed_err, missing_mtime)
+            .await
+            .unwrap();
+        assert_eq!(removed_err, 0);
+        assert_eq!(std::fs::read(unstat).unwrap(), b"x");
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "media_coverage_gen.rs"]
 mod coverage_gen;

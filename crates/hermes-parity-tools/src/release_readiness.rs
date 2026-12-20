@@ -12,7 +12,7 @@ use regex::Regex;
 use crate::decimal_limit;
 use crate::git::git;
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, write_report};
 
 const SOURCES: [(&str, &str); 6] = [
     (
@@ -199,10 +199,7 @@ fn build_summary(root: &Path) -> Result<(Py, bool), String> {
     let watch = upstream_watch(&proof, &thresholds, pending, release_pass)?;
     let watch_pass = truth(watch.get("pass"));
     let watch_status = watch.get("status").cloned().unwrap_or(Py::Null);
-    let alert_count = match watch.get("alerts") {
-        Some(Py::List(alerts)) => alerts.len(),
-        _ => 0,
-    };
+    let alert_count = crate::report_io::py_list(watch.get("alerts")).map_or(0, <[Py]>::len);
     let count_checks = [
         ("queue_pending", "Upstream queue pending", pending),
         (
@@ -343,9 +340,7 @@ pub fn run(args: ReadinessArgs) -> Result<i32, String> {
     let [out_json, out_md] = [args.output_json, args.output_md]
         .map(|path| py::join(&root, &path).components().collect::<PathBuf>());
     for path in [&out_json, &out_md] {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(path)?;
     }
     write_report(&out_json, py::dumps(&report, Some(2), true) + "\n")?;
     write_report(&out_md, markdown(&report))?;
@@ -356,5 +351,17 @@ pub fn run(args: ReadinessArgs) -> Result<i32, String> {
 }
 
 #[cfg(test)]
+mod git_output_tests {
+    use super::*;
+
+    #[test]
+    fn git_output_returns_trimmed_stdout_on_success() {
+        assert!(!git_output(Path::new("."), &["--version"])
+            .unwrap()
+            .is_empty());
+    }
+}
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "release_readiness_coverage_gen.rs"]
 mod coverage_gen;

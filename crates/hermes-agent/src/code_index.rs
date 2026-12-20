@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use regex::Regex;
 
@@ -38,10 +38,30 @@ struct IndexedFile {
     language: String,
     symbols: Vec<SymbolInfo>,
     lines: Vec<String>,
+    /// The file's stamp when it was read; `None` when unknown, so it is read again.
+    stamp: Option<Stamp>,
+}
+
+/// A file's size and modification time. A refresh keeps a file whose stamp is unchanged
+/// instead of reading it again, so an edit or permission change that keeps both shows only
+/// once either changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: SystemTime,
+}
+
+impl Stamp {
+    fn of(meta: &fs::Metadata) -> Option<Self> {
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+        })
+    }
 }
 
 /// Code index configuration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeIndexConfig {
     pub enabled: bool,
     pub max_indexed_files: usize,
@@ -111,6 +131,8 @@ pub struct IndexStats {
     pub files_scanned: usize,
     pub files_indexed: usize,
     pub symbols_indexed: usize,
+    /// Files read in this pass: new or changed since the last. The rest were kept.
+    pub files_read: usize,
 }
 
 /// In-memory workspace index.
@@ -120,6 +142,7 @@ pub struct CodeIndex {
     config: CodeIndexConfig,
     files: HashMap<PathBuf, IndexedFile>,
     last_refresh: Option<Instant>,
+    last_stats: IndexStats,
 }
 
 impl CodeIndex {
@@ -129,6 +152,7 @@ impl CodeIndex {
             config,
             files: HashMap::new(),
             last_refresh: None,
+            last_stats: IndexStats::default(),
         }
     }
 
@@ -142,6 +166,22 @@ impl CodeIndex {
 
     pub fn workspace_root(&self) -> &Path {
         &self.workspace_root
+    }
+
+    /// What the last full refresh did.
+    pub fn last_stats(&self) -> &IndexStats {
+        &self.last_stats
+    }
+
+    /// Whether `other` indexes the same folder with the same settings, so either can stand in
+    /// for the other.
+    pub(crate) fn same_scope(&self, other: &Self) -> bool {
+        self.workspace_root == other.workspace_root && self.config == other.config
+    }
+
+    /// Makes the next [`Self::ensure_fresh`] refresh, however recent the last refresh.
+    pub(crate) fn expire(&mut self) {
+        self.last_refresh = None;
     }
 
     pub fn ensure_fresh(&mut self) -> IndexStats {
@@ -166,22 +206,33 @@ impl CodeIndex {
         let candidates = collect_source_files(&self.workspace_root, self.config.max_indexed_files);
         stats.files_scanned = candidates.len();
 
+        let mut previous = std::mem::take(&mut self.files);
         let mut next_files = HashMap::new();
-        for path in candidates {
-            let abs = if path.is_absolute() {
-                path
-            } else {
-                self.workspace_root.join(path)
+        for (path, stamp) in candidates {
+            let abs = absolutize(&self.workspace_root, &path);
+            let kept = previous
+                .remove(&abs)
+                .filter(|file| stamp.is_some() && file.stamp == stamp);
+            let indexed = match kept {
+                Some(file) => file,
+                None => {
+                    stats.files_read += 1;
+                    let Some(file) = index_file(&abs, self.config.max_file_bytes) else {
+                        continue;
+                    };
+                    // The listing's stamp, taken before the read: a change after it shows as
+                    // a new stamp in the next listing, so the file is read again.
+                    with_listing_stamp(file, stamp)
+                }
             };
-            if let Some(indexed) = index_file(&abs, self.config.max_file_bytes) {
-                stats.files_indexed += 1;
-                stats.symbols_indexed += indexed.symbols.len();
-                next_files.insert(abs, indexed);
-            }
+            stats.files_indexed += 1;
+            stats.symbols_indexed += indexed.symbols.len();
+            next_files.insert(abs, indexed);
         }
 
         self.files = next_files;
         self.last_refresh = Some(Instant::now());
+        self.last_stats = stats.clone();
         stats
     }
 
@@ -216,28 +267,26 @@ impl CodeIndex {
 
     pub fn find_references(&self, symbol: &str, limit: usize) -> Vec<ReferenceHit> {
         let sym = symbol.trim();
-        if sym.is_empty() || !looks_like_identifier(sym) {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let pat = format!(r"\b{}\b", regex::escape(sym));
-        let Ok(re) = Regex::new(&pat) else {
+        let Some(re) = looks_like_identifier(sym)
+            .then(|| format!(r"\b{}\b", regex::escape(sym)))
+            .and_then(|pat| Regex::new(&pat).ok())
+        else {
             return Vec::new();
         };
+        let mut out = Vec::new();
         let mut paths: Vec<&PathBuf> = self.files.keys().collect();
         paths.sort();
         for path in paths {
-            if let Some(file) = self.files.get(path) {
-                for (idx, line) in file.lines.iter().enumerate() {
-                    if re.is_match(line) {
-                        out.push(ReferenceHit {
-                            path: path.clone(),
-                            line: idx + 1,
-                            snippet: truncate(line.trim(), 180),
-                        });
-                        if out.len() >= limit {
-                            return out;
-                        }
+            let file = &self.files[path];
+            for (idx, line) in file.lines.iter().enumerate() {
+                if re.is_match(line) {
+                    out.push(ReferenceHit {
+                        path: path.clone(),
+                        line: idx + 1,
+                        snippet: truncate(line.trim(), 180),
+                    });
+                    if out.len() >= limit {
+                        return out;
                     }
                 }
             }
@@ -270,9 +319,7 @@ impl CodeIndex {
                 .unwrap_or(&abs)
                 .to_string_lossy()
                 .to_string();
-            let Some(file) = self.files.get(&abs) else {
-                continue;
-            };
+            let file = &self.files[&abs];
             if symbol_budget_left == 0 {
                 break;
             }
@@ -320,7 +367,9 @@ fn symbol_emoji(kind: &str) -> &'static str {
     }
 }
 
-fn collect_source_files(root: &Path, max_files: usize) -> Vec<PathBuf> {
+/// Up to `max_files` source files under `root`, each with its stamp from the directory listing
+/// (on Windows, without a further system call).
+fn collect_source_files(root: &Path, max_files: usize) -> Vec<(PathBuf, Option<Stamp>)> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -328,19 +377,19 @@ fn collect_source_files(root: &Path, max_files: usize) -> Vec<PathBuf> {
             continue;
         };
         for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            if ft.is_dir() {
-                if should_skip_dir(&path) {
-                    continue;
-                }
-                stack.push(path);
-            } else if ft.is_file() && is_indexable_source_path(&path) {
-                out.push(path);
-                if out.len() >= max_files {
-                    return out;
+            if let Ok(ft) = entry.file_type() {
+                let path = entry.path();
+                if ft.is_dir() {
+                    if should_skip_dir(&path) {
+                        continue;
+                    }
+                    stack.push(path);
+                } else if ft.is_file() && is_indexable_source_path(&path) {
+                    let stamp = entry.metadata().ok().as_ref().and_then(Stamp::of);
+                    out.push((path, stamp));
+                    if out.len() >= max_files {
+                        return out;
+                    }
                 }
             }
         }
@@ -397,6 +446,11 @@ fn language_for_ext(path: &Path) -> &'static str {
     }
 }
 
+fn with_listing_stamp(mut file: IndexedFile, stamp: Option<Stamp>) -> IndexedFile {
+    file.stamp = stamp;
+    file
+}
+
 fn index_file(path: &Path, max_file_bytes: usize) -> Option<IndexedFile> {
     let meta = fs::metadata(path).ok()?;
     if meta.len() as usize > max_file_bytes {
@@ -410,6 +464,7 @@ fn index_file(path: &Path, max_file_bytes: usize) -> Option<IndexedFile> {
         language,
         symbols,
         lines,
+        stamp: Stamp::of(&meta),
     })
 }
 
@@ -500,7 +555,12 @@ fn truncate(input: &str, max_chars: usize) -> String {
     out
 }
 
+const MAX_IDENTIFIER_LEN: usize = 256;
+
 fn looks_like_identifier(name: &str) -> bool {
+    if name.len() > MAX_IDENTIFIER_LEN {
+        return false;
+    }
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -585,6 +645,7 @@ mod tests {
                 files_scanned: 3,
                 files_indexed: 3,
                 symbols_indexed: 0,
+                files_read: 3,
             }
         );
         let map = index.render_repo_map(None, None);
@@ -723,6 +784,7 @@ const VERSION: &str = "1";
                 files_scanned: 1,
                 files_indexed: 1,
                 symbols_indexed: 3,
+                files_read: 1,
             }
         );
         let map = index.render_repo_map(None, None);
@@ -737,11 +799,97 @@ const VERSION: &str = "1";
         assert_eq!(references[0].path, path);
         assert_eq!(references[0].line, 2);
         assert!(index.find_references("Item::Name", 10).is_empty());
+        let oversized = "a".repeat(MAX_IDENTIFIER_LEN + 1);
+        assert!(index.find_references(&oversized, 10).is_empty());
 
         fs::write(&path, source.repeat(2)).unwrap();
         let relative = PathBuf::from("catalog.go");
         index.refresh_paths([relative.clone()]);
         assert!(index.list_file_symbols(&relative, 8).is_empty());
         assert!(index.render_repo_map(None, None).is_empty());
+
+        assert_eq!(symbol_emoji("other"), "sym");
+        assert_eq!(language_for_ext(Path::new("README.md")), "text");
+        assert!(!should_skip_dir(Path::new("/")));
+        assert!(!looks_like_identifier(""));
+        assert!(!looks_like_identifier("1abc"));
+        assert!(collect_source_files(&root.join("missing"), 5).is_empty());
+        fs::write(root.join("extra.rs"), "fn extra() {}").unwrap();
+        assert_eq!(collect_source_files(root, 1).len(), 1);
+    }
+
+    /// The repository map and references, to compare an index with a fresh scan.
+    fn answers(index: &mut CodeIndex) -> (String, Vec<ReferenceHit>) {
+        (
+            index.render_repo_map(None, None),
+            index.find_references("shared", 100),
+        )
+    }
+
+    #[test]
+    fn a_refresh_reads_only_new_or_changed_files_and_answers_as_a_fresh_scan_does() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for name in ["a", "b", "c", "d"] {
+            fs::write(
+                root.join(format!("{name}.rs")),
+                format!("fn {name}() {{ shared(); }}\n"),
+            )
+            .unwrap();
+        }
+        let mut index = CodeIndex::new(root, CodeIndexConfig::default());
+        assert_eq!(index.refresh_full().files_read, 4);
+        let unchanged = index.refresh_full();
+        assert_eq!((unchanged.files_read, unchanged.files_indexed), (0, 4));
+        assert_eq!(index.last_stats(), &unchanged);
+
+        // A new size; the same size with a new time; an added file; a removed file.
+        fs::write(
+            root.join("a.rs"),
+            "fn grown() { shared(); }\nfn more() {}\n",
+        )
+        .unwrap();
+        let same_size = root.join("b.rs");
+        fs::write(&same_size, "fn e() { shared(); }\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&same_size)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        fs::write(root.join("f.rs"), "fn f() {}\n").unwrap();
+        fs::remove_file(root.join("c.rs")).unwrap();
+        fs::write(root.join("d.rs"), b"fn d() { shared(); }\xff\n").unwrap();
+        let changed = index.refresh_full();
+        assert_eq!((changed.files_read, changed.files_indexed), (4, 3));
+
+        let mut fresh = CodeIndex::new(root, CodeIndexConfig::default());
+        fresh.refresh_full();
+        let (map, references) = answers(&mut index);
+        assert_eq!((map.clone(), references), answers(&mut fresh));
+        for name in ["grown", "more", "fn e ", "fn f "] {
+            assert!(map.contains(name), "{name} in {map}");
+        }
+        for gone in ["c.rs", "d.rs", "fn b "] {
+            assert!(!map.contains(gone), "{gone} in {map}");
+        }
+    }
+
+    #[test]
+    fn with_listing_stamp_replaces_read_stamp_with_listing_stamp() {
+        let temp = tempfile::tempdir().unwrap();
+        let file_path = temp.path().join("a.rs");
+        fs::write(&file_path, "fn a() {}\n").unwrap();
+        let indexed = index_file(&file_path, 4096).unwrap();
+        let older = Stamp {
+            len: 1,
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        assert_ne!(indexed.stamp, Some(older));
+        assert_eq!(
+            with_listing_stamp(indexed.clone(), Some(older)).stamp,
+            Some(older)
+        );
+        assert_eq!(with_listing_stamp(indexed, None).stamp, None);
     }
 }

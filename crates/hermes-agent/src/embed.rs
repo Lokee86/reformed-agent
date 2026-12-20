@@ -300,3 +300,27 @@ fn scratch_home() -> Result<PathBuf, AgentError> {
         .map_err(|e| AgentError::Config(format!("cannot create {}: {e}", path.display())))?;
     Ok(path)
 }
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn ending_of_classifies_interrupted_and_stopped() {
+        let cfg = AgentConfig {
+            max_turns: 5,
+            ..AgentConfig::default()
+        };
+        let interrupted = AgentResult {
+            interrupted: true,
+            ..AgentResult::default()
+        };
+        assert_eq!(Ending::of(&interrupted, &cfg, 0.0), Ending::Interrupted);
+
+        let stopped = AgentResult {
+            total_turns: 1,
+            ..AgentResult::default()
+        };
+        assert_eq!(Ending::of(&stopped, &cfg, 0.0), Ending::Stopped);
+    }
+}

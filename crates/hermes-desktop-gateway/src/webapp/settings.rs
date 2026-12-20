@@ -232,6 +232,7 @@ mod tests {
             assert_eq!(on.port, 9300);
         }
         assert!(settings("webapp:\n  enabled: true\n").enabled);
+        assert!(settings("webapp:\n  enabled: true\n  public_url: ''\n").enabled);
     }
 
     #[test]
@@ -240,6 +241,7 @@ mod tests {
             "webapp:\n  enabled: true\n  host: 0.0.0.0\n",
             "webapp:\n  enabled: true\n  host: '::'\n",
             "webapp:\n  enabled: true\n  public_url: https://hermes.example\n",
+            "webapp:\n  enabled: true\n  public_url: https://hermes.example:8443\n",
         ] {
             let off = settings(block);
             assert!(!off.enabled, "{block}");
@@ -295,6 +297,10 @@ mod tests {
                 "webapp:\n  enabled: true\n  public_url: 'https://x/?q'\n",
                 "webapp.public_url must be",
             ),
+            (
+                "webapp:\n  enabled: true\n  public_url: 5\n",
+                "webapp.public_url must be",
+            ),
         ];
         for (block, reason) in cases {
             let off = settings(block);
@@ -313,6 +319,11 @@ mod tests {
         assert!(off.reason.unwrap().contains("could not be read"));
         let missing = tempfile::tempdir().unwrap();
         assert_eq!(read(missing.path()), Settings::default());
+        let dir_config = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir_config.path().join("config.yaml")).unwrap();
+        let off = read(dir_config.path());
+        assert!(!off.enabled);
+        assert!(off.reason.unwrap().contains("could not be read"));
     }
 
     #[test]

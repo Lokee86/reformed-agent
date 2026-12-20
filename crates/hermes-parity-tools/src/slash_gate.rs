@@ -54,10 +54,8 @@ fn git_show_text_surface(
                 continue;
             }
         }
-        let listed = git(
-            repo_root,
-            &["ls-tree", "-r", "--name-only", rev, "--", path],
-        )?;
+        let ls_args = ["ls-tree", "-r", "--name-only", rev, "--", path];
+        let listed = git(repo_root, &ls_args)?;
         if !listed.ok || py::strip(&listed.stdout).is_empty() {
             continue;
         }
@@ -173,10 +171,7 @@ pub fn run(args: SlashGateArgs) -> Result<i32, String> {
     } else {
         py::resolve(&py::expanduser(&args.report_path)?)
     };
-    if let Some(parent) = report_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-    }
+    crate::report_io::ensure_parent(&report_path)?;
 
     let refs_ok = git_ref_exists(&repo_root, &args.local_ref)?
         && git_ref_exists(&repo_root, &args.upstream_ref)?;
@@ -192,14 +187,11 @@ pub fn run(args: SlashGateArgs) -> Result<i32, String> {
     }
 
     let upstream_source = git_show_file(&repo_root, &args.upstream_ref, "hermes_cli/commands.py")?;
-    let local_source = git_show_text_surface(
-        &repo_root,
-        &args.local_ref,
-        &[
-            "crates/hermes-cli/src/commands.rs",
-            "crates/hermes-cli/src/commands",
-        ],
-    )?;
+    let cmd_paths = [
+        "crates/hermes-cli/src/commands.rs",
+        "crates/hermes-cli/src/commands",
+    ];
+    let local_source = git_show_text_surface(&repo_root, &args.local_ref, &cmd_paths)?;
     let (Some(upstream_source), Some(local_source)) = (&upstream_source, &local_source) else {
         let report = Py::dict([
             ("generated_at", Py::from(py::utc_isoformat())),
@@ -288,6 +280,6 @@ pub fn run(args: SlashGateArgs) -> Result<i32, String> {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "slash_gate_coverage_gen.rs"]
 mod coverage_gen;

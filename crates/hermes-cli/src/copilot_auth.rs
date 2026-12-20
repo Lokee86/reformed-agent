@@ -77,7 +77,7 @@ pub async fn start_copilot_device_flow() -> Result<String, AgentError> {
         .map_err(|e| AgentError::Io(e.to_string()))?;
 
     let github_base = Cow::Borrowed("https://github.com");
-    #[cfg(test)]
+    #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
     let (http, github_base, client_id, scope) =
         coverage_gen_copilot_auth::device_fixture_or((http, github_base, client_id, scope));
     complete_device_flow(&http, &github_base, &client_id, &scope).await
@@ -130,10 +130,29 @@ async fn complete_device_flow(
     println!("\nWaiting for authorization (timeout {}s)…", expires_in);
 
     let poll_interval = Duration::from_secs(dcr.interval.unwrap_or(5).max(5));
-    let deadline = std::time::Instant::now() + Duration::from_secs(expires_in.max(60));
+    poll_device_token(
+        http,
+        github_base,
+        client_id,
+        &device_code,
+        poll_interval,
+        Duration::from_secs(expires_in.max(60)),
+    )
+    .await
+}
+
+async fn poll_device_token(
+    http: &reqwest::Client,
+    github_base: &str,
+    client_id: &str,
+    device_code: &str,
+    poll_interval: Duration,
+    timeout: Duration,
+) -> Result<String, AgentError> {
+    let deadline = std::time::Instant::now() + timeout;
 
     loop {
-        if std::time::Instant::now() > deadline {
+        if std::time::Instant::now() >= deadline {
             return Err(AgentError::AuthFailed(
                 "Device authorization timed out".into(),
             ));
@@ -143,7 +162,7 @@ async fn complete_device_flow(
 
         let poll_body = form_body(&[
             ("client_id", client_id),
-            ("device_code", &device_code),
+            ("device_code", device_code),
             ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
         ]);
 
@@ -197,6 +216,27 @@ async fn complete_device_flow(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "copilot_auth_coverage_gen.rs"]
 mod coverage_gen_copilot_auth;
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn poll_device_token_times_out_immediately_when_deadline_elapsed() {
+        let client = reqwest::Client::new();
+        let err = poll_device_token(
+            &client,
+            "http://127.0.0.1:1",
+            "client-id",
+            "device-code",
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .await
+        .expect_err("zero timeout should fail immediately");
+        assert!(err.to_string().contains("Device authorization timed out"));
+    }
+}

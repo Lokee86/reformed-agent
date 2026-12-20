@@ -796,11 +796,8 @@ impl DiscordAdapter {
             )));
         }
 
-        info!(
-            "registered {} guild slash commands for {}",
-            commands.len(),
-            guild_id
-        );
+        let count = commands.len();
+        info!("registered {count} guild slash commands for {guild_id}");
         Ok(())
     }
 

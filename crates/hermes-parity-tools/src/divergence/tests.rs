@@ -142,6 +142,21 @@ fn an_object_owner_prints_its_keys_in_document_order() {
 }
 
 #[test]
+fn review_reminder_includes_due_day_and_starts_fourteen_days_before_it() {
+    let decision = item(json!({"review_date":"2026-12-17","path_prefixes":["a"]}));
+    for day in [2, 3, 16, 17, 18] {
+        let now = jiff::civil::date(2026, 12, day);
+        assert_eq!(
+            review_due_soon(&decision, now).is_some(),
+            (3..=17).contains(&day)
+        );
+        let row = validate_item(&decision, &paths(&["a"]), now);
+        assert_eq!(row.get("overdue"), Some(&Py::Bool(day > 17)));
+    }
+    assert!(review_due_soon(&item(json!({})), today()).is_none());
+}
+
+#[test]
 fn a_past_review_date_is_overdue() {
     let row = validate_item(
         &item(json!({ "review_date": "2026-11-16", "path_prefixes": ["a"] })),

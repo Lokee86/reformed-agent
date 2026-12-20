@@ -21,10 +21,10 @@ fn read_json(path: &Path) -> Value {
 }
 
 fn assert_config_err(result: Result<(), AgentError>, needle: &str) {
-    match result {
-        Err(AgentError::Config(msg)) => assert!(msg.contains(needle), "unexpected msg: {msg}"),
-        other => panic!("expected config error containing {needle}, got {other:?}"),
-    }
+    assert!(
+        matches!(&result, Err(AgentError::Config(msg)) if msg.contains(needle)),
+        "expected config error containing {needle}, got {result:?}"
+    );
 }
 
 #[test]
@@ -337,4 +337,73 @@ fn handoff_report_empty_when_queue_missing() {
     assert_eq!(report.pending_requests, 0);
     assert!(report.request_files.is_empty());
     assert_eq!(report.kind, "hermes.handoff.report");
+}
+
+#[test]
+fn extra_systems_helpers_cover_parentless_matrix_listener_and_conformance_errors() {
+    assert!(report_output(&json!({}), false, Some("/")).is_err());
+    print_human_matrix(&json!({}));
+
+    let bad_shape = mcp_shape_check("m", Ok(json!({})), "ok", |_| false);
+    assert_eq!(bad_shape.status, "fail");
+    let mcp_err = mcp_shape_check(
+        "m",
+        Err(hermes_mcp::McpError::Protocol {
+            code: -32000,
+            message: "boom".into(),
+        }),
+        "ok",
+        |_| true,
+    );
+    assert_eq!(mcp_err.status, "fail");
+    assert_eq!(
+        mcp_invalid_params_check("tools/call", Ok(json!({})), "ok").status,
+        "fail"
+    );
+    assert_eq!(
+        mcp_invalid_params_check(
+            "tools/call",
+            Err(hermes_mcp::McpError::Protocol {
+                code: -32000,
+                message: "boom".into(),
+            }),
+            "ok"
+        )
+        .status,
+        "fail"
+    );
+
+    let ok_resp = hermes_acp::AcpResponse {
+        jsonrpc: "2.0".into(),
+        id: Some(json!(1)),
+        result: Some(json!({})),
+        error: None,
+    };
+    assert_eq!(
+        acp_shape_check("m", &ok_resp, "ok", |_| false).status,
+        "fail"
+    );
+    let none_resp = hermes_acp::AcpResponse {
+        jsonrpc: "2.0".into(),
+        id: Some(json!(1)),
+        result: None,
+        error: None,
+    };
+    assert_eq!(
+        acp_shape_check("m", &none_resp, "ok", |_| true).status,
+        "fail"
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let addr = listener.local_addr().expect("local addr");
+    let client = thread::spawn(move || {
+        for _ in 0..2 {
+            let mut s = TcpStream::connect(addr).expect("connect");
+            let _ = s.write_all(b"GET /healthz HTTP/1.1\r\n\r\n");
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf);
+        }
+    });
+    serve_agent_card_listener(&listener, Some(2)).expect("serve two requests");
+    client.join().expect("client thread");
 }

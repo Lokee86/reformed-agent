@@ -638,19 +638,21 @@ pub fn run(args: PerformanceAutopilotArgs) -> Result<i32, String> {
     ]);
 
     write_json_pretty(&output_json, &report, false)?;
-    write_markdown(
+    let gates = [
+        ("hotpath", &hotpath),
+        ("eval_trend", &eval_gate),
+        ("mcp_stale_recovery", &mcp_gate),
+        ("contextlattice_preflight", &context_gate),
+    ];
+    let write_md = write_markdown(
         &output_md,
         &generated_at,
         ok,
         &adaptive,
-        &[
-            ("hotpath", &hotpath),
-            ("eval_trend", &eval_gate),
-            ("mcp_stale_recovery", &mcp_gate),
-            ("contextlattice_preflight", &context_gate),
-        ],
+        &gates,
         &recommendations,
-    )?;
+    );
+    write_md?;
 
     let mut applied_env_str = String::new();
     if !args.apply_env.is_empty() {
@@ -682,4 +684,45 @@ pub fn run(args: PerformanceAutopilotArgs) -> Result<i32, String> {
         return Ok(1);
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contextlattice_parser_scoring_and_markdown_edge_cases() {
+        assert!(parse_contextlattice_payload("  ").is_none());
+        assert!(parse_contextlattice_payload("} {").is_none());
+        let empty = Py::dict::<&str>([]);
+        let summary = contextlattice_summary(Some(&empty)).unwrap();
+        assert!(!summary.healthy);
+
+        let gate = Section {
+            ok: true,
+            exit_code: 0,
+            stdout_tail: String::new(),
+            stderr_tail: String::new(),
+            py_value: Py::dict::<&str>([]),
+        };
+        let recs = [Recommendation {
+            id: "r",
+            severity: "P9",
+            title: "t",
+            recommendation: "x",
+        }];
+        let mut adaptive =
+            compute_adaptive_indexes(&gate, &gate, &gate, &gate, &recs, None, &summary);
+        adaptive.adaptive_actions.clear();
+        let dir = tempfile::tempdir().unwrap();
+        write_markdown(
+            &dir.path().join("out.md"),
+            "2026-01-01T00:00:00Z",
+            true,
+            &adaptive,
+            &[("hotpath", &gate)],
+            &recs,
+        )
+        .unwrap();
+    }
 }

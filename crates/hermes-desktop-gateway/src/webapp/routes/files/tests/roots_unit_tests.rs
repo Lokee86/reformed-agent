@@ -6,7 +6,7 @@ use super::super::roots::{
     blocked_entry, extra_root_allowed, normalize_refused_with, pin_and_validate_root_with, resolve,
     roots_for, sensitive, unresolved_refusal_with, NormalizedRefused, Refusal, RefusedEntry, Roots,
 };
-use super::{at, roots, tree};
+use super::{at, list, roots, tree};
 
 #[test]
 fn dangling_symlinks_answer_alike_before_and_after_target_creation() {
@@ -311,6 +311,96 @@ fn retargeted_existing_and_dangling_symlinks_preserve_and_refresh_refusals() {
             resolve(&at(&t, p), &r, Some(&t.root)).unwrap_err(),
             Refusal::Sensitive,
             "{p}"
+        );
+    }
+}
+
+#[test]
+fn sensitive_key_extensions_are_refused_by_resolve() {
+    let t = tree();
+    let r = roots(&t);
+    for blocked in [
+        "proj/server.pem",
+        "proj/TLS.KEY",
+        "proj/bundle.p12",
+        "proj/cert.PFX",
+        "proj/vault.kdbx",
+        "proj/id.ppk",
+        "proj/trust.jks",
+        "proj/export.pkcs12",
+        "proj/dotted.pem.",
+        "proj/spaced.key ",
+    ] {
+        std::fs::write(t.root.join(blocked), "secret").unwrap();
+        assert_eq!(
+            resolve(&at(&t, blocked), &r, Some(&t.root)).unwrap_err(),
+            Refusal::Sensitive,
+            "{blocked}"
+        );
+    }
+    assert_eq!(
+        resolve(&at(&t, "proj/server.pem/x"), &r, Some(&t.root)).unwrap_err(),
+        Refusal::Sensitive
+    );
+    for allowed in [
+        "proj/keyboard.md",
+        "proj/monkey.txt",
+        "proj/primary_key.sql",
+        "proj/server.pem.example",
+    ] {
+        std::fs::write(t.root.join(allowed), "safe").unwrap();
+        assert!(
+            resolve(&at(&t, allowed), &r, Some(&t.root)).is_ok(),
+            "{allowed}"
+        );
+    }
+}
+
+#[test]
+fn sensitive_key_extensions_are_hidden_from_directory_listings() {
+    let t = tree();
+    for file in [
+        "proj/server.pem",
+        "proj/TLS.KEY",
+        "proj/keyboard.md",
+        "proj/primary_key.sql",
+    ] {
+        std::fs::write(t.root.join(file), "x").unwrap();
+    }
+    let body = list(&t, &at(&t, "proj")).unwrap();
+    let names: Vec<&str> = body["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(!names.contains(&"server.pem"), "{names:?}");
+    assert!(!names.contains(&"TLS.KEY"), "{names:?}");
+    assert!(names.contains(&"keyboard.md"), "{names:?}");
+    assert!(names.contains(&"primary_key.sql"), "{names:?}");
+}
+
+#[test]
+fn symlinks_to_sensitive_extension_targets_refuse_before_and_after_creation() {
+    let t = tree();
+    let r = roots(&t);
+    for (link_name, target_rel) in [
+        ("proj/innocent_pem.txt", "proj/dangling.pem"),
+        ("proj/innocent_key.txt", "proj/DANGLING.KEY"),
+        ("proj/innocent_dot.txt", "proj/dangling.p12."),
+    ] {
+        let target = t.root.join(target_rel);
+        symlink(&target, t.root.join(link_name)).unwrap();
+        assert_eq!(
+            resolve(&at(&t, link_name), &r, Some(&t.root)).unwrap_err(),
+            Refusal::Sensitive,
+            "before {link_name}"
+        );
+        std::fs::write(&target, "secret").unwrap();
+        assert_eq!(
+            resolve(&at(&t, link_name), &r, Some(&t.root)).unwrap_err(),
+            Refusal::Sensitive,
+            "after {link_name}"
         );
     }
 }

@@ -154,6 +154,21 @@ async fn read_until(terminal: &mut File, expected: &[u8]) -> Vec<u8> {
     output
 }
 
+async fn interrupt_and_check_terminal(
+    mut child: Child,
+    mut terminal: File,
+    initial_flags: libc::tcflag_t,
+) {
+    terminal.write_all(b"\x03").unwrap();
+    read_until(&mut terminal, b"\x1b[?1049l").await;
+    assert!(timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("TUI shutdown timeout")
+        .expect("wait for isolated CLI")
+        .success());
+    assert_eq!(terminal_flags(&terminal), initial_flags);
+}
+
 #[tokio::test]
 async fn native_tui_handles_pasted_commands_and_restores_the_terminal_on_interrupt() {
     let sandbox = tempfile::tempdir().unwrap();
@@ -261,7 +276,7 @@ async fn native_tui_exports_saved_tool_cards_after_a_write_failure() {
 #[tokio::test]
 async fn native_tui_persists_timestamps_and_inserts_the_selected_question_answer() {
     let sandbox = tempfile::tempdir().unwrap();
-    let (mut child, mut terminal, initial_flags) = start_in_pty(
+    let (child, mut terminal, initial_flags) = start_in_pty(
         sandbox.path(),
         &["--ignore-user-config", "--ignore-rules"],
         false,
@@ -311,14 +326,48 @@ async fn native_tui_persists_timestamps_and_inserts_the_selected_question_answer
     .expect("selected answer is persisted in the composer draft");
 
     // Leave the answer in the composer instead of submitting a provider turn.
-    terminal.write_all(b"\x03").unwrap();
-    read_until(&mut terminal, b"\x1b[?1049l").await;
-    assert!(timeout(Duration::from_secs(10), child.wait())
-        .await
-        .expect("TUI shutdown timeout")
-        .expect("wait for isolated CLI")
-        .success());
-    assert_eq!(terminal_flags(&terminal), initial_flags);
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
+async fn native_tui_animates_the_enabled_pet_while_idle() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let mut command = isolated_pty_command(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    command
+        .env("HERMES_PET", "on")
+        .env("HERMES_PET_SPECIES", "owl")
+        .env("HERMES_PET_MOOD", "hyped")
+        .env("HERMES_PET_TICK_MS", "120");
+    let (child, mut terminal, initial_flags) = start_command_in_pty(command);
+    // Subsequent frames can redraw just the eyes.
+    read_until(&mut terminal, b"O0O").await;
+    read_until(&mut terminal, b"0O0").await;
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
+async fn native_tui_refreshes_activity_counts_without_keyboard_input() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let jobs = home.join("background_jobs");
+    std::fs::create_dir_all(&jobs).unwrap();
+    std::fs::write(jobs.join("finished.json"), r#"{"status":"completed"}"#).unwrap();
+    std::fs::write(jobs.join("active.json"), r#"{"status":"running"}"#).unwrap();
+    let (child, mut terminal, initial_flags) = start_in_pty(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    read_until(&mut terminal, b"bg:1").await;
+    let subagents = home.join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::write(subagents.join("active.json"), r#"{"status":"started"}"#).unwrap();
+    read_until(&mut terminal, "⛓:1".as_bytes()).await;
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
 }
 
 #[tokio::test]
@@ -330,7 +379,7 @@ async fn native_tui_mouse_wheel_scrolls_transcript_history() {
         false,
     );
     command.env("HERMES_TUI_MOUSE", "on");
-    let (mut child, mut terminal, initial_flags) = start_command_in_pty(command);
+    let (child, mut terminal, initial_flags) = start_command_in_pty(command);
     read_until(&mut terminal, b"mouse:on").await;
 
     terminal.write_all(b"\x1b[200~/help\x1b[201~\r").unwrap();
@@ -340,14 +389,19 @@ async fn native_tui_mouse_wheel_scrolls_transcript_history() {
     // redraw the count without emitting the label again.
     read_until(&mut terminal, b"+1)").await;
 
-    terminal.write_all(b"\x03").unwrap();
-    read_until(&mut terminal, b"\x1b[?1049l").await;
-    assert!(timeout(Duration::from_secs(10), child.wait())
-        .await
-        .expect("TUI shutdown timeout")
-        .expect("wait for isolated CLI")
-        .success());
-    assert_eq!(terminal_flags(&terminal), initial_flags);
+    terminal
+        .write_all(b"\x1b[200~/mouse off\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"\x1b[?1000l").await;
+    // Return to the bottom, then send a queued wheel event and Page Up.
+    // Only the eight lines from Page Up should count while capture is off.
+    terminal.write_all(b"\x1b[6~\x1b[<64;3;3M\x1b[5~").unwrap();
+    read_until(&mut terminal, b"+8)").await;
+    terminal
+        .write_all(b"\x1b[200~/mouse on\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"\x1b[?1000h").await;
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
 }
 
 #[tokio::test]
@@ -375,6 +429,13 @@ async fn native_tui_filters_pickers_and_applies_skin_and_personality() {
     read_until(&mut terminal, b"Skin: neon-glow").await;
 
     terminal
+        .write_all(b"\x1b[200~/skins show\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Select Skin").await;
+    terminal.write_all(b"\x1b").unwrap();
+    read_until(&mut terminal, b"Picker").await;
+
+    terminal
         .write_all(b"\x1b[200~/personality\x1b[201~\r")
         .unwrap();
     read_until(&mut terminal, b"Select Personality").await;
@@ -395,6 +456,66 @@ async fn native_tui_filters_pickers_and_applies_skin_and_personality() {
         .expect("wait for isolated CLI")
         .success());
     assert_eq!(terminal_flags(&terminal), initial_flags);
+}
+
+#[tokio::test]
+async fn native_tui_opens_the_same_preset_from_the_provider_list_and_by_name() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let (child, mut terminal, initial_flags) = start_in_pty(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~/model list\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Select Provider").await;
+    // Home selects the exact match even when filtering retained a later row.
+    terminal.write_all(b"moa\x1b[H\r").unwrap();
+    read_until(&mut terminal, b"moa:default").await;
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Model switched to: moa:default").await;
+
+    terminal
+        .write_all(b"\x1b[200~/model MoA\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"moa:default").await;
+    terminal.write_all(b"\x1b").unwrap();
+    read_until(&mut terminal, b"Picker").await;
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
+async fn native_tui_model_picker_keeps_curated_choices_alongside_local_discovery() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let provider = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"id": " PaperLanternModel "}, {"id": "paperlanternmodel"}, {"id": " "}],
+        })))
+        .expect(1)
+        .mount(&provider)
+        .await;
+    let mut command = isolated_pty_command(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        true,
+    );
+    command.env("OLLAMA_BASE_URL", format!("{}/v1", provider.uri()));
+    let (child, mut terminal, initial_flags) = start_command_in_pty(command);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~/model ollama-local\x1b[201~\r")
+        .unwrap();
+    let models = read_until(&mut terminal, b"qwen3:14b").await;
+    let models = String::from_utf8_lossy(&models);
+    assert!(models.contains("PaperLanternModel"));
+    assert!(!models.contains("paperlanternmodel"));
+    terminal.write_all(b"\x1b").unwrap();
+    read_until(&mut terminal, b"Picker").await;
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
 }
 
 #[tokio::test]
@@ -444,8 +565,10 @@ llm_providers:
         serde_yaml::from_slice(&std::fs::read(&config).unwrap()).unwrap();
     assert_eq!(persisted["model"]["default"].as_str(), Some("fixture-b"));
     assert_eq!(persisted["model"]["provider"].as_str(), Some("local-test"));
+    // The endpoint stays with the provider, never copied beside the model.
+    assert!(persisted["model"].get("base_url").is_none());
     assert_eq!(
-        persisted["model"]["base_url"].as_str(),
+        persisted["llm_providers"]["local-test"]["base_url"].as_str(),
         Some("http://127.0.0.1:1/v1")
     );
 
@@ -559,9 +682,11 @@ streaming:
 
     let mut command = isolated_pty_command(sandbox.path(), &["--ignore-rules"], true);
     command.env("HERMES_TUI_MOUSE", "1");
-    let (mut child, mut terminal, initial_flags) = start_command_in_pty(command);
+    let (child, mut terminal, initial_flags) = start_command_in_pty(command);
     let startup = read_until(&mut terminal, b"\x1b[?1006h").await;
     assert!(startup.windows(8).any(|bytes| bytes == b"\x1b[?1049h"));
+    // Focus changes and blank submissions must leave the single saved turn intact.
+    terminal.write_all(b"\x1b[I\r   \r").unwrap();
     write!(terminal, "\x1b[200~{prompt}\x1b[201~\r").unwrap();
     // Separate frames can insert cursor escapes between the two deltas.
     let rendered = read_until(&mut terminal, b"from the loopback fixture.").await;
@@ -635,14 +760,7 @@ streaming:
     .await
     .expect("undo restores the prompt at the cursor and stores the edit as a draft");
 
-    terminal.write_all(b"\x03").unwrap();
-    read_until(&mut terminal, b"\x1b[?1049l").await;
-    assert!(timeout(Duration::from_secs(10), child.wait())
-        .await
-        .expect("TUI shutdown timeout")
-        .expect("wait for isolated CLI")
-        .success());
-    assert_eq!(terminal_flags(&terminal), initial_flags);
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
 
     let saved_draft: Value = serde_json::from_slice(&std::fs::read(&draft_path).unwrap()).unwrap();
     assert_eq!(saved_draft["drafts"][0]["text"], edited);
@@ -656,6 +774,202 @@ streaming:
         .rfind(|message| message["role"] == "user")
         .expect("request has a user message");
     assert_eq!(message["content"], prompt);
+}
+
+#[tokio::test]
+async fn native_tui_restores_the_selected_sessions_unsent_draft() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let sessions = home.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("fixture-draft.json"),
+        json!({
+            "session_info": {"session_id": "fixture-draft"},
+            "messages": [{"role": "User", "content": "Where is the paper lantern?"}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let draft_path = home.join("composer-drafts.json");
+    let drafts = json!({
+        "version": 1,
+        "drafts": [
+            {"session_id": "different-session", "text": "OtherDraft", "updated_at": "2026-01-01T00:00:00Z"},
+            {"session_id": "fixture-draft", "text": "PaperLanternDraft", "updated_at": "2026-01-01T00:00:00Z"},
+        ],
+    });
+    std::fs::write(&draft_path, drafts.to_string()).unwrap();
+
+    let (child, mut terminal, initial_flags) = start_in_pty(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~/resume fixture-draft\x1b[201~\r")
+        .unwrap();
+    let resumed = read_until(&mut terminal, b"PaperLanternDraft").await;
+    let transcript = b"Where is the paper lantern?";
+    assert!(resumed
+        .windows(transcript.len())
+        .any(|bytes| bytes == transcript));
+    let other_draft = b"OtherDraft";
+    assert!(!resumed
+        .windows(other_draft.len())
+        .any(|bytes| bytes == other_draft));
+
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+    let saved: Value = serde_json::from_slice(&std::fs::read(draft_path).unwrap()).unwrap();
+    assert_eq!(saved, drafts);
+}
+
+#[tokio::test]
+async fn native_tui_explains_invalid_commands_and_still_runs_a_valid_alias() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).unwrap();
+    let config = home.join("config.yaml");
+    let original = r#"quick_commands:
+  blankexec: {type: exec, command: '  '}
+  blankalias: {type: alias}
+  badkind: {type: missing}
+  guide: {type: alias, target: /help}
+"#;
+    std::fs::write(&config, original).unwrap();
+    let (child, mut terminal, initial_flags) =
+        start_in_pty(sandbox.path(), &["--ignore-rules"], false);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    for (command, response) in [
+        ("/blankexec", "has no command defined"),
+        ("/blankalias", "has no target defined"),
+        ("/badkind", "has unsupported type"),
+        ("/unknownfixture", "Unknown command: /unknownfixture"),
+        ("/learn", "what to learn"),
+        ("/guide", "send a normal chat message."),
+    ] {
+        write!(terminal, "\x1b[200~{command}\x1b[201~\r").unwrap();
+        read_until(&mut terminal, response.as_bytes()).await;
+    }
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+    assert_eq!(std::fs::read_to_string(config).unwrap(), original);
+}
+
+#[tokio::test]
+async fn native_tui_reports_a_failed_save_and_accepts_the_next_command() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let sessions = sandbox.path().join("hermes/sessions");
+    let blocked = sessions.join("fixture-blocked.json");
+    std::fs::create_dir_all(&blocked).unwrap();
+    let marker = blocked.join("keep.txt");
+    std::fs::write(&marker, "Keep the paper lantern fixture").unwrap();
+
+    let (child, mut terminal, initial_flags) = start_in_pty(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    terminal
+        .write_all(b"\x1b[200~/save fixture-blocked\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Failed to write session snapshot").await;
+    assert_eq!(
+        std::fs::read_to_string(marker).unwrap(),
+        "Keep the paper lantern fixture"
+    );
+
+    terminal
+        .write_all(b"\x1b[200~/save fixture-recovered\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Session saved to").await;
+    assert!(sessions.join("fixture-recovered.json").is_file());
+
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+}
+
+#[tokio::test]
+async fn native_tui_resume_starts_fresh_only_for_an_unspecified_missing_session() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir_all(home.join("sessions")).unwrap();
+    let lock = home.join("interactive.session.lock");
+    let args = ["--ignore-user-config", "--ignore-rules", "resume"];
+    let mut missing = isolated_pty_command(sandbox.path(), &args, false);
+    missing.arg("missing-fixture");
+    let (mut child, mut terminal, initial_flags) = start_command_in_pty(missing);
+    read_until(&mut terminal, b"Session 'missing-fixture' not found").await;
+    assert!(!timeout(Duration::from_secs(10), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    assert_eq!(terminal_flags(&terminal), initial_flags);
+    assert!(!lock.exists());
+
+    std::fs::write(&lock, "stale").unwrap();
+    let (child, mut terminal, initial_flags) = start_in_pty(sandbox.path(), &args, false);
+    read_until(&mut terminal, b"No saved sessions found yet").await;
+    let owner = child.id().unwrap().to_string();
+    assert_eq!(std::fs::read_to_string(&lock).unwrap().trim(), owner);
+
+    let (mut second, mut other, other_flags) = start_in_pty(sandbox.path(), &args, false);
+    read_until(&mut other, b"Another Hermes interactive session is running").await;
+    assert!(!timeout(Duration::from_secs(10), second.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    assert_eq!(terminal_flags(&other), other_flags);
+    assert_eq!(std::fs::read_to_string(&lock).unwrap().trim(), owner);
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+    assert!(!lock.exists());
+}
+
+#[tokio::test]
+async fn native_tui_latest_recovers_legacy_history_when_the_current_snapshot_is_empty() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let sessions = home.join("sessions");
+    let legacy = sandbox.path().join(".hermes/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(
+        sessions.join("empty.json"),
+        r#"{"session_info":{"session_id":"empty"},"messages":[]}"#,
+    )
+    .unwrap();
+    std::fs::write(home.join("config.yaml"), "model: moa:default\n").unwrap();
+    let snapshot = json!({
+        "session_info": {"session_id": "legacy", "model": "moa:default"},
+        "messages": [
+            {"role": "User", "text": "Find the paper lantern"},
+            {"role": "Assistant", "text": "The lantern is in the courtyard"},
+        ]
+    })
+    .to_string();
+    let source = legacy.join("legacy.json");
+    std::fs::write(&source, &snapshot).unwrap();
+    let (child, mut terminal, initial_flags) = start_in_pty(
+        sandbox.path(),
+        &["--ignore-rules", "resume", "latest"],
+        false,
+    );
+    read_until(&mut terminal, b"The lantern is in the courtyard").await;
+    terminal
+        .write_all(b"\x1b[200~/save recovered\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Session saved to").await;
+    interrupt_and_check_terminal(child, terminal, initial_flags).await;
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(sessions.join("recovered.json")).unwrap()).unwrap();
+    assert_eq!(saved["messages"][0]["content"], "Find the paper lantern");
+    assert_eq!(
+        saved["messages"][1]["content"],
+        "The lantern is in the courtyard"
+    );
+    assert_eq!(std::fs::read_to_string(source).unwrap(), snapshot);
 }
 
 #[tokio::test]
@@ -816,14 +1130,16 @@ async fn native_tui_interrupt_retains_the_inflight_prompt_and_the_next_draft() {
 }
 
 #[tokio::test]
-async fn native_tui_sigterm_retains_the_inflight_prompt_and_the_next_draft() {
-    assert_native_tui_shutdown_keeps_prompt_and_draft(|child, _| {
-        let pid = i32::try_from(child.id().expect("isolated TUI child has a PID")).unwrap();
-        assert!(pid > 0);
-        // Only signal the isolated child, which is still owned and awaited by this test.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
-    })
-    .await;
+async fn native_tui_shutdown_signals_retain_the_inflight_prompt_and_the_next_draft() {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        assert_native_tui_shutdown_keeps_prompt_and_draft(move |child, _| {
+            let pid = i32::try_from(child.id().expect("isolated TUI child has a PID")).unwrap();
+            assert!(pid > 0);
+            // Signal only the isolated child that this test owns and awaits.
+            assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+        })
+        .await;
+    }
 }
 
 async fn assert_native_tui_shutdown_keeps_prompt_and_draft(

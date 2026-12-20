@@ -200,7 +200,10 @@ Default report path:
 - Default verification command is:
   - `cargo test -p hermes-gateway`
 - Post-sync verification also runs `cargo run --locked -q -p hermes-parity-tools -- check-fork-carry`.
-  The [fork carry registry](parity/fork-carry-contracts.v1.json) records the required library tests and known coverage gaps.
+  The [fork carry registry](parity/fork-carry-contracts.v1.json) lists the required library tests, separate CI checks and any known gaps.
+  Linux CI uses `--nextest-metadata` to rerun each exact library test from the same workspace build. Local syncs use `cargo test` by default.
+  Linux CI verifies SQLite delivery persistence and the retry limit in the webhook binary.
+  The macOS ready check runs the native launchd lifecycle and fails on a skipped test.
   Each required test must run and pass. The sync report records `fork_carry: skipped` when `--no-tests` is used.
 
 ## Diverged / Unrelated History Handling

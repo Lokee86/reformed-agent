@@ -96,40 +96,105 @@ fn environment_flags_and_login_prompt_in_a_noninteractive_process() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn fresh_openai_login_rejects_nous() {
-    if std::env::var(PROBE_MODE).as_deref() == Ok("unsupported-login") {
-        let cli = <Cli as clap::Parser>::try_parse_from(["reformed"])
-            .expect("parse the default CLI options");
-        let result = run_fresh_openai_oneshot_login(&cli, "nous").await;
-        let Err(AgentError::Config(message)) = result else {
-            panic!("expected a configuration error for Nous, got {result:?}");
-        };
-        assert_eq!(
-            message,
-            "fresh OpenAI one-shot login does not support provider 'nous'"
-        );
-        println!("{PROBE_PASSED}");
-        return;
-    }
-
-    let home = tempfile::tempdir().expect("create an isolated home directory");
-    let mut command = probe_command("fresh_openai_login_rejects_nous");
+fn isolated_home_probe_command(
+    home: &std::path::Path,
+    test_name: &str,
+    mode: &str,
+) -> std::process::Command {
+    let mut command = probe_command(test_name);
     command
         .env_clear()
-        .current_dir(home.path())
-        .env(PROBE_MODE, "unsupported-login")
-        .env("HOME", home.path())
-        .env("HERMES_HOME", home.path().join(".hermes"))
-        .env("XDG_CONFIG_HOME", home.path().join("config"))
-        .env("XDG_DATA_HOME", home.path().join("data"))
-        .env("XDG_STATE_HOME", home.path().join("state"))
-        .env("XDG_CACHE_HOME", home.path().join("cache"));
+        .current_dir(home)
+        .env(PROBE_MODE, mode)
+        .env("HOME", home)
+        .env("HERMES_HOME", home.join(".hermes"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_CACHE_HOME", home.join("cache"));
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         command.env(
             "LLVM_PROFILE_FILE",
             std::path::absolute(profile).expect("resolve the coverage profile path"),
         );
     }
+    command
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fresh_openai_login_rejects_nous() {
+    if std::env::var(PROBE_MODE).as_deref() == Ok("unsupported-login") {
+        let cli = <Cli as clap::Parser>::try_parse_from(["reformed"])
+            .expect("parse the default CLI options");
+        let result = run_fresh_openai_oneshot_login(&cli, "nous").await;
+        let err = result.expect_err("expected a configuration error for Nous");
+        assert!(
+            matches!(
+                err,
+                AgentError::Config(ref message)
+                    if message == "fresh OpenAI one-shot login does not support provider 'nous'"
+            ),
+            "expected a configuration error for Nous, got {err:?}"
+        );
+        println!("{PROBE_PASSED}");
+        return;
+    }
+
+    let home = tempfile::tempdir().expect("create an isolated home directory");
+    assert_probe_passed(isolated_home_probe_command(
+        home.path(),
+        "fresh_openai_login_rejects_nous",
+        "unsupported-login",
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fresh_openai_login_saves_credentials_and_repair_dispatches() {
+    if std::env::var(PROBE_MODE).as_deref() == Ok("openai-save-and-dispatch") {
+        let parse_cli = || {
+            <Cli as clap::Parser>::try_parse_from(["reformed"])
+                .expect("parse the default CLI options")
+        };
+        let cli = parse_cli();
+        let make_state = || hermes_cli::auth::CodexAuthState {
+            tokens: hermes_cli::auth::CodexTokens {
+                access_token: "test-access".to_string(),
+                refresh_token: Some("test-refresh".to_string()),
+                expires_in: Some(3600),
+            },
+            base_url: "https://example.invalid".to_string(),
+            last_refresh: "2026-01-01T00:00:00Z".to_string(),
+            auth_mode: Some("chatgpt".to_string()),
+            source: Some("device_code".to_string()),
+        };
+        for provider in ["openai", "openai-codex"] {
+            run_fresh_openai_oneshot_login_with(&cli, provider, |_| {
+                let state = make_state();
+                async move { Ok(state) }
+            })
+            .await
+            .expect("save fresh login credential");
+        }
+        assert!(run_oneshot_oauth_login_repair(parse_cli(), "openai", true)
+            .await
+            .is_err());
+        assert!(run_fresh_openai_oneshot_login(&cli, "openai-codex")
+            .await
+            .is_err());
+        println!("{PROBE_PASSED}");
+        return;
+    }
+
+    let home = tempfile::tempdir().expect("create an isolated home directory");
+    let mut command = isolated_home_probe_command(
+        home.path(),
+        "fresh_openai_login_saves_credentials_and_repair_dispatches",
+        "openai-save-and-dispatch",
+    );
+    command
+        .env("HTTPS_PROXY", "http://127.0.0.1:9")
+        .env("ALL_PROXY", "http://127.0.0.1:9");
     assert_probe_passed(command);
 }

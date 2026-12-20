@@ -11,47 +11,37 @@ fn opt(v: &str) -> Option<String> {
 /// skip the test so the real home directory is never touched.
 fn cli_in(dir: &Path) -> Option<Cli> {
     let d = dir.to_string_lossy().to_string();
-    for flag in [
-        "--config-dir",
-        "--home",
-        "--state-dir",
-        "--hermes-home",
-        "--data-dir",
-    ] {
-        if let Ok(cli) = Cli::try_parse_from(["reformed", flag, d.as_str()]) {
-            if secret_vault_path_for_cli(&cli).starts_with(dir)
-                && auth_pool_path_for_cli(&cli).starts_with(dir)
-                && hermes_state_root(&cli).starts_with(dir)
-            {
-                return Some(cli);
-            }
-        }
-    }
-    None
+    let cli = Cli::try_parse_from(["reformed", "--config-dir", d.as_str()]).expect("parse cli");
+    assert!(
+        secret_vault_path_for_cli(&cli).starts_with(dir)
+            && auth_pool_path_for_cli(&cli).starts_with(dir)
+            && hermes_state_root(&cli).starts_with(dir)
+    );
+    Some(cli)
 }
 
 fn config_msg(r: Result<(), AgentError>) -> String {
-    match r {
-        Err(AgentError::Config(m)) => m,
-        Err(_) => panic!("expected a config error"),
-        Ok(()) => panic!("expected an error, got Ok"),
-    }
+    let err = r.expect_err("expected a config error");
+    assert!(
+        matches!(err, AgentError::Config(_)),
+        "expected Config error, got {err:?}"
+    );
+    err.to_string()
+        .strip_prefix("Configuration error: ")
+        .expect("AgentError::Config Display prefix")
+        .to_string()
 }
 
 async fn vault_provider_count(dir: &Path) -> usize {
     let cli = cli_in(dir).expect("cli");
     let path = secret_vault_path_for_cli(&cli);
-    let Ok(store) = FileTokenStore::new(&path).await else {
-        panic!("open vault");
-    };
+    let store = FileTokenStore::new(&path).await.expect("open vault");
     store.list_providers().await.len()
 }
 
 fn pool_entry_count(dir: &Path) -> usize {
     let cli = cli_in(dir).expect("cli");
-    let Ok(pool) = load_auth_pool_store(&auth_pool_path_for_cli(&cli)) else {
-        panic!("load pool");
-    };
+    let pool = load_auth_pool_store(&auth_pool_path_for_cli(&cli)).expect("load pool");
     pool.providers.values().map(|v| v.len()).sum::<usize>()
 }
 
@@ -59,9 +49,7 @@ fn pool_entry_count(dir: &Path) -> usize {
 async fn secrets_lifecycle_set_get_list_remove() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
-    let Some(cli) = cli_in(dir) else {
-        return;
-    };
+    let cli = cli_in(dir).expect("cli");
 
     // Empty vault listing works.
     assert!(run_secrets(cli, None, None, None, false).await.is_ok());
@@ -139,9 +127,6 @@ async fn secrets_lifecycle_set_get_list_remove() {
 async fn secrets_error_paths() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
-    if cli_in(dir).is_none() {
-        return;
-    }
 
     let msg = config_msg(
         run_secrets(
@@ -174,9 +159,6 @@ async fn secrets_error_paths() {
 async fn auth_pool_add_list_reset_remove() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
-    if cli_in(dir).is_none() {
-        return;
-    }
 
     // Empty list.
     assert!(run_auth(
@@ -226,9 +208,7 @@ async fn auth_pool_add_list_reset_remove() {
     assert_eq!(pool_entry_count(dir), 1);
     {
         let cli = cli_in(dir).unwrap();
-        let Ok(pool) = load_auth_pool_store(&auth_pool_path_for_cli(&cli)) else {
-            panic!("load pool");
-        };
+        let pool = load_auth_pool_store(&auth_pool_path_for_cli(&cli)).expect("load pool");
         let entry = &pool.providers.values().next().expect("provider")[0];
         assert_eq!(entry.access_token, concat!("sk-", "pool-one"));
         assert_eq!(entry.label, "first");
@@ -253,9 +233,7 @@ async fn auth_pool_add_list_reset_remove() {
     {
         let cli = cli_in(dir).unwrap();
         let pool_path = auth_pool_path_for_cli(&cli);
-        let Ok(mut pool) = load_auth_pool_store(&pool_path) else {
-            panic!("load pool");
-        };
+        let mut pool = load_auth_pool_store(&pool_path).expect("load pool");
         if let Some(entries) = pool.providers.values_mut().next() {
             entries[0].last_status = Some("exhausted".to_string());
         }
@@ -303,9 +281,7 @@ async fn auth_pool_add_list_reset_remove() {
     .is_ok());
     {
         let cli = cli_in(dir).unwrap();
-        let Ok(pool) = load_auth_pool_store(&auth_pool_path_for_cli(&cli)) else {
-            panic!("load pool");
-        };
+        let pool = load_auth_pool_store(&auth_pool_path_for_cli(&cli)).expect("load pool");
         for entries in pool.providers.values() {
             for e in entries {
                 assert!(e.last_status.is_none());
@@ -409,9 +385,6 @@ async fn auth_pool_add_list_reset_remove() {
 async fn auth_status_and_platform_paths() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
-    if cli_in(dir).is_none() {
-        return;
-    }
 
     // Generic provider status.
     assert!(run_auth(
@@ -470,6 +443,120 @@ async fn auth_status_and_platform_paths() {
     .await
     .is_ok());
     assert!(cfg_path.exists());
+}
+
+#[cfg(unix)]
+fn fixture_codex_state() -> hermes_cli::auth::CodexAuthState {
+    hermes_cli::auth::CodexAuthState {
+        tokens: hermes_cli::auth::CodexTokens {
+            access_token: "fixture-codex-tok".to_string(),
+            refresh_token: Some("fixture-codex-ref".to_string()),
+            expires_in: Some(3600),
+        },
+        base_url: "https://api.openai.com/v1".to_string(),
+        last_refresh: hermes_core::time::now_rfc3339(),
+        auth_mode: Some("chatgpt".to_string()),
+        source: Some("device_code".to_string()),
+    }
+}
+
+async fn fixture_qqbot_qr(
+    _: String,
+    _: String,
+    _: String,
+) -> Result<(String, String, String), AgentError> {
+    Ok((
+        "qq-app-1".to_string(),
+        "qq-secret-1".to_string(),
+        "openid-123".to_string(),
+    ))
+}
+
+#[tokio::test]
+async fn billing_help_cron_error_and_injected_oauth_hooks() {
+    run_billing(vec!["help".to_string()]).await.unwrap();
+    let cerr = cron_cli_error(CronError::JobNotFound("missing-job".to_string()));
+    assert!(matches!(cerr, AgentError::Config(ref m) if m.contains("missing-job")));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+
+    // Copilot login hook
+    run_auth_with_hooks(
+        cli_in(dir).unwrap(),
+        AuthRunContext {
+            action: opt("login"),
+            provider: opt("copilot"),
+            target: None,
+            auth_type: None,
+            label: None,
+            api_key: None,
+            qr: false,
+            gemini_login: std::future::pending(),
+            copilot_login: async { Ok("gho_fixture_copilot".to_string()) },
+            codex_device_login: std::future::pending(),
+            openai_device_login: std::future::pending(),
+            qqbot_qr_login: fixture_qqbot_qr,
+        },
+    )
+    .await
+    .unwrap();
+
+    // QQBot QR login hook with non-empty user_openid
+    run_auth_with_hooks(
+        cli_in(dir).unwrap(),
+        AuthRunContext {
+            action: opt("login"),
+            provider: opt("qqbot"),
+            target: None,
+            auth_type: None,
+            label: None,
+            api_key: None,
+            qr: true,
+            gemini_login: std::future::pending(),
+            copilot_login: std::future::pending(),
+            codex_device_login: std::future::pending(),
+            openai_device_login: std::future::pending(),
+            qqbot_qr_login: fixture_qqbot_qr,
+        },
+    )
+    .await
+    .unwrap();
+    let cfg_path = hermes_state_root(&cli_in(dir).unwrap()).join("config.yaml");
+    let cfg_text = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(cfg_text.contains("openid-123"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn openai_and_codex_device_code_add_hooks() {
+    if !crate::isolated_test_profile::enter(
+        "coverage_gen_main_auth_commands_portal_secrets::openai_and_codex_device_code_add_hooks",
+    ) {
+        return;
+    }
+    let home = PathBuf::from(std::env::var_os("HERMES_HOME").unwrap());
+    for provider in ["openai-codex", "openai"] {
+        run_auth_with_hooks(
+            cli_in(&home).unwrap(),
+            AuthRunContext {
+                action: opt("add"),
+                provider: opt(provider),
+                target: None,
+                auth_type: opt("oauth"),
+                label: opt("fixture"),
+                api_key: None,
+                qr: false,
+                gemini_login: std::future::pending(),
+                copilot_login: std::future::pending(),
+                codex_device_login: async { Ok(fixture_codex_state()) },
+                openai_device_login: async { Ok(fixture_codex_state()) },
+                qqbot_qr_login: fixture_qqbot_qr,
+            },
+        )
+        .await
+        .unwrap();
+    }
 }
 
 include!("portal_secrets_part2_coverage_gen.rs");

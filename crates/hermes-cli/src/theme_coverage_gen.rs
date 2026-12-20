@@ -1,11 +1,12 @@
 use super::*;
 use std::fs;
 
-fn load_parse_error(path: &Path) -> String {
-    match Theme::load_theme(path).expect_err("invalid theme should not load") {
-        ThemeError::Parse(message) => message,
-        other => panic!("expected a parse error, got {other:?}"),
-    }
+fn assert_parse_error(path: &Path, expected: &str) {
+    let err = Theme::load_theme(path).expect_err("invalid theme should not load");
+    assert!(
+        matches!(&err, ThemeError::Parse(message) if message == expected),
+        "expected parse error {expected:?}, got {err:?}"
+    );
 }
 
 #[test]
@@ -70,7 +71,7 @@ fn invalid_json_theme_reports_the_json_parser_error() {
     let expected = serde_json::from_str::<Theme>(contents)
         .expect_err("fixture should be malformed")
         .to_string();
-    assert_eq!(load_parse_error(&path), expected);
+    assert_parse_error(&path, &expected);
 }
 
 #[test]
@@ -79,9 +80,9 @@ fn toml_theme_error_recommends_json() {
     let path = dir.path().join("custom.ToMl");
     fs::write(&path, "name = \"Custom theme\"\n").expect("write TOML fixture");
 
-    assert_eq!(
-        load_parse_error(&path),
-        "TOML theme loading requires the `toml` crate. Use JSON format."
+    assert_parse_error(
+        &path,
+        "TOML theme loading requires the `toml` crate. Use JSON format.",
     );
 }
 
@@ -91,8 +92,8 @@ fn non_json_theme_with_unknown_extension_reports_unsupported_format() {
     let path = dir.path().join("custom.ThEmE");
     fs::write(&path, "name: Custom theme\n").expect("write non-JSON fixture");
 
-    assert_eq!(
-        load_parse_error(&path),
-        "Unsupported theme file format: theme. Use .json or .toml"
+    assert_parse_error(
+        &path,
+        "Unsupported theme file format: theme. Use .json or .toml",
     );
 }

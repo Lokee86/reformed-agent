@@ -196,4 +196,26 @@ mod tests {
         assert!(result.contains("slack"));
         assert!(result.contains("171234.5"));
     }
+
+    #[tokio::test]
+    async fn test_send_message_rejects_missing_required_params() {
+        let handler = SendMessageHandler::new(Arc::new(MockMessagingBackend));
+        for (params, expected) in [
+            (json!({}), "Missing 'platform' parameter"),
+            (
+                json!({"platform": "slack"}),
+                "Missing 'recipient' parameter",
+            ),
+            (
+                json!({"platform": "slack", "recipient": "C1"}),
+                "Missing 'message' parameter",
+            ),
+        ] {
+            let err = handler.execute(params).await.unwrap_err();
+            assert!(
+                matches!(err, ToolError::InvalidParams(ref msg) if msg == expected),
+                "unexpected error for {expected}: {err:?}"
+            );
+        }
+    }
 }

@@ -62,6 +62,64 @@ async fn configured_store_key_takes_precedence_over_the_local_key_file() {
 }
 
 #[tokio::test]
+async fn configured_key_creates_the_store_directory_only_on_first_write() {
+    const TEST: &str =
+        "tests::storage_contract_tests::configured_key_creates_the_store_directory_only_on_first_write";
+    let dir = tempdir().unwrap();
+    if !enter_isolated("HERMES_TEST_FIRST_STORE_WRITE", TEST, |command| {
+        let key = base64::engine::general_purpose::STANDARD.encode([17; TOKEN_STORE_KEY_BYTES]);
+        command
+            .current_dir(dir.path())
+            .env(TOKEN_STORE_KEY_ENV, key);
+    })
+    .await
+    {
+        return;
+    }
+
+    for path in [
+        Path::new("fresh/auth/tokens.json"),
+        Path::new("tokens.json"),
+    ] {
+        let first = FileTokenStore::new(path).await.unwrap();
+        let second = FileTokenStore::new(path).await.unwrap();
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            assert!(!parent.exists());
+        }
+        assert!(!path.exists());
+        tokio::try_join!(
+            first.upsert(sample_credential("openai", "fixture-first-write")),
+            second.upsert(sample_credential("anthropic", "fixture-second-write")),
+        )
+        .unwrap();
+        assert!(!path.with_extension("key").exists());
+        let raw = tokio::fs::read_to_string(path).await.unwrap();
+        assert!(!raw.contains("fixture-first-write") && !raw.contains("fixture-second-write"));
+        let reopened = FileTokenStore::new(path).await.unwrap();
+        assert_eq!(
+            reopened.get("openai").await.unwrap().access_token,
+            "fixture-first-write"
+        );
+        assert_eq!(
+            reopened.get("anthropic").await.unwrap().access_token,
+            "fixture-second-write"
+        );
+    }
+}
+
+#[tokio::test]
+async fn store_lock_preserves_a_file_in_place_of_the_directory() {
+    let dir = tempdir().unwrap();
+    let blocked = dir.path().join("auth");
+    tokio::fs::write(&blocked, b"keep").await.unwrap();
+    let error = lock_store_file(&blocked.join("tokens.json"))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, AgentError::Io(_)));
+    assert_eq!(tokio::fs::read(blocked).await.unwrap(), b"keep");
+}
+
+#[tokio::test]
 async fn auth_manager_refreshes_an_expired_credential_and_persists_the_result() {
     let dir = tempdir().expect("isolated credential store");
     let path = dir.path().join("synthetic-credentials.json");

@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::blueprints::{catalog as blueprint_catalog, fill_blueprint};
+use crate::blueprints::{catalog as blueprint_catalog, fill_blueprint, AutomationBlueprint};
 
 pub const MAX_PENDING_SUGGESTIONS: usize = 5;
 
@@ -93,9 +93,19 @@ pub struct SuggestionStore {
 
 impl SuggestionStore {
     pub fn new() -> Self {
-        Self {
-            path: hermes_config::cron_dir().join("suggestions.json"),
-        }
+        Self::for_cron_dir(hermes_config::cron_dir())
+    }
+
+    /// Keep using an existing catalogue, including a symlink, without moving user data.
+    pub fn for_cron_dir(dir: PathBuf) -> Self {
+        let legacy = dir.join("suggestions.json");
+        let path = match legacy.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                dir.join("suggestions").join("catalog.json")
+            }
+            _ => legacy,
+        };
+        Self { path }
     }
 
     pub fn with_path(path: PathBuf) -> Self {
@@ -119,11 +129,18 @@ impl SuggestionStore {
     }
 
     pub fn seed_catalog_suggestions(&self) -> Result<Vec<SuggestionRecord>, SuggestionError> {
+        self.seed_blueprint_suggestions(&blueprint_catalog())
+    }
+
+    fn seed_blueprint_suggestions(
+        &self,
+        blueprints: &[AutomationBlueprint],
+    ) -> Result<Vec<SuggestionRecord>, SuggestionError> {
         with_suggestion_lock(|| {
             let mut records = self.load_suggestions_unlocked()?;
             let mut created = Vec::new();
-            for blueprint in blueprint_catalog() {
-                let spec = fill_blueprint(&blueprint, &BTreeMap::new()).map_err(|err| {
+            for blueprint in blueprints {
+                let spec = fill_blueprint(blueprint, &BTreeMap::new()).map_err(|err| {
                     SuggestionError::Invalid(format!(
                         "blueprint {} default fill failed: {err}",
                         blueprint.key
@@ -633,5 +650,21 @@ mod tests {
         assert!(records
             .iter()
             .any(|record| record.status == SuggestionStatus::Dismissed));
+    }
+
+    #[test]
+    fn seed_blueprint_suggestions_reports_default_fill_failure() {
+        let (store, _dir) = temp_store();
+        let mut broken = blueprint_catalog().into_iter().next().unwrap();
+        broken.slots[0].optional = false;
+        broken.slots[0].default = None;
+
+        let err = store
+            .seed_blueprint_suggestions(&[broken])
+            .expect_err("missing required default");
+        assert!(matches!(
+            err,
+            SuggestionError::Invalid(message) if message.contains("default fill failed")
+        ));
     }
 }

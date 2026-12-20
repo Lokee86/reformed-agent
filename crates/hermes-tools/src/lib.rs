@@ -16,8 +16,11 @@ pub mod circuit_breaker;
 pub mod dispatch;
 mod file_state;
 pub mod gateway_approval;
+pub mod git_checkpoint;
+pub mod git_hook_approval;
 pub mod hashline;
 pub mod mcp_gateway;
+pub mod mcp_hints;
 pub mod register_builtins;
 pub mod registry;
 pub mod repo;
@@ -25,6 +28,7 @@ pub mod rtk_filter;
 pub mod session_browsers;
 pub mod teams_pipeline;
 pub mod terminal_requirements;
+pub mod tls;
 pub mod tool_policy;
 pub mod tools;
 pub mod toolset;
@@ -155,6 +159,15 @@ pub use backends::image_gen::{
     OpenRouterCompatImageProviderKind, XaiImageGenBackend, XaiImageGenConfig,
 };
 pub use backends::memory::FileMemoryBackend;
+pub use backends::memory_guard::{retrieved_echo_reason, secret_pattern};
+pub use backends::memory_scope::{
+    ensure_private_project_memory_dir, existing_project_memory_file, ProvenanceKey,
+    WorkspaceBinding, PROVENANCE_HMAC_VERSION,
+};
+pub use backends::memory_store::{
+    DeliveryOutcome, MemoryContext, MemoryEntryMeta, MemoryFreshness, MemoryProvenance,
+    MemoryScope, MemorySearchHit, MemorySelector, MemoryTrace,
+};
 pub use backends::messaging::SignalMessagingBackend;
 pub use backends::session_search::SqliteSessionSearchBackend;
 pub use backends::spotify::{SpotifyRuntimeCredentials, SpotifyWebApiBackend};

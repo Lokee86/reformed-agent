@@ -289,6 +289,24 @@ async fn files_changed_on_disk_after_verification_change_nothing_installed() {
     assert_eq!(std::fs::read(&exe).unwrap(), NEW);
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_busy_executable_retries_only_before_launch_and_within_the_original_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = script(dir.path(), "busy", "echo ready");
+    let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let command = || tokio::process::Command::new(&path);
+    let err = verify::run(command(), Duration::from_millis(1))
+        .await
+        .unwrap_err();
+    assert!(err.contains("did not finish"), "{err}");
+    let (out, ()) = tokio::join!(verify::run(command(), Duration::from_secs(2)), async {
+        tokio::time::sleep(Duration::from_millis(8)).await;
+        drop(writer);
+    });
+    assert_eq!(out.unwrap().stdout, b"ready\n");
+}
+
 #[tokio::test]
 async fn the_new_binary_must_start_and_report_the_new_version_before_the_swap() {
     for (binary, expected) in [
@@ -305,7 +323,10 @@ async fn the_new_binary_must_start_and_report_the_new_version_before_the_swap() 
         let (server, _tools, cosign) = release(binary).await;
         let (dir, exe) = installed();
         let message = refusal(updater(&server, cosign).apply(&exe).await);
-        assert!(message.contains(expected), "{message}");
+        assert!(
+            message.contains(expected),
+            "expected {expected:?}, got {message}"
+        );
         assert_eq!(std::fs::read(&exe).unwrap(), OLD);
         assert_eq!(listing(dir.path()), ["hermes-agent-ultra"], "{message}");
     }

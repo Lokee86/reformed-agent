@@ -7,7 +7,7 @@ use clap::Args;
 
 use crate::decimal_limit;
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, truth, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, truth, write_report};
 
 const PARITY_MATRIX: &str = "docs/parity/parity-matrix.json";
 const WORKSTREAMS: &str = "docs/parity/workstream-status.json";
@@ -417,14 +417,12 @@ pub fn run(args: DashboardArgs) -> Result<i32, String> {
         deep: load(&root, &args.deep_problem_solving_diff)?,
     };
     let output = resolve_argument(&py::join(&root, &args.output))?;
-    if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", output.display()))?;
-    }
+    ensure_parent(&output)?;
     write_report(&output, render(&sources)?)?;
     println!("Wrote parity dashboard: {}", py::path_str(&output));
     Ok(0)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "dashboard_coverage_gen.rs"]
 mod coverage_gen;

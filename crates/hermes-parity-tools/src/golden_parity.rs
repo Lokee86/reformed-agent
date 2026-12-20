@@ -186,21 +186,19 @@ fn build_issue_body(
 
 fn find_existing_issue(repo_root: &Path) -> Option<String> {
     let search = format!("{TITLE_PREFIX} in:title");
-    let list_out = run_gh(
-        repo_root,
-        &[
-            "issue",
-            "list",
-            "--state",
-            "open",
-            "--search",
-            &search,
-            "--json",
-            "number,title",
-            "--limit",
-            "1",
-        ],
-    )?;
+    let list_args = [
+        "issue",
+        "list",
+        "--state",
+        "open",
+        "--search",
+        &search,
+        "--json",
+        "number,title",
+        "--limit",
+        "1",
+    ];
+    let list_out = run_gh(repo_root, &list_args)?;
     if !list_out.status.success() {
         return None;
     }
@@ -350,6 +348,21 @@ pub fn run(args: GoldenParityArgs) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allow_missing_and_empty_bullet_section_fallbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_allow_missing(5, "", dir.path()), 5);
+        let bad = dir.path().join("bad.json");
+        fs::write(&bad, "{not json").unwrap();
+        assert_eq!(load_allow_missing(-1, "bad.json", dir.path()), 0);
+        let empty = dir.path().join("empty.json");
+        fs::write(&empty, "{}").unwrap();
+        assert_eq!(load_allow_missing(-1, "empty.json", dir.path()), 0);
+        let mut lines = Vec::new();
+        append_bullet_section(&mut lines, "Header", &[], false);
+        assert!(lines.is_empty());
+    }
 
     #[test]
     fn required_tui_tests_are_in_the_cli_source() {

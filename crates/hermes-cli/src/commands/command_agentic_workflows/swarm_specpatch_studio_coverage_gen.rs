@@ -126,15 +126,6 @@ async fn run_shell_capture_reports_exit_code_and_streams() {
         return;
     }
 
-    let bash_ok = std::process::Command::new("bash")
-        .arg("-c")
-        .arg("true")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !bash_ok {
-        return;
-    }
     let (code, stdout, stderr) = run_shell_capture("echo hello_out; echo hello_err 1>&2; exit 3")
         .await
         .unwrap();
@@ -150,15 +141,6 @@ async fn run_shell_capture_success_has_zero_exit() {
         return;
     }
 
-    let bash_ok = std::process::Command::new("bash")
-        .arg("-c")
-        .arg("true")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !bash_ok {
-        return;
-    }
     let (code, stdout, _stderr) = run_shell_capture("printf 'line1\\nline2\\n'")
         .await
         .unwrap();
@@ -174,17 +156,82 @@ fn run_isolated(test: &str) -> bool {
         return false;
     }
     let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
+    let name = path
+        .split_once("::")
+        .map_or(path.as_str(), |(_, rest)| rest);
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
+}
+
+#[tokio::test]
+async fn swarm_specpatch_heatmap_and_studio_cover_remaining_branches() {
+    if run_isolated("swarm_specpatch_heatmap_and_studio_cover_remaining_branches") {
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var("HERMES_HOME", dir.path());
+    std::env::set_var("HOME", dir.path());
+    std::env::set_var("USERPROFILE", dir.path());
+    std::env::set_current_dir(dir.path()).unwrap();
+
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+    let mut app = App::new(cli).await.unwrap();
+
+    // /swarm run when quorum policy is OFF + without numeric pass_override + unknown subcommand
+    let _ = set_quorum_policy(false, Some(3), Some(vec!["openai:gpt-4o".to_string()])).unwrap();
+    assert!(handle_swarm_command(&mut app, &["status"]).await.is_ok());
+    assert!(handle_swarm_command(&mut app, &["plan"]).await.is_ok());
+    assert!(handle_swarm_command(&mut app, &["run", "sequential"])
+        .await
+        .is_ok());
+    assert!(handle_swarm_command(&mut app, &["unknown"]).await.is_ok());
+
+    // /specpatch empty, single-segment, blocked verify, blocked candidate, and history fallback
+    app.input_history.clear();
+    assert!(handle_specpatch_command(&mut app, &[]).await.is_ok());
+    app.input_history.push("/other something".to_string());
+    assert!(handle_specpatch_command(&mut app, &["echo ok"])
+        .await
+        .is_ok());
+    assert!(handle_specpatch_command(&mut app, &["rm -rf / | echo ok"])
+        .await
+        .is_ok());
+    assert!(
+        handle_specpatch_command(&mut app, &["true | git reset --hard"])
+            .await
+            .is_ok()
+    );
+
+    // /heatmap in non-git dir (tracked==0, no args -> current_dir fallback), ledger line without evidence_files, message with content: None
+    let ledger = objective_runtime_ledger_path();
+    if let Some(parent) = ledger.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&ledger, "{}\n").unwrap();
+    let mut empty_msg = hermes_core::Message::assistant("");
+    empty_msg.content = None;
+    app.messages.push(empty_msg);
+    assert!(handle_heatmap_command(&mut app, &[]).await.is_ok());
+    let dir_str = dir.path().display().to_string();
+    assert!(handle_heatmap_command(&mut app, &[dir_str.as_str()])
+        .await
+        .is_ok());
+
+    // /studio empty, non-replay, and unknown replay action
+    assert!(handle_studio_command(&mut app, &[]).await.is_ok());
+    assert!(handle_studio_command(&mut app, &["other"]).await.is_ok());
+    assert!(handle_studio_command(&mut app, &["replay", "unknown"])
+        .await
+        .is_ok());
 }

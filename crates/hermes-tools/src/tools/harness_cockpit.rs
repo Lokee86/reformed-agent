@@ -74,8 +74,7 @@ impl ToolHandler for HarnessCockpitHandler {
         let payload = harness_cockpit_action_snapshot(&action, repo_root.as_deref())
             .map_err(ToolError::InvalidParams)?;
 
-        serde_json::to_string_pretty(&payload)
-            .map_err(|err| ToolError::ExecutionFailed(format!("render cockpit: {err}")))
+        Ok(serde_json::to_string_pretty(&payload).unwrap_or_default())
     }
 
     fn schema(&self) -> ToolSchema {
@@ -626,5 +625,28 @@ mod tests {
         assert!(rendered.contains("contextlattice"));
         assert!(rendered.contains("resource_plan"));
         assert!(rendered.contains("objective_bridge"));
+    }
+
+    #[tokio::test]
+    async fn handler_and_remaining_actions_cover_all_sections() {
+        let handler = HarnessCockpitHandler::new();
+        assert_eq!(handler.schema().name, "harness_cockpit");
+        for (action, key) in [
+            ("roadmap", "items"),
+            ("chaos", "scenarios"),
+            ("onboarding", "commands"),
+            ("objective", "surfaces"),
+        ] {
+            let out = handler
+                .execute(json!({"action": action, "repo_root": "   "}))
+                .await
+                .expect(action);
+            let parsed: Value = serde_json::from_str(&out).expect("json");
+            assert!(parsed.get(key).is_some(), "{action}: {parsed}");
+        }
+        assert!(matches!(
+            handler.execute(json!({"action": "bogus"})).await,
+            Err(ToolError::InvalidParams(_))
+        ));
     }
 }

@@ -5,6 +5,7 @@ fn api_job_delivery_targets_roundtrip_with_canonical_names() {
     for (wire_name, target, alias) in [
         ("origin", DeliverTarget::Origin, None),
         ("local", DeliverTarget::Local, None),
+        ("inbox", DeliverTarget::Inbox, None),
         ("telegram", DeliverTarget::Telegram, None),
         ("discord", DeliverTarget::Discord, None),
         ("slack", DeliverTarget::Slack, None),

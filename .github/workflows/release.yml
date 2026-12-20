@@ -9,15 +9,21 @@ on:
     tags:
       - "v*"
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/release.yml
       - crates/hermes-parity-tools/**
+      - Cross.toml
       - scripts/install.sh
       - scripts/install.ps1
       - scripts/smoke-release-artifact.sh
       - scripts/smoke-linux-package.sh
       - scripts/generate-homebrew-formula.sh
+      - scripts/mcpb-launcher.sh
       - packaging/desktop/**
+      - packaging/mcpb/**
+      - server.json
+      - docker/Dockerfile.release
 
 permissions:
   contents: read
@@ -28,6 +34,7 @@ concurrency:
 
 jobs:
   qualify:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -99,19 +106,21 @@ jobs:
           mkdir "$RUNNER_TEMP/betterleaks"
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/betterleaks" betterleaks
           echo "$RUNNER_TEMP/betterleaks" >> "$GITHUB_PATH"
+      - name: Betterleaks (tracked files)
+        # Beside the scan below, not instead of it: its patterns catch some
+        # token shapes betterleaks's rules do not, such as a short sk-ant- key
+        # or a Telegram bot token with no keyword nearby. Runs before cargo so
+        # the checkout holds only tracked files and no target/ build artifacts.
+        # Findings are redacted in the report.
+        run: |
+          mkdir -p .sync-reports
+          betterleaks dir . --config .gitleaks.toml --redact --no-banner \
+            --report-format json --report-path .sync-reports/release-betterleaks.json
       - name: Secret scan (tracked files)
         run: |
           cargo run --locked -q -p hermes-parity-tools -- release_secret_scan \
             --repo-root . \
             --report .sync-reports/release-secret-scan.json
-      - name: Betterleaks (tracked files)
-        # Beside the scan above, not instead of it: its patterns catch some
-        # token shapes betterleaks's rules do not, such as a short sk-ant- key
-        # or a Telegram bot token with no keyword nearby. The checkout holds
-        # only tracked files. Findings are redacted in the report.
-        run: |
-          betterleaks dir . --config .gitleaks.toml --redact --no-banner \
-            --report-format json --report-path .sync-reports/release-betterleaks.json
       - name: Config redaction tests (CLI)
         run: |
           cargo test -p hermes-cli secret_stdout_gate_defaults_false -- --nocapture
@@ -231,6 +240,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
+      fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
@@ -253,6 +263,27 @@ jobs:
           - target: x86_64-pc-windows-gnu
             artifact: reformed-agent-windows-x86_64.zip
             binary: reformed.exe
+          # Static musl builds, so they need no particular libc. The aarch64
+          # one runs on Arm distributions older than the gnu build's glibc 2.39.
+          - target: aarch64-unknown-linux-musl
+            artifact: reformed-agent-linux-aarch64-musl.tar.gz
+            binary: reformed
+          - target: armv7-unknown-linux-musleabihf
+            artifact: reformed-agent-linux-armv7-musl.tar.gz
+            binary: reformed
+          # riscv64gc-unknown-linux-musl defaults to dynamic musl linking in
+          # rustc, unlike the other musl targets; force static CRT so the
+          # binary runs without /lib/ld-musl-riscv64.so.1.
+          - target: riscv64gc-unknown-linux-musl
+            artifact: reformed-agent-linux-riscv64-musl.tar.gz
+            binary: reformed
+            rustflags: -C target-feature=+crt-static
+          - target: i686-unknown-linux-musl
+            artifact: reformed-agent-linux-i686-musl.tar.gz
+            binary: reformed
+          - target: i686-pc-windows-gnu
+            artifact: reformed-agent-windows-i686.zip
+            binary: reformed.exe
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -263,6 +294,8 @@ jobs:
       - name: Install cross
         run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
       - name: Build release binary
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
         run: cross build --locked --release --target ${{ matrix.target }} -p hermes-cli --bin reformed
       - name: Package artifact (tar.gz)
         if: "!contains(matrix.artifact, '.zip')"
@@ -311,19 +344,34 @@ jobs:
           name: release-packages-${{ matrix.target }}
           path: dist-packages/*
 
-  macos-build:
+  # Targets cross has no image for, built on their own runners.
+  native-build:
     needs: security-release-gate
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: macos-latest
             target: aarch64-apple-darwin
             artifact: reformed-agent-macos-aarch64.tar.gz
+            binary: reformed
           - runner: macos-latest
             target: x86_64-apple-darwin
             artifact: reformed-agent-macos-x86_64.tar.gz
+            binary: reformed
+          # ring and aws-lc-sys assemble their Arm code for this target only
+          # with clang-cl. The static CRT drops the VC++ runtime dependency.
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            artifact: reformed-agent-windows-aarch64.zip
+            binary: reformed.exe
+            cc: clang-cl
+            rustflags: -C target-feature=+crt-static
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -332,14 +380,31 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: |
           rustup toolchain install
-          rustup target add x86_64-apple-darwin
+          rustup target add ${{ matrix.target }}
       - name: Build release binary
-        run: cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli --bin reformed
+        env:
+          CC_aarch64_pc_windows_msvc: ${{ matrix.cc }}
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          if [ -n "${CC_aarch64_pc_windows_msvc}" ]; then
+            export PATH="/c/Program Files/LLVM/bin:${PATH}"
+            clang-cl --version
+          else
+            unset CC_aarch64_pc_windows_msvc
+          fi
+          cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli --bin reformed
       - name: Package artifact
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
+          BINARY: ${{ matrix.binary }}
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/reformed dist/reformed
-          tar -C dist -czf ${{ matrix.artifact }} reformed
+          cp "target/${{ matrix.target }}/release/${BINARY}" "dist/${BINARY}"
+          if [[ "${ARTIFACT}" == *.zip ]]; then
+            (cd dist && 7z a -tzip "../${ARTIFACT}" "${BINARY}")
+          else
+            tar -C dist -czf "${ARTIFACT}" "${BINARY}"
+          fi
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -362,7 +427,9 @@ jobs:
           - runner: macos-latest
             platform: macos
             artifact: reformed-desktop-macos-aarch64.dmg
-          - runner: ubuntu-latest
+          # Build and smoke-test on 24.04. A newer runner can silently raise
+          # the AppImage's glibc requirement for the desktop or bundled engine.
+          - runner: ubuntu-24.04
             platform: linux
             artifact: reformed-desktop-linux-x86_64.AppImage
     runs-on: ${{ matrix.runner }}
@@ -380,6 +447,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
       - name: Build release desktop and engine binaries
+        if: matrix.platform != 'windows'
         env:
           AWS_LC_SYS_PREBUILT_NASM: "1"
         run: |
@@ -389,6 +457,8 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         env:
+          AWS_LC_SYS_PREBUILT_NASM: "1"
+          RUSTFLAGS: "-C target-feature=+crt-static"
           VERSION: ${{ needs.qualify.outputs.version }}
           ARTIFACT: ${{ matrix.artifact }}
         run: |
@@ -397,6 +467,10 @@ jobs:
           if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
             throw "Native desktop packages require a stable major.minor.patch version, got '$ver'"
           }
+          # The explicit target scopes the static CRT to the shipped binaries.
+          $target = 'x86_64-pc-windows-msvc'
+          cargo build --locked --release --target $target -p reformed-desktop --bin reformed-desktop -p hermes-cli --bin reformed
+          if ($LASTEXITCODE -ne 0) { throw "Windows build failed ($LASTEXITCODE)" }
           $wixDir = Join-Path $env:RUNNER_TEMP 'wix-tools'
           $nugetCfg = Join-Path $env:RUNNER_TEMP 'wix-nuget.config'
           $nugetXml = '<?xml version="1.0" encoding="utf-8"?><configuration><packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources></configuration>'
@@ -405,8 +479,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed ($LASTEXITCODE)" }
           $wixExe = Join-Path $wixDir 'wix.exe'
           New-Item -ItemType Directory -Force -Path dist, stage-win | Out-Null
-          Copy-Item target\release\reformed-desktop.exe stage-win\reformed-desktop.exe
-          Copy-Item target\release\reformed.exe stage-win\reformed.exe
+          # The runner's installed VC++ runtime can hide a missing dependency in the MSI.
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $tools = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe')
+          $dumpbin = $tools[0]
+          if ($LASTEXITCODE -ne 0 -or !$dumpbin) { throw "Cannot find MSVC dumpbin" }
+          foreach ($file in 'reformed-desktop.exe', 'reformed.exe') {
+            $exe = "target\$target\release\$file"
+            $imports = & $dumpbin /NOLOGO /DEPENDENTS $exe
+            if ($LASTEXITCODE -ne 0) { throw "Cannot inspect $file" }
+            $runtime = $imports -match '^\s*(?:vcruntime|msvcp|msvcr|concrt|vcomp)\d+\w*\.dll\s*$'
+            if ($runtime) { throw "$file requires the VC++ runtime: $runtime" }
+            Copy-Item -LiteralPath $exe -Destination stage-win
+          }
           Copy-Item LICENSE, NOTICE, UPSTREAM_ATTRIBUTION.md stage-win\
           & $wixExe build packaging\desktop\windows\reformed-desktop.wxs `
             -arch x64 `
@@ -513,6 +598,17 @@ jobs:
           # Smoke extract and execute AppRun + bundled engine without FUSE.
           mkdir -p smoke-extract
           (cd smoke-extract && "../dist/${ARTIFACT}" --appimage-extract >/dev/null)
+          # Keep the Ubuntu 24.04 ceiling even if the packaging runner changes.
+          set -o pipefail
+          for bin in reformed-desktop reformed; do
+            glibc=$(LC_ALL=C readelf --version-info --wide "smoke-extract/squashfs-root/usr/bin/${bin}" |
+              awk '$2 == "Name:" && $3 ~ /^GLIBC_[0-9]/ { print substr($3, 7) }' | sort -V | tail -n 1)
+            if [[ -z "${glibc}" ]] || ! dpkg --compare-versions "${glibc}" le 2.39; then
+              echo "::error::${bin} requires glibc ${glibc:-unknown}, expected 2.39 or earlier"
+              exit 1
+            fi
+            echo "${bin} requires glibc ${glibc}"
+          done
           for doc in LICENSE NOTICE UPSTREAM_ATTRIBUTION.md; do
             test -s "smoke-extract/squashfs-root/usr/share/doc/reformed-desktop/${doc}"
           done
@@ -528,7 +624,7 @@ jobs:
 
   # Gathers every asset with its checksums. Nothing is signed or published here.
   stage:
-    needs: [qualify, security-release-gate, cross-build, macos-build, desktop-package]
+    needs: [qualify, security-release-gate, cross-build, native-build, desktop-package]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -559,11 +655,73 @@ jobs:
           else
             bash scripts/generate-homebrew-formula.sh "${VERSION}"
           fi
+      - name: Build and smoke-test the MCP bundle (.mcpb)
+        env:
+          VERSION: ${{ needs.qualify.outputs.version }}
+        run: |
+          set -euo pipefail
+          ver="${VERSION#v}"
+          bundle="${RUNNER_TEMP}/mcpb-bundle"
+          rm -rf "${bundle}"
+          mkdir -p "${bundle}/server"
+          for pair in \
+            "reformed-agent-linux-x86_64-musl.tar.gz:linux-x64" \
+            "reformed-agent-linux-aarch64-musl.tar.gz:linux-arm64" \
+            "reformed-agent-macos-aarch64.tar.gz:darwin-arm64" \
+            "reformed-agent-macos-x86_64.tar.gz:darwin-x64"
+          do
+            archive="${pair%%:*}"
+            dir="${pair#*:}"
+            mkdir -p "${bundle}/server/${dir}"
+            tar -xzf "dist/${archive}" -C "${bundle}/server/${dir}" reformed
+            chmod 755 "${bundle}/server/${dir}/reformed"
+            test -x "${bundle}/server/${dir}/reformed"
+          done
+          mkdir -p "${bundle}/server/win32-x64"
+          unzip -q -j "dist/reformed-agent-windows-x86_64.zip" "reformed.exe" -d "${bundle}/server/win32-x64"
+          test -f "${bundle}/server/win32-x64/reformed.exe"
+          cp scripts/mcpb-launcher.sh "${bundle}/server/reformed-mcp"
+          chmod 755 "${bundle}/server/reformed-mcp"
+          sed "s/@VERSION@/${ver}/" packaging/mcpb/manifest.json > "${bundle}/manifest.json"
+          jq -e --arg v "${ver}" '.version == $v' "${bundle}/manifest.json" > /dev/null
+          (cd "${bundle}" && zip -qr "${GITHUB_WORKSPACE}/dist/reformed-agent.mcpb" .)
+          smoke="${RUNNER_TEMP}/mcpb-smoke"
+          rm -rf "${smoke}"
+          unzip -q dist/reformed-agent.mcpb -d "${smoke}"
+          "${smoke}/server/linux-x64/reformed" --version | grep -F "${ver}"
+          "${smoke}/server/reformed-mcp" --help > /dev/null
+          unzip -p dist/reformed-agent-windows-x86_64.zip reformed.exe | cmp - "${smoke}/server/win32-x64/reformed.exe"
+      - name: Validate MCP Registry listing (server.json)
+        env:
+          VERSION: ${{ needs.qualify.outputs.version }}
+          PUBLISHER_VERSION: v1.8.9
+          PUBLISHER_SHA256: 4d527ca8f1ced0394c962dc925c2a4a4addef441cbefd62501c875e9481823a8
+        run: |
+          set -euo pipefail
+          ver="${VERSION#v}"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+            --output "${RUNNER_TEMP}/mcp-publisher.tar.gz" \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${PUBLISHER_SHA256}  ${RUNNER_TEMP}/mcp-publisher.tar.gz" | sha256sum --check --strict -
+          tar -xzf "${RUNNER_TEMP}/mcp-publisher.tar.gz" -C "${RUNNER_TEMP}" mcp-publisher
+          sha="$(sha256sum dist/reformed-agent.mcpb | cut -d' ' -f1)"
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${VERSION}/reformed-agent.mcpb"
+          mkdir -p "${RUNNER_TEMP}/registry"
+          jq --arg v "${ver}" --arg u "${url}" --arg s "${sha}" \
+            '.version = $v | .packages[0].identifier = $u | .packages[0].fileSha256 = $s' \
+            server.json > "${RUNNER_TEMP}/registry/server.json"
+          "${RUNNER_TEMP}/mcp-publisher" validate "${RUNNER_TEMP}/registry/server.json"
+      - name: Upload MCP Registry listing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-listing
+          if-no-files-found: error
+          path: ${{ runner.temp }}/registry/server.json
       - name: Collect assets and checksums
         run: |
           count="$(find dist -maxdepth 1 \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l)"
-          if [ "${count}" -ne 6 ]; then
-            echo "::error::Expected 6 archives, found ${count}."
+          if [ "${count}" -ne 12 ]; then
+            echo "::error::Expected 12 archives, found ${count}."
             exit 1
           fi
           count="$(find dist -maxdepth 1 \( -name '*.deb' -o -name '*.rpm' \) | wc -l)"
@@ -683,7 +841,9 @@ jobs:
             -v "${PWD}/staged:/staged:ro" -v "${PWD}/scripts:/scripts:ro" \
             "${IMAGE}" bash /scripts/smoke-linux-package.sh "/staged/${PACKAGE}" "${VERSION#v}"
 
-  # The archives install.sh does not choose: musl Linux and Windows.
+  # The archives install.sh does not choose on these runners: musl Linux,
+  # 32-bit and Windows. armv7 and riscv64 have no hosted runner, so their
+  # static binaries run under QEMU user emulation on an x86_64 one.
   smoke-direct:
     needs: [qualify, stage]
     strategy:
@@ -693,8 +853,28 @@ jobs:
           - runner: ubuntu-latest
             artifact: reformed-agent-linux-x86_64-musl.tar.gz
             binary: reformed
+          - runner: ubuntu-24.04-arm
+            artifact: reformed-agent-linux-aarch64-musl.tar.gz
+            binary: reformed
+          - runner: ubuntu-latest
+            artifact: reformed-agent-linux-i686-musl.tar.gz
+            binary: reformed
+          - runner: ubuntu-latest
+            artifact: reformed-agent-linux-armv7-musl.tar.gz
+            binary: reformed
+            qemu: arm
+          - runner: ubuntu-latest
+            artifact: reformed-agent-linux-riscv64-musl.tar.gz
+            binary: reformed
+            qemu: riscv64
           - runner: windows-latest
             artifact: reformed-agent-windows-x86_64.zip
+            binary: reformed.exe
+          - runner: windows-latest
+            artifact: reformed-agent-windows-i686.zip
+            binary: reformed.exe
+          - runner: windows-11-arm
+            artifact: reformed-agent-windows-aarch64.zip
             binary: reformed.exe
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
@@ -722,6 +902,16 @@ jobs:
           else
             tar -xzf "${ARTIFACT}" -C unpacked
           fi
+      # The same pinned image the container job uses, registered with the
+      # kernel so the static binary runs directly.
+      - name: Register QEMU user emulation
+        if: matrix.qemu
+        env:
+          QEMU_ARCH: ${{ matrix.qemu }}
+        run: |
+          docker run --rm --privileged \
+            tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 \
+            --install "${QEMU_ARCH}"
       - name: Run the binary
         env:
           HERMES_HOME: ${{ runner.temp }}/hermes-home
@@ -732,6 +922,88 @@ jobs:
           grep -F "${VERSION#v}" version.txt
           "${bin}" tools list > tools.txt
           grep -F skills_list tools.txt
+
+  # Builds the container image from each staged Linux binary and runs it on
+  # its own architecture (arm/v7 and riscv64 under QEMU, 386 natively on
+  # x86_64). Nothing is pushed here; the container job pushes. arch is
+  # buildx's TARGETARCH, the directory the Dockerfile copies from.
+  container-build:
+    needs: [qualify, stage]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+            artifact: reformed-agent-linux-x86_64-musl.tar.gz
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+            artifact: reformed-agent-linux-aarch64.tar.gz
+          - runner: ubuntu-latest
+            platform: linux/arm/v7
+            arch: arm
+            artifact: reformed-agent-linux-armv7-musl.tar.gz
+            qemu: arm
+          # Docker 29.4.2 on Ubuntu 26.04 blocks i386 networking during apt.
+          # See actions/runner-images#14790. Keep this in sync with container.
+          - runner: ubuntu-24.04
+            platform: linux/386
+            arch: "386"
+            artifact: reformed-agent-linux-i686-musl.tar.gz
+          - runner: ubuntu-latest
+            platform: linux/riscv64
+            arch: riscv64
+            artifact: reformed-agent-linux-riscv64-musl.tar.gz
+            qemu: riscv64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      ARCH: ${{ matrix.arch }}
+      ARTIFACT: ${{ matrix.artifact }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download staged assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staged-release
+          path: staged
+      - name: Check the archive against SHA256SUMS
+        working-directory: staged
+        run: grep -F "  ${ARTIFACT}" SHA256SUMS | sha256sum -c -
+      - name: Register QEMU user emulation
+        if: matrix.qemu
+        env:
+          QEMU_ARCH: ${{ matrix.qemu }}
+        run: |
+          docker run --rm --privileged \
+            tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 \
+            --install "${QEMU_ARCH}"
+      - name: Build and run the image
+        env:
+          VERSION: ${{ needs.qualify.outputs.version }}
+        run: |
+          mkdir -p "context/${ARCH}"
+          tar -xzf "staged/${ARTIFACT}" -C "context/${ARCH}" reformed
+          cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md context/
+          docker build --platform "${PLATFORM}" -f docker/Dockerfile.release -t reformed-agent:smoke context
+          ref=reformed-agent:smoke
+          # Keep in step with the same checks in container-verify.
+          test "$(docker image inspect --format '{{.Architecture}} {{.Config.User}}' "${ref}")" = "${ARCH} 10000:10000"
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" --version | tee version.txt
+          grep -F "${VERSION#v}" version.txt
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" tools list > tools.txt
+          grep -F skills_list tools.txt
+          # Runs bash, then sh and git, and writes its report under /data.
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" slo-rollback --repo-root /data \
+            --check-cmd 'sh -c "test -w /data && git --version"' --rollback-cmd true --dry-run
 
   # Signs and attests only assets every smoke job passed, then installs the
   # signed set with the installer requiring the signature for this tag.
@@ -755,7 +1027,7 @@ jobs:
           name: staged-release
           path: dist
       - name: Install Cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Verify staged checksums before signing
         working-directory: dist
         run: sha256sum --check --strict SHA256SUMS
@@ -766,7 +1038,7 @@ jobs:
           # package gets one holding its signature and certificate, as SHA256SUMS
           # does. Note: Cosign keyless signatures do NOT replace native Windows
           # Authenticode or macOS Developer ID signing/notarisation.
-          for artifact in dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/*.msi dist/*.dmg dist/*.AppImage; do
+          for artifact in dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/*.msi dist/*.dmg dist/*.AppImage dist/*.mcpb; do
             cosign sign-blob --yes --bundle "${artifact}.sigstore.json" "${artifact}"
           done
       - name: Attest build provenance
@@ -780,6 +1052,7 @@ jobs:
             dist/*.msi
             dist/*.dmg
             dist/*.AppImage
+            dist/*.mcpb
       - name: Attest the CLI SBOM to each CLI archive and Linux package
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
@@ -821,7 +1094,7 @@ jobs:
       group: release-publish
       queue: max
     if: startsWith(github.ref, 'refs/tags/')
-    needs: sign
+    needs: [sign, container-build]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -844,10 +1117,46 @@ jobs:
           name: signed-release
           path: dist
       - name: Publish release assets
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           fail_on_unmatched_files: true
           files: dist/*
+
+  mcp-registry:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PUBLISHER_VERSION: v1.8.9
+      PUBLISHER_SHA256: 4d527ca8f1ced0394c962dc925c2a4a4addef441cbefd62501c875e9481823a8
+    steps:
+      - name: Download MCP Registry listing
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: registry-listing
+          path: registry
+      - name: Install mcp-publisher
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+            --output "${RUNNER_TEMP}/mcp-publisher.tar.gz" \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${PUBLISHER_SHA256}  ${RUNNER_TEMP}/mcp-publisher.tar.gz" | sha256sum --check --strict -
+          tar -xzf "${RUNNER_TEMP}/mcp-publisher.tar.gz" -C "${RUNNER_TEMP}" mcp-publisher
+      - name: Publish to Official MCP Registry
+        run: |
+          set -euo pipefail
+          listed="$(jq -r .version registry/server.json)"
+          if [ "${listed}" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::Listing version ${listed} does not match tag ${GITHUB_REF_NAME}."
+            exit 1
+          fi
+          "${RUNNER_TEMP}/mcp-publisher" login github-oidc
+          "${RUNNER_TEMP}/mcp-publisher" publish registry/server.json
 
   release-smoke:
     needs: publish
@@ -873,3 +1182,238 @@ jobs:
         with:
           name: release-artifact-smoke
           path: .sync-reports/release-artifact-smoke.json
+
+  # Pushes the image built from the published Linux binaries by digest only,
+  # then signs and attests that digest. Nothing is tagged until
+  # container-verify has run it on all 5 platforms.
+  container:
+    concurrency:
+      group: release-container
+      queue: max
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [qualify, publish, container-build]
+    # The multi-platform build also runs apt in the 386 image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      IMAGE: ghcr.io/yungsnat/reformed-agent
+      VERSION: ${{ needs.qualify.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download signed assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release
+          path: dist
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Verify the signed checksums
+        run: |
+          cosign verify-blob --bundle dist/SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            dist/SHA256SUMS
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+      - name: Build and push by digest
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Each directory is buildx's TARGETARCH for its platform.
+          mkdir -p context/amd64 context/arm64 context/arm context/386 context/riscv64
+          tar -xzf dist/reformed-agent-linux-x86_64-musl.tar.gz -C context/amd64 reformed
+          tar -xzf dist/reformed-agent-linux-aarch64.tar.gz -C context/arm64 reformed
+          tar -xzf dist/reformed-agent-linux-armv7-musl.tar.gz -C context/arm reformed
+          tar -xzf dist/reformed-agent-linux-i686-musl.tar.gz -C context/386 reformed
+          tar -xzf dist/reformed-agent-linux-riscv64-musl.tar.gz -C context/riscv64 reformed
+          cp LICENSE NOTICE UPSTREAM_ATTRIBUTION.md context/
+          printf '%s\n' "${GH_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          # Emulation runs only the arm64, arm/v7 and riscv64 apt-get steps (386
+          # runs natively); nothing is compiled.
+          docker run --rm --privileged \
+            tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 \
+            --install arm64,arm,riscv64
+          docker buildx create --use --driver docker-container \
+            --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7,linux/386,linux/riscv64 --provenance=false \
+            -f docker/Dockerfile.release \
+            --build-arg "VERSION=${VERSION#v}" --build-arg "REVISION=${GITHUB_SHA}" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --annotation "index:org.opencontainers.image.licenses=MIT" \
+            --annotation "index:org.opencontainers.image.description=Reformed Agent command-line runtime" \
+            --output "type=image,name=${IMAGE},push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "${RUNNER_TEMP}/image.json" context
+          digest="$(jq -r '."containerimage.digest"' "${RUNNER_TEMP}/image.json")"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          platforms="$(docker buildx imagetools inspect --raw "${IMAGE}@${digest}" \
+            | jq -r '[.manifests[].platform | [.os, .architecture, .variant // empty] | join("/")] | sort | join(",")')"
+          test "${platforms}" = "linux/386,linux/amd64,linux/arm/v7,linux/arm64,linux/riscv64"
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+      - name: Sign the index and each platform image (keyless)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes --recursive "${IMAGE}@${DIGEST}"
+      # The attestations are stored with GitHub, where gh attestation verify
+      # looks by default, so nothing more is pushed to the registry.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+      - name: Attest the CLI SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: dist/release-sbom.cdx.json
+
+  # Pulls each platform's image from the pushed index by its own digest,
+  # checks the signatures and attestations, and runs it (amd64 and arm64 on
+  # their own runners, arm/v7 and riscv64 under QEMU, 386 natively on x86_64).
+  container-verify:
+    needs: [qualify, container]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            arch: arm64
+          - runner: ubuntu-latest
+            platform: linux/arm/v7
+            arch: arm
+            qemu: arm
+          - runner: ubuntu-latest
+            platform: linux/386
+            arch: "386"
+          - runner: ubuntu-latest
+            platform: linux/riscv64
+            arch: riscv64
+            qemu: riscv64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      ARCH: ${{ matrix.arch }}
+      IMAGE: ghcr.io/yungsnat/reformed-agent
+      DIGEST: ${{ needs.container.outputs.digest }}
+      VERSION: ${{ needs.qualify.outputs.version }}
+    steps:
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Verify the signatures and attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s\n' "${GH_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          ref="${IMAGE}@${DIGEST}"
+          platform="$(docker buildx imagetools inspect --raw "${ref}" \
+            | jq -r --arg platform "${PLATFORM}" '.manifests[]
+                | select(([.platform.os, .platform.architecture, .platform.variant // empty] | join("/")) == $platform)
+                | .digest')"
+          [[ "${platform}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "PLATFORM_DIGEST=${platform}" >> "${GITHUB_ENV}"
+          for signed in "${ref}" "${IMAGE}@${platform}"; do
+            cosign verify --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "${signed}" > /dev/null
+          done
+          for type in https://slsa.dev/provenance/v1 https://cyclonedx.org/bom; do
+            gh attestation verify "oci://${ref}" --repo "${GITHUB_REPOSITORY}" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+              --source-ref "${GITHUB_REF}" --predicate-type "${type}"
+          done
+      - name: Register QEMU user emulation
+        if: matrix.qemu
+        env:
+          QEMU_ARCH: ${{ matrix.qemu }}
+        run: |
+          docker run --rm --privileged \
+            tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 \
+            --install "${QEMU_ARCH}"
+      - name: Run the image
+        run: |
+          ref="${IMAGE}@${PLATFORM_DIGEST}"
+          # Keep in step with the same checks in container-build.
+          docker pull --platform "${PLATFORM}" "${ref}"
+          test "$(docker image inspect --format '{{.Architecture}} {{.Config.User}}' "${ref}")" = "${ARCH} 10000:10000"
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" --version | tee version.txt
+          grep -F "${VERSION#v}" version.txt
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" tools list > tools.txt
+          grep -F skills_list tools.txt
+          # Runs bash, then sh and git, and writes its report under /data.
+          docker run --rm --platform "${PLATFORM}" --network none "${ref}" slo-rollback --repo-root /data \
+            --check-cmd 'sh -c "test -w /data && git --version"' --rollback-cmd true --dry-run
+
+  # Tags the verified digest with the version, once: an existing version tag
+  # on another digest fails the job. latest moves only to the highest stable
+  # release.
+  container-tag:
+    concurrency:
+      group: release-container
+      queue: max
+    needs: [qualify, container, container-verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/yungsnat/reformed-agent
+      DIGEST: ${{ needs.container.outputs.digest }}
+      VERSION: ${{ needs.qualify.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Tag the version
+        run: |
+          printf '%s\n' "${GH_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+          tag="${IMAGE}:${VERSION#v}"
+          if existing="$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${tag}" 2> inspect.err)"; then
+            if [ "${existing}" != "${DIGEST}" ]; then
+              echo "::error::${tag} already names ${existing}, not ${DIGEST}. Publish a new version instead."
+              exit 1
+            fi
+            echo "${tag} already names ${DIGEST}."
+          elif grep -qi 'not found' inspect.err; then
+            # GHCR has no immutable tags or conditional writes, so this check and
+            # the write can race a writer outside this serialised job (only the
+            # package's owner has that access). Reading the tag back makes a lost
+            # race fail the release (the read-back below) instead of passing silently.
+            docker buildx imagetools create --tag "${tag}" "${IMAGE}@${DIGEST}"
+          else
+            cat inspect.err
+            exit 1
+          fi
+          test "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${tag}")" = "${DIGEST}"
+      - name: Move latest to the highest stable release
+        run: |
+          version="${VERSION#v}"
+          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::notice::${VERSION} is a prerelease; latest stays where it is."
+            exit 0
+          fi
+          highest="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+            --jq '.[] | select(.draft | not) | .tag_name' \
+            | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' | sort -V | tail -n 1)"
+          if [ "${highest}" != "${version}" ]; then
+            echo "::notice::v${highest} is newer than ${VERSION}; latest stays where it is."
+            exit 0
+          fi
+          docker buildx imagetools create --tag "${IMAGE}:latest" "${IMAGE}@${DIGEST}"
+          test "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${IMAGE}:latest")" = "${DIGEST}"

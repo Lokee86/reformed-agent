@@ -11,10 +11,7 @@ fn label(row: &Py, name: &str) -> String {
 }
 
 fn rows<'a>(report: &'a Py, name: &str) -> &'a [Py] {
-    let Py::List(values) = field(report, name) else {
-        unreachable!("matrix report table is a list");
-    };
-    values
+    crate::report_io::py_list(Some(field(report, name))).expect("matrix report table is a list")
 }
 
 pub(super) fn render(report: &Py, top: &str) -> String {

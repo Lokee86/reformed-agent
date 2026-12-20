@@ -134,3 +134,21 @@ pub(super) fn budget(payload: &Py) -> Result<String, String> {
     }
     Ok(output)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{group_size, Py};
+
+    #[test]
+    fn group_size_handles_all_supported_types_and_rejects_numbers() {
+        let g = Py::dict([
+            ("d", Py::dict([("a", Py::Int(1))])),
+            ("s", Py::Str("abc".into())),
+            ("n", Py::Int(42)),
+        ]);
+        assert_eq!(group_size(&g, "missing"), Ok(0));
+        assert_eq!(group_size(&g, "d"), Ok(1));
+        assert_eq!(group_size(&g, "s"), Ok(3));
+        assert!(group_size(&g, "n").is_err());
+    }
+}

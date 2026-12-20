@@ -14,31 +14,25 @@ mod loader {
             }
 
             fn get(config: &GatewayConfig, key: &str) -> String {
-                match user_config_field_display(config, key) {
-                    Ok(s) => s,
-                    Err(_) => panic!("expected display of {key} to succeed"),
-                }
+                user_config_field_display(config, key).expect("expected display to succeed")
             }
 
             fn validation_msg(result: Result<(), ConfigError>) -> String {
-                match result {
-                    Err(ConfigError::ValidationError(m)) => m,
-                    _ => panic!("expected a validation error"),
-                }
+                let err = result.unwrap_err();
+                assert!(matches!(err, ConfigError::ValidationError(_)));
+                err.to_string()
             }
 
             fn not_found_msg(result: Result<(), ConfigError>) -> String {
-                match result {
-                    Err(ConfigError::NotFound(m)) => m,
-                    _ => panic!("expected a not found error"),
-                }
+                let err = result.unwrap_err();
+                assert!(matches!(err, ConfigError::NotFound(_)));
+                err.to_string()
             }
 
             fn display_not_found_msg(result: Result<String, ConfigError>) -> String {
-                match result {
-                    Err(ConfigError::NotFound(m)) => m,
-                    _ => panic!("expected a not found error"),
-                }
+                let err = result.unwrap_err();
+                assert!(matches!(err, ConfigError::NotFound(_)));
+                err.to_string()
             }
 
             #[test]

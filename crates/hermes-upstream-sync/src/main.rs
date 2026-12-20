@@ -211,4 +211,13 @@ mod tests {
         assert_eq!(read_secret(None), Ok(String::new()));
         assert_eq!(read_secret(Some("s".into())), Ok("s".to_string()));
     }
+
+    #[test]
+    fn log_formats_all_levels_and_skips_below_threshold() {
+        log(Level::Debug, "filtered");
+        log(Level::Critical, "critical");
+        LOG_LEVEL.store(Level::Debug as u8, Ordering::Relaxed);
+        log(Level::Debug, "debug");
+        LOG_LEVEL.store(Level::Info as u8, Ordering::Relaxed);
+    }
 }

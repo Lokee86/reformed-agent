@@ -292,6 +292,23 @@ mod tests {
             .unwrap()
             .iter()
             .any(|step| step.as_str().unwrap().contains("remediation")));
+
+        let alias_payload: Value = serde_json::from_str(
+            &handler
+                .execute(json!({"action":"show","runbook":"auth-refresh"}))
+                .await
+                .unwrap(),
+        )
+        .expect("json");
+        assert_eq!(alias_payload["runbook"]["name"], "auth-refresh");
+
+        let missing_err = handler
+            .execute(json!({"action":"show"}))
+            .await
+            .expect_err("show without name should fail");
+        assert!(
+            matches!(missing_err, ToolError::InvalidParams(msg) if msg.contains("requires name"))
+        );
     }
 
     #[tokio::test]
@@ -312,6 +329,7 @@ mod tests {
 
     #[test]
     fn cli_renderers_share_the_tool_catalog() {
+        assert!(!runbooks().is_empty());
         let list = render_runbook_list();
         assert!(list.contains("auth-refresh"));
         assert!(list.contains("replay-trace"));

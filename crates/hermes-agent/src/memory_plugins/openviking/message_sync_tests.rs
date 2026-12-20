@@ -284,3 +284,20 @@ fn turn_upload_warns_with_the_count_left_and_each_failure() {
         ["OpenViking sync_turn failed: refused"]
     );
 }
+
+#[test]
+fn preview_handles_multibyte_cuts_at_160() {
+    assert_eq!(preview_sync_value("é".repeat(160)), "é".repeat(160));
+    assert_eq!(
+        preview_sync_value("a".repeat(161)),
+        format!("{}...", "a".repeat(160))
+    );
+    assert_eq!(
+        preview_sync_value("é".repeat(200)),
+        format!("{}...", "é".repeat(160))
+    );
+    assert_eq!(
+        preview_sync_value(format!("a{}", "é".repeat(200))),
+        format!("a{}...", "é".repeat(159))
+    );
+}

@@ -161,16 +161,6 @@ enum RepoReviewDiscoveryBudgetMode {
     Enforce,
 }
 
-impl RepoReviewDiscoveryBudgetMode {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Advisory => "advisory",
-            Self::Enforce => "enforce",
-        }
-    }
-}
-
 fn repo_review_discovery_budget_mode() -> RepoReviewDiscoveryBudgetMode {
     let raw = std::env::var("HERMES_REPO_REVIEW_DISCOVERY_BUDGET_MODE")
         .ok()
@@ -258,8 +248,7 @@ fn apply_repo_review_discovery_budget_policy(
 
     if matches!(mode, RepoReviewDiscoveryBudgetMode::Advisory) {
         return Some(format!(
-            "[SYSTEM] Discovery budget advisory (mode={} repeat_streak={} threshold={} low_signal_streak={} threshold={} last_signal_score={:.2} min_signal={:.2}). Tool calls are not trimmed in advisory mode. Prefer narrower path/glob scope, context-pack pivots, and then move to concrete patch synthesis.",
-            mode.as_str(),
+            "[SYSTEM] Discovery budget advisory (mode=advisory repeat_streak={} threshold={} low_signal_streak={} threshold={} last_signal_score={:.2} min_signal={:.2}). Tool calls are not trimmed in advisory mode. Prefer narrower path/glob scope, context-pack pivots, and then move to concrete patch synthesis.",
             state.repeat_streak + 1,
             repeat_threshold,
             state.low_signal_streak,
@@ -384,4 +373,3 @@ fn update_repo_review_budget_state_from_results(
         state.low_signal_streak = 0;
     }
 }
-

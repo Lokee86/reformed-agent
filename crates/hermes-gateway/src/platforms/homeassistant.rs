@@ -305,6 +305,7 @@ struct HaInner {
     msg_id: AtomicU64,
     backoff: Vec<Duration>,
     heartbeat: Duration,
+    handshake_timeout: Duration,
 }
 
 pub struct HomeAssistantAdapter {
@@ -334,6 +335,7 @@ impl HomeAssistantAdapter {
                 .map(|s| Duration::from_secs(*s))
                 .collect(),
             heartbeat: HEARTBEAT,
+            handshake_timeout: HANDSHAKE_TIMEOUT,
         };
         Ok(Self {
             inner: Arc::new(inner),
@@ -521,7 +523,7 @@ impl HaInner {
     async fn connect(&self) -> Result<WsStream, GatewayError> {
         let handshake = async {
             let url = websocket_url(&self.config.base_url);
-            let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str())
+            let (mut ws, _) = hermes_tools::tls::connect_ws_with_platform_tls(url.as_str(), None)
                 .await
                 .map_err(|e| GatewayError::ConnectionFailed(format!("HA WebSocket: {e}")))?;
             let msg = recv_json(&mut ws).await?;
@@ -556,7 +558,7 @@ impl HaInner {
             }
             Ok(ws)
         };
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
+        tokio::time::timeout(self.handshake_timeout, handshake)
             .await
             .map_err(|_| {
                 GatewayError::ConnectionFailed("HA WebSocket handshake timed out".into())
@@ -750,3 +752,257 @@ impl PlatformAdapter for HomeAssistantAdapter {
 #[cfg(test)]
 #[path = "homeassistant_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod ha_plat_b_tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl AbortOnDrop {
+        async fn finish(mut self) {
+            tokio::time::timeout(Duration::from_secs(5), &mut self.0)
+                .await
+                .expect("mock server timed out")
+                .expect("mock server task panicked");
+        }
+    }
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    #[test]
+    fn ha_config_helpers_and_scalar_edge_cases() {
+        let cfg: HomeAssistantConfig =
+            serde_json::from_str(r#"{"base_url":"http://ha.local","long_lived_token":"tok"}"#)
+                .unwrap();
+        assert_eq!(cfg.cooldown_seconds, DEFAULT_COOLDOWN_SECONDS);
+        let adapter = HomeAssistantAdapter::new(cfg).unwrap();
+        assert_eq!(adapter.config().base_url, "http://ha.local");
+        assert_eq!(adapter.platform_name(), "homeassistant");
+
+        assert!(truthy(&serde_json::json!(1)));
+        assert!(!truthy(&serde_json::json!(0)));
+        assert!(!truthy(&serde_json::json!(null)));
+        assert_eq!(seconds(&serde_json::json!(null)), None);
+
+        assert_eq!(py_str(&serde_json::json!(true)), "True");
+        assert_eq!(py_str(&serde_json::json!(false)), "False");
+        assert_eq!(py_str(&serde_json::json!(null)), "None");
+        assert_eq!(py_float(f64::NAN), "nan");
+        assert_eq!(py_float(f64::INFINITY), "inf");
+        assert_eq!(py_float(f64::NEG_INFINITY), "-inf");
+        assert_eq!(
+            websocket_url("ws://ha.local:8123"),
+            "ws://ha.local:8123/api/websocket"
+        );
+    }
+
+    #[tokio::test]
+    async fn ha_edit_poisoned_lock_timeout_and_ws_error_paths() {
+        let cfg = HomeAssistantConfig {
+            base_url: "http://127.0.0.1:1".into(),
+            long_lived_token: "tok".into(),
+            webhook_id: None,
+            watch_domains: vec![],
+            watch_entities: vec![],
+            ignore_entities: vec![],
+            watch_all: true,
+            cooldown_seconds: 0,
+            proxy: AdapterProxyConfig::default(),
+        };
+        let adapter = HomeAssistantAdapter::new(cfg).unwrap();
+        adapter.edit_message("ha_events", "1", "hi").await.unwrap();
+
+        // Poison run_task lock, then start & stop to cover lock recovery closures.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = adapter.run_task.lock().unwrap();
+            panic!("poison run_task");
+        }));
+        adapter.start().await.unwrap();
+        adapter.stop().await.unwrap();
+
+        // Handshake timeout.
+        let timeout_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let timeout_addr = timeout_listener.local_addr().unwrap();
+        let timeout_server = AbortOnDrop(tokio::spawn(async move {
+            let (_stream, _) =
+                tokio::time::timeout(Duration::from_secs(5), timeout_listener.accept())
+                    .await
+                    .expect("accept timed out")
+                    .unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }));
+        let timeout_inner = Arc::new(HaInner {
+            base: BasePlatformAdapter::new("tok"),
+            config: HomeAssistantConfig {
+                base_url: format!("http://{timeout_addr}"),
+                long_lived_token: "tok".into(),
+                webhook_id: None,
+                watch_domains: vec![],
+                watch_entities: vec![],
+                ignore_entities: vec![],
+                watch_all: true,
+                cooldown_seconds: 0,
+                proxy: AdapterProxyConfig::default(),
+            },
+            client: Client::builder().no_proxy().build().unwrap(),
+            watch_domains: HashSet::new(),
+            watch_entities: HashSet::new(),
+            ignore_entities: HashSet::new(),
+            last_event: Mutex::new(HashMap::new()),
+            inbound_tx: RwLock::new(None),
+            msg_id: AtomicU64::new(0),
+            backoff: vec![Duration::from_millis(1)],
+            heartbeat: Duration::from_secs(5),
+            handshake_timeout: Duration::from_millis(30),
+        });
+        assert!(timeout_inner.connect().await.is_err());
+        timeout_server.finish().await;
+
+        // recv_json WS frame error.
+        let bad_ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bad_ws_addr = bad_ws_listener.local_addr().unwrap();
+        let bad_ws_server = AbortOnDrop(tokio::spawn(async move {
+            let (stream, _) =
+                tokio::time::timeout(Duration::from_secs(5), bad_ws_listener.accept())
+                    .await
+                    .expect("accept timed out")
+                    .unwrap();
+            let ws = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio_tungstenite::accept_async(stream),
+            )
+            .await
+            .expect("ws accept timed out")
+            .unwrap();
+            let mut raw = ws.into_inner();
+            let _ = raw.write_all(&[0x81, 0x02, 0xFF, 0xFE]).await;
+            let _ = raw.shutdown().await;
+        }));
+        let mut bad_inner = timeout_inner.config.clone();
+        bad_inner.base_url = format!("http://{bad_ws_addr}");
+        let bad_ha = Arc::new(HaInner {
+            base: BasePlatformAdapter::new("tok"),
+            config: bad_inner,
+            client: Client::builder().no_proxy().build().unwrap(),
+            watch_domains: HashSet::new(),
+            watch_entities: HashSet::new(),
+            ignore_entities: HashSet::new(),
+            last_event: Mutex::new(HashMap::new()),
+            inbound_tx: RwLock::new(None),
+            msg_id: AtomicU64::new(0),
+            backoff: vec![Duration::from_millis(1)],
+            heartbeat: Duration::from_secs(5),
+            handshake_timeout: Duration::from_secs(5),
+        });
+        assert!(bad_ha.connect().await.is_err());
+        bad_ws_server.finish().await;
+
+        // listen() with closed inbound channel + Close frame, and run() hitting listen Err, connect Err, and clean exit.
+        let run_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let run_addr = run_listener.local_addr().unwrap();
+        let run_ha = Arc::new(HaInner {
+            base: BasePlatformAdapter::new("tok"),
+            config: HomeAssistantConfig {
+                base_url: format!("http://{run_addr}"),
+                long_lived_token: "tok".into(),
+                webhook_id: None,
+                watch_domains: vec![],
+                watch_entities: vec![],
+                ignore_entities: vec![],
+                watch_all: true,
+                cooldown_seconds: 0,
+                proxy: AdapterProxyConfig::default(),
+            },
+            client: Client::builder().no_proxy().build().unwrap(),
+            watch_domains: HashSet::new(),
+            watch_entities: HashSet::new(),
+            ignore_entities: HashSet::new(),
+            last_event: Mutex::new(HashMap::new()),
+            inbound_tx: RwLock::new(None),
+            msg_id: AtomicU64::new(0),
+            backoff: vec![Duration::from_millis(1)],
+            heartbeat: Duration::from_secs(5),
+            handshake_timeout: Duration::from_secs(5),
+        });
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        *run_ha.inbound_tx.write().await = Some(tx);
+
+        let run_ha_stop = run_ha.clone();
+        let run_server = AbortOnDrop(tokio::spawn(async move {
+            // Conn 1: auth + subscribe + state_changed event (fails dispatch -> warns) + Close frame (Ok).
+            let (s1, _) = tokio::time::timeout(Duration::from_secs(5), run_listener.accept())
+                .await
+                .expect("accept 1 timed out")
+                .unwrap();
+            let mut ws1 =
+                tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::accept_async(s1))
+                    .await
+                    .expect("ws accept 1 timed out")
+                    .unwrap();
+            ws1.send(Message::Text(r#"{"type":"auth_required"}"#.into()))
+                .await
+                .unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(5), ws1.next()).await;
+            ws1.send(Message::Text(r#"{"type":"auth_ok"}"#.into()))
+                .await
+                .unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(5), ws1.next()).await;
+            ws1.send(Message::Text(
+                r#"{"id":1,"type":"result","success":true}"#.into(),
+            ))
+            .await
+            .unwrap();
+            ws1.send(Message::Text(
+                r#"{"type":"event","event":{"data":{"entity_id":"light.k","old_state":{"state":"off"},"new_state":{"state":"on"}}}}"#.into(),
+            )).await.unwrap();
+            let _ = ws1.close(None).await;
+
+            // Conn 2: auth + subscribe + corrupt WS frame (listen Err -> warns).
+            let (s2, _) = tokio::time::timeout(Duration::from_secs(5), run_listener.accept())
+                .await
+                .expect("accept 2 timed out")
+                .unwrap();
+            let mut ws2 =
+                tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::accept_async(s2))
+                    .await
+                    .expect("ws accept 2 timed out")
+                    .unwrap();
+            ws2.send(Message::Text(r#"{"type":"auth_required"}"#.into()))
+                .await
+                .unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(5), ws2.next()).await;
+            ws2.send(Message::Text(r#"{"type":"auth_ok"}"#.into()))
+                .await
+                .unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(5), ws2.next()).await;
+            ws2.send(Message::Text(
+                r#"{"id":2,"type":"result","success":true}"#.into(),
+            ))
+            .await
+            .unwrap();
+            let mut raw2 = ws2.into_inner();
+            let _ = raw2.write_all(&[0x81, 0x02, 0xFF, 0xFE]).await;
+            let _ = raw2.shutdown().await;
+
+            // Conn 3: close immediately during handshake (connect Err -> warns), then stop loop.
+            let (s3, _) = tokio::time::timeout(Duration::from_secs(5), run_listener.accept())
+                .await
+                .expect("accept 3 timed out")
+                .unwrap();
+            drop(s3);
+            run_ha_stop.base.mark_stopped();
+        }));
+
+        run_ha.base.mark_running();
+        tokio::time::timeout(Duration::from_secs(5), run_ha.clone().run())
+            .await
+            .expect("run exited");
+        run_server.finish().await;
+    }
+}

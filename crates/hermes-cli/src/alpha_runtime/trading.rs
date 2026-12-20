@@ -223,14 +223,10 @@ fn default_trading_runtime_config() -> TradingRuntimeConfig {
 }
 
 fn expand_home(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            let mut p = PathBuf::from(home);
-            p.push(rest);
-            return p.to_string_lossy().to_string();
-        }
-    }
-    path.to_string()
+    path.strip_prefix("~/")
+        .and_then(|rest| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest)))
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string())
 }
 
 pub fn ensure_trading_runtime_bootstrap(force: bool) -> Result<Vec<PathBuf>, AgentError> {
@@ -248,13 +244,11 @@ pub fn ensure_trading_runtime_bootstrap(force: bool) -> Result<Vec<PathBuf>, Age
 
     let report = trading_last_report_path();
     if force || !report.exists() {
-        write_json_file(
-            &report,
-            &TradingAlphaReport {
-                generated_at: now_rfc3339(),
-                ..TradingAlphaReport::default()
-            },
-        )?;
+        let initial = TradingAlphaReport {
+            generated_at: now_rfc3339(),
+            ..TradingAlphaReport::default()
+        };
+        write_json_file(&report, &initial)?;
         written.push(report);
     }
     Ok(written)
@@ -292,12 +286,6 @@ fn find_numeric_hint(value: &Value, keys: &[&str]) -> Option<f64> {
                 if keys.iter().any(|needle| key.contains(needle)) {
                     if let Some(n) = v.as_f64() {
                         return Some(n);
-                    }
-                    if let Some(n) = v.as_i64() {
-                        return Some(n as f64);
-                    }
-                    if let Some(n) = v.as_u64() {
-                        return Some(n as f64);
                     }
                 }
                 if let Some(found) = find_numeric_hint(v, keys) {
@@ -664,12 +652,10 @@ fn read_only_git_output(
     read: hermes_core::git::GitRead,
     args: &[&str],
 ) -> Option<String> {
-    let output = hermes_core::git::output_within_timeout(
-        hermes_core::git::read_only_git(root)?
-            .command(read)
-            .args(args),
-        hermes_core::git::GIT_SNAPSHOT_TIMEOUT,
-    )?;
+    let git = hermes_core::git::read_only_git(root)?;
+    let mut cmd = git.command(read);
+    let timeout = hermes_core::git::GIT_SNAPSHOT_TIMEOUT;
+    let output = hermes_core::git::output_within_timeout(cmd.args(args), timeout)?;
     if !output.status.success() {
         return None;
     }
@@ -1404,6 +1390,6 @@ pub fn render_trading_alpha_board(report: &TradingAlphaReport) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "trading_coverage_gen.rs"]
 mod coverage_gen_alpha_runtime_trading;

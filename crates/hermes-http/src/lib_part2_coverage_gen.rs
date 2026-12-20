@@ -38,9 +38,7 @@ async fn tool_bridge_preserves_available_schemas_and_tracks_the_live_registry() 
                 std::env::current_dir().unwrap().join(profile),
             );
         }
-        if let Some(value) = std::env::var_os("SystemRoot") {
-            child.env("SystemRoot", value);
-        }
+        child.envs(std::env::var_os("SystemRoot").map(|value| ("SystemRoot", value)));
         let result = tokio::time::timeout(std::time::Duration::from_secs(15), child.output())
             .await
             .expect("tool bridge test timed out")
@@ -126,7 +124,8 @@ async fn rpc_reports_local_validation_errors_and_autonomy_snapshot() {
             "::rpc_reports_local_validation_errors_and_autonomy_snapshot"
         );
         let (_, test_name) = qualified.split_once("::").unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.env_clear()
             .args(["--exact", test_name, "--nocapture"])
             .env(CHILD_HOME, home.path())
             .env("HERMES_HOME", home.path())
@@ -134,14 +133,25 @@ async fn rpc_reports_local_validation_errors_and_autonomy_snapshot() {
             .env("USERPROFILE", home.path())
             .env("XDG_CONFIG_HOME", home.path())
             .env("XDG_DATA_HOME", home.path())
-            .env("XDG_CACHE_HOME", home.path())
-            .output()
-            .expect("run RPC test with an isolated home");
+            .env("XDG_CACHE_HOME", home.path());
+        for keep in [
+            "PATH",
+            "SYSTEMROOT",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "LLVM_PROFILE_FILE",
+        ] {
+            if let Some(val) = std::env::var_os(keep) {
+                cmd.env(keep, val);
+            }
+        }
+        let output = cmd.output().expect("run RPC test with an isolated home");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success() && stdout.contains("running 1 test"),
-            "{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
+            "{stdout}\n{stderr}",
         );
         return;
     };
@@ -196,6 +206,14 @@ async fn rpc_reports_local_validation_errors_and_autonomy_snapshot() {
             })
         );
     }
+
+    let failed = call_rpc(
+        &state,
+        json!({ "id": "fail", "method": "llm.oneshot", "params": { "input": "hello" } }),
+    )
+    .await;
+    assert_eq!(failed["id"], "fail");
+    assert_eq!(failed["error"]["code"], 5030);
 
     let autonomy = call_rpc(
         &state,
@@ -394,8 +412,13 @@ async fn websocket_upgrade_routes_raw_and_json_text_and_reports_gateway_errors()
         .route("/v1/ws/{session_id}", get(ws_upgrade))
         .with_state(state.clone());
     let (client, server) = tokio::io::duplex(4096);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    assert!(axum::serve::Listener::local_addr(&InMemoryListener(None)).is_ok());
     let task = tokio::spawn(async move {
         axum::serve(InMemoryListener(Some(server)), app)
+            .with_graceful_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
             .await
             .unwrap();
     });
@@ -465,7 +488,90 @@ async fn websocket_upgrade_routes_raw_and_json_text_and_reports_gateway_errors()
         assert!(tail.is_empty() || tail[0] == 0x88, "{tail:?}");
     })
     .await;
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
+    let _ = shutdown_tx.send(());
+    task.await.unwrap();
     exchange.expect("in-memory WebSocket exchange timed out");
+}
+
+#[tokio::test]
+async fn rpc_llm_oneshot_succeeds_against_loopback_openai_provider() {
+    const CHILD_URL: &str = "HERMES_HTTP_ONESHOT_LOOPBACK_URL";
+    if std::env::var_os(CHILD_URL).is_some() {
+        let home = TempDir::new().unwrap();
+        let config = GatewayConfig {
+            home_dir: Some(home.path().to_string_lossy().into_owned()),
+            model: None,
+            ..GatewayConfig::default()
+        };
+        let state = HttpServerState::build(config).await.unwrap();
+        let response = call_rpc(
+            &state,
+            json!({
+                "id": "ok-oneshot",
+                "method": "llm.oneshot",
+                "params": { "input": "say ok" }
+            }),
+        )
+        .await;
+        assert_eq!(
+            response,
+            json!({ "id": "ok-oneshot", "result": { "text": "loopback-ok" } })
+        );
+        return;
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(|| async {
+            Json(json!({
+                "id": "chatcmpl-fixture",
+                "object": "chat.completion",
+                "created": 1_700_000_000,
+                "model": "gpt-4o-mini",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": "loopback-ok" },
+                    "finish_reason": "stop"
+                }]
+            }))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let qualified = concat!(
+        module_path!(),
+        "::rpc_llm_oneshot_succeeds_against_loopback_openai_provider"
+    );
+    let (_, test_name) = qualified.split_once("::").unwrap();
+    let home = TempDir::new().unwrap();
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", test_name, "--nocapture"])
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("OPENROUTER_API_KEY")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env(CHILD_URL, &base_url)
+        .env("HERMES_OPENAI_API_KEY", "fixture-key")
+        .env("OPENAI_BASE_URL", &base_url)
+        .env("HERMES_HOME", home.path())
+        .env("HOME", home.path())
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|p| {
+            (
+                "LLVM_PROFILE_FILE",
+                std::env::current_dir().unwrap().join(p),
+            )
+        }));
+    let output = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+    server.abort();
+    let _ = server.await;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("running 1 test"),
+        "{stdout}\n{stderr}",
+    );
 }

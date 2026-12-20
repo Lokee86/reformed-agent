@@ -151,6 +151,9 @@ fn configured_api_key_prefers_named_environment_then_uses_the_inline_key() {
 
     provider.api_key = Some(" \t ".to_string());
     assert_eq!(resolve_configured_api_key(&provider), None);
+
+    env::remove_var(NAMED);
+    assert_eq!(resolve_configured_api_key(&provider), None);
 }
 
 #[tokio::test]
@@ -176,6 +179,16 @@ async fn configured_discovery_falls_back_to_nonblank_unique_models() {
         },
     );
 
+    assert_eq!(
+        provider_model_ids_for_config(PROVIDER, &config).await,
+        vec!["First", "Second"]
+    );
+
+    config
+        .llm_providers
+        .get_mut(PROVIDER)
+        .unwrap()
+        .discover_models = false;
     assert_eq!(
         provider_model_ids_for_config(PROVIDER, &config).await,
         vec!["First", "Second"]
@@ -261,6 +274,24 @@ async fn catalog_entries_preserve_cached_models_and_requested_provider_names() {
     assert_eq!(entries[1].provider, "mixture");
     assert_eq!(entries[1].models, vec!["default"]);
     assert_eq!(entries[1].total_models, 1);
+
+    // Unparseable generated_at yields age_secs == None while still loading verified cache.
+    let cache_path = provider_catalog_cache_path("openrouter").unwrap();
+    let sig_path = provider_catalog_signature_path("openrouter").unwrap();
+    let record = ProviderCatalogCacheRecord {
+        version: PROVIDER_CATALOG_CACHE_VERSION,
+        provider: "openrouter".to_string(),
+        generated_at: "not-a-timestamp".to_string(),
+        models: vec!["coverage/no-age".to_string()],
+    };
+    let bytes = serde_json::to_vec_pretty(&record).unwrap();
+    let sig = sign_cache_payload(&bytes).unwrap();
+    std::fs::write(&cache_path, &bytes).unwrap();
+    std::fs::write(&sig_path, serde_json::to_vec_pretty(&sig).unwrap()).unwrap();
+    assert_eq!(
+        load_provider_catalog_cache("openrouter"),
+        Some(vec!["coverage/no-age".to_string()])
+    );
 }
 
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,
@@ -279,11 +310,11 @@ fn run_isolated(test: &str) -> bool {
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
 }

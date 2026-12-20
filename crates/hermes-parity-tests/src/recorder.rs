@@ -113,12 +113,15 @@ pub struct Recorded {
 }
 
 /// `text` with the line ends Python's text streams write on this platform (CRLF on Windows).
+#[cfg(windows)]
 fn native(text: &str) -> Vec<u8> {
-    if cfg!(windows) {
-        text.replace('\n', "\r\n").into_bytes()
-    } else {
-        text.as_bytes().to_vec()
-    }
+    text.replace('\n', "\r\n").into_bytes()
+}
+
+/// `text` with the line ends Python's text streams write on this platform (CRLF on Windows).
+#[cfg(not(windows))]
+fn native(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
 }
 
 fn checkpoint_cases() -> Vec<Case> {

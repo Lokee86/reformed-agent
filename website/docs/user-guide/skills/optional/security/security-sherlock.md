@@ -14,7 +14,7 @@ OSINT username search across 400+ social networks. Hunt down social media accoun
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/security/sherlock` |
+| Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/security/sherlock` |
 | Path | `optional-skills/security/sherlock` |
 | Version | `1.0.0` |
 | Author | unmodeled-tyler |
@@ -25,8 +25,10 @@ OSINT username search across 400+ social networks. Hunt down social media accoun
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
+
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 # Sherlock OSINT Username Search
 

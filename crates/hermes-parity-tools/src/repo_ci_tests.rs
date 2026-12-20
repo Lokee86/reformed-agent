@@ -132,26 +132,110 @@ fn a_non_default_remote_and_url_reach_every_call_that_names_them() {
 }
 
 #[test]
-fn windows_is_refused_before_any_step() {
-    assert!(check_platform("windows")
-        .unwrap_err()
-        .contains("not supported on Windows"));
+fn supported_platforms_include_linux_macos_and_windows() {
     assert_eq!(check_platform("linux"), Ok(()));
     assert_eq!(check_platform("macos"), Ok(()));
+    assert_eq!(check_platform("windows"), Ok(()));
+    assert!(check_platform("plan9").unwrap_err().contains("unsupported"));
 }
 
-#[cfg(windows)]
 #[test]
-fn run_exits_with_the_refusal_on_windows() {
-    let error = run(RepoCiArgs {
-        skip_upstream_fetch: true,
-    })
-    .unwrap_err();
-    assert!(error.contains("not supported on Windows"));
+fn resolve_program_honours_parity_python_python3_probe_and_windows_bash() {
+    let custom = |name: &str| (name == "PARITY_PYTHON").then(|| "/custom/python3.12".to_string());
+    let none = |_: &str| None;
+    assert_eq!(
+        resolve_python3_with(&custom, &|c| c == "/custom/python3.12").unwrap(),
+        "/custom/python3.12"
+    );
+    assert!(resolve_python3_with(&custom, &|_| false)
+        .unwrap_err()
+        .contains("is not a working Python 3 executable"));
+    assert!(!is_python3_executable(
+        "hermes-nonexistent-python-binary-xyz"
+    ));
+    assert_eq!(
+        resolve_python3_with(&none, &|c| c == "python3").unwrap(),
+        "python3"
+    );
+    assert!(resolve_python3_with(&none, &|_| false)
+        .unwrap_err()
+        .contains("PARITY_PYTHON"));
+    assert_eq!(
+        resolve_program("python3", &custom, None),
+        "/custom/python3.12"
+    );
+    assert_eq!(resolve_program("python3", &none, Some("python")), "python");
+    assert_eq!(resolve_program("cargo", &none, None), "cargo");
+    assert_eq!(
+        spawn_with_python(
+            Path::new("."),
+            &argv(&["hermes-nonexistent-tool-xyz"]),
+            true,
+            Some("python")
+        ),
+        127
+    );
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            resolve_python3_with(&none, &|c| c == "python").unwrap(),
+            "python"
+        );
+        assert_eq!(
+            resolve_program("bash", &none, None),
+            crate::script_helpers::bash()
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        assert_eq!(resolve_program("bash", &none, None), "bash");
+    }
 }
 
-/// The gates of the hosted `test` job, each of which the runner must run whole.
-const HOSTED_GATES: [&str; 20] = [
+#[test]
+fn is_python3_executable_accepts_zero_exit_and_rejects_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let script = {
+        let path = dir.path().join("fake_py.cmd");
+        std::fs::write(&path, "@exit /b 0\r\n").unwrap();
+        path
+    };
+    #[cfg(not(windows))]
+    let script = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.path().join("fake_py");
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    assert!(is_python3_executable(script.to_str().unwrap()));
+    assert!(!is_python3_executable(
+        "hermes-nonexistent-python-binary-xyz"
+    ));
+    assert_eq!(
+        resolve_platform_program("bash", Some("/win/bash.exe")),
+        "/win/bash.exe"
+    );
+    assert_eq!(
+        resolve_platform_program("cargo", Some("/win/bash.exe")),
+        "cargo"
+    );
+    assert_eq!(resolve_platform_program("bash", None), "bash");
+    let script_str = script.to_str().unwrap().to_string();
+    let with_script = move |name: &str| (name == "PARITY_PYTHON").then(|| script_str.clone());
+    assert_eq!(
+        resolve_host_python3("windows", &with_script, &is_python3_executable),
+        Ok(Some(script.to_str().unwrap().to_string()))
+    );
+    assert_eq!(
+        resolve_host_python3("linux", &with_script, &is_python3_executable),
+        Ok(None)
+    );
+}
+
+/// Commands that the hosted job and local runner execute in the same form.
+const SHARED_GATES: [&str; 19] = [
     "bash scripts/run-python-parity-governance-tests.sh",
     "cargo run --locked -q -p hermes-parity-tools -- generate-parity-matrix --local-ref HEAD",
     "cargo run --locked -q -p hermes-parity-tools -- generate-workstream-status",
@@ -166,7 +250,6 @@ const HOSTED_GATES: [&str; 20] = [
     "bash scripts/clippy-warning-gate.sh --check",
     "cargo test -p hermes-source-parity-tests --test rust_module_size_policy -- --nocapture",
     "bash scripts/check-runtime-placeholders.sh",
-    "cargo nextest run --locked --workspace --no-fail-fast",
     "cargo test --workspace --locked --doc",
     "cargo run --locked -q -p hermes-parity-tools -- check-fork-carry",
     "cargo test -p hermes-source-parity-tests --test global_parity_governance",
@@ -185,8 +268,34 @@ fn every_hosted_test_job_gate_runs_as_a_whole_command() {
         .iter()
         .map(|call| call.join(" "))
         .collect();
-    for gate in HOSTED_GATES {
-        assert!(workflow.contains(gate), "ci.yml lacks: {gate}");
+    // CI builds the same locked workspace separately to reuse it for fork carry.
+    assert!(run
+        .iter()
+        .any(|line| line == "cargo nextest run --locked --workspace --no-fail-fast"));
+    const PARITY_RUN_PREFIX: &str = "cargo run --locked -q -p hermes-parity-tools -- ";
+    // CI builds hermes-parity-tools once with --locked and invokes the built binary directly.
+    for command in [
+        "cargo build --locked -p hermes-parity-tools",
+        r#"cargo metadata --locked --format-version 1 > "$metadata/cargo.json""#,
+        r#"cargo nextest list --locked --workspace --list-type binaries-only --message-format json > "$metadata/binaries.json""#,
+        r#"cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast"#,
+        r#"./target/debug/hermes-parity-tools check-fork-carry --nextest-metadata "$RUNNER_TEMP/fork-carry""#,
+    ] {
+        assert!(
+            workflow
+                .lines()
+                .any(|line| line.trim().trim_start_matches("run: ") == command),
+            "ci.yml lacks: {command}"
+        );
+    }
+    for gate in SHARED_GATES {
+        let in_workflow = if let Some(subcmd) = gate.strip_prefix(PARITY_RUN_PREFIX) {
+            workflow.contains(&format!("./target/debug/hermes-parity-tools {subcmd}"))
+                || workflow.contains(&format!("\"$pt\" {subcmd}"))
+        } else {
+            workflow.contains(gate)
+        };
+        assert!(in_workflow, "ci.yml lacks: {gate}");
         assert!(
             run.iter()
                 .any(|line| line == gate || line.starts_with(&format!("{gate} "))),

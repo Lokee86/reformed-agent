@@ -20,8 +20,8 @@ use hermes_app_runtime::{
     apply_cli_chat_runtime_env, query_mode_model_not_found,
     query_mode_remediation_target_from_catalog, query_mode_tools_enabled,
     rank_catalog_model_candidates, resolve_catalog_model_candidate,
-    resolve_cli_chat_provider_model_with, run_noninteractive_query, split_provider_model,
-    QueryModelRemediation, QUERY_DISABLE_TOOLS_ENV_KEY,
+    resolve_cli_chat_provider_model_for_config_with, run_noninteractive_query,
+    split_provider_model, QueryModelRemediation, QUERY_DISABLE_TOOLS_ENV_KEY,
 };
 use hermes_core::auth_gate::{
     load_oauth_runtime_gate_manifest_from_path,
@@ -76,16 +76,24 @@ use crate::kanban::{
 use crate::mcp_config::{load_mcp_config, load_mcp_config_if_exists, McpTransportKind};
 use crate::model_switch::{
     cached_provider_catalog_status, clear_provider_catalog_cache, curated_provider_slugs,
-    format_stale_auxiliary_warning, normalize_provider_model, provider_catalog_entries_for_config,
-    provider_model_ids, provider_model_ids_for_config, provider_slug_from_provider_model,
-    provider_slugs_for_config,
+    format_stale_auxiliary_warning, normalize_provider_model_for_providers,
+    provider_catalog_entries_for_config, provider_model_ids, provider_model_ids_for_config,
+    provider_slug_from_provider_model, provider_slugs_for_config,
 };
 use crate::pairing_store::{PairingStatus, PairingStore};
 use crate::providers::canonical_provider_id;
 use crate::skin_engine::{canonical_skin_name, BUILTIN_SKINS};
 use hermes_config::{find_node_executable, set_user_config_value, GatewayConfig};
 
+mod audit;
+pub use audit::run_verify_ledger;
 mod backup_command;
+pub use backup_command::handle_cli_storage;
+mod bench_command;
+pub use bench_command::{
+    format_bench_report, format_governance_diagnostics, format_governance_doctor_line,
+    run_offline_bench, OfflineBenchReport, DEFAULT_BENCH_ITERATIONS, MAX_BENCH_ITERATIONS,
+};
 mod diff_command;
 mod hermes_history;
 pub use hermes_history::{import_hermes_sessions, HermesHistorySummary};
@@ -104,7 +112,10 @@ async fn read_dir_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>>
     .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
 }
 
+#[path = "command_cli_plugins_memory_mcp/mcp_auth.rs"]
+pub mod mcp_auth;
 mod review_command;
+mod settings_commands;
 
 // The command surface is intentionally split by subsystem. These files are
 // included in the original item order so this refactor changes layout only;

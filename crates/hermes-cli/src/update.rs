@@ -29,29 +29,23 @@ const MAX_BUNDLE_BYTES: usize = 1 << 20;
 const MAX_ARCHIVE_BYTES: usize = 256 << 20;
 const MAX_REDIRECTS: usize = 10;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-const ASSET: Option<&str> = Some("reformed-agent-linux-x86_64.tar.gz");
-#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
-const ASSET: Option<&str> = Some("reformed-agent-linux-x86_64-musl.tar.gz");
-#[cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"))]
-const ASSET: Option<&str> = Some("reformed-agent-linux-aarch64.tar.gz");
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-const ASSET: Option<&str> = Some("reformed-agent-macos-x86_64.tar.gz");
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const ASSET: Option<&str> = Some("reformed-agent-macos-aarch64.tar.gz");
-#[cfg(not(any(
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "musl"),
-    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"),
-    all(
-        target_os = "macos",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ),
-)))]
-const ASSET: Option<&str> = None;
-// Windows replaces a running binary differently; `apply` refuses there.
-#[cfg(windows)]
-const _: () = assert!(ASSET.is_none());
+/// The release archive `update --apply` installs on this platform, by
+/// `std::env::consts::OS`, `ARCH` and whether the build is static musl. Windows
+/// has none: it replaces a running binary differently, and `apply` refuses there.
+fn release_asset(os: &str, arch: &str, musl: bool) -> Option<&'static str> {
+    Some(match (os, arch, musl) {
+        ("linux", "x86_64", false) => "reformed-agent-linux-x86_64.tar.gz",
+        ("linux", "x86_64", true) => "reformed-agent-linux-x86_64-musl.tar.gz",
+        ("linux", "aarch64", false) => "reformed-agent-linux-aarch64.tar.gz",
+        ("linux", "aarch64", true) => "reformed-agent-linux-aarch64-musl.tar.gz",
+        ("linux", "arm", true) => "reformed-agent-linux-armv7-musl.tar.gz",
+        ("linux", "riscv64", true) => "reformed-agent-linux-riscv64-musl.tar.gz",
+        ("linux", "x86", true) => "reformed-agent-linux-i686-musl.tar.gz",
+        ("macos", "x86_64", _) => "reformed-agent-macos-x86_64.tar.gz",
+        ("macos", "aarch64", _) => "reformed-agent-macos-aarch64.tar.gz",
+        _ => return None,
+    })
+}
 
 #[derive(Debug, Deserialize)]
 struct GitHubRelease {
@@ -191,7 +185,11 @@ impl Updater {
             .to_vec(),
             https_only: true,
             current: env!("CARGO_PKG_VERSION"),
-            asset: ASSET,
+            asset: release_asset(
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                cfg!(target_env = "musl"),
+            ),
             cosign: find_on_path("cosign", std::env::var_os("PATH")),
             run_limit: Duration::from_secs(300),
             rename: |from, to| std::fs::rename(from, to),

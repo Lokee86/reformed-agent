@@ -68,6 +68,7 @@ async fn await_blocking_cancellable<T>(
     }
 }
 
+#[derive(Clone)]
 pub(super) struct MacosPtyStdin {
     master: Arc<OwnedFd>,
     slave_path: CString,
@@ -162,20 +163,34 @@ impl MacosPtyStdin {
     }
 }
 
+fn check_libc(ret: libc::c_int) -> io::Result<libc::c_int> {
+    if ret < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(ret)
+    }
+}
+
+fn retry_on_eintr<T>(mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match op() {
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            other => return other,
+        }
+    }
+}
+
 fn open_slave_nonblocking(slave_path: &CStr) -> io::Result<OwnedFd> {
     // SAFETY: `slave_path` is NUL-terminated; O_NOCTTY avoids acquiring
     // a controlling terminal, O_NONBLOCK avoids blocking if closed and
     // O_CLOEXEC prevents concurrent `fork`+`exec` children inheriting `sfd`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let sfd = unsafe {
+    let sfd = check_libc(unsafe {
         libc::open(
             slave_path.as_ptr(),
             libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC,
         )
-    };
-    if sfd < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    })?;
     // SAFETY: `sfd` is a newly opened descriptor owned by this scope.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     Ok(unsafe { OwnedFd::from_raw_fd(sfd) })
@@ -186,8 +201,6 @@ fn configure_pty_slave_stdio(
     slave: OwnedFd,
     piped_stdin: bool,
 ) -> io::Result<Option<OwnedFd>> {
-    use std::os::unix::process::CommandExt;
-
     let slave_keepalive = if !piped_stdin {
         Some(slave.try_clone()?)
     } else {
@@ -197,29 +210,39 @@ fn configure_pty_slave_stdio(
         .stdout(Stdio::from(slave.try_clone()?))
         .stderr(Stdio::from(slave));
 
-    // Attach the PTY slave as the child's controlling terminal in a new
-    // session and foreground process group so `/dev/tty` opens cleanly.
     // `spawn_in_own_session` skips `.process_group(0)` so `setsid()` will not
     // fail with `EPERM` on an already group-leading child.
+    attach_controlling_tty(cmd.as_std_mut());
+    Ok(slave_keepalive)
+}
+
+/// Make the child's stdin its controlling terminal, in a new session and
+/// foreground process group, so `/dev/tty` opens cleanly.
+fn attach_controlling_tty(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+
     // SAFETY: `setsid`, `ioctl(TIOCSCTTY)` and `tcsetpgrp` are async-signal-safe
-    // on macOS and run between `fork` and `exec` after FD 0 is duped to `slave`.
+    // on macOS and run between `fork` and `exec` after FD 0 is duped to the slave.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
-        cmd.as_std_mut().pre_exec(|| {
-            let sid = libc::setsid();
-            if sid == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            if libc::tcsetpgrp(libc::STDIN_FILENO, sid) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
+        cmd.pre_exec(attach_controlling_tty_in_child);
     }
-    Ok(slave_keepalive)
+}
+
+fn attach_controlling_tty_in_child() -> io::Result<()> {
+    // SAFETY: `setsid`, `ioctl(TIOCSCTTY)` and `tcsetpgrp` are async-signal-safe
+    // on macOS and run between `fork` and `exec` after FD 0 is duped to the slave.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe {
+        let sid = libc::setsid();
+        if sid == -1
+            || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1
+            || libc::tcsetpgrp(libc::STDIN_FILENO, sid) == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 fn spawn_reader_thread(
@@ -244,6 +267,13 @@ fn spawn_reader_thread(
     }))
 }
 
+fn finish_spawn<T>(child: &mut Child, tree: &ProcessTree, result: io::Result<T>) -> io::Result<T> {
+    result.inspect_err(|_| {
+        let _ = tree.kill();
+        let _ = child.start_kill();
+    })
+}
+
 pub(super) fn spawn(
     cmd: &mut TokioCommand,
     piped_stdin: bool,
@@ -265,58 +295,71 @@ pub(super) fn spawn(
     let (mut child, tree) = spawned?;
 
     let pty_stdin = if let Some(keepalive) = slave_keepalive {
-        if let Err(err) = send_silent_pty_eof_fd(master.as_fd(), keepalive.as_raw_fd(), None) {
-            let _ = tree.kill();
-            let _ = child.start_kill();
-            return Err(err);
-        }
+        let eof = send_silent_pty_eof_fd(master.as_fd(), keepalive.as_raw_fd(), None);
+        finish_spawn(&mut child, &tree, eof)?;
         drop(keepalive);
         None
     } else {
         Some(MacosPtyStdin::new(Arc::clone(&master), slave_path))
     };
 
-    let stdout_task = match spawn_reader_thread(reader_fd, cancel_rx, cancel_tx, on_chunk) {
-        Ok(task) => task,
-        Err(err) => {
-            let _ = tree.kill();
-            let _ = child.start_kill();
-            return Err(err);
-        }
-    };
+    let reader = spawn_reader_thread(reader_fd, cancel_rx, cancel_tx, on_chunk);
+    let stdout_task = finish_spawn(&mut child, &tree, reader)?;
 
     Ok((child, tree, stdout_task, pty_stdin))
 }
 
-fn poll_pty_reader(reader_fd: RawFd, cancel_fd: RawFd) -> io::Result<Option<libc::c_short>> {
-    loop {
-        let mut fds = [
-            libc::pollfd {
-                fd: reader_fd,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: cancel_fd,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        // SAFETY: valid two-element `pollfd` array with open descriptors.
+/// `poll` the given descriptors, retrying on `EINTR`.
+fn poll_retrying(fds: &mut [libc::pollfd], timeout: libc::c_int) -> io::Result<()> {
+    retry_on_eintr(|| {
+        // SAFETY: `fds` is a valid `pollfd` slice of `fds.len()` entries.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let polled = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
-        if polled < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(err);
+        check_libc(unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) }).map(|_| ())
+    })
+}
+
+fn poll_pty_reader(reader_fd: RawFd, cancel_fd: RawFd) -> io::Result<Option<libc::c_short>> {
+    let mut fds = [
+        libc::pollfd {
+            fd: reader_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: cancel_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    // With no timeout, `poll` returns only once a descriptor is ready.
+    poll_retrying(&mut fds, -1)?;
+    if fds[1].revents != 0 {
+        return Ok(None);
+    }
+    Ok(Some(fds[0].revents))
+}
+
+fn handle_pty_read_result(
+    res: io::Result<usize>,
+    revents: libc::c_short,
+    buf: &[u8],
+    on_chunk: &mut impl FnMut(&[u8]),
+) -> bool {
+    match res {
+        Ok(0) => false,
+        Ok(n) => {
+            on_chunk(&buf[..n]);
+            true
         }
-        if fds[1].revents != 0 {
-            return Ok(None);
+        Err(err) if err.kind() == io::ErrorKind::Interrupted => true,
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+            (revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) == 0
+                || (revents & libc::POLLIN) != 0
         }
-        if fds[0].revents != 0 {
-            return Ok(Some(fds[0].revents));
+        Err(err) if err.raw_os_error() == Some(libc::EIO) => false,
+        Err(err) => {
+            on_chunk(format!("\n[stream read error: {err}]").as_bytes());
+            false
         }
     }
 }
@@ -326,26 +369,27 @@ fn read_pty_output(
     cancel_rx: &OwnedFd,
     on_chunk: &mut impl FnMut(&[u8]),
 ) {
+    read_pty_output_with(
+        reader_file.as_raw_fd(),
+        cancel_rx.as_raw_fd(),
+        |buf| reader_file.read(buf),
+        on_chunk,
+    );
+}
+
+fn read_pty_output_with(
+    reader_fd: RawFd,
+    cancel_fd: RawFd,
+    mut read_once: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    on_chunk: &mut impl FnMut(&[u8]),
+) {
     let mut buf = [0_u8; 4096];
-    while let Ok(Some(revents)) = poll_pty_reader(reader_file.as_raw_fd(), cancel_rx.as_raw_fd())
+    while let Ok(Some(revents)) = poll_pty_reader(reader_fd, cancel_fd)
         .map_err(|err| on_chunk(format!("\n[stream read error: {err}]").as_bytes()))
     {
-        match reader_file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => on_chunk(&buf[..n]),
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                if (revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0
-                    && (revents & libc::POLLIN) == 0
-                {
-                    break;
-                }
-            }
-            Err(err) if err.raw_os_error() == Some(libc::EIO) => break,
-            Err(err) => {
-                on_chunk(format!("\n[stream read error: {err}]").as_bytes());
-                break;
-            }
+        let res = read_once(&mut buf);
+        if !handle_pty_read_result(res, revents, &buf, on_chunk) {
+            break;
         }
     }
 }
@@ -363,55 +407,51 @@ fn is_cancelled(cancel_rx: Option<&OwnedFd>) -> io::Result<bool> {
         events: libc::POLLIN,
         revents: 0,
     };
-    loop {
-        // SAFETY: `pfd` references an open pipe descriptor with zero timeout.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let polled = unsafe { libc::poll(&mut pfd, 1, 0) };
-        if polled < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(err);
-        }
-        return Ok(pfd.revents != 0);
-    }
+    poll_retrying(std::slice::from_mut(&mut pfd), 0)?;
+    Ok(pfd.revents != 0)
 }
 
 fn wait_master_writable(
     master_fd: RawFd,
     cancel_rx: Option<&OwnedFd>,
 ) -> io::Result<libc::c_short> {
-    loop {
-        let mut fds = [
-            libc::pollfd {
-                fd: master_fd,
-                events: libc::POLLOUT,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: cancel_rx.map_or(-1, AsRawFd::as_raw_fd),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        let nfds: libc::nfds_t = if cancel_rx.is_some() { 2 } else { 1 };
-        // SAFETY: `fds` points to `nfds` initialized `pollfd` entries with open descriptors.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let polled = unsafe { libc::poll(fds.as_mut_ptr(), nfds, -1) };
-        if polled < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(err);
+    let mut fds = [
+        libc::pollfd {
+            fd: master_fd,
+            events: libc::POLLOUT,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: cancel_rx.map_or(-1, AsRawFd::as_raw_fd),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    let nfds = if cancel_rx.is_some() { 2 } else { 1 };
+    // With no timeout, `poll` returns only once a descriptor is ready.
+    poll_retrying(&mut fds[..nfds], -1)?;
+    if cancel_rx.is_some() && fds[1].revents != 0 {
+        return Err(cancelled_io_error());
+    }
+    Ok(fds[0].revents)
+}
+
+fn classify_pty_write(res: io::Result<usize>, revents: libc::c_short) -> io::Result<usize> {
+    match res {
+        Ok(0) => Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "failed to write whole buffer to PTY master",
+        )),
+        Ok(n) => Ok(n),
+        Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(0),
+        Err(err)
+            if err.kind() == io::ErrorKind::WouldBlock
+                && ((revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) == 0
+                    || (revents & libc::POLLOUT) != 0) =>
+        {
+            Ok(0)
         }
-        if cancel_rx.is_some() && fds[1].revents != 0 {
-            return Err(cancelled_io_error());
-        }
-        if fds[0].revents != 0 {
-            return Ok(fds[0].revents);
-        }
+        Err(err) => Err(err),
     }
 }
 
@@ -419,6 +459,31 @@ fn write_pty_cancellable(
     master_fd: RawFd,
     data: &[u8],
     cancel_rx: Option<&OwnedFd>,
+    on_written: impl FnMut(u8),
+) -> io::Result<()> {
+    write_pty_cancellable_with(
+        master_fd,
+        data,
+        cancel_rx,
+        |remaining| {
+            // SAFETY: `remaining` is a non-empty slice of `data` and `master_fd >= 0`.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let n = unsafe { libc::write(master_fd, remaining.as_ptr().cast(), remaining.len()) };
+            if n < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(n as usize)
+            }
+        },
+        on_written,
+    )
+}
+
+fn write_pty_cancellable_with(
+    master_fd: RawFd,
+    data: &[u8],
+    cancel_rx: Option<&OwnedFd>,
+    mut write_once: impl FnMut(&[u8]) -> io::Result<usize>,
     mut on_written: impl FnMut(u8),
 ) -> io::Result<()> {
     if master_fd < 0 {
@@ -427,32 +492,11 @@ fn write_pty_cancellable(
     let mut offset = 0;
     while offset < data.len() {
         let revents = wait_master_writable(master_fd, cancel_rx)?;
-        let remaining = &data[offset..];
-        // SAFETY: `remaining` is a non-empty slice of `data` and `master_fd >= 0`.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let written = unsafe { libc::write(master_fd, remaining.as_ptr().cast(), remaining.len()) };
-        if written > 0 {
-            offset += written as usize;
+        let n = classify_pty_write(write_once(&data[offset..]), revents)?;
+        if n > 0 {
+            offset += n;
             on_written(data[offset - 1]);
-            continue;
         }
-        if written == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::WriteZero,
-                "failed to write whole buffer to PTY master",
-            ));
-        }
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
-            continue;
-        }
-        if err.kind() == io::ErrorKind::WouldBlock
-            && ((revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) == 0
-                || (revents & libc::POLLOUT) != 0)
-        {
-            continue;
-        }
-        return Err(err);
     }
     Ok(())
 }
@@ -464,7 +508,7 @@ fn openpty_cloexec() -> io::Result<(Arc<OwnedFd>, OwnedFd, CString)> {
     let mut name_buf = [0 as libc::c_char; 128];
     // SAFETY: valid pointers and sized buffer for macOS `openpty(3)`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe {
+    let rc = unsafe {
         libc::openpty(
             &mut master_raw,
             &mut slave_raw,
@@ -472,10 +516,8 @@ fn openpty_cloexec() -> io::Result<(Arc<OwnedFd>, OwnedFd, CString)> {
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
+    };
+    check_libc(rc)?;
     // SAFETY: `openpty` returned two new open file descriptors.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let master = Arc::new(unsafe { OwnedFd::from_raw_fd(master_raw) });
@@ -495,24 +537,17 @@ fn openpty_cloexec() -> io::Result<(Arc<OwnedFd>, OwnedFd, CString)> {
 fn set_cloexec(fd: RawFd) -> io::Result<()> {
     // SAFETY: `fcntl(F_SETFD)` operates only on an open descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
+    check_libc(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
     Ok(())
 }
 
 fn set_nonblocking(fd: RawFd) -> io::Result<()> {
     // SAFETY: `fcntl(F_GETFL/F_SETFL)` operates only on an open descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags == -1 {
-        return Err(io::Error::last_os_error());
-    }
+    let flags = check_libc(unsafe { libc::fcntl(fd, libc::F_GETFL) })?;
     // SAFETY: preserves existing file status flags whilst adding `O_NONBLOCK`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
+    check_libc(unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
     Ok(())
 }
 
@@ -521,9 +556,7 @@ fn pipe_cloexec() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0 as libc::c_int; 2];
     // SAFETY: `fds` has space for two `c_int` descriptors.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    check_libc(unsafe { libc::pipe(fds.as_mut_ptr()) })?;
     // SAFETY: `pipe` returned two new open file descriptors.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let rx = unsafe { OwnedFd::from_raw_fd(fds[0]) };

@@ -220,13 +220,6 @@ where
                 other => Err(E::custom(format!("invalid bool-like value `{other}`"))),
             }
         }
-
-        fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-        where
-            E: DeError,
-        {
-            self.visit_str(&value)
-        }
     }
 
     deserializer.deserialize_any(BoolishVisitor)
@@ -244,121 +237,82 @@ where
     Ok(value.map(|flag| flag.0))
 }
 
+struct StringListVisitor {
+    allow_model_map: bool,
+}
+
+impl<'de> Visitor<'de> for StringListVisitor {
+    type Value = Vec<String>;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(if self.allow_model_map {
+            "a string, comma-separated string, list of strings, or map of model ids"
+        } else {
+            "a string, comma-separated string, or list of strings"
+        })
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+    where
+        E: DeError,
+    {
+        Ok(value
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect())
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        let mut values = Vec::new();
+        while let Some(value) = seq.next_element::<String>()? {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                values.push(trimmed.to_string());
+            }
+        }
+        Ok(values)
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        if !self.allow_model_map {
+            return Err(DeError::invalid_type(serde::de::Unexpected::Map, &self));
+        }
+        let mut values = Vec::new();
+        while let Some((key, _ignored)) = map.next_entry::<String, serde::de::IgnoredAny>()? {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() {
+                values.push(trimmed.to_string());
+            }
+        }
+        Ok(values)
+    }
+}
+
 fn deserialize_string_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    struct StringListVisitor;
-
-    impl<'de> Visitor<'de> for StringListVisitor {
-        type Value = Vec<String>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a string, comma-separated string, or list of strings")
-        }
-
-        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-        where
-            E: DeError,
-        {
-            Ok(value
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .collect())
-        }
-
-        fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-        where
-            E: DeError,
-        {
-            self.visit_str(&value)
-        }
-
-        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::SeqAccess<'de>,
-        {
-            let mut values = Vec::new();
-            while let Some(value) = seq.next_element::<String>()? {
-                let trimmed = value.trim();
-                if !trimmed.is_empty() {
-                    values.push(trimmed.to_string());
-                }
-            }
-            Ok(values)
-        }
-    }
-
-    deserializer.deserialize_any(StringListVisitor)
+    deserializer.deserialize_any(StringListVisitor {
+        allow_model_map: false,
+    })
 }
 
 fn deserialize_provider_model_list<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    struct ProviderModelListVisitor;
-
-    impl<'de> Visitor<'de> for ProviderModelListVisitor {
-        type Value = Vec<String>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter
-                .write_str("a string, comma-separated string, list of strings, or map of model ids")
-        }
-
-        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-        where
-            E: DeError,
-        {
-            Ok(value
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .collect())
-        }
-
-        fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-        where
-            E: DeError,
-        {
-            self.visit_str(&value)
-        }
-
-        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::SeqAccess<'de>,
-        {
-            let mut values = Vec::new();
-            while let Some(value) = seq.next_element::<String>()? {
-                let trimmed = value.trim();
-                if !trimmed.is_empty() {
-                    values.push(trimmed.to_string());
-                }
-            }
-            Ok(values)
-        }
-
-        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::MapAccess<'de>,
-        {
-            let mut values = Vec::new();
-            while let Some((key, _ignored)) = map.next_entry::<String, serde::de::IgnoredAny>()? {
-                let trimmed = key.trim();
-                if !trimmed.is_empty() {
-                    values.push(trimmed.to_string());
-                }
-            }
-            Ok(values)
-        }
-    }
-
-    deserializer.deserialize_any(ProviderModelListVisitor)
+    deserializer.deserialize_any(StringListVisitor {
+        allow_model_map: true,
+    })
 }
-
 fn default_tools() -> Vec<String> {
     vec![
         "bash".into(),

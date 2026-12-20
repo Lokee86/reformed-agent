@@ -1,0 +1,71 @@
+name: SonarCloud coverage health
+
+# Run independently so a disabled or missing import still leaves a visible failure.
+on:
+  schedule:
+    - cron: '43 3,15 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+
+jobs:
+  published:
+    if: github.repository == 'yungSNAT/reformed-agent' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require published coverage for main and the Rust application
+        shell: bash
+        env:
+          MODE: ${{ vars.SONAR_CI_MODE }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$MODE" == live ]] || fail 'SonarCloud imports are not live'
+          key=yungSNAT_reformed-agent
+          fetch() { curl --fail --silent --show-error --retry 2 --max-time 25 "https://sonarcloud.io/api/$1"; }
+          metrics="component=$key&branch=main&metricKeys=coverage,lines_to_cover"
+          fetch "measures/component?$metrics" | jq -e --arg key "$key" '
+            .component | select(.key == $key) | .measures | map({key:.metric,value:(.value|tonumber)}) |
+            from_entries | select(.lines_to_cover > 0 and .coverage > 0 and .coverage <= 100)
+          ' || fail 'Main coverage is missing or zero'
+          fetch "measures/component_tree?$metrics&qualifiers=FIL&q=.rs&s=metric&metricSort=coverage&metricSortFilter=withMeasuresOnly&asc=false&ps=100" |
+            jq -e 'any(.components[]; .language == "rust" and (.path | startswith("crates/")) and
+              any(.measures[]; .metric == "coverage" and (.value | tonumber) > 0))' ||
+            fail 'No covered application Rust file on main'
+          receipt=$(fetch "project_analyses/search?project=$key&branch=main&ps=1" |
+            jq -er '.analyses[0] | select(.revision | test("^[a-f0-9]{40}$")) | [.revision, .date] | @tsv')
+          read -r revision analysed <<< "$receipt"
+          echo "Checked published coverage at $revision"
+          if [[ "$revision" != "$GITHUB_SHA" ]]; then
+            # Allow an active build and the two 25-minute import jobs to finish.
+            runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci-ready.yml/runs"
+            gh api "$runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" |
+              jq -e --arg sha "$GITHUB_SHA" '.workflow_runs[0] | .head_sha == $sha and
+                (if .status == "completed" then .conclusion == "success" and now - (.updated_at | fromdateiso8601) < 3000
+                 else now - (.created_at | fromdateiso8601) < 7200 end)' ||
+              fail "SonarCloud has not published main at $GITHUB_SHA"
+            # A fresh push must not hide missed imports of earlier main builds.
+            [[ -n "$analysed" ]] || fail 'Missing analysis date'
+            analysed_epoch=$(date -u -d "$analysed" +%s)
+            analysed_at=$(date -u -d "@$analysed_epoch" +%FT%TZ)
+            anchor=$(gh api --method GET "$runs" -f branch=main -f event=push -f head_sha="$revision" -f status=success -F per_page=1 |
+              jq -r '.workflow_runs[0] | if . then [(.id | tostring), .created_at] | @tsv else "" end')
+            if [[ -n "$anchor" ]]; then
+              read -r analysed_id since <<< "$anchor"
+            else
+              analysed_id=''
+              since=$(date -u -d "@$((analysed_epoch - 21600))" +%FT%TZ)
+            fi
+            gh api --method GET --paginate "$runs" -f event=push -f branch=main -f status=success -f created=">=$since" -F per_page=100 |
+              jq -se --arg rev "$revision" --arg id "$analysed_id" --argjson after "$analysed_epoch" '
+                map(.workflow_runs[]) | any(
+                  .head_sha != $rev and
+                  (if $id != "" then .id > ($id | tonumber)
+                   else (.updated_at | fromdateiso8601) > $after end) and
+                  now - (.updated_at | fromdateiso8601) >= 3000
+                ) | not' || fail "Successful main builds have gone unreported since $analysed_at"
+            echo "::warning::Awaiting coverage for recent main build $GITHUB_SHA"
+          fi

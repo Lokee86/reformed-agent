@@ -11,28 +11,19 @@ mod handler {
             };
             use serde_json::{json, Map, Value};
             use std::fs;
-            use std::io::ErrorKind;
             use std::path::PathBuf;
-            use std::sync::atomic::{AtomicUsize, Ordering};
 
             struct ResourceTestDir(PathBuf);
 
             impl ResourceTestDir {
                 fn new() -> Self {
-                    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-                    let root = std::env::temp_dir(); // nosemgrep: rust.lang.security.temp-dir.temp-dir
-                    loop {
-                        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-                        let path = root.join(format!(
-                            "hermes-acp-prompt-parts-{}-{id}",
-                            std::process::id()
-                        ));
-                        match fs::create_dir(&path) {
-                            Ok(()) => return Self(path),
-                            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-                            Err(err) => panic!("failed to create {}: {err}", path.display()),
-                        }
-                    }
+                    let path = std::env::temp_dir().join(format!(
+                        // nosemgrep: rust.lang.security.temp-dir.temp-dir
+                        "hermes-acp-prompt-parts-{}",
+                        uuid::Uuid::new_v4()
+                    ));
+                    fs::create_dir_all(&path).expect("create resource test dir");
+                    Self(path)
                 }
 
                 fn path(&self, name: &str) -> PathBuf {
@@ -245,7 +236,7 @@ mod handler {
                     let path = dir.path(filename);
                     let uri = path.to_str().unwrap();
                     let expected_error = fs::File::open(&path).unwrap_err();
-                    assert_eq!(expected_error.kind(), ErrorKind::NotFound);
+                    assert_eq!(expected_error.kind(), std::io::ErrorKind::NotFound);
 
                     let parts = resource_link_to_parts(object(&json!({"uri": uri})));
                     assert_eq!(

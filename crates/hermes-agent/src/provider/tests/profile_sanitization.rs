@@ -689,7 +689,7 @@ fn test_sanitize_messages_for_strict_api_reconstructs_flattened_tool_call_functi
     )];
 
     let sanitized =
-        GenericProvider::sanitize_messages_for_api(&messages, true, "gpt-4o", None, None);
+        GenericProvider::sanitize_messages_for_api(&messages, true, "gpt-4o", None, None, None);
     let tc = &sanitized[0]["tool_calls"][0];
     assert_eq!(tc["id"], "call_123");
     assert_eq!(tc["type"], "function");
@@ -713,7 +713,7 @@ fn test_sanitize_messages_for_strict_api_disabled_preserves_flattened_shape() {
         }],
     )];
     let sanitized =
-        GenericProvider::sanitize_messages_for_api(&messages, false, "gpt-4o", None, None);
+        GenericProvider::sanitize_messages_for_api(&messages, false, "gpt-4o", None, None, None);
     let tc = &sanitized[0]["tool_calls"][0];
     assert_eq!(tc["name"], "read_file");
     assert_eq!(tc["arguments"], "{\"path\":\"a.txt\"}");
@@ -778,7 +778,7 @@ fn test_sanitize_messages_for_api_decodes_acp_multimodal_user_parts_for_vision_m
     let marker = format!("{}{}", ACP_MULTIMODAL_PREFIX, parts);
     let messages = vec![Message::user(marker)];
     let sanitized =
-        GenericProvider::sanitize_messages_for_api(&messages, false, "gpt-4o", None, None);
+        GenericProvider::sanitize_messages_for_api(&messages, false, "gpt-4o", None, None, None);
     assert!(sanitized[0]["content"].is_array());
     assert_eq!(sanitized[0]["content"][1]["type"], "image_url");
 }
@@ -792,7 +792,7 @@ fn test_sanitize_messages_for_api_collapses_images_for_non_vision_models() {
     let marker = format!("{}{}", ACP_MULTIMODAL_PREFIX, parts);
     let messages = vec![Message::user(marker)];
     let sanitized =
-        GenericProvider::sanitize_messages_for_api(&messages, false, "deepseek-chat", None, None);
+        GenericProvider::sanitize_messages_for_api(&messages, false, "deepseek-chat", None, None, None);
     let content = sanitized[0]["content"].as_str().expect("collapsed text");
     assert!(content.contains("inspect"));
     assert!(content.contains("[Attached image]"));
@@ -896,7 +896,7 @@ fn test_sanitize_drops_empty_reasoning_except_for_providers_that_echo_it() {
     call.reasoning_content = Some(String::new());
     let field = |profile: Option<&str>, model: &str| {
         let messages = [call.clone()];
-        GenericProvider::sanitize_messages_for_api(&messages, true, model, profile, None)[0]
+        GenericProvider::sanitize_messages_for_api(&messages, true, model, profile, None, None)[0]
             .get("reasoning_content")
             .cloned()
     };
@@ -908,7 +908,7 @@ fn test_sanitize_drops_empty_reasoning_except_for_providers_that_echo_it() {
 
     call.reasoning_content = Some("thought".to_string());
     let messages = [call];
-    let kept = GenericProvider::sanitize_messages_for_api(&messages, true, "gpt-4o", None, None);
+    let kept = GenericProvider::sanitize_messages_for_api(&messages, true, "gpt-4o", None, None, None);
     assert_eq!(kept[0]["reasoning_content"], "thought");
 }
 

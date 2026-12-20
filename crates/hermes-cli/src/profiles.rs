@@ -1,27 +1,27 @@
 use std::path::{Path, PathBuf};
 
-/// The home `--profile <name>` selects, as upstream Hermes resolves it (`resolve_profile_env`):
-/// the root home for `default`, else the existing folder `<root>/profiles/<name>`. The root is
-/// the current home, or its grandparent when the current home is itself a profile's folder.
-pub fn profile_home(name: &str) -> Result<PathBuf, String> {
+/// The default profile's home: the current home, or its grandparent when the current home is
+/// itself a profile's folder `<root>/profiles/<name>`.
+pub fn profiles_root() -> PathBuf {
     let current = hermes_config::hermes_home();
-    let root = match current.parent() {
+    match current.parent() {
         Some(parent) if parent.file_name() == Some("profiles".as_ref()) => {
             parent.parent().unwrap_or(parent).to_path_buf()
         }
         _ => current,
-    };
+    }
+}
+
+/// The home `--profile <name>` selects, as upstream Hermes resolves it (`resolve_profile_env`):
+/// the root home ([`profiles_root`]) for `default`, else the existing folder
+/// `<root>/profiles/<name>`.
+pub fn profile_home(name: &str) -> Result<PathBuf, String> {
+    let root = profiles_root();
     let canon = name.trim().to_ascii_lowercase();
     if canon == "default" {
         return Ok(root);
     }
-    // Upstream's PROFILE_ID_RE, `^[a-z0-9][a-z0-9_-]{0,63}$`: the name is a path component.
-    let valid = canon.len() <= 64
-        && canon.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && canon
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
-    if !valid {
+    if !hermes_config::paths::is_profile_name(&canon) {
         return Err(format!(
             "Invalid profile name '{name}': use up to 64 lowercase letters, digits, '_' and '-', starting with a letter or digit"
         ));
@@ -55,7 +55,7 @@ pub fn list_profiles(config_dir: &Path) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::list_profiles;
+    use super::{list_profiles, profile_home};
 
     #[test]
     fn list_profiles_returns_saved_names_after_profiles_are_created() {
@@ -69,5 +69,18 @@ mod tests {
         let mut names = list_profiles(home.path());
         names.sort_unstable();
         assert_eq!(names, ["review", "work"]);
+    }
+
+    #[test]
+    fn profile_home_resolves_root_when_current_home_is_nested_under_profiles() {
+        let _guard = crate::test_env_lock::lock();
+        let prev = std::env::var_os("HERMES_HOME");
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("profiles").join("work");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::env::set_var("HERMES_HOME", &nested);
+        let resolved = profile_home("default");
+        crate::test_env_lock::restore_var("HERMES_HOME", prev);
+        assert_eq!(resolved.unwrap(), root.path());
     }
 }

@@ -502,11 +502,58 @@ fn load_resume_payload_falls_back_to_legacy_sessions_dir() {
     std::env::set_var("HOME", &fake_home);
     let state_root = tmp.path().join("ultra-state");
     let cli = cli_for_temp_state_root(&state_root);
+    let store = SessionPersistence::new(fake_home.join(".hermes"));
+    let pruning = store.lock_snapshots(true).unwrap();
+    let error = load_resume_payload(&cli, Some("legacy-abc")).unwrap_err();
+    assert!(
+        error.to_string().contains("snapshots are in use"),
+        "{error}"
+    );
+    let primary = hermes_state_root(&cli).join("sessions");
+    std::fs::create_dir_all(&primary).unwrap();
+    std::fs::write(
+        primary.join("primary.json"),
+        r#"{"session_info":{"session_id":"primary"},"messages":[]}"#,
+    )
+    .unwrap();
+    let local = load_resume_payload(&cli, Some("primary")).unwrap();
+    assert_eq!(local.source_path, primary.join("primary.json"));
+    assert!(local.messages.is_empty());
+    let blocked = load_resume_payload(&cli, None).unwrap_err();
+    assert!(blocked.to_string().contains("snapshots are in use"));
+    assert!(!should_resume_fallback_to_fresh(None, &blocked));
+    drop(pruning);
+
+    let empty = load_resume_payload(&cli, None).unwrap();
+    assert_eq!(empty.source_path, local.source_path);
+    let canonical = legacy_sessions.join("legacy-session.json");
+    std::fs::copy(&legacy_path, &canonical).unwrap();
+    let latest = load_resume_payload(&cli, Some("latest")).unwrap();
+    assert_eq!(latest.source_path, canonical);
+    assert_eq!(latest.messages.len(), 1);
+
     let payload = load_resume_payload(&cli, Some("legacy-abc")).expect("load payload");
     assert_eq!(payload.resolved_id, "legacy-abc");
     assert_eq!(payload.session_id, "legacy-session");
     assert_eq!(payload.messages.len(), 1);
     assert!(payload.source_path.starts_with(&legacy_sessions));
+
+    let mut guard = None;
+    let (_, path) = resolve_with_legacy_fallback(&primary, &mut guard, |dir| {
+        resolve_resume_session_file(dir, Some("legacy-abc"))
+    })
+    .unwrap();
+    assert_eq!(path, legacy_path);
+    assert!(store.lock_snapshots(true).is_err());
+    drop(guard);
+    assert!(store.lock_snapshots(true).is_ok());
+
+    std::fs::rename(&legacy_sessions, fake_home.join("archived")).unwrap();
+    std::fs::write(&legacy_sessions, "not a directory").unwrap();
+    assert!(matches!(
+        load_resume_payload(&cli, None),
+        Err(AgentError::Io(_))
+    ));
 
     match prev_home {
         Some(home) => std::env::set_var("HOME", home),
@@ -613,6 +660,23 @@ fn load_resume_payload_latest_falls_back_to_legacy_nonempty_when_primary_empty_o
     assert_eq!(payload.resolved_id, "legacy-rich");
     assert_eq!(payload.messages.len(), 1);
     assert!(payload.source_path.starts_with(&legacy_sessions));
+
+    std::fs::rename(&sessions_dir, tmp.path().join("archived")).unwrap();
+    std::fs::write(
+        &legacy_non_empty,
+        r#"{"session_info":{"session_id":"legacy-rich"},"messages":[]}"#,
+    )
+    .unwrap();
+    let empty = load_resume_payload(&cli, Some("latest")).unwrap();
+    assert_eq!(empty.source_path, legacy_non_empty);
+    assert!(empty.messages.is_empty());
+    assert!(!sessions_dir.exists());
+
+    std::fs::write(&sessions_dir, "not a directory").unwrap();
+    assert!(matches!(
+        load_resume_payload(&cli, None),
+        Err(AgentError::Io(_))
+    ));
 
     match prev_home {
         Some(home) => std::env::set_var("HOME", home),

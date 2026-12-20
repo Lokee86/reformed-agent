@@ -20,10 +20,13 @@ fn task_with_context(context: Value) -> TaskSpec {
 }
 
 fn dataset_error(path: &Path) -> String {
-    match ConfiguredBenchmarkAdapter::from_path(path) {
-        Err(EvalError::DatasetLoad(message)) => message,
-        other => panic!("expected a dataset load error, got {other:?}"),
-    }
+    let err =
+        ConfiguredBenchmarkAdapter::from_path(path).expect_err("expected a dataset load error");
+    assert!(matches!(err, EvalError::DatasetLoad(_)), "{err:?}");
+    err.to_string()
+        .strip_prefix("dataset load failed: ")
+        .expect("dataset load prefix")
+        .to_owned()
 }
 
 #[test]
@@ -168,6 +171,9 @@ fn extracts_latest_usable_assistant_message_after_trying_top_level_fields() {
         {"role": "assistant", "content": null}
     ]);
     assert_eq!(extract_agent_text(&state), state.to_string());
+
+    state["messages"] = Value::Null;
+    assert_eq!(extract_agent_text(&state), state.to_string());
 }
 
 #[test]
@@ -212,13 +218,11 @@ fn heuristic_ignores_expected_any_without_string_tokens() {
 #[test]
 fn heuristic_rejects_invalid_regex_as_a_verification_error() {
     let task = task_with_context(json!({"expected_regex": ["^answer", "["]}));
-    let Err(EvalError::Verification(message)) = heuristic_verify(&task, "answer") else {
-        panic!("invalid regex should produce a verification error");
-    };
-    assert!(
-        message.starts_with("invalid expected_regex `[`: "),
-        "{message}"
-    );
+    assert!(matches!(
+        heuristic_verify(&task, "answer"),
+        Err(EvalError::Verification(message))
+            if message.starts_with("invalid expected_regex `[`: ")
+    ));
 }
 
 #[test]
@@ -253,13 +257,11 @@ fn judge_json_clamps_scores_and_respects_explicit_verdicts() {
 
 #[test]
 fn judge_json_reports_the_raw_content_when_it_cannot_parse_it() {
-    let Err(EvalError::Verification(message)) = parse_judge_json("not JSON") else {
-        panic!("invalid JSON should produce a verification error");
-    };
-    assert!(
-        message.starts_with("judge content is not valid JSON: not JSON ("),
-        "{message}"
-    );
+    assert!(matches!(
+        parse_judge_json("not JSON"),
+        Err(EvalError::Verification(message))
+            if message.starts_with("judge content is not valid JSON: not JSON (")
+    ));
 }
 
 #[tokio::test]

@@ -108,18 +108,13 @@ pub fn curses_checklist(
         };
     }
 
-    // If not a TTY, fall back to numbered text input
-    if !atty_is_tty() {
-        return numbered_fallback(title, items, selected, status_fn);
+    if let Some(result) = atty_is_tty()
+        .then(|| curses_checklist_inner(title, items, selected, status_fn).ok())
+        .flatten()
+    {
+        return result;
     }
-
-    match curses_checklist_inner(title, items, selected, status_fn) {
-        Ok(result) => result,
-        Err(_) => {
-            // On error, fall back to numbered input
-            numbered_fallback(title, items, selected, status_fn)
-        }
-    }
+    numbered_fallback(title, items, selected, status_fn)
 }
 
 /// Run an interactive single-select list in the terminal.
@@ -135,14 +130,13 @@ pub fn curses_select(title: &str, items: &[String], initial_index: usize) -> Sel
     }
 
     let clamped_initial = initial_index.min(items.len().saturating_sub(1));
-    if !atty_is_tty() {
-        return numbered_select_fallback(title, items, clamped_initial);
+    if let Some(result) = atty_is_tty()
+        .then(|| curses_select_inner(title, items, clamped_initial, true).ok())
+        .flatten()
+    {
+        return result;
     }
-
-    match curses_select_inner(title, items, clamped_initial, true) {
-        Ok(result) => result,
-        Err(_) => numbered_select_fallback(title, items, clamped_initial),
-    }
+    numbered_select_fallback(title, items, clamped_initial)
 }
 
 /// Run a single-select list inside an already-active TUI/raw-mode session.
@@ -157,14 +151,16 @@ pub fn curses_select_embedded(title: &str, items: &[String], initial_index: usiz
         };
     }
     let clamped_initial = initial_index.min(items.len().saturating_sub(1));
-    if !atty_is_tty() {
-        return numbered_select_fallback(title, items, clamped_initial);
+    if let Some(result) = atty_is_tty()
+        .then(|| {
+            let _guard = EmbeddedPickerGuard::enter();
+            curses_select_inner(title, items, clamped_initial, false).ok()
+        })
+        .flatten()
+    {
+        return result;
     }
-    let _guard = EmbeddedPickerGuard::enter();
-    match curses_select_inner(title, items, clamped_initial, false) {
-        Ok(result) => result,
-        Err(_) => numbered_select_fallback(title, items, clamped_initial),
-    }
+    numbered_select_fallback(title, items, clamped_initial)
 }
 
 /// Check that the prompt has interactive input and output.
@@ -197,13 +193,98 @@ fn render_header_line(
     text: &str,
     max_x: usize,
 ) -> Result<(), io::Error> {
+    let shown = truncate_for_terminal(text, max_x);
     execute!(stdout, cursor::MoveTo(0, y))?;
+    write!(stdout, "\x1b[1;38;5;213m{shown}\x1b[0m")
+}
+
+fn render_select_hint(stdout: &mut impl Write, count: usize) -> io::Result<()> {
     write!(
         stdout,
-        "\x1b[1;38;5;213m{}\x1b[0m",
-        truncate_for_terminal(text, max_x)
-    )?;
-    Ok(())
+        "\x1b[38;5;245m  ↑↓ navigate  ENTER confirm  ESC cancel  •  {count} option(s)\x1b[0m"
+    )
+}
+
+fn adjust_scroll(cursor_pos: usize, scroll_offset: &mut usize, visible_rows: usize) {
+    if cursor_pos < *scroll_offset {
+        *scroll_offset = cursor_pos;
+    } else if cursor_pos >= *scroll_offset + visible_rows {
+        *scroll_offset = cursor_pos.saturating_sub(visible_rows) + 1;
+    }
+}
+
+fn step_checklist_key(
+    code: Option<KeyCode>,
+    item_count: usize,
+    cursor_pos: &mut usize,
+    chosen: &mut HashSet<usize>,
+    initial_selected: &HashSet<usize>,
+) -> Option<ChecklistResult> {
+    match code? {
+        KeyCode::Up | KeyCode::Char('k') => {
+            *cursor_pos = if *cursor_pos == 0 {
+                item_count - 1
+            } else {
+                *cursor_pos - 1
+            };
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            *cursor_pos = (*cursor_pos + 1) % item_count;
+        }
+        KeyCode::Char(' ') => {
+            if !chosen.remove(cursor_pos) {
+                chosen.insert(*cursor_pos);
+            }
+        }
+        KeyCode::Enter => {
+            return Some(ChecklistResult {
+                selected: chosen.clone(),
+                confirmed: true,
+            });
+        }
+        KeyCode::Esc | KeyCode::Char('q') => {
+            return Some(ChecklistResult {
+                selected: initial_selected.clone(),
+                confirmed: false,
+            });
+        }
+        _ => {}
+    }
+    None
+}
+
+fn step_select_key(
+    code: Option<KeyCode>,
+    item_count: usize,
+    cursor_pos: &mut usize,
+    initial_index: usize,
+) -> Option<SelectResult> {
+    match code? {
+        KeyCode::Up | KeyCode::Char('k') => {
+            *cursor_pos = if *cursor_pos == 0 {
+                item_count - 1
+            } else {
+                *cursor_pos - 1
+            };
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            *cursor_pos = (*cursor_pos + 1) % item_count;
+        }
+        KeyCode::Enter => {
+            return Some(SelectResult {
+                index: *cursor_pos,
+                confirmed: true,
+            });
+        }
+        KeyCode::Esc | KeyCode::Char('q') => {
+            return Some(SelectResult {
+                index: initial_index,
+                confirmed: false,
+            });
+        }
+        _ => {}
+    }
+    None
 }
 
 /// Inner implementation using crossterm raw mode.
@@ -230,12 +311,7 @@ fn curses_checklist_inner(
         let footer_rows = if status_fn.is_some() { 2 } else { 1 };
         let visible_rows = max_y.saturating_sub(4 + footer_rows);
 
-        // Adjust scroll
-        if cursor_pos < scroll_offset {
-            scroll_offset = cursor_pos;
-        } else if cursor_pos >= scroll_offset + visible_rows {
-            scroll_offset = cursor_pos.saturating_sub(visible_rows) + 1;
-        }
+        adjust_scroll(cursor_pos, &mut scroll_offset, visible_rows);
 
         // Clear and draw
         execute!(stdout, terminal::Clear(terminal::ClearType::All))?;
@@ -243,20 +319,14 @@ fn curses_checklist_inner(
         let title_text = format!("✦ {title}");
         render_header_line(&mut stdout, 0, &title_text, max_x)?;
         execute!(stdout, cursor::MoveTo(0, 1))?;
-        write!(
-            stdout,
-            "\x1b[38;5;245m  ↑↓ navigate  SPACE toggle  ENTER confirm  ESC cancel  •  {} selected\x1b[0m",
-            chosen.len()
-        )?;
+        let sel_count = chosen.len();
+        write!(stdout, "\x1b[38;5;245m  ↑↓ navigate  SPACE toggle  ENTER confirm  ESC cancel  •  {sel_count} selected\x1b[0m")?;
 
         // Items
         for (draw_i, i) in
             (scroll_offset..items.len().min(scroll_offset + visible_rows)).enumerate()
         {
             let y = draw_i + 3;
-            if y >= max_y.saturating_sub(footer_rows) {
-                break;
-            }
             let check = if chosen.contains(&i) { "✓" } else { " " };
             let arrow = if i == cursor_pos { "❯" } else { " " };
             let label = sanitize_display_text(&items[i]);
@@ -272,71 +342,39 @@ fn curses_checklist_inner(
         }
 
         // Status bar
-        let page_hint = format!(
-            "items {}-{} of {}",
-            scroll_offset + 1,
-            (scroll_offset + visible_rows).min(items.len()),
-            items.len()
+        let page_hint = truncate_for_terminal(
+            &format!(
+                "items {}-{} of {}",
+                scroll_offset + 1,
+                (scroll_offset + visible_rows).min(items.len()),
+                items.len()
+            ),
+            max_x,
         );
         execute!(stdout, cursor::MoveTo(0, (max_y.saturating_sub(1)) as u16))?;
-        write!(
-            stdout,
-            "\x1b[38;5;99m{}\x1b[0m",
-            truncate_for_terminal(&page_hint, max_x)
-        )?;
+        write!(stdout, "\x1b[38;5;99m{page_hint}\x1b[0m")?;
 
-        if let Some(ref sfn) = status_fn {
-            let status_text = sfn(&chosen);
-            if !status_text.is_empty() {
-                let sx = max_x.saturating_sub(status_text.len() + 1);
-                execute!(
-                    stdout,
-                    cursor::MoveTo(sx as u16, (max_y.saturating_sub(2)) as u16)
-                )?;
-                write!(
-                    stdout,
-                    "\x1b[38;5;245m{}\x1b[0m",
-                    truncate_for_terminal(&status_text, max_x)
-                )?;
-            }
+        if let Some(status_text) = status_fn.and_then(|sfn| {
+            let text = sfn(&chosen);
+            (!text.is_empty()).then_some(text)
+        }) {
+            let sx = max_x.saturating_sub(status_text.len() + 1) as u16;
+            let sy = max_y.saturating_sub(2) as u16;
+            let shown = truncate_for_terminal(&status_text, max_x);
+            execute!(stdout, cursor::MoveTo(sx, sy))?;
+            write!(stdout, "\x1b[38;5;245m{shown}\x1b[0m")?;
         }
 
         stdout.flush()?;
 
-        // Read key
-        if let Some(code) = event::read().ok().and_then(pressed_key) {
-            match code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    cursor_pos = if cursor_pos == 0 {
-                        items.len() - 1
-                    } else {
-                        cursor_pos - 1
-                    };
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    cursor_pos = (cursor_pos + 1) % items.len();
-                }
-                KeyCode::Char(' ') => {
-                    if chosen.contains(&cursor_pos) {
-                        chosen.remove(&cursor_pos);
-                    } else {
-                        chosen.insert(cursor_pos);
-                    }
-                }
-                KeyCode::Enter => {
-                    break ChecklistResult {
-                        selected: chosen,
-                        confirmed: true,
-                    };
-                }
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    break ChecklistResult {
-                        selected: initial_selected.clone(),
-                        confirmed: false,
-                    };
-                }
-                _ => {}
-            }
+        if let Some(done) = step_checklist_key(
+            event::read().ok().and_then(pressed_key),
+            items.len(),
+            &mut cursor_pos,
+            &mut chosen,
+            initial_selected,
+        ) {
+            break done;
         }
     };
 
@@ -436,30 +474,19 @@ fn curses_select_inner(
         let max_y = rows as usize;
         let visible_rows = max_y.saturating_sub(5);
 
-        if cursor_pos < scroll_offset {
-            scroll_offset = cursor_pos;
-        } else if cursor_pos >= scroll_offset + visible_rows {
-            scroll_offset = cursor_pos.saturating_sub(visible_rows) + 1;
-        }
+        adjust_scroll(cursor_pos, &mut scroll_offset, visible_rows);
 
         execute!(stdout, terminal::Clear(terminal::ClearType::All))?;
 
         let title_text = format!("✦ {title}");
         render_header_line(&mut stdout, 0, &title_text, max_x)?;
         execute!(stdout, cursor::MoveTo(0, 1))?;
-        write!(
-            stdout,
-            "\x1b[38;5;245m  ↑↓ navigate  ENTER confirm  ESC cancel  •  {} option(s)\x1b[0m",
-            items.len()
-        )?;
+        render_select_hint(&mut stdout, items.len())?;
 
         for (draw_i, i) in
             (scroll_offset..items.len().min(scroll_offset + visible_rows)).enumerate()
         {
             let y = draw_i + 3;
-            if y >= max_y {
-                break;
-            }
             let bullet = if i == cursor_pos { "❯" } else { " " };
             let label = sanitize_display_text(&items[i]);
             let line = format!(" {} {}", bullet, label);
@@ -473,47 +500,27 @@ fn curses_select_inner(
             }
         }
 
-        let footer = format!(
-            "showing {}-{} of {}",
-            scroll_offset + 1,
-            (scroll_offset + visible_rows).min(items.len()),
-            items.len()
+        let footer = truncate_for_terminal(
+            &format!(
+                "showing {}-{} of {}",
+                scroll_offset + 1,
+                (scroll_offset + visible_rows).min(items.len()),
+                items.len()
+            ),
+            max_x,
         );
         execute!(stdout, cursor::MoveTo(0, max_y.saturating_sub(1) as u16))?;
-        write!(
-            stdout,
-            "\x1b[38;5;99m{}\x1b[0m",
-            truncate_for_terminal(&footer, max_x)
-        )?;
+        write!(stdout, "\x1b[38;5;99m{footer}\x1b[0m")?;
 
         stdout.flush()?;
 
-        if let Some(code) = event::read().ok().and_then(pressed_key) {
-            match code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    cursor_pos = if cursor_pos == 0 {
-                        items.len() - 1
-                    } else {
-                        cursor_pos - 1
-                    };
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    cursor_pos = (cursor_pos + 1) % items.len();
-                }
-                KeyCode::Enter => {
-                    break SelectResult {
-                        index: cursor_pos,
-                        confirmed: true,
-                    };
-                }
-                KeyCode::Esc | KeyCode::Char('q') => {
-                    break SelectResult {
-                        index: initial_index,
-                        confirmed: false,
-                    };
-                }
-                _ => {}
-            }
+        if let Some(done) = step_select_key(
+            event::read().ok().and_then(pressed_key),
+            items.len(),
+            &mut cursor_pos,
+            initial_index,
+        ) {
+            break done;
         }
     };
 
@@ -580,6 +587,6 @@ fn pressed_key(event: Event) -> Option<KeyCode> {
 #[path = "checklist_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "checklist_coverage_gen.rs"]
 mod coverage_gen_checklist;

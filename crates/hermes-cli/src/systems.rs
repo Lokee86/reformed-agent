@@ -313,12 +313,7 @@ pub async fn handle_cli_systems(options: SystemsCliOptions) -> Result<(), AgentE
                 let value = build_agent_card();
                 if !options.json_only {
                     println!("Hermes agent card");
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&value).map_err(|err| {
-                            AgentError::Config(format!("encode agent card: {err}"))
-                        })?
-                    );
+                    println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
                 }
                 report_output(&value, options.json_only, output_ref)
             }
@@ -391,12 +386,7 @@ pub async fn handle_cli_systems(options: SystemsCliOptions) -> Result<(), AgentE
             let value = serde_json::to_value(&report)
                 .map_err(|err| AgentError::Config(format!("encode provenance report: {err}")))?;
             if !options.json_only {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&value).map_err(|err| {
-                        AgentError::Config(format!("encode provenance report: {err}"))
-                    })?
-                );
+                println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
             }
             report_output(&value, options.json_only, output_ref)
         }
@@ -770,16 +760,18 @@ fn serve_agent_card(host: &str, port: u16, once: bool) -> Result<(), AgentError>
         "Agent card server listening on http://{}{}",
         addr, AGENT_CARD_PATH
     );
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(mut stream) => handle_agent_card_stream(&mut stream)?,
-            Err(err) => {
-                return Err(AgentError::Io(format!(
-                    "accept agent-card connection: {err}"
-                )))
-            }
-        }
-        if once {
+    serve_agent_card_listener(&listener, once.then_some(1))
+}
+
+fn serve_agent_card_listener(
+    listener: &TcpListener,
+    max_requests: Option<usize>,
+) -> Result<(), AgentError> {
+    for (served, incoming) in (1usize..).zip(listener.incoming()) {
+        let mut stream = incoming
+            .map_err(|err| AgentError::Io(format!("accept agent-card connection: {err}")))?;
+        handle_agent_card_stream(&mut stream)?;
+        if max_requests.is_some_and(|limit| served >= limit) {
             break;
         }
     }
@@ -798,11 +790,7 @@ fn handle_agent_card_stream(stream: &mut TcpStream) -> Result<(), AgentError> {
         .and_then(|line| line.split_whitespace().nth(1))
         .unwrap_or("/");
     let (status, content_type, body) = agent_card_response_for_path(path);
-    let reason = match status {
-        200 => "OK",
-        404 => "Not Found",
-        _ => "Internal Server Error",
-    };
+    let reason = if status == 200 { "OK" } else { "Not Found" };
     let response = format!(
         "HTTP/1.1 {status} {reason}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
@@ -837,6 +825,44 @@ fn agent_card_response_for_path(path: &str) -> (u16, &'static str, String) {
     }
 }
 
+fn mcp_shape_check(
+    method: &str,
+    result: Result<Value, hermes_mcp::McpError>,
+    ok_detail: &str,
+    pred: impl FnOnce(&Value) -> bool,
+) -> ConformanceCheck {
+    match result {
+        Ok(value) if pred(&value) => pass(method, ok_detail),
+        Ok(value) => fail(method, format!("unexpected response shape: {value}")),
+        Err(err) => fail(method, err.to_string()),
+    }
+}
+
+fn mcp_invalid_params_check(
+    method: &str,
+    result: Result<Value, hermes_mcp::McpError>,
+    ok_detail: &str,
+) -> ConformanceCheck {
+    match result {
+        Err(hermes_mcp::McpError::InvalidParams(_)) => pass(method, ok_detail),
+        Ok(value) => fail(method, format!("expected InvalidParams, got {value}")),
+        Err(err) => fail(method, err.to_string()),
+    }
+}
+
+fn acp_shape_check(
+    method: &str,
+    response: &hermes_acp::AcpResponse,
+    ok_detail: &str,
+    pred: impl FnOnce(&Value) -> bool,
+) -> ConformanceCheck {
+    match response.result.as_ref() {
+        Some(value) if pred(value) => pass(method, ok_detail),
+        Some(value) => fail(method, format!("unexpected response shape: {value}")),
+        None => fail(method, acp_error_message(response)),
+    }
+}
+
 pub async fn build_mcp_conformance_report() -> ProtocolConformanceReport {
     let mut server = hermes_mcp::McpServer::new(Arc::new(hermes_tools::ToolRegistry::new()));
     server.add_resource_text(
@@ -855,22 +881,16 @@ pub async fn build_mcp_conformance_report() -> ProtocolConformanceReport {
     });
     let mut checks = Vec::new();
 
-    let initialize = server.handle_request("initialize", json!({})).await;
-    checks.push(match initialize {
-        Ok(value)
-            if value.get("protocolVersion").is_some()
+    checks.push(mcp_shape_check(
+        "initialize",
+        server.handle_request("initialize", json!({})).await,
+        "advertises protocol, serverInfo, and capabilities",
+        |value| {
+            value.get("protocolVersion").is_some()
                 && value.get("serverInfo").is_some()
-                && value.get("capabilities").is_some() =>
-        {
-            pass(
-                "initialize",
-                "advertises protocol, serverInfo, and capabilities",
-            )
-        }
-        Ok(value) => fail("initialize", format!("unexpected response shape: {value}")),
-        Err(err) => fail("initialize", err.to_string()),
-    });
-
+                && value.get("capabilities").is_some()
+        },
+    ));
     checks.push(list_check(
         "tools/list",
         server.handle_request("tools/list", json!({})).await,
@@ -881,58 +901,44 @@ pub async fn build_mcp_conformance_report() -> ProtocolConformanceReport {
         server.handle_request("resources/list", json!({})).await,
         "resources",
     ));
-    checks.push(
-        match server
+    checks.push(mcp_shape_check(
+        "resources/read",
+        server
             .handle_request("resources/read", json!({"uri":"hermes://systems/status"}))
-            .await
-        {
-            Ok(value) if value.get("contents").and_then(Value::as_array).is_some() => {
-                pass("resources/read", "reads a registered resource")
-            }
-            Ok(value) => fail(
-                "resources/read",
-                format!("unexpected response shape: {value}"),
-            ),
-            Err(err) => fail("resources/read", err.to_string()),
-        },
-    );
+            .await,
+        "reads a registered resource",
+        |value| value.get("contents").and_then(Value::as_array).is_some(),
+    ));
     checks.push(list_check(
         "prompts/list",
         server.handle_request("prompts/list", json!({})).await,
         "prompts",
     ));
-    checks.push(
-        match server
+    checks.push(mcp_shape_check(
+        "prompts/get",
+        server
             .handle_request("prompts/get", json!({"name":"systems_status"}))
-            .await
-        {
-            Ok(value) if value.get("messages").and_then(Value::as_array).is_some() => {
-                pass("prompts/get", "reads a registered prompt")
-            }
-            Ok(value) => fail("prompts/get", format!("unexpected response shape: {value}")),
-            Err(err) => fail("prompts/get", err.to_string()),
-        },
-    );
-    checks.push(match server.handle_request("tools/call", json!({})).await {
-        Err(hermes_mcp::McpError::InvalidParams(_)) => {
-            pass("tools/call", "validates missing tool name")
-        }
-        Ok(value) => fail("tools/call", format!("expected InvalidParams, got {value}")),
-        Err(err) => fail("tools/call", err.to_string()),
-    });
-    checks.push(match server.handle_request("ping", json!({})).await {
-        Ok(value) if value.as_object().is_some_and(|obj| obj.is_empty()) => {
-            pass("ping", "returns empty object")
-        }
-        Ok(value) => fail("ping", format!("unexpected ping response: {value}")),
-        Err(err) => fail("ping", err.to_string()),
-    });
+            .await,
+        "reads a registered prompt",
+        |value| value.get("messages").and_then(Value::as_array).is_some(),
+    ));
+    checks.push(mcp_invalid_params_check(
+        "tools/call",
+        server.handle_request("tools/call", json!({})).await,
+        "validates missing tool name",
+    ));
+    checks.push(mcp_shape_check(
+        "ping",
+        server.handle_request("ping", json!({})).await,
+        "returns empty object",
+        |value| value.as_object().is_some_and(|obj| obj.is_empty()),
+    ));
 
     let passed = checks.iter().all(|check| check.status == "pass");
     ProtocolConformanceReport {
         kind: "hermes.mcp.conformance".to_string(),
         protocol: "MCP".to_string(),
-        protocol_version: "2024-11-05".to_string(),
+        protocol_version: hermes_mcp::server::SUPPORTED_PROTOCOL_VERSIONS[0].to_string(),
         generated_at: now_rfc3339(),
         passed,
         checks,
@@ -940,28 +946,27 @@ pub async fn build_mcp_conformance_report() -> ProtocolConformanceReport {
 }
 
 pub async fn build_acp_conformance_report() -> ProtocolConformanceReport {
-    use hermes_acp::AcpHandler;
+    build_acp_conformance_report_with(&hermes_acp::DefaultAcpHandler::default()).await
+}
 
-    let handler = hermes_acp::DefaultAcpHandler::default();
+async fn build_acp_conformance_report_with<H: hermes_acp::AcpHandler>(
+    handler: &H,
+) -> ProtocolConformanceReport {
     let mut checks = Vec::new();
 
     let initialize = handler
         .handle_request(acp_request(1, "initialize", None))
         .await;
-    checks.push(match initialize.result.as_ref() {
-        Some(value)
-            if value.get("protocolVersion").is_some()
+    checks.push(acp_shape_check(
+        "initialize",
+        &initialize,
+        "advertises protocol, agentInfo, and capabilities",
+        |value| {
+            value.get("protocolVersion").is_some()
                 && value.get("agentInfo").is_some()
-                && value.get("agentCapabilities").is_some() =>
-        {
-            pass(
-                "initialize",
-                "advertises protocol, agentInfo, and capabilities",
-            )
-        }
-        Some(value) => fail("initialize", format!("unexpected response shape: {value}")),
-        None => fail("initialize", acp_error_message(&initialize)),
-    });
+                && value.get("agentCapabilities").is_some()
+        },
+    ));
 
     let new_session = handler
         .handle_request(acp_request(2, "session/new", Some(json!({"cwd":"."}))))
@@ -972,10 +977,17 @@ pub async fn build_acp_conformance_report() -> ProtocolConformanceReport {
         .and_then(|value| value.get("sessionId"))
         .and_then(Value::as_str)
         .map(str::to_string);
-    checks.push(match session_id.as_deref() {
-        Some(value) if !value.is_empty() => pass("session/new", "creates a session"),
-        _ => fail("session/new", acp_error_message(&new_session)),
-    });
+    checks.push(acp_shape_check(
+        "session/new",
+        &new_session,
+        "creates a session",
+        |value| {
+            value
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+        },
+    ));
 
     if let Some(session_id) = session_id.as_deref() {
         let prompt = handler
@@ -985,13 +997,12 @@ pub async fn build_acp_conformance_report() -> ProtocolConformanceReport {
                 Some(json!({"sessionId": session_id, "content": [{"type":"text", "text":"ping"}]})),
             ))
             .await;
-        checks.push(match prompt.result.as_ref() {
-            Some(value) if value.get("stopReason").and_then(Value::as_str) == Some("end_turn") => {
-                pass("prompt", "accepts text content and returns end_turn")
-            }
-            Some(value) => fail("prompt", format!("unexpected response shape: {value}")),
-            None => fail("prompt", acp_error_message(&prompt)),
-        });
+        checks.push(acp_shape_check(
+            "prompt",
+            &prompt,
+            "accepts text content and returns end_turn",
+            |value| value.get("stopReason").and_then(Value::as_str) == Some("end_turn"),
+        ));
 
         let cancel = handler
             .handle_request(acp_request(
@@ -1000,39 +1011,33 @@ pub async fn build_acp_conformance_report() -> ProtocolConformanceReport {
                 Some(json!({"sessionId": session_id})),
             ))
             .await;
-        checks.push(match cancel.result.as_ref() {
-            Some(value) if value.get("cancelled").and_then(Value::as_bool) == Some(true) => {
-                pass("session/cancel", "cancels an existing session")
-            }
-            Some(value) => fail(
-                "session/cancel",
-                format!("unexpected response shape: {value}"),
-            ),
-            None => fail("session/cancel", acp_error_message(&cancel)),
-        });
+        checks.push(acp_shape_check(
+            "session/cancel",
+            &cancel,
+            "cancels an existing session",
+            |value| value.get("cancelled").and_then(Value::as_bool) == Some(true),
+        ));
     }
 
     let tools = handler
         .handle_request(acp_request(5, "tools.list", None))
         .await;
-    checks.push(match tools.result.as_ref() {
-        Some(value) if value.get("tools").and_then(Value::as_array).is_some() => {
-            pass("tools.list", "returns legacy tool list array")
-        }
-        Some(value) => fail("tools.list", format!("unexpected response shape: {value}")),
-        None => fail("tools.list", acp_error_message(&tools)),
-    });
+    checks.push(acp_shape_check(
+        "tools.list",
+        &tools,
+        "returns legacy tool list array",
+        |value| value.get("tools").and_then(Value::as_array).is_some(),
+    ));
 
     let status = handler
         .handle_request(acp_request(6, "status.get", None))
         .await;
-    checks.push(match status.result.as_ref() {
-        Some(value) if value.get("status").and_then(Value::as_str) == Some("ready") => {
-            pass("status.get", "returns ready status")
-        }
-        Some(value) => fail("status.get", format!("unexpected response shape: {value}")),
-        None => fail("status.get", acp_error_message(&status)),
-    });
+    checks.push(acp_shape_check(
+        "status.get",
+        &status,
+        "returns ready status",
+        |value| value.get("status").and_then(Value::as_str) == Some("ready"),
+    ));
 
     let passed = checks.iter().all(|check| check.status == "pass");
     ProtocolConformanceReport {
@@ -1380,6 +1385,47 @@ mod tests {
         assert!(report.checks.iter().any(|check| check.method == "prompt"));
     }
 
+    #[tokio::test]
+    async fn acp_conformance_report_skips_session_checks_without_session_id() {
+        struct EmptySessionAcpHandler(hermes_acp::DefaultAcpHandler);
+
+        #[async_trait::async_trait]
+        impl hermes_acp::AcpHandler for EmptySessionAcpHandler {
+            async fn handle_request(
+                &self,
+                request: hermes_acp::AcpRequest,
+            ) -> hermes_acp::AcpResponse {
+                if request.method != "session/new" {
+                    return self.0.handle_request(request).await;
+                }
+                hermes_acp::AcpResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(json!({})),
+                    error: None,
+                }
+            }
+        }
+
+        let handler = EmptySessionAcpHandler(hermes_acp::DefaultAcpHandler::default());
+        let report = build_acp_conformance_report_with(&handler).await;
+        assert!(!report.passed);
+        let checks: Vec<_> = report
+            .checks
+            .iter()
+            .map(|check| (check.method.as_str(), check.status.as_str()))
+            .collect();
+        assert_eq!(
+            checks,
+            [
+                ("initialize", "pass"),
+                ("session/new", "fail"),
+                ("tools.list", "pass"),
+                ("status.get", "pass"),
+            ]
+        );
+    }
+
     #[test]
     fn capability_matrix_includes_nous_managed_tools() {
         let matrix = build_capability_matrix();
@@ -1427,6 +1473,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "systems_coverage_gen.rs"]
 mod coverage_gen_systems;

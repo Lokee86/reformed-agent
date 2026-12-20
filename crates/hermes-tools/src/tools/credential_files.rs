@@ -272,4 +272,37 @@ mod tests {
         ));
         assert!(!resolved_path_escapes_root(&skill_dir, &skill_dir));
     }
+
+    #[test]
+    fn credential_mounts_ignores_non_string_entries_and_collects_rejected() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join(".hermes");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::write(tmp.path().join("escape.json"), "{}").expect("escape");
+
+        let entries = vec![json!(42), json!("   "), json!("../escape.json")];
+        let (mounts, missing, rejected) = credential_file_mounts(&home, "/root/.hermes", &entries);
+        assert!(mounts.is_empty());
+        assert_eq!(missing, vec!["   "]);
+        assert_eq!(rejected, vec!["../escape.json"]);
+    }
+
+    #[tokio::test]
+    async fn credential_files_handler_checks_existence_and_rejects_empty_path() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let file = tmp.path().join("cred.json");
+        std::fs::write(&file, "{}").expect("cred");
+
+        let handler = CredentialFilesHandler;
+        assert_eq!(handler.schema().name, "credential_files");
+        let err = handler.execute(json!({})).await.expect_err("missing path");
+        assert!(matches!(err, ToolError::InvalidParams(_)));
+
+        let out = handler
+            .execute(json!({"path": file.to_string_lossy()}))
+            .await
+            .expect("existing path");
+        let parsed: Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(parsed["exists"], true);
+    }
 }

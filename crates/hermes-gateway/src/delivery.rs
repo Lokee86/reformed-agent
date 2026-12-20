@@ -43,25 +43,32 @@ fn prepare_platform_message_for_adapter_at<'a>(
     audit_label: Option<&str>,
     hermes_home: &Path,
 ) -> Result<Cow<'a, str>, GatewayError> {
-    if message.chars().count() <= MAX_PLATFORM_OUTPUT {
+    let original_chars = message.chars().count();
+    if original_chars <= MAX_PLATFORM_OUTPUT {
         return Ok(Cow::Borrowed(message));
     }
 
-    let label = sanitized_audit_label(audit_label, adapter.platform_name());
+    let platform = adapter.platform_name();
+    let label = sanitized_audit_label(audit_label, platform);
     if adapter.splits_long_messages() {
         match save_full_platform_output_at(message, &label, hermes_home) {
-            Ok(saved_path) => info!(
-                platform = adapter.platform_name(),
-                path = %saved_path.display(),
-                chars = message.chars().count(),
-                "Preserved long platform output for chunking adapter"
-            ),
-            Err(err) => warn!(
-                platform = adapter.platform_name(),
-                error = %err,
-                chars = message.chars().count(),
-                "Failed to save long platform output audit copy; delivering full content"
-            ),
+            Ok(saved_path) => {
+                let path = saved_path.display().to_string();
+                info!(
+                    platform,
+                    path,
+                    chars = original_chars,
+                    "Preserved long platform output for chunking adapter"
+                );
+            }
+            Err(err) => {
+                warn!(
+                    platform,
+                    error = %err,
+                    chars = original_chars,
+                    "Failed to save long platform output audit copy; delivering full content"
+                );
+            }
         }
         return Ok(Cow::Borrowed(message));
     }
@@ -71,18 +78,17 @@ fn prepare_platform_message_for_adapter_at<'a>(
             "Failed to save full platform output before truncation: {err}"
         ))
     })?;
-    let footer = format!(
-        "\n\n... [truncated, full output saved to {}]",
-        saved_path.display()
-    );
+    let path = saved_path.display().to_string();
+    let footer = format!("\n\n... [truncated, full output saved to {path}]");
     let visible = MAX_PLATFORM_OUTPUT.saturating_sub(footer.chars().count());
     let mut truncated = message.chars().take(visible).collect::<String>();
     truncated.push_str(&footer);
+    let delivered_chars = truncated.chars().count();
     info!(
-        platform = adapter.platform_name(),
-        path = %saved_path.display(),
-        original_chars = message.chars().count(),
-        delivered_chars = truncated.chars().count(),
+        platform,
+        path,
+        original_chars,
+        delivered_chars,
         "Truncated long platform output for non-chunking adapter"
     );
     Ok(Cow::Owned(truncated))
@@ -260,13 +266,10 @@ fn flush_dead_targets(path: &Path, entries: &HashMap<String, DeadTargetEntry>) {
         debug!(path = %parent.display(), error = %err, "Failed to create dead-target registry directory");
         return;
     }
-    match serde_json::to_vec_pretty(entries) {
-        Ok(bytes) => {
-            if let Err(err) = hermes_config::atomic_write_bytes(path, &bytes) {
-                debug!(path = %path.display(), error = %err, "Failed to write dead-target registry");
-            }
-        }
-        Err(err) => debug!(error = %err, "Failed to serialize dead-target registry"),
+    let bytes =
+        serde_json::to_vec_pretty(entries).expect("DeadTargetEntry serialization is infallible");
+    if let Err(err) = hermes_config::atomic_write_bytes(path, &bytes) {
+        debug!(path = %path.display(), error = %err, "Failed to write dead-target registry");
     }
 }
 
@@ -837,6 +840,7 @@ mod tests {
     struct MessageRecordingAdapter {
         messages: Arc<Mutex<Vec<RecordedMessage>>>,
         splits_long_messages: bool,
+        stopped: bool,
         failure: Option<DeliveryFailure>,
     }
 
@@ -965,7 +969,7 @@ mod tests {
         }
 
         fn is_running(&self) -> bool {
-            true
+            !self.stopped
         }
 
         fn splits_long_messages(&self) -> bool {
@@ -1594,5 +1598,68 @@ mod tests {
             .expect_err("system file should be rejected");
         assert!(err.to_string().contains("unsafe local file path"));
         assert_eq!(files.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn delivery_misc_helpers_defaults_poisoned_registry_and_adapter_stubs() {
+        assert_eq!(
+            sanitized_audit_label(Some("!!!"), "fallback"),
+            "platform-output"
+        );
+        assert_eq!(
+            DeliveryTarget::parse("telegram::"),
+            DeliveryTarget::platform_home("telegram")
+        );
+        assert_eq!(DeliveryTarget::local().target_label(), "local");
+        let _default_registry = DeadTargetRegistry::default();
+        let _default_router = DeliveryRouter::default();
+        flush_dead_targets(Path::new(""), &HashMap::new());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = DeadTargetRegistry::with_path(tmp.path().join("dead.json"));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = reg.entries.lock().unwrap();
+            panic!("poison dead targets");
+        }));
+        assert!(!reg.mark_dead("telegram", "1", "err"));
+        assert!(!reg.clear("telegram", "1"));
+
+        let file_adapter = FileRecordingAdapter {
+            files: Arc::default(),
+        };
+        file_adapter.start().await.unwrap();
+        file_adapter.stop().await.unwrap();
+        file_adapter.send_message("c", "t", None).await.unwrap();
+        file_adapter.edit_message("c", "m", "t").await.unwrap();
+        assert!(file_adapter.is_running());
+        assert_eq!(file_adapter.platform_name(), "test");
+
+        let msg_adapter = MessageRecordingAdapter::default();
+        msg_adapter.start().await.unwrap();
+        msg_adapter.stop().await.unwrap();
+        msg_adapter.send_message("c", "t", None).await.unwrap();
+        msg_adapter.edit_message("c", "m", "t").await.unwrap();
+
+        let router = DeliveryRouter::with_dead_target_registry(DeadTargetRegistry::with_path(
+            tmp.path().join("dead2.json"),
+        ));
+        router
+            .register_adapter(
+                "stopped",
+                Arc::new(MessageRecordingAdapter {
+                    stopped: true,
+                    ..MessageRecordingAdapter::default()
+                }),
+            )
+            .await;
+        router
+            .route_delivery(
+                &DeliveryTarget::platform_chat("stopped", "c1"),
+                "hi",
+                None,
+                None,
+            )
+            .await
+            .unwrap();
     }
 }

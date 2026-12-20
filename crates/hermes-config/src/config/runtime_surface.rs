@@ -397,6 +397,10 @@ pub struct SkillsSettings {
     pub enabled: Vec<String>,
     #[serde(default)]
     pub disabled: Vec<String>,
+    /// Maximum characters retained per skill description in the generated skills index
+    /// (clamped to `[60, 1024]`, defaulting to `60` when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_desc_limit: Option<usize>,
 }
 
 /// Tools configuration.
@@ -432,6 +436,151 @@ pub struct PromptConfig {
 impl PromptConfig {
     pub fn is_default(&self) -> bool {
         self.profile == PromptProfile::Standard
+    }
+}
+
+/// Presentation-only harness profile (`harness.profile = "full" | "thin" | "auto"`).
+///
+/// Controls prompt verbosity and orchestration presentation only; never modifies
+/// permissions, approval policies, network policies, credentials or execution
+/// authority. Distinct from V1-1B `ExecutionAuthority` profile identifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessPresentationProfile {
+    /// Preserves existing behaviour, including explicitly configured H1 settings.
+    #[default]
+    Full,
+    /// Reuses the H1 minimal prompt builder whilst keeping mandatory policy text intact.
+    Thin,
+    /// Selects `Thin` only for positively recognised frontier models; defaults to `Full`.
+    Auto,
+}
+
+const FRONTIER_THIN_PROVIDERS: &[&str] = &[
+    "openai",
+    "anthropic",
+    "google",
+    "gemini",
+    "vertex",
+    "bedrock",
+    "openrouter/openai",
+    "openrouter/anthropic",
+    "openrouter/google",
+];
+
+const FRONTIER_THIN_MODEL_FAMILIES: &[&str] = &[
+    "claude-opus-4",
+    "claude-sonnet-4",
+    "gpt-5",
+    "gpt-6",
+    "o3",
+    "o4",
+    "gemini-2.5-pro",
+    "gemini-3",
+    "gemini-4",
+];
+
+const CANONICAL_FRONTIER_SUFFIX_TOKENS: &[&str] = &[
+    "pro", "mini", "nano", "max", "high", "thinking", "preview", "latest", "codex", "sonnet",
+    "opus",
+];
+
+fn is_canonical_version_or_variant_suffix(rest: &str) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        // e.g. `.6`, `.5-pro`, `.4-20260101`
+        let mut parts = after_dot.splitn(2, '-');
+        let minor = parts.next().unwrap_or("");
+        if minor.is_empty() || !minor.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        return match parts.next() {
+            None => true,
+            Some(tail) => is_canonical_dash_tail(tail),
+        };
+    }
+    if let Some(after_dash) = rest.strip_prefix('-') {
+        return is_canonical_dash_tail(after_dash);
+    }
+    false
+}
+
+fn is_canonical_dash_tail(tail: &str) -> bool {
+    if tail.is_empty() {
+        return false;
+    }
+    // Accept YYYYMMDD or YYYY-MM-DD dates, or recognised variant tokens separated by `-`.
+    let segs: Vec<&str> = tail.split('-').collect();
+    if segs.len() == 3
+        && segs[0].len() == 4
+        && segs[1].len() == 2
+        && segs[2].len() == 2
+        && segs.iter().all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return true;
+    }
+    segs.iter().all(|seg| {
+        !seg.is_empty()
+            && ((seg.len() == 8 && seg.bytes().all(|b| b.is_ascii_digit()))
+                || CANONICAL_FRONTIER_SUFFIX_TOKENS.contains(seg))
+    })
+}
+
+fn matches_canonical_frontier_model(model: &str) -> bool {
+    let trimmed = model.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let bare = match trimmed.rsplit_once('/') {
+        Some((provider, name)) => {
+            if !FRONTIER_THIN_PROVIDERS.contains(&provider) {
+                return false;
+            }
+            name
+        }
+        None => trimmed.as_str(),
+    };
+    FRONTIER_THIN_MODEL_FAMILIES.iter().any(|family| {
+        bare.strip_prefix(family)
+            .is_some_and(is_canonical_version_or_variant_suffix)
+    })
+}
+
+impl HarnessPresentationProfile {
+    /// Resolves the effective H1 [`PromptProfile`] after the target model route is known.
+    pub fn resolve_prompt_profile(self, model: &str, explicit_prompt: PromptProfile) -> PromptProfile {
+        match self {
+            Self::Full => explicit_prompt,
+            Self::Thin => PromptProfile::Minimal,
+            Self::Auto => {
+                if matches_canonical_frontier_model(model) {
+                    PromptProfile::Minimal
+                } else {
+                    explicit_prompt
+                }
+            }
+        }
+    }
+
+    /// Tool schemas eligible for presentation trimming. Empty by default so
+    /// no authorised tool is hidden from presentation.
+    pub const fn trimmed_tool_allowlist(self) -> &'static [&'static str] {
+        &[]
+    }
+}
+
+/// Harness presentation configuration (`[harness]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HarnessConfig {
+    #[serde(default)]
+    pub profile: HarnessPresentationProfile,
+}
+
+impl HarnessConfig {
+    pub fn is_default(&self) -> bool {
+        self.profile == HarnessPresentationProfile::Full
     }
 }
 

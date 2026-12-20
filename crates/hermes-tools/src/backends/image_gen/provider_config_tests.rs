@@ -18,6 +18,7 @@ async fn image_provider_selection_preserves_scoped_settings() {
         assert_krea_image_config(&home);
         assert_openai_codex_image_config(&home);
         assert_unconfigured_image_providers(&home);
+        assert_remaining_image_config_edges(&home);
         return;
     }
 
@@ -282,4 +283,293 @@ fn assert_unconfigured_image_providers(home: &Path) {
     let runtime = ImageGenRuntimeBackend::from_env_or_managed();
     assert_eq!(runtime.provider_label(), "fal");
     assert_eq!(runtime.required_env_vars(), ["FAL_KEY"]);
+}
+
+fn assert_remaining_image_config_edges(home: &Path) {
+    let config_path = home.join("config.yaml");
+    let auth_path = home.join(AUTH_FILE);
+    std::fs::write(&config_path, "").unwrap();
+    let _ = std::fs::remove_file(&auth_path);
+    std::env::remove_var("OPENAI_API_KEY");
+    std::env::remove_var("HERMES_OPENAI_API_KEY");
+
+    assert!(FalImageGenBackend::from_env().is_err());
+    let _ = OpenAICodexImageGenBackend::new("tok".into());
+    let _ = OpenAiImageGenBackend::new("k".into());
+    assert!(OpenAiImageGenBackend::unconfigured()
+        .config()
+        .api_key
+        .is_none());
+    assert!(OpenAiImageGenConfig::from_env_or_config().is_err());
+    assert_eq!(
+        XaiImageGenConfig::new(Some("k".into()), "t")
+            .with_base_url("http://127.0.0.1:1/")
+            .base_url,
+        "http://127.0.0.1:1"
+    );
+    assert_eq!(resolve_env_ref_or_literal("   "), None);
+    let _ = ImageGenRuntimeBackend::OpenAICodex(OpenAICodexImageGenBackend::new("tok".into()))
+        .capabilities();
+
+    // Unconfigured nous provider selection.
+    std::fs::write(&config_path, "image_gen:\n  provider: nous\n").unwrap();
+    let runtime = ImageGenRuntimeBackend::from_env_or_managed();
+    assert_eq!(runtime.provider_label(), "nous");
+
+    // configured_image_provider returns None when image_gen has no provider/backend key.
+    std::fs::write(&config_path, "image_gen:\n  other: 1\n").unwrap();
+    assert_eq!(configured_image_provider(), None);
+
+    // Invalid auth JSON is skipped; HERMES_NOUS_OAUTH_FILE is added to candidate paths.
+    std::fs::write(&auth_path, "{bad-json").unwrap();
+    assert!(provider_auth_values("xai").is_empty());
+    let oauth_file = home.join("custom-nous-oauth.json");
+    std::env::set_var("HERMES_NOUS_OAUTH_FILE", &oauth_file);
+    assert!(provider_auth_candidate_paths("nous").contains(&oauth_file));
+    std::env::remove_var("HERMES_NOUS_OAUTH_FILE");
+
+    // Auth store fallbacks for openai, xai, and nous inference_base_url.
+    std::fs::write(
+        &auth_path,
+        json!({
+            "providers": {
+                "openai": {"api_key": "oa-store-key"},
+                "xai": {"api_key": "xai-store-key"},
+                "nous": {"inference_base_url": "https://inference-api.nousresearch.com/v1"}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_named_image_api_key("openai", &[]),
+        Some("oa-store-key".into())
+    );
+    let xai_cfg = resolve_xai_image_config();
+    assert_eq!(xai_cfg.api_key.as_deref(), Some("xai-store-key"));
+    assert_eq!(
+        resolve_openrouter_compat_base_url(OpenRouterCompatImageProviderKind::Nous),
+        "https://inference-api.nousresearch.com/v1"
+    );
+
+    // TOOL_GATEWAY_USER_TOKEN, XAI_IMAGE_MODEL, OPENAI_IMAGE_MODEL env paths.
+    std::env::set_var("TOOL_GATEWAY_USER_TOKEN", "gw-tok");
+    assert_eq!(
+        resolve_openrouter_compat_api_key(OpenRouterCompatImageProviderKind::Nous),
+        Some("gw-tok".into())
+    );
+    std::env::remove_var("TOOL_GATEWAY_USER_TOKEN");
+
+    std::env::set_var("XAI_IMAGE_MODEL", "custom-model");
+    assert_eq!(resolve_xai_image_model(), DEFAULT_XAI_IMAGE_MODEL);
+    std::env::remove_var("XAI_IMAGE_MODEL");
+
+    std::env::set_var("OPENAI_IMAGE_MODEL", "gpt-image-2-high");
+    assert_eq!(resolve_openai_image_tier().id, "gpt-image-2-high");
+    std::env::remove_var("OPENAI_IMAGE_MODEL");
+
+    // Krea from_env_or_managed: unconfigured, gateway-preferred fallback to direct key, and managed.
+    assert!(KreaImageGenBackend::from_env_or_managed().is_err());
+    std::env::set_var("KREA_USE_GATEWAY", "1");
+    std::env::set_var("KREA_API_KEY", "krea-direct");
+    assert!(KreaImageGenBackend::from_env_or_managed().is_ok());
+    std::env::set_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
+    std::env::set_var("TOOL_GATEWAY_USER_TOKEN", "nous-tok");
+    std::env::set_var("KREA_GATEWAY_URL", "http://127.0.0.1:3011/");
+    let managed_krea = KreaImageGenBackend::from_env_or_managed().unwrap();
+    assert_eq!(managed_krea.config().transport_label(), "managed");
+    std::env::remove_var("KREA_USE_GATEWAY");
+    std::env::remove_var("KREA_API_KEY");
+    std::env::remove_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS");
+    std::env::remove_var("TOOL_GATEWAY_USER_TOKEN");
+    std::env::remove_var("KREA_GATEWAY_URL");
+}
+
+#[tokio::test]
+async fn image_gen_transport_save_and_krea_poll_edges() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let req = ImageGenerateRequest {
+        prompt: "a cat".into(),
+        size: None,
+        style: None,
+        n: None,
+        image_url: None,
+        reference_image_urls: Vec::new(),
+    };
+
+    // Save fallback extension ("png") + deterministic write errors (filename > NAME_MAX, root-safe).
+    let tmp = tempfile::tempdir().unwrap();
+    let saved = write_openrouter_compat_image_bytes(tmp.path(), "nous", "!!!", b"png").unwrap();
+    assert_eq!(saved.extension().and_then(|e| e.to_str()), Some("png"));
+    let overlong = "a".repeat(300);
+    assert!(
+        write_openrouter_compat_image_bytes(tmp.path(), &overlong, "png", b"x")
+            .unwrap_err()
+            .to_string()
+            .contains("Could not save image")
+    );
+    assert!(save_codex_image_b64("AQID", tmp.path(), &overlong)
+        .unwrap_err()
+        .to_string()
+        .contains("Could not save Codex image"));
+
+    // Keep the port bound without listening so other tests cannot accept FAL or Krea requests.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind((std::net::Ipv4Addr::LOCALHOST, 0).into())
+        .unwrap();
+    let closed_addr = socket.local_addr().unwrap();
+
+    let fal_closed = FalImageGenBackend {
+        client: Client::new(),
+        transport: FalTransport::Managed {
+            gateway_origin: format!("http://{closed_addr}"),
+            nous_token: "tok".into(),
+        },
+        model_path: DEFAULT_FAL_MODEL_PATH.into(),
+    };
+    assert!(fal_closed
+        .generate(req.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("fal.ai API request failed"));
+
+    let mut or_cfg = OpenRouterCompatImageGenConfig::new(
+        OpenRouterCompatImageProviderKind::OpenRouter,
+        Some("k".into()),
+    );
+    or_cfg.base_url = "ftp://127.0.0.1:1".into();
+    assert!(OpenRouterCompatImageGenBackend::from_config(or_cfg)
+        .generate(req.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("image generation request failed"));
+
+    // Non-timeout, non-connect errors for xAI and Krea (invalid scheme) + unknown Krea model fallback.
+    let xai_bad = XaiImageGenBackend::new(
+        XaiImageGenConfig::new(Some("k".into()), "test").with_base_url("ftp://127.0.0.1:1/v1"),
+    );
+    assert!(xai_bad
+        .generate(req.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("xAI image generation failed"));
+
+    let mut krea_bad_cfg =
+        KreaImageGenConfig::direct("k".into()).with_base_url("ftp://127.0.0.1:1");
+    krea_bad_cfg.model = "unknown-krea-model".into();
+    assert!(KreaImageGenBackend::from_config(krea_bad_cfg)
+        .generate(req.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Krea image generation request failed"));
+
+    // Truncated HTTP responses for FAL and load_image_source_bytes.
+    let server_timeout = Duration::from_secs(5);
+    let trunc = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trunc_addr = trunc.local_addr().unwrap();
+    let mut trunc_task = tokio::spawn(async move {
+        for _ in 0..2 {
+            let Ok(Ok((mut sock, _))) = tokio::time::timeout(server_timeout, trunc.accept()).await
+            else {
+                break;
+            };
+            let mut buf = [0u8; 2048];
+            let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
+            let _ = tokio::time::timeout(
+                server_timeout,
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi",
+                ),
+            )
+            .await;
+        }
+    });
+    let fal_trunc = FalImageGenBackend {
+        client: Client::new(),
+        transport: FalTransport::Managed {
+            gateway_origin: format!("http://{trunc_addr}"),
+            nous_token: "tok".into(),
+        },
+        model_path: DEFAULT_FAL_MODEL_PATH.into(),
+    };
+    assert!(fal_trunc
+        .generate(req.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Failed to read fal.ai response"));
+    assert!(
+        load_image_source_bytes(&Client::new(), &format!("http://{trunc_addr}/a.png"))
+            .await
+            .err()
+            .expect("expected read error")
+            .to_string()
+            .contains("Could not read source image")
+    );
+    match tokio::time::timeout(server_timeout, &mut trunc_task).await {
+        Ok(res) => res.unwrap(),
+        Err(_) => {
+            trunc_task.abort();
+            panic!("trunc_task timed out");
+        }
+    }
+
+    // Krea poll: non-zero sleep + transient connect retry before deadline.
+    let krea_retry_cfg = KreaImageGenConfig::direct("k".into())
+        .with_base_url(format!("http://{closed_addr}"))
+        .with_poll_timing(
+            Duration::from_millis(1),
+            Duration::from_millis(2),
+            Duration::from_millis(25),
+        );
+    assert!(KreaImageGenBackend::from_config(krea_retry_cfg)
+        .poll_krea_job("job-retry")
+        .await
+        .is_err());
+
+    // Krea poll: pending status loops past deadline check, then completes on second poll.
+    let poll_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let poll_addr = poll_listener.local_addr().unwrap();
+    let mut poll_task = tokio::spawn(async move {
+        for body in [
+            r#"{"status":"running"}"#,
+            r#"{"status":"completed","result":{"urls":[]}}"#,
+        ] {
+            let Ok(Ok((mut sock, _))) =
+                tokio::time::timeout(server_timeout, poll_listener.accept()).await
+            else {
+                break;
+            };
+            let mut buf = [0u8; 2048];
+            let _ = tokio::time::timeout(server_timeout, sock.read(&mut buf)).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tokio::time::timeout(server_timeout, sock.write_all(resp.as_bytes())).await;
+        }
+    });
+    let krea_poll_cfg = KreaImageGenConfig::direct("k".into())
+        .with_base_url(format!("http://{poll_addr}"))
+        .with_poll_timing(Duration::ZERO, Duration::ZERO, Duration::from_secs(2));
+    let job = KreaImageGenBackend::from_config(krea_poll_cfg)
+        .poll_krea_job("job-ok")
+        .await
+        .unwrap();
+    assert_eq!(job["status"], "completed");
+    match tokio::time::timeout(server_timeout, &mut poll_task).await {
+        Ok(res) => res.unwrap(),
+        Err(_) => {
+            poll_task.abort();
+            panic!("poll_task timed out");
+        }
+    }
 }

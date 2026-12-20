@@ -1,105 +1,131 @@
+async fn resolve_lock_entry_source(
+    client: &reqwest::Client,
+    entry: &SkillHubInstalledEntry,
+    taps: &[String],
+) -> Result<RegistryInstallSource, AgentError> {
+    resolve_lock_entry_source_with_bases(
+        client,
+        entry,
+        taps,
+        GITHUB_API_BASE,
+        HERMES_SKILLS_INDEX_URL,
+    )
+    .await
+}
+
+async fn resolve_lock_entry_source_with_bases(
+    client: &reqwest::Client,
+    entry: &SkillHubInstalledEntry,
+    taps: &[String],
+    github_api_base: &str,
+    registry_index_url: &str,
+) -> Result<RegistryInstallSource, AgentError> {
+    match entry.source.as_str() {
+        "official" => resolve_official_skill_source(client, &entry.identifier)
+            .await
+            .map(RegistryInstallSource::GitRepo),
+        "skills.sh" | "skills-sh" => {
+            let id = canonicalize_skills_sh_identifier(&entry.identifier);
+            resolve_skills_sh_source(client, &id)
+                .await
+                .map(RegistryInstallSource::GitRepo)
+        }
+        "lobehub" => Ok(RegistryInstallSource::LobeRegistry {
+            slug: entry.identifier.clone(),
+        }),
+        "clawhub" => Ok(RegistryInstallSource::ClawRegistry {
+            slug: entry.identifier.clone(),
+            version: None,
+        }),
+        "claude-marketplace" => resolve_claude_marketplace_skill(client, &entry.identifier)
+            .await
+            .map(RegistryInstallSource::GitRepo),
+        "tap" => {
+            let resolved =
+                if let Some((repo, skill_dir)) = parse_repo_skill_identifier(&entry.identifier) {
+                    let branch =
+                        github_default_branch_with_base(client, github_api_base, &repo).await?;
+                    ResolvedSkillSource {
+                        repo,
+                        branch,
+                        skill_dir,
+                    }
+                } else {
+                    resolve_skill_via_taps(client, taps, &entry.name).await?
+                };
+            Ok(RegistryInstallSource::GitRepo(resolved))
+        }
+        "github" => {
+            let resolved = if let Some((repo, maybe_branch, skill_dir)) =
+                parse_explicit_github_skill(&entry.identifier)
+            {
+                let branch = match maybe_branch {
+                    Some(branch) => branch,
+                    None => github_default_branch(client, &repo).await?,
+                };
+                ResolvedSkillSource {
+                    repo,
+                    branch,
+                    skill_dir,
+                }
+            } else {
+                resolve_skill_in_repo(client, &entry.identifier, &entry.name, None).await?
+            };
+            Ok(RegistryInstallSource::GitRepo(resolved))
+        }
+        other => {
+            match resolve_registry_index(
+                client.get(registry_index_url),
+                &entry.identifier,
+                Some(other),
+            )
+            .await
+            {
+                Ok(hit) => match hit.install_source {
+                    RegistryInstallSource::GitRepo(source) => {
+                        let branch =
+                            github_default_branch_with_base(client, github_api_base, &source.repo)
+                                .await?;
+                        Ok(RegistryInstallSource::GitRepo(ResolvedSkillSource {
+                            branch,
+                            ..source
+                        }))
+                    }
+                    other_source => Ok(other_source),
+                },
+                Err(_) => Err(AgentError::Config(format!(
+                    "Unknown hub source '{}' for installed skill '{}'",
+                    entry.source, entry.name
+                ))),
+            }
+        }
+    }
+}
+
+async fn fetch_registry_install_source(
+    client: &reqwest::Client,
+    source: RegistryInstallSource,
+) -> Result<Vec<(String, Bytes)>, AgentError> {
+    match source {
+        RegistryInstallSource::GitRepo(resolved) => {
+            fetch_skill_files_from_github(client, &resolved).await
+        }
+        RegistryInstallSource::LobeRegistry { slug } => {
+            fetch_lobehub_skill_files(client, LOBEHUB_AGENTS_BASE, &slug).await
+        }
+        RegistryInstallSource::ClawRegistry { slug, version } => {
+            fetch_clawhub_skill_files(client, CLAWHUB_API_BASE, &slug, version.as_deref()).await
+        }
+    }
+}
+
 async fn fetch_bundle_for_lock_entry(
     client: &reqwest::Client,
     entry: &SkillHubInstalledEntry,
     taps: &[String],
 ) -> Result<Vec<(String, Bytes)>, AgentError> {
-    match entry.source.as_str() {
-        "official" => {
-            let resolved = resolve_official_skill_source(client, &entry.identifier).await?;
-            fetch_skill_files_from_github(client, &resolved).await
-        }
-        "skills.sh" | "skills-sh" => {
-            let id = canonicalize_skills_sh_identifier(&entry.identifier);
-            let resolved = resolve_skills_sh_source(client, &id).await?;
-            fetch_skill_files_from_github(client, &resolved).await
-        }
-        "lobehub" => fetch_lobehub_skill_files(client, LOBEHUB_AGENTS_BASE, &entry.identifier).await,
-        "clawhub" => {
-            fetch_clawhub_skill_files(client, CLAWHUB_API_BASE, &entry.identifier, None).await
-        }
-        "claude-marketplace" => {
-            let resolved = resolve_claude_marketplace_skill(client, &entry.identifier).await?;
-            fetch_skill_files_from_github(client, &resolved).await
-        }
-        "tap" => {
-            if let Some((repo, skill_dir)) = parse_repo_skill_identifier(&entry.identifier) {
-                let branch = github_default_branch(client, &repo).await?;
-                return fetch_skill_files_from_github(
-                    client,
-                    &ResolvedSkillSource {
-                        repo,
-                        branch,
-                        skill_dir,
-                    },
-                )
-                .await;
-            }
-            let resolved = resolve_skill_via_taps(client, taps, &entry.name).await?;
-            fetch_skill_files_from_github(client, &resolved).await
-        }
-        "github" => {
-            if let Some((repo, maybe_branch, skill_dir)) =
-                parse_explicit_github_skill(&entry.identifier)
-            {
-                let branch = if let Some(branch) = maybe_branch {
-                    branch
-                } else {
-                    github_default_branch(client, &repo).await?
-                };
-                return fetch_skill_files_from_github(
-                    client,
-                    &ResolvedSkillSource {
-                        repo,
-                        branch,
-                        skill_dir,
-                    },
-                )
-                .await;
-            }
-            if let Some((repo, skill_dir)) = parse_repo_skill_identifier(&entry.identifier) {
-                let branch = github_default_branch(client, &repo).await?;
-                return fetch_skill_files_from_github(
-                    client,
-                    &ResolvedSkillSource {
-                        repo,
-                        branch,
-                        skill_dir,
-                    },
-                )
-                .await;
-            }
-            let resolved =
-                resolve_skill_in_repo(client, &entry.identifier, &entry.name, None).await?;
-            fetch_skill_files_from_github(client, &resolved).await
-        }
-        other => {
-            if let Ok(hit) =
-                resolve_skill_via_registry_index(client, &entry.identifier, Some(other)).await
-            {
-                return match hit.install_source {
-                    RegistryInstallSource::GitRepo(source) => {
-                        let branch = github_default_branch(client, &source.repo).await?;
-                        fetch_skill_files_from_github(
-                            client,
-                            &ResolvedSkillSource { branch, ..source },
-                        )
-                        .await
-                    }
-                    RegistryInstallSource::LobeRegistry { slug } => {
-                        fetch_lobehub_skill_files(client, LOBEHUB_AGENTS_BASE, &slug).await
-                    }
-                    RegistryInstallSource::ClawRegistry { slug, version } => {
-                        fetch_clawhub_skill_files(client, CLAWHUB_API_BASE, &slug, version.as_deref())
-                            .await
-                    }
-                };
-            }
-            Err(AgentError::Config(format!(
-                "Unknown hub source '{}' for installed skill '{}'",
-                entry.source, entry.name
-            )))
-        }
-    }
+    let source = resolve_lock_entry_source(client, entry, taps).await?;
+    fetch_registry_install_source(client, source).await
 }
 
 fn install_skill_files(
@@ -123,10 +149,9 @@ fn install_skill_files(
     for (rel_path, bytes) in files {
         ensure_safe_relative_path(rel_path)?;
         let output = staging.path().join(rel_path);
-        if let Some(parent) = output.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| AgentError::Io(format!("Failed to create parent dirs: {}", e)))?;
-        }
+        let parent = output.parent().unwrap_or(std::path::Path::new("."));
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AgentError::Io(format!("Failed to create parent dirs: {}", e)))?;
         std::fs::write(&output, bytes)
             .map_err(|e| AgentError::Io(format!("Failed to write {}: {}", output.display(), e)))?;
     }
@@ -214,11 +239,19 @@ fn skill_bootstrap_force_confirmed() -> bool {
 }
 
 fn prompt_bootstrap_yes_no(prompt: &str, default_yes: bool) -> bool {
+    prompt_bootstrap_yes_no_from(&mut std::io::stdin().lock(), prompt, default_yes)
+}
+
+fn prompt_bootstrap_yes_no_from(
+    reader: &mut impl std::io::BufRead,
+    prompt: &str,
+    default_yes: bool,
+) -> bool {
     use std::io::Write as _;
     print!("{}", prompt);
     let _ = std::io::stdout().flush();
     let mut buf = String::new();
-    if std::io::stdin().read_line(&mut buf).is_err() {
+    if reader.read_line(&mut buf).is_err() {
         return default_yes;
     }
     let answer = buf.trim().to_ascii_lowercase();
@@ -512,10 +545,6 @@ async fn maybe_run_skill_bootstrap(
         }
     }
 
-    if runnable.is_empty() && blocked.is_empty() {
-        return Ok(());
-    }
-
     println!(
         "Detected bootstrap plan for '{}': {} runnable command(s), {} blocked.",
         install_name,
@@ -548,17 +577,10 @@ async fn maybe_run_skill_bootstrap(
     }
 
     for (command, decision) in runnable {
-        if matches!(
-            decision,
-            hermes_tools::ApprovalDecision::RequiresConfirmation
-        ) && !force_yes
-        {
-            println!("  • running (confirmed): {}", command.display);
-        } else if matches!(decision, hermes_tools::ApprovalDecision::Approved) {
+        if matches!(decision, hermes_tools::ApprovalDecision::Approved) {
             println!("  • running: {}", command.display);
         } else if !force_yes {
-            println!("  • skipped: {} (confirmation required)", command.display);
-            continue;
+            println!("  • running (confirmed): {}", command.display);
         } else {
             println!("  • running (forced): {}", command.display);
         }
@@ -568,6 +590,6 @@ async fn maybe_run_skill_bootstrap(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "install_bootstrap_coverage_gen.rs"]
 mod coverage_gen_commands_command_catalog_skill_resolution_install_bootstrap;

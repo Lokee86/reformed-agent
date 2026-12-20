@@ -15,11 +15,7 @@ impl AcpHandler for HermesAcpHandler {
                     agent_capabilities: AgentCapabilities {
                         load_session: true,
                         prompt_capabilities: Some(PromptCapabilities { image: true }),
-                        session_capabilities: Some(SessionCapabilities {
-                            fork: true,
-                            list: true,
-                            resume: true,
-                        }),
+                        session_capabilities: Some(session_close::SESSION_CAPABILITIES),
                         tools: Some(
                             self.available_tools()
                                 .into_iter()
@@ -232,6 +228,8 @@ impl AcpHandler for HermesAcpHandler {
                 AcpResponse::success(request.id, json!({"cancelled": true}))
             }
 
+            AcpMethod::CloseSession => self.close_session(request).await,
+
             // -- Prompt (core) ----------------------------------------------
             AcpMethod::Prompt => {
                 let Some(p) = params_obj(&request.params) else {
@@ -377,12 +375,7 @@ impl AcpHandler for HermesAcpHandler {
                     .await
                 {
                     Ok(usage) => usage,
-                    Err(err) => {
-                        self.event_sink.push(AcpEvent::error(session_id, &err));
-                        self.session_manager
-                            .finish_turn(session_id, seq, SessionPhase::Failed);
-                        return AcpResponse::error(request.id, -32000, err);
-                    }
+                    Err(err) => return self.turn_failed(request.id, session_id, seq, err),
                 };
 
                 // Queued prompts run in this turn until none is left; a cancel
@@ -405,12 +398,7 @@ impl AcpHandler for HermesAcpHandler {
                         .await
                     {
                         Ok(usage) => usage,
-                        Err(err) => {
-                            self.event_sink.push(AcpEvent::error(session_id, &err));
-                            self.session_manager
-                                .finish_turn(session_id, seq, SessionPhase::Failed);
-                            return AcpResponse::error(request.id, -32000, err);
-                        }
+                        Err(err) => return self.turn_failed(request.id, session_id, seq, err),
                     };
                     usage = merge_usage(usage, queued_usage);
                 };
@@ -551,7 +539,7 @@ impl AcpHandler for HermesAcpHandler {
                 ) {
                     Some(state) => {
                         self.emit_session_info_update(session_id);
-                        let title = state.title.clone().unwrap_or_else(|| title.to_string());
+                        let title = state.title.as_deref().unwrap_or(title);
                         AcpResponse::success(
                             request.id,
                             json!({

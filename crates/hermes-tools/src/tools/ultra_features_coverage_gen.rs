@@ -21,10 +21,9 @@ fn write_bad_utf8(path: &Path) {
 }
 
 fn anchor_err(content: &str, old: &str, new: &str, all: bool) -> ToolError {
-    match replace_anchor(content, old, new, all) {
-        Ok(_) => panic!("expected replace_anchor to fail"),
-        Err(e) => e,
-    }
+    replace_anchor(content, old, new, all)
+        .err()
+        .expect("expected replace_anchor to fail")
 }
 
 fn ufcg_git(dir: &Path, args: &[&str]) -> std::process::Output {
@@ -150,10 +149,10 @@ fn replace_line_range_handles_valid_and_invalid_ranges() {
         .unwrap();
     assert_eq!(ok.content, "a\nB\nc\n");
     assert_eq!(ok.strategy, "line_range");
-    match replace_line_range("a\nb\n", &json!({"start_line":2,"end_line":1}), "x") {
-        Ok(_) => panic!("expected invalid range"),
-        Err(e) => assert!(e.to_string().contains("invalid line range"), "{e}"),
-    }
+    let e = replace_line_range("a\nb\n", &json!({"start_line":2,"end_line":1}), "x")
+        .err()
+        .expect("expected invalid range");
+    assert!(e.to_string().contains("invalid line range"), "{e}");
 }
 
 #[tokio::test]

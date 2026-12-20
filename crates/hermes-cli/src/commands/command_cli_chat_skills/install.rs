@@ -15,6 +15,9 @@
                 parse_explicit_github_skill(&skill_name)
             };
 
+            let repo_skill_hint = _requested_version
+                .as_deref()
+                .filter(|_| looks_like_github_repo_slug(&skill_name));
             let (files, install_seed, provenance) = if let Some((source, key)) = registry_prefixed {
                 match source.as_str() {
                     "official" => {
@@ -192,10 +195,7 @@
                         }),
                     },
                 )
-            } else if let Some(skill_hint) = _requested_version
-                .as_deref()
-                .filter(|_| looks_like_github_repo_slug(&skill_name))
-            {
+            } else if let Some(skill_hint) = repo_skill_hint {
                 let resolved =
                     resolve_skill_in_repo(&client, &skill_name, skill_hint, Some("skills")).await?;
                 println!(
@@ -345,12 +345,8 @@
                 }
             };
 
-            let install_name = sanitize_skill_install_name(
-                _requested_version
-                    .as_deref()
-                    .filter(|_| looks_like_github_repo_slug(&skill_name))
-                    .unwrap_or(install_seed.as_str()),
-            );
+            let install_name =
+                sanitize_skill_install_name(repo_skill_hint.unwrap_or(install_seed.as_str()));
             let target = install_skill_files(&skills_dir, &install_name, &files)?;
             record_skill_install_in_hub_lock(
                 &skills_dir,

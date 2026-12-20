@@ -12,6 +12,7 @@
 //!   - `MEM0_AGENT_ID` (default: "hermes")
 //!   - `$HERMES_HOME/mem0.json` overrides
 
+use hermes_core::sync::MutexExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -180,10 +181,9 @@ impl Mem0Config {
                     .get("base_url")
                     .or_else(|| raw.get("host"))
                     .and_then(|v| v.as_str())
+                    .filter(|v| !v.is_empty())
                 {
-                    if !base_url.is_empty() {
-                        config.base_url = base_url.to_string();
-                    }
+                    config.base_url = base_url.to_string();
                 }
                 if let Some(timeout) = raw
                     .get("api_timeout_secs")
@@ -270,7 +270,7 @@ impl Mem0MemoryPlugin {
         if self.consecutive_failures.load(Ordering::Relaxed) < BREAKER_THRESHOLD {
             return false;
         }
-        let until = self.breaker_open_until.lock().unwrap();
+        let until = self.breaker_open_until.lock_or_recover();
         if let Some(deadline) = *until {
             if Instant::now() >= deadline {
                 self.consecutive_failures.store(0, Ordering::Relaxed);
@@ -298,12 +298,13 @@ impl Mem0MemoryPlugin {
         breaker_open_until: &Arc<Mutex<Option<Instant>>>,
     ) {
         let prev = failures.fetch_add(1, Ordering::Relaxed);
-        if prev + 1 >= BREAKER_THRESHOLD {
+        let count = prev + 1;
+        if count >= BREAKER_THRESHOLD {
             let deadline = Instant::now() + Duration::from_secs(BREAKER_COOLDOWN_SECS);
-            *breaker_open_until.lock().unwrap() = Some(deadline);
+            *breaker_open_until.lock_or_recover() = Some(deadline);
             tracing::warn!(
                 "Mem0 circuit breaker tripped after {} failures. Pausing for {}s.",
-                prev + 1,
+                count,
                 BREAKER_COOLDOWN_SECS
             );
         }
@@ -318,8 +319,7 @@ impl Mem0MemoryPlugin {
 
     fn config_snapshot(&self) -> Result<Mem0Config, String> {
         self.config
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .clone()
             .ok_or_else(|| "Mem0 plugin is not initialized".to_string())
     }
@@ -432,15 +432,9 @@ impl Mem0MemoryPlugin {
         }
         match Self::search_memories(config, "*", config.rerank, 20) {
             Ok(results) => Ok(results),
-            Err(search_err) => {
-                if !last_error.is_empty() {
-                    Err(format!(
-                        "{last_error}; fallback search failed: {search_err}"
-                    ))
-                } else {
-                    Err(search_err)
-                }
-            }
+            Err(search_err) => Err(format!(
+                "{last_error}; fallback search failed: {search_err}"
+            )),
         }
     }
 
@@ -532,12 +526,12 @@ impl MemoryProviderPlugin for Mem0MemoryPlugin {
 
     fn initialize(&self, session_id: &str, hermes_home: &str) {
         let config = Mem0Config::load(hermes_home);
-        *self.config.lock().unwrap() = Some(config);
+        *self.config.lock_or_recover() = Some(config);
         tracing::info!("Mem0 memory plugin initialized for session {}", session_id);
     }
 
     fn system_prompt_block(&self) -> String {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock_or_recover();
         let (user_id, mode_label) = config
             .as_ref()
             .map(|c| (c.user_id.as_str(), mem0_mode_label(c)))
@@ -553,7 +547,7 @@ impl MemoryProviderPlugin for Mem0MemoryPlugin {
 
     fn prefetch(&self, _query: &str, _session_id: &str) -> String {
         let result = {
-            let mut lock = self.prefetch_result.lock().unwrap();
+            let mut lock = self.prefetch_result.lock_or_recover();
             let r = lock.clone();
             lock.clear();
             r
@@ -592,7 +586,7 @@ impl MemoryProviderPlugin for Mem0MemoryPlugin {
                         .map(|m| format!("- {m}"))
                         .collect();
                     if !lines.is_empty() {
-                        *out.lock().unwrap() = lines.join("\n");
+                        *out.lock_or_recover() = lines.join("\n");
                     }
                     Self::record_success_shared(&failures);
                 }
@@ -880,6 +874,20 @@ mod tests {
     fn test_mem0_plugin_name() {
         let plugin = Mem0MemoryPlugin::new();
         assert_eq!(plugin.name(), "mem0");
+        // Cover empty base_url in config, EnvGuard restore, and record_failure_shared trip.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("mem0.json"), r#"{"base_url": ""}"#).unwrap();
+        let cfg = Mem0Config::load(dir.path().to_str().unwrap());
+        assert!(!cfg.base_url.is_empty());
+        {
+            let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
+            let _g1 = EnvGuard::set("HERMES_MEM0_UNIT_PREV", "a");
+            let _g2 = EnvGuard::set("HERMES_MEM0_UNIT_PREV", "b");
+        }
+        let fails = Arc::new(AtomicU32::new(BREAKER_THRESHOLD - 1));
+        let until = Arc::new(Mutex::new(None));
+        Mem0MemoryPlugin::record_failure_shared(&fails, &until);
+        assert!(until.lock().unwrap().is_some());
     }
 
     #[test]
@@ -1135,6 +1143,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "mem0_coverage_gen.rs"]
 mod coverage_gen;

@@ -184,10 +184,9 @@ pub(crate) fn write_preferences(
     seed: bool,
 ) -> Result<Value, PrefsError> {
     validate(changes)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|_| PrefsError::Busy("preferences store is unreadable".into()))?;
-    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|_| PrefsError::Busy("preferences store is unreadable".into()))?;
     let _turn = WRITERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -223,6 +222,7 @@ pub(crate) fn write_preferences(
         .generation
         .filter(|g| !g.is_empty())
         .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..16].to_owned());
+    super::store::seam("before_write");
     if !lock.held() {
         return Err(PrefsError::Busy(
             "preferences store lock was taken over".into(),

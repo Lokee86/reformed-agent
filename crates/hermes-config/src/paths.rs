@@ -51,6 +51,17 @@ pub fn explicit_home() -> Option<PathBuf> {
     HOME_VARS.into_iter().find_map(env_var_path)
 }
 
+/// Upstream's `PROFILE_ID_RE`, `^[a-z0-9][a-z0-9_-]{0,63}$`: a named profile's
+/// folder under `<root>/profiles/`, so one path component with no separator,
+/// dot or capital letter.
+pub fn is_profile_name(name: &str) -> bool {
+    name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
 /// The variables that select a home, in precedence order. The last one named
 /// this fork's home before the rename and is still honoured.
 const HOME_VARS: [&str; 3] = [
@@ -290,14 +301,20 @@ pub fn normalize_hermes_home_env() {
     }
 }
 
-/// The user's home directory: `HOME`, else `USERPROFILE`, ignoring empty
-/// values; `.` when neither is set.
-pub fn user_home_dir() -> PathBuf {
+/// The home the environment names: `HOME`, else `USERPROFILE`, ignoring
+/// empty values. Windows sign-in discovery reads it, so the file-write guard
+/// protects it too.
+pub fn env_home_dir() -> Option<PathBuf> {
     ["HOME", "USERPROFILE"]
         .into_iter()
         .filter_map(std::env::var_os)
         .find(|home| !home.is_empty())
-        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+        .map(PathBuf::from)
+}
+
+/// The user's home directory: [`env_home_dir`], else `.`.
+pub fn user_home_dir() -> PathBuf {
+    env_home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Hermes state root directory (same rule as CLI `--config-dir` / gateway data).

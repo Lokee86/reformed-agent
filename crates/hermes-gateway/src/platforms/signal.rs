@@ -168,6 +168,62 @@ impl SignalAdapter {
             .map_err(|e| GatewayError::ConnectionFailed(format!("Signal parse failed: {}", e)))?;
         Ok(messages)
     }
+    async fn send_file_bytes_with_scheduler(
+        &self,
+        chat_id: &str,
+        file_bytes: &[u8],
+        caption: Option<&str>,
+        scheduler: &tokio::sync::Mutex<signal_rate_limit::SignalAttachmentScheduler>,
+    ) -> Result<(), GatewayError> {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(file_bytes);
+
+        let started = Instant::now();
+        let waited = {
+            let mut scheduler = scheduler.lock().await;
+            scheduler.acquire(1).await.map_err(|err| {
+                GatewayError::SendFailed(format!("Signal attachment scheduler error: {err}"))
+            })?
+        };
+        if waited >= signal_rate_limit::SIGNAL_BATCH_PACING_NOTICE_THRESHOLD {
+            let waited_fmt = signal_rate_limit::format_wait(waited);
+            debug!(
+                waited = %waited_fmt,
+                "Signal attachment send paced by scheduler"
+            );
+        }
+
+        let url = format!("{}/v2/send", self.config.api_url);
+        let body = serde_json::json!({
+            "message": caption.unwrap_or(""),
+            "number": self.config.phone_number,
+            "recipients": [chat_id],
+            "base64_attachments": [b64]
+        });
+
+        let resp = self
+            .client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| GatewayError::SendFailed(format!("Signal attachment send failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            if signal_rate_limit::is_signal_rate_limit_error(&text) {
+                let retry_after = signal_rate_limit::extract_retry_after_seconds(&text);
+                scheduler.lock().await.feedback(retry_after, 1);
+            }
+            return Err(GatewayError::SendFailed(format!(
+                "Signal attachment error: {text}"
+            )));
+        }
+        scheduler
+            .lock()
+            .await
+            .report_rpc_duration(started.elapsed(), 1);
+        Ok(())
+    }
 }
 
 fn apply_signal_styles_to_body(body: &mut serde_json::Value, styles: &[String]) {
@@ -411,65 +467,6 @@ pub fn markdown_to_signal(text: &str) -> (String, Vec<String>) {
     (out, styles)
 }
 
-fn normalized_image_content_type(content_type: Option<&str>) -> Option<String> {
-    let normalized = content_type?
-        .split(';')
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_ascii_lowercase();
-    if normalized.starts_with("image/") {
-        Some(normalized)
-    } else {
-        None
-    }
-}
-
-fn image_extension_from_content_type(content_type: Option<&str>) -> Option<&'static str> {
-    let normalized = normalized_image_content_type(content_type)?;
-    match normalized.as_str() {
-        "image/jpeg" => Some("jpg"),
-        "image/png" => Some("png"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/bmp" => Some("bmp"),
-        "image/tiff" => Some("tiff"),
-        "image/svg+xml" => Some("svg"),
-        "image/heic" => Some("heic"),
-        "image/heif" => Some("heif"),
-        "image/avif" => Some("avif"),
-        _ => None,
-    }
-}
-
-fn remote_image_file_name(image_url: &str, content_type: Option<&str>) -> String {
-    let stripped = image_url
-        .split('#')
-        .next()
-        .unwrap_or(image_url)
-        .split('?')
-        .next()
-        .unwrap_or(image_url)
-        .trim_end_matches('/');
-    let base = stripped.rsplit('/').next().unwrap_or("").trim();
-    let mut file_name = if base.is_empty() {
-        "image".to_string()
-    } else {
-        base.to_string()
-    };
-
-    let has_extension = std::path::Path::new(&file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some();
-    if !has_extension {
-        let ext = image_extension_from_content_type(content_type).unwrap_or("png");
-        file_name.push('.');
-        file_name.push_str(ext);
-    }
-    file_name
-}
-
 fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
     match caption.map(str::trim).filter(|s| !s.is_empty()) {
         Some(c) => format!("{c}\n{image_url}"),
@@ -523,55 +520,9 @@ impl PlatformAdapter for SignalAdapter {
         let file_bytes = tokio::fs::read(file_path)
             .await
             .map_err(|e| GatewayError::SendFailed(format!("Failed to read file: {e}")))?;
-
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&file_bytes);
-
         let scheduler = signal_rate_limit::get_scheduler();
-        let started = Instant::now();
-        let waited = {
-            let mut scheduler = scheduler.lock().await;
-            scheduler.acquire(1).await.map_err(|err| {
-                GatewayError::SendFailed(format!("Signal attachment scheduler error: {err}"))
-            })?
-        };
-        if waited >= signal_rate_limit::SIGNAL_BATCH_PACING_NOTICE_THRESHOLD {
-            debug!(
-                waited = %signal_rate_limit::format_wait(waited),
-                "Signal attachment send paced by scheduler"
-            );
-        }
-
-        let url = format!("{}/v2/send", self.config.api_url);
-        let body = serde_json::json!({
-            "message": caption.unwrap_or(""),
-            "number": self.config.phone_number,
-            "recipients": [chat_id],
-            "base64_attachments": [b64]
-        });
-
-        let resp = self
-            .client
-            .post(&url)
-            .json(&body)
-            .send()
+        self.send_file_bytes_with_scheduler(chat_id, &file_bytes, caption, &scheduler)
             .await
-            .map_err(|e| GatewayError::SendFailed(format!("Signal attachment send failed: {e}")))?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            if signal_rate_limit::is_signal_rate_limit_error(&text) {
-                let retry_after = signal_rate_limit::extract_retry_after_seconds(&text);
-                scheduler.lock().await.feedback(retry_after, 1);
-            }
-            return Err(GatewayError::SendFailed(format!(
-                "Signal attachment error: {text}"
-            )));
-        }
-        scheduler
-            .lock()
-            .await
-            .report_rpc_duration(started.elapsed(), 1);
-        Ok(())
     }
 
     async fn send_image_url(
@@ -589,7 +540,7 @@ impl PlatformAdapter for SignalAdapter {
 
         let downloaded = download_media_url(&self.base, image_url).await;
 
-        let (bytes, content_type) = match downloaded {
+        let (bytes, _content_type) = match downloaded {
             Ok(result) => result,
             Err(err) => {
                 warn!(
@@ -604,32 +555,11 @@ impl PlatformAdapter for SignalAdapter {
             }
         };
 
-        let file_name = remote_image_file_name(image_url, content_type.as_deref());
-        let suffix = std::path::Path::new(&file_name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| format!(".{e}"))
-            .unwrap_or_else(|| ".png".to_string());
-        let temp_path = std::env::temp_dir().join(format!(
-            "hermes_signal_img_{}{}",
-            uuid::Uuid::new_v4(),
-            suffix
-        ));
-        tokio::fs::write(&temp_path, &bytes).await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to write temp image file: {e}"))
-        })?;
-
-        let temp_path_str = temp_path.to_string_lossy().to_string();
-        let send_result = self.send_file(chat_id, &temp_path_str, caption).await;
-        if let Err(err) = tokio::fs::remove_file(&temp_path).await {
-            warn!(
-                path = %temp_path.display(),
-                error = %err,
-                "Failed to remove temporary Signal image file"
-            );
-        }
-
-        match send_result {
+        let scheduler = signal_rate_limit::get_scheduler();
+        match self
+            .send_file_bytes_with_scheduler(chat_id, &bytes, caption, &scheduler)
+            .await
+        {
             Ok(()) => Ok(()),
             Err(err) => {
                 warn!(
@@ -679,40 +609,6 @@ mod tests {
         let len = parts[1].parse::<usize>().expect("style len");
         let encoded: Vec<u16> = text.encode_utf16().collect();
         String::from_utf16(&encoded[start..start + len]).expect("valid utf16 slice")
-    }
-
-    #[test]
-    fn remote_image_file_name_keeps_extension() {
-        let file_name = remote_image_file_name(
-            "https://cdn.example.com/path/diagram.png?token=abc",
-            Some("image/png"),
-        );
-        assert_eq!(file_name, "diagram.png");
-    }
-
-    #[test]
-    fn remote_image_file_name_adds_extension_from_content_type() {
-        for (content_type, expected) in [
-            (Some("Image/JPEG; charset=binary"), "diagram.jpg"),
-            (Some("image/png"), "diagram.png"),
-            (Some("image/gif"), "diagram.gif"),
-            (Some("image/webp"), "diagram.webp"),
-            (Some("image/bmp"), "diagram.bmp"),
-            (Some("image/tiff"), "diagram.tiff"),
-            (Some("image/svg+xml"), "diagram.svg"),
-            (Some("image/heic"), "diagram.heic"),
-            (Some("image/heif"), "diagram.heif"),
-            (Some("image/avif"), "diagram.avif"),
-            (Some("image/unknown"), "diagram.png"),
-            (Some("application/octet-stream"), "diagram.png"),
-            (None, "diagram.png"),
-        ] {
-            assert_eq!(
-                remote_image_file_name("https://cdn.example.com/path/diagram", content_type),
-                expected,
-                "{content_type:?}"
-            );
-        }
     }
 
     #[test]
@@ -832,9 +728,8 @@ mod tests {
         .expect("adapter");
 
         let envelopes = adapter.receive_messages().await.expect("receive messages");
-        let [group, direct, receipt] = envelopes.as_slice() else {
-            panic!("expected group, direct and receipt envelopes, got {envelopes:?}");
-        };
+        assert_eq!(envelopes.len(), 3);
+        let (group, direct, receipt) = (&envelopes[0], &envelopes[1], &envelopes[2]);
         let group = SignalAdapter::parse_received_message(group).expect("group message");
         assert_eq!(group.source, "+12025550124");
         assert_eq!(group.timestamp, 1234);
@@ -951,5 +846,182 @@ mod tests {
             .send_text("+15559876543", "**bold** and *italic*")
             .await
             .expect("send text");
+    }
+
+    #[test]
+    fn signal_markdown_and_filename_edge_cases() {
+        assert_eq!(markdown_to_signal("   "), (String::new(), Vec::new()));
+        assert_eq!(markdown_to_signal("``"), (String::new(), Vec::new()));
+        assert_eq!(
+            markdown_to_signal("```inline```"),
+            ("inline".into(), vec!["0:6:MONOSPACE".into()])
+        );
+        assert_eq!(markdown_to_signal("```unclosed").0, "`unclosed");
+        assert_eq!(markdown_to_signal("#nospace").0, "#nospace");
+        assert_eq!(markdown_to_signal("####### seven").0, "####### seven");
+        assert_eq!(
+            markdown_to_signal("__bold__"),
+            ("bold".into(), vec!["0:4:BOLD".into()])
+        );
+        assert_eq!(
+            markdown_to_signal("*a**b*"),
+            ("a**b".into(), vec!["0:4:ITALIC".into()])
+        );
+        assert_eq!(markdown_to_signal("_a__").0, "_a__");
+    }
+
+    #[tokio::test]
+    async fn signal_receive_edit_send_file_and_scheduler_error_paths() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let closed = SignalAdapter::new(SignalConfig {
+            phone_number: "+15551234567".into(),
+            api_url: format!("http://127.0.0.1:{port}"),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+        closed.edit_message("+1", "1", "x").await.unwrap();
+        assert!(closed.receive_messages().await.is_err());
+        assert!(closed
+            .send_file("+1", "/nonexistent/sig.png", None)
+            .await
+            .is_err());
+        assert!(closed
+            .send_image_url("+1", "file://%FF/missing.png", None)
+            .await
+            .is_err());
+
+        let zero_cap = tokio::sync::Mutex::new(signal_rate_limit::SignalAttachmentScheduler {
+            capacity: 0.0,
+            ..Default::default()
+        });
+        assert!(closed
+            .send_file_bytes_with_scheduler("+1", b"x", None, &zero_cap)
+            .await
+            .is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.bin");
+        tokio::fs::write(&file, b"bytes").await.unwrap();
+        assert!(closed
+            .send_file("+1", file.to_str().unwrap(), Some("cap"))
+            .await
+            .is_err());
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/send"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"timestamp": 1})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let ok_adapter = SignalAdapter::new(SignalConfig {
+            phone_number: "+15551234567".into(),
+            api_url: server.uri(),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+        ok_adapter
+            .send_file("+1", file.to_str().unwrap(), Some("cap"))
+            .await
+            .unwrap();
+
+        let rl_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/send"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .set_body_string("[429] RateLimitException: Retry after 5 seconds"),
+            )
+            .expect(1)
+            .mount(&rl_server)
+            .await;
+        let rl_adapter = SignalAdapter::new(SignalConfig {
+            phone_number: "+15551234567".into(),
+            api_url: rl_server.uri(),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+        let rl_scheduler =
+            tokio::sync::Mutex::new(signal_rate_limit::SignalAttachmentScheduler::default());
+        let rl_err = rl_adapter
+            .send_file_bytes_with_scheduler("+1", b"x", None, &rl_scheduler)
+            .await
+            .unwrap_err();
+        assert!(rl_err.to_string().contains("Signal attachment error:"));
+        assert_eq!(rl_scheduler.lock().await.tokens, 0.0);
+
+        let err_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v2/send"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("server error"))
+            .expect(1)
+            .mount(&err_server)
+            .await;
+        let err_adapter = SignalAdapter::new(SignalConfig {
+            phone_number: "+15551234567".into(),
+            api_url: err_server.uri(),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+        let err_scheduler =
+            tokio::sync::Mutex::new(signal_rate_limit::SignalAttachmentScheduler::default());
+        let srv_err = err_adapter
+            .send_file_bytes_with_scheduler("+1", b"x", None, &err_scheduler)
+            .await
+            .unwrap_err();
+        assert!(srv_err
+            .to_string()
+            .contains("Signal attachment error: server error"));
+    }
+
+    #[tokio::test]
+    async fn signal_send_file_paces_and_logs_long_scheduler_wait() {
+        struct AlwaysEnabledSubscriber;
+        impl tracing::Subscriber for AlwaysEnabledSubscriber {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, _: &tracing::Event<'_>) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+
+        let _guard = tracing::subscriber::set_default(AlwaysEnabledSubscriber);
+        let span = tracing::debug_span!("pace", k = tracing::field::Empty);
+        span.record("k", 1);
+        span.follows_from(tracing::span::Id::from_u64(1));
+        let _enter = span.enter();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let closed = SignalAdapter::new(SignalConfig {
+            phone_number: "+15551234567".into(),
+            api_url: format!("http://127.0.0.1:{port}"),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+
+        let paced = tokio::sync::Mutex::new(signal_rate_limit::SignalAttachmentScheduler {
+            capacity: 1.0,
+            tokens: 0.0,
+            refill_rate: 0.099,
+            last_refill: Instant::now(),
+        });
+        assert!(closed
+            .send_file_bytes_with_scheduler("+1", b"x", None, &paced)
+            .await
+            .is_err());
+        assert!(closed
+            .send_image_url("+1", "file:///nonexistent/img%20a.png", None)
+            .await
+            .is_err());
     }
 }

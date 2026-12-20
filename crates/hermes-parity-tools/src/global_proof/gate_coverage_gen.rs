@@ -130,15 +130,11 @@ fn into_report_without_rule() {
     assert!(truth(report.get("pass").unwrap()));
     assert_eq!(py::str_of(report.get("mode").unwrap()), "legacy");
     assert!(report.get("special_rules_applied").is_none());
-    match report.get("checks") {
-        Some(Py::List(list)) => {
-            assert_eq!(list.len(), 1);
-            assert_eq!(py::str_of(list[0].get("metric").unwrap()), "max_a");
-            assert_eq!(py::str_of(list[0].get("status").unwrap()), "pass");
-            assert_eq!(number(list[0].get("limit").unwrap()).unwrap(), 5.0);
-        }
-        _ => panic!("checks should be a list"),
-    }
+    let list = crate::report_io::py_list(report.get("checks")).expect("checks");
+    assert_eq!(list.len(), 1);
+    assert_eq!(py::str_of(list[0].get("metric").unwrap()), "max_a");
+    assert_eq!(py::str_of(list[0].get("status").unwrap()), "pass");
+    assert_eq!(number(list[0].get("limit").unwrap()).unwrap(), 5.0);
 }
 
 #[test]
@@ -149,6 +145,28 @@ fn apply_ci_rules_without_special_rules_is_noop() {
     apply_ci_rules(&metrics, &mut ci, &bare_gate(true), &thresholds).unwrap();
     assert!(!ci.pass);
     assert!(ci.applied_rule.is_none());
+
+    let mut non_num = Gate {
+        pass: false,
+        mode: "ci".to_string(),
+        checks: vec![Check {
+            metric: "max_files_only_upstream".into(),
+            status: "fail",
+            actual: Py::Str("bad".into()),
+            limit: Py::Int(1),
+            details: Vec::new(),
+        }],
+        applied_rule: None,
+    };
+    let rules = dict(vec![(
+        "special_rules",
+        dict(vec![(
+            FILE_OVERSHOOT,
+            dict(vec![("enabled", Py::from(true))]),
+        )]),
+    )]);
+    apply_ci_rules(&metrics, &mut non_num, &bare_gate(true), &rules).unwrap();
+    assert!(!non_num.pass);
 }
 
 #[test]
@@ -171,13 +189,9 @@ fn tree_drift_rule_applies_with_defaults() {
     assert_eq!(check.status, "warn");
     assert!(has_detail(check, "special_rule", TREE_DRIFT));
     let report = ci.into_report();
-    match report.get("special_rules_applied") {
-        Some(Py::List(list)) => {
-            assert_eq!(list.len(), 1);
-            assert_eq!(py::str_of(list[0].get("rule").unwrap()), TREE_DRIFT);
-        }
-        _ => panic!("rule should be reported"),
-    }
+    let list = crate::report_io::py_list(report.get("special_rules_applied")).expect("rule");
+    assert_eq!(list.len(), 1);
+    assert_eq!(py::str_of(list[0].get("rule").unwrap()), TREE_DRIFT);
 }
 
 #[test]

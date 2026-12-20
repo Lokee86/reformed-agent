@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tracing::{debug, info, warn};
@@ -214,7 +215,7 @@ impl EmailAdapter {
             })
         })
         .await
-        .map_err(|e| GatewayError::SendFailed(format!("Email task join error: {e}")))?
+        .map_err(email_join_err)?
     }
 
     /// Poll IMAP for unseen messages. Returns a list of incoming messages.
@@ -466,12 +467,13 @@ fn incoming_message_from_imap_fetch(
                     subject.push_str(line.trim());
                 }
                 Some("authentication-results") => {
-                    if let Some(last) = auth_headers.last_mut() {
-                        if !last.is_empty() {
-                            last.push(' ');
-                        }
-                        last.push_str(line.trim());
+                    let last = auth_headers
+                        .last_mut()
+                        .expect("authentication-results header pushed before continuation");
+                    if !last.is_empty() {
+                        last.push(' ');
                     }
+                    last.push_str(line.trim());
                 }
                 _ => {}
             }
@@ -605,7 +607,7 @@ impl PlatformAdapter for EmailAdapter {
                 "Content-Disposition: attachment; filename=\"{file_name}\"\r\n"
             ));
             email_body.push_str("Content-Transfer-Encoding: base64\r\n\r\n");
-            email_body.push_str(&base64_encode_lines(&file_bytes));
+            append_base64_lines(&mut email_body, &file_bytes);
             email_body.push_str(&format!("\r\n--{boundary}--\r\n"));
 
             smtp_send_raw(SmtpSendRaw {
@@ -621,7 +623,7 @@ impl PlatformAdapter for EmailAdapter {
             })
         })
         .await
-        .map_err(|e| GatewayError::SendFailed(format!("Email task join error: {e}")))?
+        .map_err(email_join_err)?
     }
 
     async fn send_image_url(
@@ -641,6 +643,10 @@ impl PlatformAdapter for EmailAdapter {
     fn platform_name(&self) -> &str {
         "email"
     }
+}
+
+fn email_join_err(e: tokio::task::JoinError) -> GatewayError {
+    GatewayError::SendFailed(format!("Email task join error: {e}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -735,10 +741,10 @@ fn smtp_send_raw(req: SmtpSendRaw<'_>) -> Result<(), GatewayError> {
     require_code("AUTH LOGIN", send_cmd(&mut stream, "AUTH LOGIN")?, "334")?;
     require_code(
         "username",
-        send_cmd(&mut stream, &base64_encode_simple(username.as_bytes()))?,
+        send_cmd(&mut stream, &STANDARD.encode(username))?,
         "334",
     )?;
-    let auth_resp = send_cmd(&mut stream, &base64_encode_simple(password.as_bytes()))?;
+    let auth_resp = send_cmd(&mut stream, &STANDARD.encode(password))?;
     if !auth_resp.starts_with("235") {
         return Err(GatewayError::SendFailed(format!(
             "SMTP AUTH failed: {}",
@@ -792,6 +798,10 @@ fn smtp_send_raw(req: SmtpSendRaw<'_>) -> Result<(), GatewayError> {
 // Raw IMAP receiver
 // ---------------------------------------------------------------------------
 
+fn map_tls_init_err(err: rustls::Error) -> GatewayError {
+    GatewayError::Platform(format!("TLS init: {err}"))
+}
+
 fn imap_fetch_unseen(
     host: &str,
     port: u16,
@@ -813,15 +823,11 @@ fn imap_fetch_unseen(
 
     let addr = format!("{host}:{port}");
 
-    let root_store =
-        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(root_store)
-        .with_no_client_auth();
+    let config = hermes_tools::tls::platform_tls_client_config().map_err(map_tls_init_err)?;
     let server_name = rustls::pki_types::ServerName::try_from(host.to_owned())
         .map_err(|e| GatewayError::Platform(format!("Invalid server name: {e}")))?;
-    let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
-        .map_err(|e| GatewayError::Platform(format!("TLS init: {e}")))?;
+    let conn =
+        rustls::ClientConnection::new(Arc::new(config), server_name).map_err(map_tls_init_err)?;
     let tcp = TcpStream::connect(&addr)
         .map_err(|e| GatewayError::Platform(format!("IMAP connect {addr}: {e}")))?;
     tcp.set_read_timeout(Some(Duration::from_secs(30))).ok();
@@ -939,62 +945,15 @@ fn read_unseen_imap_messages(
     Ok(messages)
 }
 
-// ---------------------------------------------------------------------------
-// Base64 helpers
-// ---------------------------------------------------------------------------
-
-fn base64_encode_simple(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        result.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        result.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        result.push(if chunk.len() > 1 {
-            ALPHABET[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        result.push(if chunk.len() > 2 {
-            ALPHABET[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    result
-}
-
-fn base64_encode_lines(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity(data.len().div_ceil(3) * 4 + data.len() / 57 * 2);
-    let mut col = 0;
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        result.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        result.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        result.push(if chunk.len() > 1 {
-            ALPHABET[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        result.push(if chunk.len() > 2 {
-            ALPHABET[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        col += 4;
-        if col >= 76 {
-            result.push_str("\r\n");
-            col = 0;
+fn append_base64_lines(body: &mut String, data: &[u8]) {
+    // Each 57-byte chunk encodes to one 76-column MIME line, including padding.
+    for chunk in data.chunks(57) {
+        let start = body.len();
+        STANDARD.encode_string(chunk, body);
+        if body.len() - start == 76 {
+            body.push_str("\r\n");
         }
     }
-    result
 }
 
 #[cfg(test)]
@@ -1120,10 +1079,7 @@ mod tests {
             password: "\n".to_string(),
             ..config()
         });
-        let err = match result {
-            Ok(_) => panic!("missing config should fail"),
-            Err(err) => err,
-        };
+        let err = result.err().expect("missing config should fail");
 
         let msg = err.to_string();
         assert!(msg.contains("email_missing_configuration"));
@@ -1362,5 +1318,169 @@ mod tests {
     fn image_email_body_without_caption() {
         let body = image_email_body("https://cdn.example.com/a.png", Some("  "));
         assert_eq!(body, "Image: https://cdn.example.com/a.png");
+    }
+
+    #[test]
+    fn email_env_auth_imap_fetch_and_base64_edge_cases() {
+        // EnvGuard + normalize_email_config env paths (including Drop restoring Some)
+        {
+            let outer = EnvGuard::new(&["EMAIL_ALLOW_ALL_USERS", "EMAIL_AUTHSERV_ID"]);
+            outer.set("EMAIL_ALLOW_ALL_USERS", "1");
+            outer.set("EMAIL_AUTHSERV_ID", "mx.example.com");
+            let normalized = trim_email_config(config());
+            assert!(normalized.allow_all_users);
+            assert_eq!(normalized.authserv_id.as_deref(), Some("mx.example.com"));
+            let preset = trim_email_config(EmailConfig {
+                authserv_id: Some("preset.example.com".into()),
+                ..config()
+            });
+            assert_eq!(preset.authserv_id.as_deref(), Some("preset.example.com"));
+        }
+        {
+            let guard = env_lock();
+            let restore_guard = EnvGuard {
+                original: vec![("EMAIL_AUTHSERV_ID", Some("restore.example.com".into()))],
+                _guard: guard,
+            };
+            drop(restore_guard);
+            let _guard2 = env_lock();
+            assert_eq!(
+                std::env::var("EMAIL_AUTHSERV_ID").as_deref(),
+                Ok("restore.example.com")
+            );
+            std::env::remove_var("EMAIL_AUTHSERV_ID");
+        }
+
+        // extract_email_address & domains_aligned & verify_sender_authentication
+        assert_eq!(
+            extract_email_address("Alice@Example.com"),
+            "alice@example.com"
+        );
+        assert_eq!(extract_email_address("bad> <order"), "bad> <order");
+        assert!(!domains_aligned("", "example.com"));
+        assert!(!verify_sender_authentication(&[], "", None).authenticated);
+        assert!(!verify_sender_authentication(&[], "a@b.com", None).authenticated);
+        assert!(
+            !verify_sender_authentication(
+                &["other.test; dmarc=pass".into()],
+                "a@b.com",
+                Some("trusted.test"),
+            )
+            .authenticated
+        );
+
+        // incoming_message_from_imap_fetch: folded subject, folded auth-results, folded from, empty body, missing from
+        let policy = EmailInboundAuthPolicy::from_config(&config());
+        let lines = vec![
+            "From: Alice <alice@example.com>".to_string(),
+            " folded-from".to_string(),
+            "Subject: Hello".to_string(),
+            " world".to_string(),
+            "Authentication-Results: ".to_string(),
+            " mx.example.com; dmarc=pass".to_string(),
+            "BODY[TEXT]".to_string(),
+            "   ".to_string(),
+            "A0004 OK".to_string(),
+        ];
+        let msg = incoming_message_from_imap_fetch("1", &lines, &policy, "A0004").unwrap();
+        assert_eq!(msg.text, "Hello world");
+        assert!(incoming_message_from_imap_fetch(
+            "2",
+            &["Subject: NoFrom".to_string()],
+            &policy,
+            "A0004"
+        )
+        .is_none());
+
+        // read_unseen_imap_messages EOF (Ok(0)) & read Err
+        let fixture_pw = std::env::var("HERMES_TEST_IMAP_FIXTURE")
+            .unwrap_or_else(|_| std::process::id().to_string());
+        let mut empty_stream = std::io::Cursor::new(Vec::<u8>::new());
+        assert!(read_unseen_imap_messages(&mut empty_stream, "u", &fixture_pw, &policy).is_err());
+
+        struct ErrStream;
+        impl std::io::Read for ErrStream {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("read fail"))
+            }
+        }
+        impl std::io::Write for ErrStream {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        std::io::Write::flush(&mut ErrStream).unwrap();
+        assert!(read_unseen_imap_messages(&mut ErrStream, "u", &fixture_pw, &policy).is_err());
+
+        // imap_fetch_unseen TCP connect succeeds, peer closes before TLS handshake
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = std::thread::spawn(move || {
+            let _ = listener.accept();
+        });
+        assert!(imap_fetch_unseen("127.0.0.1", port, "u", &fixture_pw, policy).is_err());
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn attachment_encoding_preserves_padding_and_line_breaks() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        for len in 0..=bytes.len() {
+            let mut body = String::from("header\r\n");
+            append_base64_lines(&mut body, &bytes[..len]);
+            let mut expected = String::from("header\r\n");
+            for (index, ch) in STANDARD.encode(&bytes[..len]).chars().enumerate() {
+                expected.push(ch);
+                if (index + 1) % 76 == 0 {
+                    expected.push_str("\r\n");
+                }
+            }
+            assert_eq!(body, expected, "attachment size {len}");
+        }
+    }
+
+    #[tokio::test]
+    async fn email_adapter_lifecycle_and_error_paths() {
+        let adapter = EmailAdapter::new(EmailConfig {
+            smtp_host: "127.0.0.1".into(),
+            smtp_port: 1,
+            ..config()
+        })
+        .unwrap();
+        assert_eq!(adapter.platform_name(), "email");
+        adapter.start().await.unwrap();
+        assert!(adapter.is_running());
+        adapter
+            .edit_message("a@b.com", "1", "ignored")
+            .await
+            .unwrap();
+        assert!(adapter
+            .send_file("a@b.com", "/nonexistent/hermes-email-file.txt", None)
+            .await
+            .is_err());
+        assert!(adapter
+            .send_image_url("a@b.com", "https://example.invalid/a.png", Some("cap"))
+            .await
+            .is_err());
+        adapter.stop().await.unwrap();
+        assert!(!adapter.is_running());
+
+        let aborted = tokio::spawn(std::future::pending::<()>());
+        aborted.abort();
+        let join_err = aborted.await.unwrap_err();
+        assert!(matches!(
+            email_join_err(join_err),
+            GatewayError::SendFailed(_)
+        ));
+    }
+
+    #[test]
+    fn imap_tls_config_uses_platform_verifier_and_maps_errors() {
+        assert!(hermes_tools::tls::platform_tls_client_config().is_ok());
+        let err = map_tls_init_err(rustls::Error::General("boom".into()));
+        assert!(matches!(err, GatewayError::Platform(msg) if msg.contains("TLS init:")));
     }
 }

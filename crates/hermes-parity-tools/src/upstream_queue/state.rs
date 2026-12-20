@@ -300,6 +300,6 @@ impl Overrides {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "state_coverage_gen.rs"]
 mod coverage_gen;

@@ -220,6 +220,32 @@ platform_toolsets:
 }
 
 #[test]
+fn e2e_cli_model_switch_keeps_raw_settings_without_persisting_the_old_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(
+        &path,
+        "model: {default: first, provider: previous, base_url: 'https://previous.invalid', key_env: OLD_ENV}\n\
+         future: {label: '${REFORMED_MODEL_TEST_LABEL}'}\n",
+    )
+    .unwrap();
+    let mut cmd = Command::cargo_bin("reformed").unwrap();
+    cmd.env("HERMES_HOME", dir.path())
+        .env("REFORMED_MODEL_TEST_LABEL", "expanded-sentinel")
+        .args(["model", "openai:gpt-4o-mini"])
+        .assert()
+        .success();
+    let saved = std::fs::read_to_string(path).unwrap();
+    let doc: serde_yaml::Value = serde_yaml::from_str(&saved).unwrap();
+    assert_eq!(doc["model"]["default"], "gpt-4o-mini");
+    assert_eq!(doc["model"]["provider"], "openai");
+    assert_eq!(doc["future"]["label"], "${REFORMED_MODEL_TEST_LABEL}");
+    for old in ["previous.invalid", "OLD_ENV", "expanded-sentinel"] {
+        assert!(!saved.contains(old));
+    }
+}
+
+#[test]
 fn e2e_cli_model_switch_warns_on_stale_auxiliary_provider() {
     let dir = tempfile::tempdir().expect("tempdir");
     let home = dir.path();

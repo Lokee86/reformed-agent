@@ -17,6 +17,11 @@ fn prometheus_text_includes_counters() {
     assert!(t.contains("hermes_http_requests_total"));
     assert!(t.contains("hermes_llm_requests_total"));
     assert!(t.contains("hermes_http_rejects_total"));
+    assert!(t.contains("hermes_tool_calls_total"));
+    assert!(t.contains("hermes_prompt_cache_hits"));
+    let http = http_prometheus_text();
+    assert!(!http.contains("hermes_tool_calls_total"));
+    assert!(!http.contains("hermes_prompt_cache_hits"));
 }
 
 #[test]

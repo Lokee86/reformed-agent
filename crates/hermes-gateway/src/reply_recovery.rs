@@ -111,9 +111,14 @@ pub fn this_process() -> String {
     .clone()
 }
 
-fn turn_record_path(dir: &Path, session_key: &str) -> PathBuf {
+/// First 16 SHA-256 bytes of `session_key` encoded as 32 lowercase hex digits.
+pub fn session_key_prefix(session_key: &str) -> String {
     let digest = Sha256::digest(session_key.as_bytes());
-    let session: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    digest.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+fn turn_record_path(dir: &Path, session_key: &str) -> PathBuf {
+    let session = session_key_prefix(session_key);
     let writer: String = this_process()
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -149,7 +154,26 @@ fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
 fn private_dir_with(dir: &Path, chmod: fn(&Path, u32) -> std::io::Result<()>) -> bool {
+    private_dir_with_create(dir, chmod, create_private_dir)
+}
+
+fn private_dir_with_create(
+    dir: &Path,
+    chmod: fn(&Path, u32) -> std::io::Result<()>,
+    create_dir: fn(&Path) -> std::io::Result<()>,
+) -> bool {
     if let Err(e) = std::fs::symlink_metadata(dir) {
         if e.kind() != std::io::ErrorKind::NotFound {
             tracing::debug!(error = %e, "pending reply dir stat failed");
@@ -161,17 +185,8 @@ fn private_dir_with(dir: &Path, chmod: fn(&Path, u32) -> std::io::Result<()>) ->
                 return false;
             }
         }
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => {
+        if let Err(e) = create_dir(dir) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
                 tracing::debug!(error = %e, "pending reply dir create failed");
                 return false;
             }
@@ -181,13 +196,10 @@ fn private_dir_with(dir: &Path, chmod: fn(&Path, u32) -> std::io::Result<()>) ->
         tracing::debug!(path = %dir.display(), "pending reply dir is not a directory");
         return false;
     }
-    #[cfg(unix)]
     if let Err(e) = chmod(dir, 0o700) {
         tracing::warn!(error = %e, path = %dir.display(), "pending reply dir chmod failed");
         return false;
     }
-    #[cfg(not(unix))]
-    let _ = chmod;
     true
 }
 
@@ -198,6 +210,7 @@ fn lock_path(dir: &Path) -> PathBuf {
 fn lock_dir_with(
     dir: &Path,
     chmod: fn(&Path, u32) -> std::io::Result<()>,
+    lock: fn(&std::fs::File) -> std::io::Result<()>,
 ) -> Option<std::fs::File> {
     if !private_dir_with(dir, chmod) {
         return None;
@@ -229,12 +242,11 @@ fn lock_dir_with(
             return None;
         }
     };
-    #[cfg(unix)]
     if let Err(e) = chmod(&path, 0o600) {
         tracing::warn!(error = %e, path = %path.display(), "pending reply lock chmod failed");
         return None;
     }
-    if let Err(e) = file.lock() {
+    if let Err(e) = lock(&file) {
         tracing::warn!(error = %e, path = %path.display(), "pending reply lock failed");
         return None;
     }
@@ -242,7 +254,7 @@ fn lock_dir_with(
 }
 
 fn lock_dir(dir: &Path) -> Option<std::fs::File> {
-    lock_dir_with(dir, set_unix_mode)
+    lock_dir_with(dir, set_unix_mode, std::fs::File::lock)
 }
 
 /// Write `record` to `path` whole or not at all; owner-only and fail-closed on Unix.
@@ -250,6 +262,15 @@ fn write_at_with(
     path: &Path,
     record: &PendingReply,
     chmod: fn(&Path, u32) -> std::io::Result<()>,
+) -> bool {
+    write_at_with_nonce(path, record, chmod, &TMP_NONCE)
+}
+
+fn write_at_with_nonce(
+    path: &Path,
+    record: &PendingReply,
+    chmod: fn(&Path, u32) -> std::io::Result<()>,
+    nonce_src: &AtomicU64,
 ) -> bool {
     let Some(parent) = path.parent() else {
         return false;
@@ -263,20 +284,14 @@ fn write_at_with(
             return false;
         }
     }
-    let body = match serde_json::to_vec_pretty(record) {
-        Ok(body) => body,
-        Err(e) => {
-            tracing::debug!(error = %e, "pending reply serialize failed");
-            return false;
-        }
-    };
+    let body = serde_json::to_vec_pretty(record).expect("PendingReply serialization is infallible");
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("record");
     let mut opened = None;
     for _ in 0..16 {
-        let nonce = TMP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let nonce = nonce_src.fetch_add(1, Ordering::Relaxed);
         let candidate = parent.join(format!(".{name}.tmp.{}.{nonce}", std::process::id()));
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -301,10 +316,7 @@ fn write_at_with(
         return false;
     };
     let result = (|| -> std::io::Result<()> {
-        #[cfg(unix)]
         chmod(&tmp_path, 0o600)?;
-        #[cfg(not(unix))]
-        let _ = chmod;
         use std::io::Write;
         file.write_all(&body)?;
         file.sync_all()?;
@@ -341,7 +353,7 @@ fn begin_send_with(
     reply: &str,
     chmod: fn(&Path, u32) -> std::io::Result<()>,
 ) -> bool {
-    let Some(_lock) = lock_dir_with(dir, chmod) else {
+    let Some(_lock) = lock_dir_with(dir, chmod, std::fs::File::lock) else {
         return false;
     };
     let Some(mut record) = read(path) else {
@@ -437,6 +449,15 @@ pub fn boot_time() -> Option<std::time::SystemTime> {
             0,
         )
     };
+    decode_macos_boottime(rc, len, booted)
+}
+
+#[cfg(target_os = "macos")]
+fn decode_macos_boottime(
+    rc: libc::c_int,
+    len: usize,
+    booted: libc::timeval,
+) -> Option<std::time::SystemTime> {
     if rc != 0 || len != std::mem::size_of::<libc::timeval>() {
         return None;
     }
@@ -594,7 +615,7 @@ fn count_attempt_with(
     record: &mut PendingReply,
     chmod: fn(&Path, u32) -> std::io::Result<()>,
 ) -> AttemptOutcome {
-    let Some(_lock) = lock_dir_with(dir, chmod) else {
+    let Some(_lock) = lock_dir_with(dir, chmod, std::fs::File::lock) else {
         return AttemptOutcome::WriteFailed;
     };
     let Some(mut current) = read(path) else {
@@ -618,6 +639,139 @@ fn count_attempt_with(
 /// snapshots never overshoot [`MAX_SEND_ATTEMPTS`].
 pub fn count_attempt(dir: &Path, path: &Path, record: &mut PendingReply) -> AttemptOutcome {
     count_attempt_with(dir, path, record, set_unix_mode)
+}
+
+fn canonical_json_prefix(name: &str) -> Option<&str> {
+    let stem = name.strip_suffix(".json")?;
+    let bytes = stem.as_bytes();
+    if bytes.len() <= 33 || bytes[32] != b'-' {
+        return None;
+    }
+    bytes[..32]
+        .iter()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        .then_some(&stem[..32])
+}
+
+#[derive(Clone, Copy)]
+struct RecoveryTarget<'a> {
+    prefix: &'a str,
+    session_key: &'a str,
+}
+
+fn inspect_pinned_entry(
+    dir: &hermes_config::pinned_dir::PinnedDir,
+    entry: &hermes_config::pinned_dir::PinnedDirEntry,
+    target: RecoveryTarget<'_>,
+    is_root: bool,
+) -> bool {
+    use hermes_config::pinned_dir::PinnedEntryKind;
+
+    let Some(name) = entry.name.to_str() else {
+        return true;
+    };
+    if is_root && name == ".lock" {
+        return entry.kind != PinnedEntryKind::RegularFile;
+    }
+    if is_root && name == "recovering" {
+        return false;
+    }
+    if entry.kind != PinnedEntryKind::RegularFile {
+        return true;
+    }
+    let Some(file_prefix) = canonical_json_prefix(name) else {
+        return true;
+    };
+    if file_prefix == target.prefix {
+        return true;
+    }
+    dir.read_regular_file(name)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<PendingReply>(&bytes).ok())
+        .is_none_or(|record| record.session_key == target.session_key)
+}
+
+fn scan_pinned_dir(
+    dir: &hermes_config::pinned_dir::PinnedDir,
+    target: RecoveryTarget<'_>,
+    is_root: bool,
+    list: fn(
+        &hermes_config::pinned_dir::PinnedDir,
+    ) -> std::io::Result<Vec<hermes_config::pinned_dir::PinnedDirEntry>>,
+) -> bool {
+    let Ok(entries) = list(dir) else {
+        return true;
+    };
+    entries
+        .iter()
+        .any(|entry| inspect_pinned_entry(dir, entry, target, is_root))
+}
+
+fn list_pinned_entries(
+    dir: &hermes_config::pinned_dir::PinnedDir,
+) -> std::io::Result<Vec<hermes_config::pinned_dir::PinnedDirEntry>> {
+    dir.list_entries()
+}
+
+fn lock_existing_pinned_dir(
+    dir: &hermes_config::pinned_dir::PinnedDir,
+) -> std::io::Result<Option<std::fs::File>> {
+    dir.lock_existing_regular_file(".lock")
+}
+
+/// Non-destructively report whether `dir` (root or `recovering/`) may hold an
+/// unresolved reply-recovery record for `session_key`.
+///
+/// Read-only and handle-pinned: never creates directories, never calls `chmod`,
+/// treats a missing root or missing `recovering/` directory as clear, opens
+/// `.lock`, `recovering/`, and candidate `.json` files strictly relative to the
+/// pinned directory handle without following symlinks/reparse points, never
+/// deletes or mutates corrupt/ambiguous files, and fails closed (`true`) on
+/// ambiguous records, unsafe paths, lock failure, or enumeration failure.
+///
+/// Single-writer session ownership: in-process turns are fenced by the session
+/// permit, but releasing the lock after this inspection cannot exclude later
+/// writes from an independent external process.
+pub fn has_pending_for_session(dir: &Path, session_key: &str) -> bool {
+    has_pending_for_session_with(
+        dir,
+        session_key,
+        lock_existing_pinned_dir,
+        list_pinned_entries,
+    )
+}
+
+pub(crate) fn has_pending_for_session_with(
+    dir: &Path,
+    session_key: &str,
+    acquire_lock: fn(
+        &hermes_config::pinned_dir::PinnedDir,
+    ) -> std::io::Result<Option<std::fs::File>>,
+    list: fn(
+        &hermes_config::pinned_dir::PinnedDir,
+    ) -> std::io::Result<Vec<hermes_config::pinned_dir::PinnedDirEntry>>,
+) -> bool {
+    let root = match hermes_config::pinned_dir::PinnedDir::open_existing(dir) {
+        Ok(Some(root)) => root,
+        Ok(None) => return false,
+        Err(_) => return true,
+    };
+    let Ok(_lock) = acquire_lock(&root) else {
+        return true;
+    };
+    let prefix = session_key_prefix(session_key);
+    let target = RecoveryTarget {
+        prefix: &prefix,
+        session_key,
+    };
+    if scan_pinned_dir(&root, target, true, list) {
+        return true;
+    }
+    match root.open_child_dir("recovering") {
+        Ok(None) => false,
+        Ok(Some(rec)) => scan_pinned_dir(&rec, target, false, list),
+        Err(_) => true,
+    }
 }
 
 #[cfg(test)]

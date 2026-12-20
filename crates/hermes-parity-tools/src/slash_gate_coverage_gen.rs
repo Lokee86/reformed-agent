@@ -17,53 +17,50 @@ fn run_git(dir: &Path, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-fn make_repo(with_upstream: bool) -> Option<tempfile::TempDir> {
-    let tmp = tempfile::tempdir().ok()?;
+fn make_repo(with_upstream: bool) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().expect("tempdir");
     let root = tmp.path();
     if with_upstream {
-        std::fs::create_dir_all(root.join("hermes_cli")).ok()?;
+        std::fs::create_dir_all(root.join("hermes_cli")).expect("mkdir");
         std::fs::write(
             root.join("hermes_cli/commands.py"),
             "COMMANDS = [\n    CommandDef(\"help\", \"h\"),\n    CommandDef(\"quit\", \"q\"),\n    CommandDef(\"model\", \"m\"),\n]\n",
         )
-        .ok()?;
+        .expect("write");
     }
-    std::fs::create_dir_all(root.join("crates/hermes-cli/src/commands")).ok()?;
+    std::fs::create_dir_all(root.join("crates/hermes-cli/src/commands")).expect("mkdir");
     std::fs::write(
         root.join("crates/hermes-cli/src/commands.rs"),
         "pub const SLASH_COMMANDS: &[&str] = &[\"/help\", \"/extra\"];\n",
     )
-    .ok()?;
+    .expect("write");
     std::fs::write(
         root.join("crates/hermes-cli/src/commands/sub.rs"),
         "// sub module without command table\n",
     )
-    .ok()?;
-    std::fs::write(root.join("README.md"), "readme\n").ok()?;
-    if !run_git(root, &["init", "-q"]) {
-        return None;
-    }
-    if !run_git(root, &["add", "-A"]) {
-        return None;
-    }
-    if !run_git(
-        root,
-        &[
-            "-c",
-            "commit.gpgsign=false",
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-q",
-            "-m",
-            "init",
-        ],
-    ) {
-        return None;
-    }
-    Some(tmp)
+    .expect("write");
+    std::fs::write(root.join("README.md"), "readme\n").expect("write");
+    assert!(run_git(root, &["init", "-q"]), "git init");
+    assert!(run_git(root, &["add", "-A"]), "git add");
+    assert!(
+        run_git(
+            root,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        ),
+        "git commit"
+    );
+    tmp
 }
 
 fn make_args(
@@ -180,9 +177,7 @@ fn fail_writes_report_and_returns_one() {
 
 #[test]
 fn git_helpers_on_real_repo() {
-    let Some(repo) = make_repo(true) else {
-        return;
-    };
+    let repo = make_repo(true);
     let root = repo.path();
     assert!(git_ref_exists(root, "HEAD").unwrap());
     assert!(!git_ref_exists(root, "no-such-ref-xyz").unwrap());
@@ -213,9 +208,7 @@ fn git_helpers_on_real_repo() {
 
 #[test]
 fn run_missing_git_ref_fails() {
-    let Some(repo) = make_repo(true) else {
-        return;
-    };
+    let repo = make_repo(true);
     let out = tempfile::tempdir().unwrap();
     let rp = out.path().join("nested").join("r.json");
     let args = make_args(
@@ -239,9 +232,7 @@ fn run_missing_git_ref_fails() {
 
 #[test]
 fn run_missing_surface_file_fails() {
-    let Some(repo) = make_repo(false) else {
-        return;
-    };
+    let repo = make_repo(false);
     let out = tempfile::tempdir().unwrap();
     let rp = out.path().join("r.json");
     let args = make_args(
@@ -263,9 +254,7 @@ fn run_missing_surface_file_fails() {
 
 #[test]
 fn run_reports_unallowlisted_missing_commands() {
-    let Some(repo) = make_repo(true) else {
-        return;
-    };
+    let repo = make_repo(true);
     write_allowlist(
         repo.path(),
         r#"{"allowed_missing_upstream_commands": ["/model", "/help"]}"#,
@@ -297,9 +286,7 @@ fn run_reports_unallowlisted_missing_commands() {
 
 #[test]
 fn run_passes_with_full_allowlist_and_default_report_path() {
-    let Some(repo) = make_repo(true) else {
-        return;
-    };
+    let repo = make_repo(true);
     write_allowlist(repo.path(), r#"["/model", "/quit"]"#);
     let args = make_args(repo.path(), "HEAD", "", "allow.json", true);
     assert_eq!(run(args).unwrap(), 0);

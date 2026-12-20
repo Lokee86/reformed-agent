@@ -5,8 +5,18 @@ fn gateway_model_resolution_preserves_qualified_models_and_applies_overrides() {
     for (default_model, provider, model, expected) in [
         ("fallback:small", None, None, "fallback:small"),
         ("fallback:small", None, Some("large"), "large"),
-        ("fallback:small", Some("local"), Some("remote:large"), "remote:large"),
-        ("fallback:small", Some("local"), Some("large"), "local:large"),
+        (
+            "fallback:small",
+            Some("local"),
+            Some("remote:large"),
+            "remote:large",
+        ),
+        (
+            "fallback:small",
+            Some("local"),
+            Some("large"),
+            "local:large",
+        ),
         ("fallback:small:v2", Some("local"), None, "local:small:v2"),
         ("small", Some("local"), None, "local:small"),
     ] {
@@ -29,15 +39,24 @@ fn gateway_busy_control_preserves_steers_on_redirect_and_drops_them_on_stop() {
     assert_eq!(control.take_steer(), None);
 
     assert!(control.steer("Keep the headings"));
-    assert_eq!(control.redirect("Show the draft").as_deref(), Some("Keep the headings"));
+    assert_eq!(
+        control.redirect("Show the draft").as_deref(),
+        Some("Keep the headings")
+    );
     assert_eq!(control.take_steer(), None);
-    assert_eq!(interrupt.take_interrupt_graceful(), Some(Some("Show the draft".into())));
+    assert_eq!(
+        interrupt.take_interrupt_graceful(),
+        Some(Some("Show the draft".into()))
+    );
 
     assert!(control.steer("Use short sentences"));
     control.interrupt("Stop");
     assert_eq!(control.take_steer(), None);
     assert!(!control.steer("Queue another change"));
-    assert_eq!(interrupt.take_interrupt_graceful(), Some(Some("Stop".into())));
+    assert_eq!(
+        interrupt.take_interrupt_graceful(),
+        Some(Some("Stop".into()))
+    );
 }
 
 fn enabled_platform() -> PlatformConfig {
@@ -434,6 +453,19 @@ fn access_policies_collect_users_admins_and_wildcards() {
     let s = policies.get("slack").expect("slack policy");
     assert!(s.allowed_users.contains("*"));
     assert!(s.admin_users.is_empty());
+}
+
+#[test]
+fn dm_manager_authorizes_direct_user_allowlist_extra_keys() {
+    let mut config = hermes_config::GatewayConfig::default();
+    let mut platform = enabled_platform();
+    platform.extra.insert(
+        GATEWAY_CONFIG_DIRECT_USER_ALLOWLIST_EXTRA_KEYS[0].to_string(),
+        serde_json::json!(["alice"]),
+    );
+    config.platforms.insert("telegram".to_string(), platform);
+    let dm = build_gateway_dm_manager_with_lookup(&config, |_| None);
+    assert!(dm.is_authorized_for_platform("telegram", "alice"));
 }
 
 #[test]

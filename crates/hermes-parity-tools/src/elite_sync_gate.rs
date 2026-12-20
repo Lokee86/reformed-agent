@@ -249,20 +249,41 @@ pub fn run(args: EliteSyncGateArgs) -> Result<i32, String> {
     let repo_root = resolve_repo_root(&args.repo_root)?;
     require_existing_dir(&repo_root, "repo root")?;
     let report_path = resolve_report_path(&repo_root, &args.report_path, "elite-sync-gate")?;
-    if let Some(parent) = report_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
+    crate::report_io::ensure_parent(&report_path)?;
     let collected = collect_gate_sections(&args, &repo_root, &report_path)?;
     let (gate_ok, passed, total, mut report) =
         build_gate_report(&args, &repo_root, collected.sections, &collected.passed)?;
     write_json_pretty(&report_path, &report, false)?;
     report.set("report_path", Py::from(py::path_str(&report_path)));
-    if args.json {
-        println!("{}", py::dumps(&report, Some(2), false));
+    print_gate_output(args.json, gate_ok, passed, total, &report, &report_path);
+    Ok(if gate_ok { 0 } else { 1 })
+}
+
+fn print_gate_output(
+    json: bool,
+    gate_ok: bool,
+    passed: usize,
+    total: usize,
+    report: &Py,
+    report_path: &Path,
+) {
+    if json {
+        println!("{}", py::dumps(report, Some(2), false));
     } else {
         let status = if gate_ok { "PASSED" } else { "FAILED" };
         println!("[elite-sync-gate] {status} (passed={passed}/{total})");
-        println!("[elite-sync-gate] Report: {}", py::path_str(&report_path));
+        println!("[elite-sync-gate] Report: {}", py::path_str(report_path));
     }
-    Ok(if gate_ok { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn print_gate_output_handles_human_pass_and_fail() {
+        let empty = Py::dict::<&str>([]);
+        print_gate_output(false, true, 2, 2, &empty, Path::new("r.json"));
+        print_gate_output(false, false, 1, 2, &empty, Path::new("r.json"));
+    }
 }

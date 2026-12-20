@@ -1,6 +1,6 @@
 use std::net::SocketAddr;
 use std::os::fd::OwnedFd;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::ConnectInfo;
@@ -21,105 +21,15 @@ pub(crate) use super::roots_refused::{
 pub(crate) use super::roots_refused::{
     blocked_with, normalize_refused_with, trace_path, unresolved_refusal_with, NormalizedRefused,
 };
+pub(crate) use super::sensitive::{
+    sensitive, SENSITIVE_DIRS, SENSITIVE_EXTENSIONS, SENSITIVE_FILES,
+};
 use crate::webapp::api::{ApiError, Caller};
 
 pub(crate) type DevIno = (i128, i128);
 
 pub(crate) fn stat_id(st: &Stat) -> DevIno {
     (i128::from(st.st_dev), i128::from(st.st_ino))
-}
-
-/// Credential file names, matched case-insensitively wherever they sit (upstream's managed-file
-/// list and home credential files, plus this gateway's own secret stores).
-pub(crate) const SENSITIVE_FILES: [&str; 32] = [
-    "auth.json",
-    "auth.lock",
-    "credentials",
-    "config.yaml",
-    ".anthropic_oauth.json",
-    "google_token.json",
-    "google_client_secret.json",
-    "google_oauth_pending.json",
-    "google_oauth.json",
-    "webhook_subscriptions.json",
-    ".op.env",
-    "vault.key",
-    "vault.json.enc",
-    ".netrc",
-    ".npmrc",
-    ".pypirc",
-    ".git-credentials",
-    ".pgpass",
-    ".dockercfg",
-    "id_rsa",
-    "id_ed25519",
-    "id_ecdsa",
-    "id_dsa",
-    "gateway-connections.json",
-    "gateway-connection-tokens.json",
-    "session-token",
-    "cookies",
-    "cookies.sqlite",
-    "logins.json",
-    "key3.db",
-    "key4.db",
-    "login data",
-];
-
-/// Credential folders, matched as consecutive lower-case path components anywhere: browser
-/// profiles (cookies, saved passwords), password stores and keyrings among them.
-pub(crate) const SENSITIVE_DIRS: [&[&str]; 27] = [
-    &[".ssh"],
-    &[".aws"],
-    &[".gnupg"],
-    &[".kube"],
-    &[".docker"],
-    &[".azure"],
-    &[".config", "gh"],
-    &[".config", "gcloud"],
-    &["mcp-tokens"],
-    &["whatsapp", "session"],
-    &[".mozilla"],
-    &[".password-store"],
-    &[".local", "share", "keyrings"],
-    &[".config", "google-chrome"],
-    &[".config", "chromium"],
-    &[".config", "bravesoftware"],
-    &[".config", "microsoft-edge"],
-    &[".config", "vivaldi"],
-    &[".config", "opera"],
-    &["library", "cookies"],
-    &["library", "keychains"],
-    &["library", "safari"],
-    &["library", "application support", "google"],
-    &["library", "application support", "chromium"],
-    &["library", "application support", "bravesoftware"],
-    &["library", "application support", "microsoft edge"],
-    &["library", "application support", "firefox"],
-];
-
-pub(crate) fn sensitive(path: &Path) -> bool {
-    let parts: Vec<String> = path
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(n) => Some(n.to_string_lossy().to_lowercase()),
-            _ => None,
-        })
-        .collect();
-    let Some(name) = parts.last() else {
-        return false;
-    };
-    let env_sensitive = parts.iter().enumerate().any(|(idx, part)| {
-        part.starts_with(".env") && !(idx + 1 == parts.len() && part == ".env.example")
-    });
-    if env_sensitive || SENSITIVE_FILES.contains(&name.as_str()) {
-        return true;
-    }
-    SENSITIVE_DIRS.iter().any(|seq| {
-        parts
-            .windows(seq.len())
-            .any(|w| w.iter().zip(seq.iter()).all(|(a, b)| a == b))
-    })
 }
 
 #[derive(Debug, PartialEq)]

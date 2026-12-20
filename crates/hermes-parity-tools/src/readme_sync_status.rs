@@ -342,9 +342,12 @@ mod tests {
         fs::create_dir(&reports).unwrap();
         fs::write(
             reports.join("upstream-sync-2026-01-02.txt"),
-            "origin_sha: fixture-origin\n",
+            "origin_sha: fixture-origin\nbad key: ignored\nplain line without colon\n",
         )
         .unwrap();
+        assert!(
+            replace_or_insert_block(&format!("{END_MARKER}\n{BEGIN_MARKER}"), "X").contains("X")
+        );
         fs::write(
             root.join("workstream.json"),
             r#"{"upstream_ref":"refs/heads/fixture","upstream_sha":"test-sha","generated_at_utc":"2026-01-02T03:04:05Z"}"#,

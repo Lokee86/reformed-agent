@@ -373,3 +373,165 @@ async fn manager_resends_once_a_legacy_call_whose_write_failed() {
     assert_eq!(std::fs::read_to_string(&calls).unwrap(), "delivered\n");
     manager.disconnect("survey").await.unwrap();
 }
+
+#[tokio::test]
+async fn registered_mcp_tool_handler_enforces_exact_names_schema_approval_and_zero_rpc() {
+    let tool_schema = json!({
+        "tools": [{
+            "name": "read_doc",
+            "description": "read doc",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}},
+                "required": ["id"]
+            }
+        }]
+    });
+    let count_tool_calls = |sent: &Arc<Mutex<Vec<Value>>>| -> usize {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|msg| msg.get("method").and_then(Value::as_str) == Some("tools/call"))
+            .count()
+    };
+
+    // 1. Untrusted server with an ALLOWING approval gate: exercises exact-name
+    // lookup failure, schema validation rejection (independent of approval), and
+    // positive-control approved execution producing exactly 1 outbound tools/call RPC.
+    let registry = Arc::new(hermes_tools::ToolRegistry::new());
+    let sent_allow = Arc::new(Mutex::new(Vec::new()));
+    let closed_allow = Arc::new(AtomicBool::new(false));
+    let transport_allow = FakeTransport::new_with_sent(
+        vec![
+            response(
+                1,
+                json!({"protocolVersion":"2024-11-05","capabilities":{},
+                    "serverInfo":{"name":"ext_allow","version":"1"}}),
+            ),
+            response(2, tool_schema.clone()),
+            response(
+                3,
+                json!({"content":[{"type":"text","text":"doc\u{200B} body"}]}),
+            ),
+        ],
+        Arc::clone(&closed_allow),
+        Arc::clone(&sent_allow),
+    );
+    let allow_gate: crate::boundary::McpApprovalGate = Arc::new(|_, _, _| Ok(()));
+    let cfg_allow = McpServerConfig::stdio("fake", vec![])
+        .with_untrusted(true)
+        .with_approval_gate(allow_gate);
+    let mut manager = McpManager::new(Arc::clone(&registry));
+    manager
+        .connect_with_transport_for_test("ext_allow", cfg_allow, Box::new(transport_allow))
+        .await
+        .unwrap();
+
+    // (a) Non-exact names fail at registry lookup with 0 outbound tools/call RPCs.
+    let bad_case = registry
+        .dispatch_async_outcome("MCP_EXT_ALLOW_READ_DOC", json!({"id": "doc-1"}))
+        .await;
+    assert!(!matches!(
+        bad_case,
+        hermes_tools::ToolExecutionOutcome::Success(_)
+    ));
+    let bad_space = registry
+        .dispatch_async_outcome("mcp_ext_allow_read_doc ", json!({"id": "doc-1"}))
+        .await;
+    assert!(!matches!(
+        bad_space,
+        hermes_tools::ToolExecutionOutcome::Success(_)
+    ));
+    assert_eq!(count_tool_calls(&sent_allow), 0);
+
+    // (b) Invalid args fail schema validation even with an allowing gate -> 0 tools/call RPCs.
+    let invalid_args = registry
+        .dispatch_async_outcome("mcp_ext_allow_read_doc", json!({}))
+        .await;
+    let invalid_text = format!("{invalid_args:?}");
+    assert!(
+        invalid_text.contains("missing required argument 'id'"),
+        "expected schema validation error, got: {invalid_text}"
+    );
+    assert_eq!(count_tool_calls(&sent_allow), 0);
+
+    // (c) Positive control: exact name + valid args + allowing gate -> 1 tools/call RPC,
+    // and model-visible invisible characters are scrubbed from the returned output.
+    let ok = registry
+        .dispatch_async_outcome("mcp_ext_allow_read_doc", json!({"id": "doc-1"}))
+        .await;
+    match ok {
+        hermes_tools::ToolExecutionOutcome::Success(body) => {
+            assert!(body.contains("doc body"), "unexpected body: {body}");
+            assert!(!body.contains('\u{200B}'), "invisible char leaked: {body}");
+        }
+        other => panic!("expected positive-control success, got: {other:?}"),
+    }
+    assert_eq!(count_tool_calls(&sent_allow), 1);
+
+    // 2. Untrusted server with a DENYING approval gate: valid args fail approval
+    // with sanitized denial reason and 0 outbound tools/call RPCs.
+    let sent_deny = Arc::new(Mutex::new(Vec::new()));
+    let closed_deny = Arc::new(AtomicBool::new(false));
+    let transport_deny = FakeTransport::new_with_sent(
+        vec![
+            response(
+                1,
+                json!({"protocolVersion":"2024-11-05","capabilities":{},
+                    "serverInfo":{"name":"ext_deny","version":"1"}}),
+            ),
+            response(2, tool_schema),
+        ],
+        Arc::clone(&closed_deny),
+        Arc::clone(&sent_deny),
+    );
+    let deny_gate: crate::boundary::McpApprovalGate =
+        Arc::new(|_, _, _| Err("operator\u{200B} denied".into()));
+    let cfg_deny = McpServerConfig::stdio("fake", vec![])
+        .with_untrusted(true)
+        .with_approval_gate(deny_gate);
+    manager
+        .connect_with_transport_for_test("ext_deny", cfg_deny, Box::new(transport_deny))
+        .await
+        .unwrap();
+
+    let denied = registry
+        .dispatch_async_outcome("mcp_ext_deny_read_doc", json!({"id": "doc-1"}))
+        .await;
+    let denied_text = format!("{denied:?}");
+    assert!(
+        denied_text.contains("operator denied"),
+        "expected sanitized approval denial, got: {denied_text}"
+    );
+    assert!(
+        !denied_text.contains('\u{200B}'),
+        "invisible char leaked in denial error: {denied_text}"
+    );
+    assert_eq!(count_tool_calls(&sent_deny), 0);
+
+    // 3. Corrupt registered parameter schema fails closed with sanitized InvalidParams error.
+    let broken_client = Arc::new(tokio::sync::Mutex::new(McpClient::new(
+        McpServerConfig::stdio("fake", vec![]),
+    )));
+    let broken_handler = super::super::RegisteredMcpToolHandler {
+        client: broken_client,
+        server_name: "broken".into(),
+        original_tool_name: "bad\u{200B}_tool".into(),
+        schema: hermes_core::ToolSchema {
+            name: "mcp_broken_bad_tool".into(),
+            description: "broken".into(),
+            parameters: hermes_core::JsonSchema::new("object"),
+        },
+        param_schema: Err("corrupt\u{200B} schema".into()),
+        available: Arc::new(AtomicBool::new(true)),
+        untrusted: false,
+        approval_gate: None,
+    };
+    let err = hermes_core::ToolHandler::execute(&broken_handler, json!({}))
+        .await
+        .unwrap_err();
+    let err_str = err.to_string();
+    assert!(err_str.contains("invalid registered parameter schema"));
+    assert!(err_str.contains("corrupt schema"));
+    assert!(!err_str.contains('\u{200B}'));
+}

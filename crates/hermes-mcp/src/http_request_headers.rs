@@ -283,4 +283,115 @@ mod tests {
         let schema = json!({"examples":[{"x-mcp-header":"just example data"}]});
         assert!(ParameterHeader::from_schema(&schema).unwrap().is_empty());
     }
+
+    #[test]
+    fn schema_traversal_limits_and_primitive_header_encoding() {
+        let traversed = json!({
+            "additionalProperties": false,
+            "items": [{"type": "string"}],
+            "allOf": [{"type": "string"}],
+            "$defs": {"sub": {"type": "string"}},
+            "properties": {
+                "count": {"type": "integer", "x-mcp-header": "count"},
+                "flag": {"type": "boolean", "x-mcp-header": "flag"},
+                "off": {"type": "boolean", "x-mcp-header": "off"},
+                "opt": {"type": "string", "x-mcp-header": "opt"}
+            }
+        });
+        let annotations = ParameterHeader::from_schema(&traversed).unwrap();
+        assert_eq!(annotations.len(), 4);
+
+        let bad_items = json!({"items": [{"type": "string", "x-mcp-header": "nested"}]});
+        assert!(ParameterHeader::from_schema(&bad_items).is_err());
+
+        let mut many = serde_json::Map::new();
+        for idx in 0..=MAX_HEADER_COUNT {
+            many.insert(
+                format!("p{idx}"),
+                json!({"type": "string", "x-mcp-header": format!("h{idx}")}),
+            );
+        }
+        assert!(ParameterHeader::from_schema(&json!({"properties": many})).is_err());
+
+        let mut headers = HeaderMap::new();
+        let valid_msg = json!({
+            "method": "tools/call",
+            "params": {
+                "name": "demo",
+                "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-01-01"},
+                "arguments": {"count": 42, "flag": true, "off": false, "opt": null}
+            }
+        });
+        add_protocol_headers(&mut headers, &valid_msg, &annotations).unwrap();
+        assert_eq!(headers.get("mcp-param-count").unwrap(), "42");
+        assert_eq!(headers.get("mcp-param-flag").unwrap(), "true");
+        assert_eq!(headers.get("mcp-param-off").unwrap(), "false");
+        assert!(headers.get("mcp-param-opt").is_none());
+
+        for bad_args in [
+            json!({"count": i64::MAX}),
+            json!({"count": "not-an-int"}),
+            json!({"flag": "not-a-bool"}),
+        ] {
+            let mut h = HeaderMap::new();
+            let msg = json!({
+                "method": "tools/call",
+                "params": {
+                    "name": "demo",
+                    "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-01-01"},
+                    "arguments": bad_args
+                }
+            });
+            assert!(matches!(
+                add_protocol_headers(&mut h, &msg, &annotations),
+                Err(McpError::InvalidParams(_))
+            ));
+        }
+
+        assert!(matches!(
+            encode_value(&"a".repeat(MAX_HEADER_BYTES + 1)),
+            Err(McpError::InvalidParams(_))
+        ));
+
+        let mut missing_ver = HeaderMap::new();
+        assert!(matches!(
+            add_protocol_headers(
+                &mut missing_ver,
+                &json!({"method": "ping", "params": {}}),
+                &[]
+            ),
+            Err(McpError::InvalidParams(_))
+        ));
+
+        let mut missing_name = HeaderMap::new();
+        assert!(matches!(
+            add_protocol_headers(
+                &mut missing_name,
+                &json!({
+                    "method": "tools/call",
+                    "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-01-01"}}
+                }),
+                &[]
+            ),
+            Err(McpError::InvalidParams(_))
+        ));
+
+        let mut crowded = HeaderMap::new();
+        for idx in 0..MAX_HEADER_COUNT {
+            let name = HeaderName::from_bytes(format!("x-extra-{idx}").as_bytes()).unwrap();
+            crowded.insert(name, HeaderValue::from_static("1"));
+        }
+        assert!(matches!(
+            add_protocol_headers(&mut crowded, &valid_msg, &[]),
+            Err(McpError::InvalidParams(_))
+        ));
+
+        assert!(protocol_owned_header(&HeaderName::from_static(
+            "mcp-method"
+        )));
+        assert!(protocol_owned_header(&HeaderName::from_static(
+            "content-type"
+        )));
+        assert!(!protocol_owned_header(&HeaderName::from_static("x-custom")));
+    }
 }

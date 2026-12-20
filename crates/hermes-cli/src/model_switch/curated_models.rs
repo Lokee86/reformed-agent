@@ -7,6 +7,7 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
             "moonshotai/kimi-k2.6",
             "anthropic/claude-opus-4.7",
             "openai/gpt-5.4",
+            "deepseek/deepseek-v4.1-flash-1214",
             "nvidia/nemotron-3.5-lightning:free",
             "tencent/hy3-preview",
             "amazon/ergo-1.0",
@@ -35,6 +36,7 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
             "qwen/qwen3.6-max-preview-20260420",
             "qwen/qwen3.6-max-preview",
             "deepseek/deepseek-v4-pro",
+            "deepseek/deepseek-v4.1-flash-1214",
             "moonshotai/kimi-k2.6",
             "nousresearch/hermes-3-llama-3.1-405b",
             "nousresearch/hermes-4-405b",
@@ -134,7 +136,41 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
         "mistral",
         &["mistral-small", "mistral-large", "pixtral-large-latest"],
     ),
-    ("togetherai", &["meta-llama/Llama-4-Maverick-17B"]),
+    // Upstream Together provider plugin's fallback models.
+    (
+        "together",
+        &[
+            "deepseek-ai/DeepSeek-V4.1-Flash",
+            "moonshotai/Kimi-K3",
+            "zai-org/GLM-5.3",
+            "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8",
+            "openai/gpt-oss-120b",
+        ],
+    ),
+    // Upstream Reka provider plugin's bundled agent models, in picker order.
+    (
+        "reka",
+        &["qwen3.8-27b", "glm5.3-flash", "deepseek41-flash", "qwen3.6-27b"],
+    ),
+    // Upstream's CoreWeave plugin bundles no models: the picker lists the
+    // account's live catalogue only.
+    ("coreweave", &[]),
+    // Upstream bf16.ai provider plugin's fallback models (1M context, 131K output).
+    (
+        "bf16",
+        &[
+            "deepseek/deepseek-v4.1-flash-uncensored",
+            "deepseek/deepseek-v4.1-flash-uncensored-fast",
+            "qwen/qwen4-35b-a3b-uncensored",
+            "zai-org/glm-5.3-flash-uncensored",
+            "zai-org/glm-5.3-uncensored",
+            "moonshotai/kimi-k3.1-pro-uncensored",
+            "bf16/auto",
+            "bf16/auto:fast",
+            "bf16/auto:coding",
+            "bf16/auto:reasoning",
+        ],
+    ),
     ("cohere", &["command-a", "command-r7b"]),
     (
         "perplexity",

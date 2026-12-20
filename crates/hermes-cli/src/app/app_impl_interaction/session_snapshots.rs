@@ -282,6 +282,8 @@ impl App {
                 "Session names of the form '{ONESHOT_SESSION_ID_PREFIX}<uuid>' are reserved for one-shot runs."
             )));
         }
+        let store = SessionPersistence::new(&self.state_root);
+        let _saving = store.lock_for_snapshot_save()?;
         let path = write_session_snapshot(
             &self.state_root,
             stem,
@@ -290,16 +292,14 @@ impl App {
             &self.messages,
         )?;
         if name_override.is_none() && !self.messages.is_empty() {
-            if let Err(err) = SessionPersistence::new(&self.state_root)
-                .persist_session_after_compression(
-                    &self.session_id,
-                    compressed,
-                    &self.messages,
-                    Some(&self.current_model),
-                    None,
-                    None,
-                )
-            {
+            if let Err(err) = store.persist_session_after_compression(
+                &self.session_id,
+                compressed,
+                &self.messages,
+                Some(&self.current_model),
+                None,
+                None,
+            ) {
                 tracing::warn!(
                     "session {} not written to sessions.db: {}",
                     self.session_id,
@@ -397,7 +397,9 @@ pub fn save_oneshot_session(
     compressed: &[Vec<hermes_core::Message>],
 ) -> Result<bool, AgentError> {
     let session_id = format!("{ONESHOT_SESSION_ID_PREFIX}{}", Uuid::new_v4());
-    SessionPersistence::new(state_root).persist_session_after_compression(
+    let store = SessionPersistence::new(state_root);
+    let _saving = store.lock_for_snapshot_save()?;
+    store.persist_session_after_compression(
         &session_id,
         compressed,
         messages,
@@ -422,6 +424,6 @@ pub fn save_oneshot_session(
     Ok(path.exists())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "session_snapshots_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_interaction_session_snapshots;

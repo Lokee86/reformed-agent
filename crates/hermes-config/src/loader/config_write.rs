@@ -1,16 +1,15 @@
-/// Serialize `GatewayConfig` to YAML. Creates parent directories. Omits `home_dir` from output.
+/// Replace the whole document with `GatewayConfig`, omitting `home_dir`.
+/// For read-modify-write operations use [`UserConfigEdit`] to preserve unknown
+/// fields and detect another writer between reading and saving.
 pub fn save_config_yaml(path: &Path, config: &GatewayConfig) -> Result<(), ConfigError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(io_to_config_error)?;
-    }
     let mut to_save = config.clone();
     to_save.home_dir = None;
     let yaml = serde_yaml::to_string(&to_save)
         .map(|yaml| normalize_yaml_sequence_indent(&yaml))
         .map_err(yaml_to_config_error)?;
-    atomic_write_bytes(path, yaml.as_bytes())?;
-    secure_config_file(path)?;
-    Ok(())
+    // The file may have changed since this typed configuration was loaded.
+    let (update, _) = config_update::Update::open(path)?;
+    update.replace(Some(&yaml))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +69,7 @@ pub fn set_user_config_value(
     let config_path = home_dir.join("config.yaml");
     let env_path = home_dir.join(".env");
     let bridge_env_key = config_env_bridge_key(key);
-    let env_key = config_key_routes_to_env(key).or_else(|| bridge_env_key.clone());
+    let mut env_key = config_key_routes_to_env(key).or_else(|| bridge_env_key.clone());
     let writes_config = bridge_env_key.is_some() || env_key.is_none();
     if let Some(env_key) = env_key.as_deref().filter(|k| !env_name_writable(k)) {
         return Err(ConfigError::ValidationError(format!(
@@ -87,11 +86,28 @@ pub fn set_user_config_value(
     };
 
     if writes_config {
-        let mut root = load_user_config_yaml_value(&config_path)?;
-        set_yaml_path(&mut root, &split_config_key(key), scalar_yaml_value(value))?;
-        validate_user_config_value(&root)?;
-        atomic_yaml_write(&config_path, &root, None)?;
-        secure_config_file(&config_path)?;
+        let (update, mut root) = config_update::Update::open(&config_path)?;
+        // Only the nested setting is bridged. A literal top-level key with
+        // the same spelling must not change the terminal, web or display.
+        if key.contains('.') && root.get(key).is_some() {
+            env_key = None;
+        }
+        // A profile that does not validate yet has no routes to compare.
+        let before = validate_user_config_value(&root).ok();
+        let changed = config_path::set_yaml_path(&mut root, key, scalar_yaml_value(value))?;
+        if let (Some(before), true) = (before, changed) {
+            let after = validate_user_config_value(&root)?;
+            config_update::check_provider_routes(&before, &after).map_err(|_| {
+                ConfigError::ValidationError(format!(
+                    "{key} would send a saved provider credential to another destination; \
+                     remove the credential from {} first, then set the key again",
+                    config_path.display()
+                ))
+            })?;
+        }
+        update.save(&root, changed)?;
+        // The change may be `display.language`.
+        crate::i18n::reset_language_cache(home_dir);
         result.config_path = Some(config_path);
         result.config_key = Some(key.to_string());
     }
@@ -228,20 +244,6 @@ fn config_env_bridge_key(key: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn split_config_key(key: &str) -> Vec<String> {
-    key.split('.')
-        .filter(|part| !part.is_empty())
-        .enumerate()
-        .map(|(index, part)| {
-            if index == 0 && part == "llm" {
-                "llm_providers".to_string()
-            } else {
-                part.to_string()
-            }
-        })
-        .collect()
-}
-
 fn scalar_yaml_value(value: &str) -> serde_yaml::Value {
     if value.is_empty() {
         return serde_yaml::Value::String(String::new());
@@ -258,18 +260,23 @@ fn scalar_yaml_value(value: &str) -> serde_yaml::Value {
     serde_yaml::Value::String(value.to_string())
 }
 
-fn load_user_config_yaml_value(path: &Path) -> Result<serde_yaml::Value, ConfigError> {
-    if !path.exists() {
+/// Always check the file being edited. An ignored layer or recovered settings
+/// cannot establish that it is safe to replace the on-disk document.
+fn editable_config(path: &Path, text: &str) -> Result<serde_yaml::Value, ConfigError> {
+    let Some((map, original)) = parse_config_views(path, text).map_err(ConfigError::ParseError)? else {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
+    };
+    let emitted = serde_yaml::to_string(&map).map_err(yaml_to_config_error)?;
+    if config_json(path, &emitted).map_err(ConfigError::ParseError)? != original {
+        return Err(ConfigError::ValidationError(format!(
+            "Cannot save {} without changing YAML keys or values",
+            path.display()
+        )));
     }
-    let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
-    if contents.trim().is_empty() {
-        return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
-    }
-    serde_yaml::from_str(&contents).map_err(yaml_to_config_error)
+    Ok(serde_yaml::Value::Mapping(map))
 }
 
-fn validate_user_config_value(root: &serde_yaml::Value) -> Result<(), ConfigError> {
+fn validate_user_config_value(root: &serde_yaml::Value) -> Result<GatewayConfig, ConfigError> {
     let mut normalized = root.clone();
     if let serde_yaml::Value::Mapping(ref mut m) = normalized {
         crate::python_yaml_compat::normalize_config_yaml_root(m);
@@ -280,74 +287,8 @@ fn validate_user_config_value(root: &serde_yaml::Value) -> Result<(), ConfigErro
         serde_yaml::from_value(normalized).map_err(yaml_to_config_error)?;
     normalize_platform_aliases(&mut cfg);
     normalize_provider_secrets(&mut cfg);
-    validate_config(&cfg)
-}
-
-fn set_yaml_path(
-    current: &mut serde_yaml::Value,
-    parts: &[String],
-    new_value: serde_yaml::Value,
-) -> Result<(), ConfigError> {
-    if parts.is_empty() {
-        *current = new_value;
-        return Ok(());
-    }
-
-    let head = parts[0].as_str();
-    let tail = &parts[1..];
-    if let Ok(index) = head.parse::<usize>() {
-        ensure_sequence(current);
-        let serde_yaml::Value::Sequence(seq) = current else {
-            unreachable!("ensure_sequence always leaves a sequence")
-        };
-        while seq.len() <= index {
-            seq.push(default_container_for(tail));
-        }
-        if tail.is_empty() {
-            seq[index] = new_value;
-        } else {
-            set_yaml_path(&mut seq[index], tail, new_value)?;
-        }
-        return Ok(());
-    }
-
-    ensure_mapping(current);
-    let serde_yaml::Value::Mapping(map) = current else {
-        unreachable!("ensure_mapping always leaves a mapping")
-    };
-    let key = serde_yaml::Value::String(head.to_string());
-    if tail.is_empty() {
-        map.insert(key, new_value);
-    } else {
-        let entry = map
-            .entry(key)
-            .or_insert_with(|| default_container_for(tail));
-        set_yaml_path(entry, tail, new_value)?;
-    }
-    Ok(())
-}
-
-fn ensure_mapping(value: &mut serde_yaml::Value) {
-    if !matches!(value, serde_yaml::Value::Mapping(_)) {
-        *value = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
-    }
-}
-
-fn ensure_sequence(value: &mut serde_yaml::Value) {
-    if !matches!(value, serde_yaml::Value::Sequence(_)) {
-        *value = serde_yaml::Value::Sequence(Vec::new());
-    }
-}
-
-fn default_container_for(tail: &[String]) -> serde_yaml::Value {
-    if tail
-        .first()
-        .is_some_and(|part| part.parse::<usize>().is_ok())
-    {
-        serde_yaml::Value::Sequence(Vec::new())
-    } else {
-        serde_yaml::Value::Mapping(serde_yaml::Mapping::new())
-    }
+    validate_config(&cfg)?;
+    Ok(cfg)
 }
 
 fn save_env_key_value(path: &Path, key: &str, value: &str) -> Result<(), ConfigError> {
@@ -423,27 +364,94 @@ pub fn is_env_name(key: &str) -> bool {
 /// `hermes_constants.py` `LAUNCH_ONLY_ENV_KEYS`).
 const ENV_WRITE_DENY_PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_CONFIG_"];
 const ENV_WRITE_DENYLIST: &[&str] = &[
-    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE", "PYTHONEXECUTABLE",
-    "PYTHONNOUSERSITE", "PYTHONBREAKPOINT", "PYTHONCASEOK", "NODE_OPTIONS", "NODE_PATH",
-    "PERL5OPT", "PERL5LIB", "PERLLIB", "RUBYOPT", "RUBYLIB", "CLASSPATH", "JAVA_TOOL_OPTIONS",
-    "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "GOFLAGS", "RUSTFLAGS", "PATH", "SHELL", "BROWSER",
-    "EDITOR", "VISUAL", "PAGER", "MANPAGER", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_SHELL",
-    "GIT_SSH", "GIT_ASKPASS", "SSH_ASKPASS", "SUDO_ASKPASS", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
-    "GIT_PAGER", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "GIT_DIR",
-    "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "VIMINIT", "EXINIT", "HERMES_HOME", "REFORMED_AGENT_HOME",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "PYTHONUSERBASE",
+    "PYTHONEXECUTABLE",
+    "PYTHONNOUSERSITE",
+    "PYTHONBREAKPOINT",
+    "PYTHONCASEOK",
+    "NODE_OPTIONS",
+    "NODE_PATH",
+    "PERL5OPT",
+    "PERL5LIB",
+    "PERLLIB",
+    "RUBYOPT",
+    "RUBYLIB",
+    "CLASSPATH",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "GOFLAGS",
+    "RUSTFLAGS",
+    "PATH",
+    "SHELL",
+    "BROWSER",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "MANPAGER",
+    "GIT_SSH_COMMAND",
+    "GIT_EXEC_PATH",
+    "GIT_SHELL",
+    "GIT_SSH",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "SUDO_ASKPASS",
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_PAGER",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PROXY_COMMAND",
+    "GIT_TEMPLATE_DIR",
+    "GIT_DIR",
+    "BASH_ENV",
+    "ENV",
+    "ZDOTDIR",
+    "PROMPT_COMMAND",
+    "VIMINIT",
+    "EXINIT",
+    "HERMES_HOME",
+    "REFORMED_AGENT_HOME",
     "HERMES_AGENT_ULTRA_HOME",
-    "HERMES_PROFILE", "HERMES_CONFIG", "HERMES_ENV", "HERMES_CONFIG_PATH", "HERMES_ENV_PATH",
-    "HERMES_OPTIONAL_MCPS", "HERMES_YOLO_MODE", "HERMES_ACCEPT_HOOKS", "HERMES_REDACT_SECRETS",
-    "HERMES_INTERACTIVE", "HERMES_EXEC_ASK", "HERMES_GATEWAY_SESSION", "HERMES_CRON_SESSION",
-    "HERMES_SINGLE_QUERY_SESSION", "HERMES_SESSION_KEY", "HERMES_SESSION_PLATFORM",
-    "HERMES_MANAGED_DIR", "GATEWAY_STATUS_REPORT_URL", "HERMES_INSTALL_STATE_DIR",
+    "HERMES_PROFILE",
+    "HERMES_CONFIG",
+    "HERMES_ENV",
+    "HERMES_CONFIG_PATH",
+    "HERMES_ENV_PATH",
+    "HERMES_OPTIONAL_MCPS",
+    "HERMES_YOLO_MODE",
+    "HERMES_ACCEPT_HOOKS",
+    "HERMES_REDACT_SECRETS",
+    "HERMES_INTERACTIVE",
+    "HERMES_EXEC_ASK",
+    "HERMES_GATEWAY_SESSION",
+    "HERMES_CRON_SESSION",
+    "HERMES_SINGLE_QUERY_SESSION",
+    "HERMES_SESSION_KEY",
+    "HERMES_SESSION_PLATFORM",
+    "HERMES_MANAGED_DIR",
+    "GATEWAY_STATUS_REPORT_URL",
+    "HERMES_INSTALL_STATE_DIR",
     // Upstream's launch denylist (`env_writer_launch_denylist`): what a launch runs. Upstream
     // builds it from its provider registry; here the `copilot-acp` route, the `hermes`
     // wrapper and the tool, cron, SLO, doctor and Matrix commands read fixed names.
-    "HERMES_COPILOT_ACP_COMMAND", "COPILOT_CLI_PATH", "HERMES_COPILOT_ACP_ARGS", "REFORMED_AGENT_BIN",
-    "HERMES_CUA_DRIVER_CMD", "PIPER_BINARY", "SINGULARITY_BINARY", "HERMES_CRON_SCRIPT_SHELL",
-    "HERMES_CRON_PYTHON", "PYTHON", "HERMES_SLO_CHECK_CMD", "HERMES_SLO_ROLLBACK_CMD",
-    "HERMES_ELITE_GATE_CMD", "HERMES_MATRIX_DECRYPT_FFI_COMMAND", "HERMES_MATRIX_DECRYPT_FFI_ARGS",
+    "HERMES_COPILOT_ACP_COMMAND",
+    "COPILOT_CLI_PATH",
+    "HERMES_COPILOT_ACP_ARGS",
+    "REFORMED_AGENT_BIN",
+    "HERMES_CUA_DRIVER_CMD",
+    "PIPER_BINARY",
+    "SINGULARITY_BINARY",
+    "HERMES_CRON_SCRIPT_SHELL",
+    "HERMES_CRON_PYTHON",
+    "PYTHON",
+    "HERMES_SLO_CHECK_CMD",
+    "HERMES_SLO_ROLLBACK_CMD",
+    "HERMES_ELITE_GATE_CMD",
+    "HERMES_MATRIX_DECRYPT_FFI_COMMAND",
+    "HERMES_MATRIX_DECRYPT_FFI_ARGS",
 ];
 
 /// `name` as this platform's environment compares it: upper-cased on Windows, whose variable
@@ -470,7 +478,9 @@ fn env_name_writable_on(key: &str, ignores_case: bool) -> bool {
     let policy = env_name_key_on(key, ignores_case);
     is_env_name(key)
         && !(policy.starts_with("HERMES_") && policy.ends_with("_BIN"))
-        && !ENV_WRITE_DENY_PREFIXES.iter().any(|p| policy.starts_with(p))
+        && !ENV_WRITE_DENY_PREFIXES
+            .iter()
+            .any(|p| policy.starts_with(p))
         && !ENV_WRITE_DENYLIST.contains(&policy.as_str())
         && !startup_only_on(key, ignores_case)
 }
@@ -480,7 +490,11 @@ fn env_name_writable_on(key: &str, ignores_case: bool) -> bool {
 /// ([`env_name_writable`]) or a value that would not read back as itself
 /// ([`env_value_round_trips`]) is refused before anything is written. Gives whether the file
 /// changed: removing an absent key writes nothing.
-pub fn set_env_file_value(path: &Path, key: &str, value: Option<&str>) -> Result<bool, ConfigError> {
+pub fn set_env_file_value(
+    path: &Path,
+    key: &str,
+    value: Option<&str>,
+) -> Result<bool, ConfigError> {
     if !env_name_writable(key) {
         return Err(ConfigError::ValidationError(
             "a .env key must be a variable name ([A-Za-z_][A-Za-z0-9_]*) that does not steer \
@@ -508,11 +522,7 @@ pub fn set_env_file_value(path: &Path, key: &str, value: Option<&str>) -> Result
 /// administrator-pinned managed `.env` over everything, never a [`STARTUP_ONLY_ENV`] key. The
 /// home and project files are sanitised first, as at start-up.
 pub fn dotenv_values_in(home: &Path) -> std::collections::BTreeMap<String, String> {
-    fn read(
-        path: &Path,
-        values: &mut std::collections::BTreeMap<String, String>,
-        fill_only: bool,
-    ) {
+    fn read(path: &Path, values: &mut std::collections::BTreeMap<String, String>, fill_only: bool) {
         let Ok(contents) = std::fs::read_to_string(path) else {
             return;
         };

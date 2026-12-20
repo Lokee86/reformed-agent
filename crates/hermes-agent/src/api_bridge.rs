@@ -21,8 +21,9 @@ use hermes_core::{
 
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider::{
-    build_provider_http_client, codex_cloudflare_headers, is_openai_dynamic_model_alias,
-    OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
+    build_provider_http_client_with_policy, build_same_origin_provider_http_client,
+    codex_cloudflare_headers, format_reqwest_error, is_openai_dynamic_model_alias,
+    HttpTransportPolicy, OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
 };
 use crate::rate_limit::RateLimitTracker;
 use crate::sse_buffer::SseEvents;
@@ -49,6 +50,7 @@ pub struct CodexProvider {
     chatgpt_codex_backend: bool,
     client: Client,
     request_timeout: Option<Duration>,
+    transport_policy: HttpTransportPolicy,
     pub rate_limiter: Option<Arc<RateLimitTracker>>,
     pub credential_pool: Option<Arc<CredentialPool>>,
     /// The credential that replaced `api_key` after a refresh, shared by clones.
@@ -66,8 +68,9 @@ impl CodexProvider {
             model: "codex-mini-latest".to_string(),
             headers: Vec::new(),
             chatgpt_codex_backend: false,
-            client: build_provider_http_client(request_timeout),
+            client: build_same_origin_provider_http_client(request_timeout),
             request_timeout,
+            transport_policy: HttpTransportPolicy::SameOriginRedirect,
             rate_limiter: None,
             credential_pool: None,
             replaced_api_key: ReplacedKey::default(),
@@ -98,8 +101,24 @@ impl CodexProvider {
 
     pub fn with_optional_request_timeout_seconds(mut self, seconds: Option<f64>) -> Self {
         self.request_timeout = request_timeout_duration(seconds);
-        self.client = build_provider_http_client(self.request_timeout);
+        if let Ok(client) =
+            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)
+        {
+            self.client = client;
+        }
         self
+    }
+
+    /// Apply a transport-level isolation policy (e.g. `LocalOnly`, `NoRedirect`,
+    /// or explicit `Default` opt-out).
+    pub fn with_transport_policy(
+        mut self,
+        policy: HttpTransportPolicy,
+    ) -> Result<Self, AgentError> {
+        self.transport_policy = policy;
+        self.client =
+            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)?;
+        Ok(self)
     }
 
     pub fn with_request_timeout_seconds(self, seconds: f64) -> Self {
@@ -499,12 +518,13 @@ impl CodexProvider {
             }
         }
 
-        if let Some(response) = completed_response {
-            if let Ok(parsed) = Self::parse_response(&response) {
-                if parsed.message.content.is_some() || parsed.message.tool_calls.is_some() {
-                    return Ok(parsed);
-                }
-            }
+        if let Some(parsed) = completed_response
+            .and_then(|response| Self::parse_response(&response).ok())
+            .filter(|parsed| {
+                parsed.message.content.is_some() || parsed.message.tool_calls.is_some()
+            })
+        {
+            return Ok(parsed);
         }
 
         Ok(LlmResponse {
@@ -574,7 +594,9 @@ impl LlmProvider for CodexProvider {
             .request_builder(&url, &api_key, &body)
             .send()
             .await
-            .map_err(|e| AgentError::LlmApi(format!("HTTP request failed: {e}")))?;
+            .map_err(|e| {
+                AgentError::LlmApi(format!("HTTP request failed: {}", format_reqwest_error(&e)))
+            })?;
 
         self.update_rate_limit(resp.headers());
         mark_if_rate_limited(
@@ -648,7 +670,10 @@ impl LlmProvider for CodexProvider {
             {
                 Ok(r) => r,
                 Err(e) => {
-                    yield Err(AgentError::LlmApi(format!("HTTP request failed: {e}")));
+                    yield Err(AgentError::LlmApi(format!(
+                        "HTTP request failed: {}",
+                        format_reqwest_error(&e)
+                    )));
                     return;
                 }
             };
@@ -1089,9 +1114,74 @@ mod tests {
         let clone = provider.clone();
         assert!(provider.replace_credential("new-token"));
         assert_eq!(clone.effective_api_key(), "new-token");
+
+        let parsed = CodexProvider::parse_response(&serde_json::json!({
+            "model": "codex-mini-latest",
+            "status": "completed"
+        }))
+        .unwrap();
+        assert!(parsed.message.content.is_none());
+    }
+
+    async fn serve_once(raw_response: &'static [u8]) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket.write_all(raw_response).await;
+            let _ = socket.shutdown().await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn codex_rate_limit_truncated_error_and_empty_completed_stream() {
+        let tracker = Arc::new(RateLimitTracker::new());
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("retry-after", "0.005".parse().unwrap());
+        tracker.update_from_headers(&headers);
+
+        let err_url = serve_once(
+            b"HTTP/1.1 500 Internal Server Error\r\ntransfer-encoding: chunked\r\n\r\n20\r\npart",
+        )
+        .await;
+        let provider = CodexProvider::new("key")
+            .with_base_url(err_url)
+            .with_rate_limiter(tracker);
+        let err = provider
+            .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("<no body>"));
+        // After the 5ms retry-after elapses, check_rate_limit takes the no-wait path.
+        provider.check_rate_limit().await;
+
+        let sse_body = concat!(
+            "event: response.completed\n",
+            "data: {\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+        );
+        let sse_raw: &'static [u8] = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{}",
+                sse_body.len(),
+                sse_body
+            )
+            .into_bytes()
+            .into_boxed_slice(),
+        );
+        let sse_url = serve_once(sse_raw).await;
+        let resp = reqwest::get(&sse_url).await.unwrap();
+        let streamed = provider
+            .collect_streaming_response(resp, "gpt-5")
+            .await
+            .unwrap();
+        assert!(streamed.message.content.is_none());
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "api_bridge_coverage_gen.rs"]
 mod coverage_gen;

@@ -29,7 +29,9 @@ WebSocket: JSON-RPC requests, responses, events
 gateway stdout and stderr: captured into an in-memory log ring
 ```
 
-The gateway is a preview: it answers `setup.runtime_check`, `session.create`, `prompt.submit`, `file.attach` and `image.attach_bytes`, and every other method with 'method not found'.
+The preview gateway lists its registered methods in `gateway.ready.payload.supported_methods`. The terminal checks that list before sending a request. Each method still needs the caller's permission. Older gateways without a list handle requests as before.
+
+Set `display.tui_auto_resume_recent` to `true` to resume the most recently updated CLI, TUI or desktop conversation with an active user message. An explicit session ID takes priority. If no eligible conversation exists or the lookup fails, the terminal starts a new session.
 
 Malformed WebSocket frames are treated as protocol noise and surfaced as `gateway.protocol_error`. Stderr lines become `gateway.stderr`. Neither writes directly into the terminal.
 

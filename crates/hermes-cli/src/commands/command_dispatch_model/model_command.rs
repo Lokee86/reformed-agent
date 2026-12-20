@@ -24,29 +24,32 @@ async fn handle_model_command(app: &mut App, args: &[&str]) -> Result<CommandRes
     }
 
     let (mut positional, requirements, provider_override) = parse_model_command_args(args)?;
-    if let Some(provider) = provider_override {
+    let known_providers = provider_slugs_for_config(&app.config);
+    if let Some(provider) = provider_override.as_deref() {
         if positional.is_empty() {
-            positional.push(provider);
-        } else if let Some(first) = positional.first().cloned() {
-            let model_id = first
-                .split_once(':')
-                .map(|(_, rhs)| rhs.to_string())
-                .unwrap_or(first);
-            positional[0] = format!("{}:{}", provider, model_id.trim());
+            positional.push(provider.to_string());
+        } else {
+            positional[0] =
+                apply_provider_override_to_model_arg(provider, &positional[0], &known_providers);
         }
     }
     let positional_refs: Vec<&str> = positional.iter().map(String::as_str).collect();
-    let known_providers = provider_slugs_for_config(&app.config);
     match parse_model_switch_request(&positional_refs, &known_providers) {
         ModelSwitchRequest::SetDirect(raw) => {
-            let provider_model = normalize_model_target(&app.current_model, &raw)?;
+            let provider_model = normalize_model_target_for_providers(
+                &app.current_model,
+                &raw,
+                &known_providers,
+                provider_override.as_deref(),
+            );
             let (guarded, note) =
                 guard_provider_model_selection_for_config(&provider_model, &app.config).await?;
             if !requirements.is_empty() {
                 let (provider, model_id) = split_provider_model(&guarded);
                 let client = default_client();
                 client.fetch(false).await;
-                let caps = resolve_model_capabilities(provider, model_id, client, Some(&app.config));
+                let caps =
+                    resolve_model_capabilities(provider, model_id, client, Some(&app.config));
                 if !model_meets_requirements(caps, requirements) {
                     return Err(AgentError::Config(format!(
                         "Requested model '{}' does not satisfy required capabilities: {}.",
@@ -56,28 +59,13 @@ async fn handle_model_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                 }
             }
             let warning = app.model_switch_preflight_warning(&guarded);
-            if !try_switch_model_or_emit_failure(app, &guarded) {
-                return Ok(CommandResult::Handled);
-            }
-            let mut msg = format!("Model switched to: {}", guarded);
-            if let Some(n) = note {
-                msg.push('\n');
-                msg.push_str(&n);
-            }
-            if !requirements.is_empty() {
-                msg.push('\n');
-                msg.push_str(&format!(
-                    "Capability constraints satisfied: {}.",
-                    requirements.summary()
-                ));
-            }
-            msg.push('\n');
-            msg.push_str(&format_model_persistence_note(app));
-            if let Some(warning) = warning {
-                msg.push('\n');
-                msg.push_str(&warning);
-            }
-            emit_command_output(app, msg);
+            let _ = finalize_model_switch(
+                app,
+                &guarded,
+                note,
+                (!requirements.is_empty()).then_some(requirements),
+                warning,
+            );
         }
         ModelSwitchRequest::PickModelFromProvider(provider) => {
             let current_model = app.current_model.clone();
@@ -86,10 +74,6 @@ async fn handle_model_command(app: &mut App, args: &[&str]) -> Result<CommandRes
         ModelSwitchRequest::PickProviderThenModel => {
             emit_command_output(app, format!("Current model: {}", app.current_model));
             let providers: Vec<String> = known_providers.clone();
-            if providers.is_empty() {
-                emit_command_output(app, "No providers are registered for selection.");
-                return Ok(CommandResult::Handled);
-            }
             let (current_provider, _) = split_provider_model(&app.current_model);
             let default_provider_index = providers
                 .iter()
@@ -98,7 +82,10 @@ async fn handle_model_command(app: &mut App, args: &[&str]) -> Result<CommandRes
             let provider_pick =
                 run_model_picker_select(app, "Select provider", &providers, default_provider_index);
             if !provider_pick.confirmed || provider_pick.index >= providers.len() {
-                emit_command_output(app, "Model switch cancelled.");
+                emit_command_output(
+                    app,
+                    hermes_config::i18n::t("cli.model.switch_cancelled", &[]),
+                );
                 return Ok(CommandResult::Handled);
             }
             let provider = providers[provider_pick.index].as_str();

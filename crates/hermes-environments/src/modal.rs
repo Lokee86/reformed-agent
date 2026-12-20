@@ -1,8 +1,14 @@
 //! Modal terminal backend – executes commands via the Modal API.
 
-use async_trait::async_trait;
-use reqwest::Client;
+use std::time::Duration;
 
+use async_trait::async_trait;
+use reqwest::{Method, RequestBuilder, StatusCode};
+
+use crate::modal_http::{
+    self, build_request, parse_json, read_error_body, send_request, ModalHttpClient,
+    ModalRequestSpec, MODAL_API_ROOT,
+};
 use hermes_core::{AgentError, CommandOutput, TerminalBackend};
 
 /// GPU environment selection for Modal backends.
@@ -34,6 +40,8 @@ impl std::fmt::Display for GpuType {
 
 /// A [`TerminalBackend`] that runs commands on Modal via its REST API.
 pub struct ModalBackend {
+    /// Modal API root URL.
+    api_root: String,
     /// Modal app name.
     app_name: Option<String>,
     /// API token for Modal authentication.
@@ -45,7 +53,9 @@ pub struct ModalBackend {
     /// Maximum output size in bytes.
     max_output_size: usize,
     /// HTTP client.
-    client: Client,
+    client: ModalHttpClient,
+    #[cfg(test)]
+    test_request_timeout: Option<Duration>,
 }
 
 impl ModalBackend {
@@ -62,13 +72,28 @@ impl ModalBackend {
         let api_token = api_token.or_else(|| std::env::var("MODAL_API_TOKEN").ok());
 
         Self {
+            api_root: MODAL_API_ROOT.to_string(),
             app_name,
             api_token,
             gpu: GpuType::None,
             default_timeout,
             max_output_size,
-            client: Client::new(),
+            client: ModalHttpClient::new(),
+            #[cfg(test)]
+            test_request_timeout: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_api_root_for_test(mut self, root: impl Into<String>) -> Self {
+        self.api_root = root.into();
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_request_timeout_for_test(mut self, timeout: Duration) -> Self {
+        self.test_request_timeout = Some(timeout);
+        self
     }
 
     /// Set the GPU type for this backend.
@@ -85,13 +110,31 @@ impl ModalBackend {
             .unwrap_or_else(|| "hermes-agent".to_string())
     }
 
-    /// Build an authenticated request builder.
-    fn request(&self, method: reqwest::Method, url: &str) -> reqwest::RequestBuilder {
-        let mut req = self.client.request(method, url);
-        if let Some(ref token) = self.api_token {
-            req = req.bearer_auth(token);
+    fn effective_timeout(&self, base_secs: u64) -> Duration {
+        #[cfg(test)]
+        if let Some(timeout) = self.test_request_timeout {
+            return timeout;
         }
-        req
+        modal_http::request_timeout(base_secs)
+    }
+
+    /// Build a validated, authenticated request builder.
+    fn request(
+        &self,
+        method: Method,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<RequestBuilder, AgentError> {
+        let spec = ModalRequestSpec {
+            method,
+            root: &self.api_root,
+            segments,
+            query,
+            bearer: self.api_token.as_deref(),
+            timeout,
+        };
+        build_request(&self.client, &spec)
     }
 
     fn truncate_output(&self, s: String) -> String {
@@ -141,8 +184,6 @@ impl TerminalBackend for ModalBackend {
         _pty: bool,
     ) -> Result<CommandOutput, AgentError> {
         let timeout_secs = timeout.unwrap_or(self.default_timeout);
-
-        let url = "https://api.modal.com/v1/execute".to_string();
         let body = ModalExecuteRequest {
             command: command.to_string(),
             app_name: self.app_name(),
@@ -150,45 +191,31 @@ impl TerminalBackend for ModalBackend {
             workdir: workdir.map(|s| s.to_string()),
             timeout: Some(timeout_secs),
         };
+        let req = self
+            .request(
+                Method::POST,
+                &["v1", "execute"],
+                &[],
+                self.effective_timeout(timeout_secs),
+            )?
+            .json(&body);
+        let resp = send_request(req, "Modal API request").await?;
 
-        let result =
-            tokio::time::timeout(std::time::Duration::from_secs(timeout_secs + 10), async {
-                let resp = self
-                    .request(reqwest::Method::POST, &url)
-                    .json(&body)
-                    .send()
-                    .await
-                    .map_err(|e| AgentError::Io(format!("Modal API request failed: {}", e)))?;
-
-                if !resp.status().is_success() {
-                    let status = resp.status();
-                    let text = resp.text().await.unwrap_or_default();
-                    return Err(AgentError::Io(format!(
-                        "Modal API returned status {}: {}",
-                        status, text
-                    )));
-                }
-
-                let data: ModalExecuteResponse = resp.json().await.map_err(|e| {
-                    AgentError::Io(format!("Failed to parse Modal response: {}", e))
-                })?;
-
-                Ok(CommandOutput {
-                    exit_code: data.exit_code,
-                    stdout: self.truncate_output(data.stdout),
-                    stderr: self.truncate_output(data.stderr),
-                })
-            })
-            .await;
-
-        match result {
-            Ok(Ok(output)) => Ok(output),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(AgentError::Timeout(format!(
-                "Modal command timed out after {} seconds",
-                timeout_secs
-            ))),
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = read_error_body(resp, "Modal API request").await?;
+            return Err(AgentError::Io(format!(
+                "Modal API returned status {status}: {text}"
+            )));
         }
+
+        let data: ModalExecuteResponse = parse_json(resp, "Modal execute response").await?;
+
+        Ok(CommandOutput {
+            exit_code: data.exit_code,
+            stdout: self.truncate_output(data.stdout),
+            stderr: self.truncate_output(data.stderr),
+        })
     }
 
     async fn read_file(
@@ -197,65 +224,53 @@ impl TerminalBackend for ModalBackend {
         offset: Option<u64>,
         limit: Option<u64>,
     ) -> Result<String, AgentError> {
-        let url = format!(
-            "https://api.modal.com/v1/file?app_name={}&path={}&offset={}&limit={}",
-            urlencoding(&self.app_name()),
-            urlencoding(path),
-            offset.unwrap_or(0),
-            limit.unwrap_or(0),
-        );
-
-        let timeout_secs = self.default_timeout;
-        let resp = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            self.request(reqwest::Method::GET, &url).send(),
-        )
-        .await
-        .map_err(|_| AgentError::Timeout("Modal read_file request timed out".into()))?
-        .map_err(|e| AgentError::Io(format!("Modal read_file request failed: {}", e)))?;
+        let app_name = self.app_name();
+        let offset = offset.unwrap_or(0).to_string();
+        let limit = limit.unwrap_or(0).to_string();
+        let req = self.request(
+            Method::GET,
+            &["v1", "file"],
+            &[
+                ("app_name", app_name.as_str()),
+                ("path", path),
+                ("offset", offset.as_str()),
+                ("limit", limit.as_str()),
+            ],
+            self.effective_timeout(self.default_timeout),
+        )?;
+        let resp = send_request(req, "Modal read_file request").await?;
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = read_error_body(resp, "Modal read_file request").await?;
             return Err(AgentError::Io(format!(
-                "Modal read_file returned status {}: {}",
-                status, text
+                "Modal read_file returned status {status}: {text}"
             )));
         }
 
-        let data: ModalFileResponse = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to parse Modal response: {}", e)))?;
+        let data: ModalFileResponse = parse_json(resp, "Modal read_file response").await?;
 
         Ok(data.content.unwrap_or_default())
     }
 
     async fn write_file(&self, path: &str, content: &str) -> Result<(), AgentError> {
-        let url = format!(
-            "https://api.modal.com/v1/file?app_name={}&path={}",
-            urlencoding(&self.app_name()),
-            urlencoding(path),
-        );
-
-        let timeout_secs = self.default_timeout;
-        let resp = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            self.request(reqwest::Method::PUT, &url)
-                .header("Content-Type", "application/json")
-                .json(&serde_json::json!({ "content": content }))
-                .send(),
-        )
-        .await
-        .map_err(|_| AgentError::Timeout("Modal write_file request timed out".into()))?
-        .map_err(|e| AgentError::Io(format!("Modal write_file request failed: {}", e)))?;
+        let app_name = self.app_name();
+        let req = self
+            .request(
+                Method::PUT,
+                &["v1", "file"],
+                &[("app_name", app_name.as_str()), ("path", path)],
+                self.effective_timeout(self.default_timeout),
+            )?
+            .header("Content-Type", "application/json")
+            .json(&serde_json::json!({ "content": content }));
+        let resp = send_request(req, "Modal write_file request").await?;
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = read_error_body(resp, "Modal write_file request").await?;
             return Err(AgentError::Io(format!(
-                "Modal write_file returned status {}: {}",
-                status, text
+                "Modal write_file returned status {status}: {text}"
             )));
         }
 
@@ -263,49 +278,28 @@ impl TerminalBackend for ModalBackend {
     }
 
     async fn file_exists(&self, path: &str) -> Result<bool, AgentError> {
-        let url = format!(
-            "https://api.modal.com/v1/file/exists?app_name={}&path={}",
-            urlencoding(&self.app_name()),
-            urlencoding(path),
-        );
-
-        let timeout_secs = self.default_timeout;
-        let resp = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            self.request(reqwest::Method::GET, &url).send(),
-        )
-        .await
-        .map_err(|_| AgentError::Timeout("Modal file_exists request timed out".into()))?
-        .map_err(|e| AgentError::Io(format!("Modal file_exists request failed: {}", e)))?;
+        let app_name = self.app_name();
+        let req = self.request(
+            Method::GET,
+            &["v1", "file", "exists"],
+            &[("app_name", app_name.as_str()), ("path", path)],
+            self.effective_timeout(self.default_timeout),
+        )?;
+        let resp = send_request(req, "Modal file_exists request").await?;
 
         if !resp.status().is_success() {
-            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            if resp.status() == StatusCode::NOT_FOUND {
                 return Ok(false);
             }
             let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = read_error_body(resp, "Modal file_exists request").await?;
             return Err(AgentError::Io(format!(
-                "Modal file_exists returned status {}: {}",
-                status, text
+                "Modal file_exists returned status {status}: {text}"
             )));
         }
 
-        let data: ModalFileResponse = resp
-            .json()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to parse Modal response: {}", e)))?;
+        let data: ModalFileResponse = parse_json(resp, "Modal file_exists response").await?;
 
         Ok(data.exists.unwrap_or(false))
     }
-}
-
-/// Minimal percent-encoding for URL paths.
-fn urlencoding(s: &str) -> String {
-    s.replace('%', "%25")
-        .replace(' ', "%20")
-        .replace('/', "%2F")
-        .replace('?', "%3F")
-        .replace('#', "%23")
-        .replace('&', "%26")
-        .replace('=', "%3D")
 }

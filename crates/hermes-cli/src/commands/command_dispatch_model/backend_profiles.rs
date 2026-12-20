@@ -278,6 +278,6 @@ fn model_current_provider_and_id(model: &str) -> (String, String) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "backend_profiles_coverage_gen.rs"]
 mod coverage_gen_commands_command_dispatch_model_backend_profiles;

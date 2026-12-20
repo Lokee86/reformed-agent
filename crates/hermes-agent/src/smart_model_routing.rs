@@ -526,12 +526,21 @@ mod tests {
             &primary,
             |_cheap, _key| Err(()),
         );
-        match out {
-            ResolveTurnOutcome::Primary { signature } => {
-                assert_eq!(signature.model, "anthropic/claude-sonnet-4");
-                assert_eq!(signature.provider.as_deref(), Some("openrouter"));
-            }
-            ResolveTurnOutcome::CheapRouted { .. } => panic!("expected primary fallback"),
-        }
+        assert!(matches!(
+            out,
+            ResolveTurnOutcome::Primary { ref signature }
+                if signature.model == "anthropic/claude-sonnet-4"
+                    && signature.provider.as_deref() == Some("openrouter")
+        ));
+
+        let mut blank_cheap = cfg.clone();
+        blank_cheap.cheap_model.as_mut().unwrap().model = Some("  ".into());
+        assert!(choose_cheap_model_route("hi", &blank_cheap).is_none());
+        assert!(choose_cheap_model_route("   ", &cfg).is_none());
+        let mut tiny_words = cfg.clone();
+        tiny_words.max_simple_words = 2;
+        assert!(choose_cheap_model_route("one two three", &tiny_words).is_none());
+        assert!(choose_cheap_model_route("run `ls`", &cfg).is_none());
+        assert!(choose_cheap_model_route("check https://example.com", &cfg).is_none());
     }
 }

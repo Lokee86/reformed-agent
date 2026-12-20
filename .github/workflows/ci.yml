@@ -4,29 +4,31 @@ on:
   push:
     branches: ["main", "master"]
   pull_request:
-    # ready_for_review starts the macOS jobs that drafts skip.
-    types: [opened, synchronize, reopened, ready_for_review]
+    # Fast Linux checks run on drafts too; heavier coverage, Windows, desktop,
+    # cross-build and macOS jobs live in ci-ready.yml so drafts spare the pool.
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A pull request keeps only its newest run, and pushes to main cancel
+# superseded main runs whilst tag pushes never cancel; release tagging waits
+# for the final main push run to pass.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}
 
 jobs:
-  # Classifies changed files on pull requests so scarce macOS runners can skip
-  # unrelated legs and use debug builds on ordinary PRs. Pushes, manual runs
-  # and diff failures fail open (all outputs 'true').
+  # Classifies changed paths so docs/YAML-only pull requests fast-pass without
+  # compiling the workspace. Pushes, manual runs and diff errors fail open.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      rust: ${{ steps.classify.outputs.rust }}
-      release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
-      desktop_gateway: ${{ steps.classify.outputs.desktop_gateway }}
-      desktop: ${{ steps.classify.outputs.desktop }}
+      rust_changed: ${{ steps.classify.outputs.rust_changed }}
+      ci_script_changed: ${{ steps.classify.outputs.ci_script_changed }}
+      ui_tui: ${{ steps.classify.outputs.ui_tui }}
     steps:
       - name: Checkout
         if: github.event_name == 'pull_request'
@@ -42,10 +44,9 @@ jobs:
 
           emit_all_true() {
             {
-              echo "rust=true"
-              echo "release_sensitive=true"
-              echo "desktop_gateway=true"
-              echo "desktop=true"
+              echo "rust_changed=true"
+              echo "ci_script_changed=true"
+              echo "ui_tui=true"
             } >> "$GITHUB_OUTPUT"
           }
 
@@ -61,292 +62,230 @@ jobs:
             exit 0
           fi
 
-          rust=false
-          release_sensitive=false
-          desktop_gateway=false
-          desktop=false
+          rust_changed=false
+          ci_script_changed=false
+          ui_tui=false
 
           while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
             case "$f" in
-              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|.github/workflows/ci.yml|crates/*|tests/*|scripts/*)
-                rust=true
+              # Rust tests read these files or embed them at compile time.
+              README.md|crates/*.md|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
+                rust_changed=true
                 ;;
-            esac
-            case "$f" in
-              Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|build.rs|*/build.rs|.github/workflows/ci.yml)
-                release_sensitive=true
-                ;;
-            esac
-            case "$f" in
-              Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | third_party/* | .github/workflows/ci.yml | \
-              crates/hermes-desktop-gateway/* | crates/hermes-agent/* | crates/hermes-app-runtime/* | \
-              crates/hermes-auth/* | crates/hermes-config/* | crates/hermes-core/* | \
-              crates/hermes-environments/* | crates/hermes-intelligence/* | crates/hermes-provider-runtime/* | \
-              crates/hermes-skills/* | crates/hermes-tool-planning/* | crates/hermes-tools/*)
-                desktop_gateway=true
-                desktop=true
+              *.md|docs/*|website/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
                 ;;
               ui-tui/*)
-                desktop_gateway=true
+                ui_tui=true
                 ;;
-              packaging/desktop/* | crates/reformed-desktop/*)
-                desktop=true
+              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|.github/crate-layers|.github/workflows/ci.yml|.github/workflows/ci-ready.yml)
+                rust_changed=true
+                if [ "$f" = ".github/workflows/ci.yml" ]; then
+                  ci_script_changed=true
+                  ui_tui=true
+                fi
+                ;;
+              scripts/*|tests/*|skills/*|optional-skills/*|plugins/*|.github/rust-only-allow)
+                ci_script_changed=true
+                case "$f" in
+                  scripts/clippy-warning-gate.sh|scripts/check-runtime-placeholders.sh)
+                    rust_changed=true
+                    ;;
+                esac
+                ;;
+              *)
+                # Fail open for any unrecognised path so rust-only and parity gates still run.
+                ci_script_changed=true
                 ;;
             esac
           done < "$tmp"
 
           {
-            echo "rust=$rust"
-            echo "release_sensitive=$release_sensitive"
-            echo "desktop_gateway=$desktop_gateway"
-            echo "desktop=$desktop"
+            echo "rust_changed=$rust_changed"
+            echo "ci_script_changed=$ci_script_changed"
+            echo "ui_tui=$ui_tui"
           } >> "$GITHUB_OUTPUT"
 
   test:
+    needs: [changes]
+    if: "!cancelled()"
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
       HERMES_NO_BROWSER: "1"
+      RUN_FULL: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' || needs.changes.outputs.ci_script_changed != 'false' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Docs/metadata fast-pass check
+        if: env.RUN_FULL != 'true'
+        run: |
+          python3 -m py_compile scripts/upstream_webhook_sync.py scripts/publish_automation_summary.py
+          echo "No Rust or script changes; fast-passed required test check." >> "$GITHUB_STEP_SUMMARY"
       # The gates compare against the pinned upstream revision, so a result depends
       # on the change under test. The scheduled parity audit reports live drift.
       - name: Fetch upstream parity reference
+        if: env.RUN_FULL == 'true'
         run: |
           git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
           git fetch --no-tags --depth=1 upstream \
             "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
+      - name: Install mold linker
+        if: env.RUN_FULL == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mold clang
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Install the pinned Rust toolchain
+        if: env.RUN_FULL == 'true'
         run: rustup toolchain install
       - name: Cache cargo
+        if: env.RUN_FULL == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        if: env.RUN_FULL == 'true'
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-nextest@0.9.150
           fallback: none
+      - name: Build hermes-parity-tools once
+        if: env.RUN_FULL == 'true'
+        run: cargo build --locked -p hermes-parity-tools
       - name: Generate parity governance artifacts
+        if: env.RUN_FULL == 'true'
         run: |
-          cargo run --locked -q -p hermes-parity-tools -- generate-parity-matrix --local-ref HEAD --upstream-branch parity-reference --no-fetch
-          cargo run --locked -q -p hermes-parity-tools -- generate-workstream-status --upstream-ref upstream/parity-reference --no-fetch
-          cargo run --locked -q -p hermes-parity-tools -- generate-test-intent-mapping
-          cargo run --locked -q -p hermes-parity-tools -- validate-intentional-divergence --check --allow-warnings --upstream-ref upstream/parity-reference --no-fetch
-          cargo run --locked -q -p hermes-parity-tools -- generate-test-coverage-audit
-          cargo run --locked -q -p hermes-parity-tools -- generate-test-coverage-audit --check
-          cargo run --locked -q -p hermes-parity-tools -- generate-adapter-matrix
-          cargo run --locked -q -p hermes-parity-tools -- generate-shared-diff-backlog --local-ref HEAD --no-fetch --upstream-branch parity-reference
-          cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch --cursor=
-          cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof
+          pt=./target/debug/hermes-parity-tools
+          "$pt" generate-parity-matrix --local-ref HEAD --upstream-branch parity-reference --no-fetch
+          "$pt" generate-workstream-status --upstream-ref upstream/parity-reference --no-fetch
+          "$pt" generate-test-intent-mapping
+          "$pt" validate-intentional-divergence --check --allow-warnings --upstream-ref upstream/parity-reference --no-fetch
+          "$pt" generate-test-coverage-audit
+          "$pt" generate-test-coverage-audit --check
+          "$pt" generate-adapter-matrix
+          "$pt" generate-shared-diff-backlog --local-ref HEAD --no-fetch --upstream-branch parity-reference
+          "$pt" generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch --cursor=
+          "$pt" generate-global-parity-proof
       # Scans the tracked tree. Every run except one on the default branch reads the allow list
       # from the default branch, so an entry and the file it allows cannot land together and
       # a pull request cannot choose its own list by choosing its base.
       - name: Rust-only gate
+        if: env.RUN_FULL == 'true'
         env:
           DEFAULT: ${{ github.event.repository.default_branch }}
         run: |
+          pt=./target/debug/hermes-parity-tools
           if [ "$GITHUB_REF" = "refs/heads/$DEFAULT" ]; then
-            cargo run --locked -q -p hermes-parity-tools -- check-rust-only
+            "$pt" check-rust-only
           else
             git fetch --no-tags --depth=1 origin "+refs/heads/$DEFAULT:refs/remotes/origin/$DEFAULT"
-            cargo run --locked -q -p hermes-parity-tools -- check-rust-only --allow-from "origin/$DEFAULT"
+            "$pt" check-rust-only --allow-from "origin/$DEFAULT"
           fi
       # The file is read from the tree, so a change to it can carry the edge it permits. Make that
       # change loud on every run except one on the default branch.
       - name: Crate layers
+        if: env.RUN_FULL == 'true'
         env:
           DEFAULT: ${{ github.event.repository.default_branch }}
         run: |
-          cargo run --locked -q -p hermes-parity-tools -- check-crate-layers
+          ./target/debug/hermes-parity-tools check-crate-layers
           if [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ] && ! git diff --quiet "origin/$DEFAULT" -- .github/crate-layers; then
             echo "::warning file=.github/crate-layers::This change edits the crate layers: check each moved crate and exception."
           fi
       - name: Format check
+        if: env.RUN_FULL == 'true'
         run: cargo fmt --all --check
       - name: Clippy Warning Gate
+        if: env.RUN_FULL == 'true'
         run: bash scripts/clippy-warning-gate.sh --check
       - name: Rust module size policy
+        if: env.RUN_FULL == 'true'
         run: cargo test -p hermes-source-parity-tests --test rust_module_size_policy -- --nocapture
       - name: Placeholder gate
+        if: env.RUN_FULL == 'true'
         run: bash scripts/check-runtime-placeholders.sh
-      - name: Tests
+      - name: Build workspace tests
+        id: workspace_tests
+        if: env.RUN_FULL == 'true'
         run: |
-          cargo nextest run --locked --workspace --no-fail-fast
+          metadata="$RUNNER_TEMP/fork-carry"
+          mkdir -p "$metadata"
+          cargo metadata --locked --format-version 1 > "$metadata/cargo.json"
+          cargo nextest list --locked --workspace --list-type binaries-only --message-format json > "$metadata/binaries.json"
+      - name: Tests
+        if: env.RUN_FULL == 'true'
+        run: |
+          cargo nextest run --binaries-metadata "$RUNNER_TEMP/fork-carry/binaries.json" --cargo-metadata "$RUNNER_TEMP/fork-carry/cargo.json" --no-fail-fast
           cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
-        run: cargo run --locked -q -p hermes-parity-tools -- check-fork-carry
+        if: ${{ !cancelled() && env.RUN_FULL == 'true' && steps.workspace_tests.outcome == 'success' }}
+        run: ./target/debug/hermes-parity-tools check-fork-carry --nextest-metadata "$RUNNER_TEMP/fork-carry"
+      - name: Verify the SQLite webhook queue contract
+        if: env.RUN_FULL == 'true'
+        run: |
+          set -o pipefail
+          test_name=queue::tests::sqlite_persists_delivery_and_stops_after_retry_limit
+          cargo test --locked -p hermes-upstream-sync --bin hermes-upstream-sync "$test_name" -- --exact --format pretty |
+            grep -Fx "test $test_name ... ok"
       - name: Upstream slash-command parity gate
-        run: cargo run --locked -q -p hermes-parity-tools -- run-upstream-slash-parity-gate --upstream-ref upstream/parity-reference
+        if: env.RUN_FULL == 'true'
+        run: ./target/debug/hermes-parity-tools run-upstream-slash-parity-gate --upstream-ref upstream/parity-reference
       - name: Upstream surface coverage gate
-        run: cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref upstream/parity-reference --local-ref HEAD
+        if: env.RUN_FULL == 'true'
+        run: ./target/debug/hermes-parity-tools run-upstream-surface-coverage-gate --repo-root . --upstream-ref upstream/parity-reference --local-ref HEAD
       - name: Global parity governance contract
+        if: env.RUN_FULL == 'true'
         run: cargo test -p hermes-source-parity-tests --test global_parity_governance
       - name: Upstream webhook sync script lint
+        if: env.RUN_FULL == 'true'
         run: |
           python3 -m py_compile scripts/upstream_webhook_sync.py
           python3 -m py_compile scripts/publish_automation_summary.py
       - name: Python parity governance tests
+        if: env.RUN_FULL == 'true'
         run: |
           python3 -m venv "${RUNNER_TEMP:?}/parity-governance"
           "${RUNNER_TEMP}/parity-governance/bin/python" -m pip install --quiet --disable-pip-version-check pytest==9.2.0
           PARITY_PYTHON="${RUNNER_TEMP}/parity-governance/bin/python" bash scripts/run-python-parity-governance-tests.sh
       - name: Skill scripts never start programs from the working folder
+        if: env.RUN_FULL == 'true'
         run: python3 -m unittest tests/skills/test_skill_program_lookup.py
       - name: GitNexus proxy listens on loopback and serves only its dist folder
+        if: env.RUN_FULL == 'true'
         run: python3 -m unittest tests/skills/test_gitnexus_proxy.py
       - name: Skill and plugin script hardening
+        if: env.RUN_FULL == 'true'
         run: python3 -m unittest tests/test_shipped_script_hardening.py
       - name: Google Workspace credentials are written owner-only and the Google helpers find the home
+        if: env.RUN_FULL == 'true'
         run: |
           python3 -m venv "${RUNNER_TEMP:?}/gws"
           "${RUNNER_TEMP}/gws/bin/pip" install --quiet --disable-pip-version-check pytest==9.2.0
           "${RUNNER_TEMP}/gws/bin/python" -m pytest --noconftest -p no:cacheprovider -q tests/skills/test_google_workspace_setup_permissions.py tests/test_hermes_home_helpers.py
       - name: Skill setup scripts install pinned, hash-checked packages
+        if: env.RUN_FULL == 'true'
         run: python3 -m unittest tests/skills/test_pinned_skill_installs.py
       # The cloud tests skip without COMFY_CLOUD_API_KEY.
       - name: ComfyUI skill tests
+        if: env.RUN_FULL == 'true'
         run: |
           python3 -m venv "${RUNNER_TEMP:?}/comfyui"
           "${RUNNER_TEMP}/comfyui/bin/pip" install --quiet --disable-pip-version-check pytest==9.2.0 requests==2.34.2
           cd skills/creative/comfyui
           "${RUNNER_TEMP}/comfyui/bin/python" -m pytest tests -c tests/pytest.ini -q
 
-  # The workspace tests once more under instrumentation, for Codecov. The test
-  # job above is the gate.
-  coverage:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-    env:
-      CARGO_INCREMENTAL: 0
-      # Coverage comes from instrumentation, not DWARF; debuginfo is most of target/.
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      # Prevent browser-open helpers from spawning xdg-open under xvfb-run.
-      HERMES_NO_BROWSER: "1"
-      # Write one raw profile per process and build. Merge them after the tests finish.
-      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%b.profraw
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The tests run with the same upstream reference as in the test job.
-      - name: Fetch upstream parity reference
-        run: |
-          git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
-          git fetch --no-tags --depth=1 upstream \
-            "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
-      - name: Install the pinned Rust toolchain
-        run: |
-          rustup toolchain install
-          rustup component add llvm-tools
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-llvm-cov@0.9.1
-          fallback: none
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The desktop app's start-up test draws one frame under Xvfb with Mesa's
-      # software drivers; every other test ignores the display.
-      - name: Install a virtual display
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
-      - name: Run the tests with line coverage
-        id: measure_coverage
-        shell: bash
-        env:
-          # The desktop app's first-frame tests fail, not skip, without a display.
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-          # The desktop supervisor's real-engine test fails, not skips, when the workspace
-          # build has not made the reformed binary.
-          REFORMED_TEST_REQUIRE_ENGINE: '1'
-        run: |
-          xvfb-run -a cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
-            2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
-      - name: Identify invalid LLVM raw profiles
-        if: ${{ failure() && steps.measure_coverage.outcome == 'failure' }}
-        shell: bash
-        run: |
-          mapfile -t names < <(sed -nE \
-            's@.*(reformed-agent-[0-9]+-[0-9a-f]+\.profraw): invalid instrumentation profile data.*@\1@p' \
-            "$RUNNER_TEMP/reformed-coverage.log" | sort -u)
-          if ((${#names[@]} == 0)); then exit 0; fi
-
-          dir=target/llvm-cov-target
-          df -h .
-          for name in "${names[@]}"; do
-            raw="$dir/$name"
-            if [[ -f "$raw" ]]; then
-              printf '%s: %s bytes, %s\n' "$name" "$(stat -c %s -- "$raw")" "$(file -b -- "$raw")"
-            else
-              printf 'Raw profile unavailable: %s\n' "$name"
-            fi
-          done
-
-          if [[ ! -d "$dir/debug" ]]; then exit 0; fi
-          while IFS= read -r -d '' binary; do
-            build_id=$(readelf -n -- "$binary" 2>/dev/null | sed -n 's/.*Build ID: //p') || continue
-            for name in "${names[@]}"; do
-              if [[ "$name" == *-"$build_id".profraw ]]; then
-                printf 'ELF matching %s: %s\n' "$name" "$binary"
-              fi
-            done
-          done < <(find "$dir/debug" -maxdepth 2 -type f -executable -print0)
-      - name: Keep the coverage report for the Codecov upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-rust
-          path: coverage-rust.lcov
-          retention-days: 1
-
-  # The upload runs apart from the tests so the OIDC token is never available
-  # whilst test code runs. A Codecov outage must not block merges.
-  codecov:
-    name: upload coverage to Codecov
-    needs: [coverage, windows-test, macos-test]
-    if: >-
-      !cancelled() && needs.coverage.result == 'success' && needs.windows-test.result == 'success' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    continue-on-error: true
-    permissions:
-      contents: read
-      id-token: write # Authenticate the Codecov upload with OIDC; no stored token.
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: coverage-rust
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: coverage-rust-windows
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.macos-test.result == 'success'
-        with:
-          name: coverage-rust-macos
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          use_oidc: true
-          files: coverage-rust.lcov,coverage-rust-windows.lcov${{ needs.macos-test.result == 'success' && ',coverage-rust-macos.lcov,coverage-rust-macos-reply.lcov' || '' }}
-          disable_search: true
-          fail_ci_if_error: true
-
   ui-tui:
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.ui_tui == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -358,7 +297,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
@@ -374,351 +313,3 @@ jobs:
         run: npm run type-check
       - name: Tests
         run: npm test
-
-  cross-build:
-    needs: [changes]
-    # Drafts and non-Rust PRs skip heavy cross-compilation; ready_for_review re-triggers
-    # all 4 required contexts so ruleset 27255107 stays satisfied.
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' ||
-       (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true')))
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      matrix:
-        target:
-          - x86_64-unknown-linux-gnu
-          - aarch64-unknown-linux-gnu
-          - x86_64-unknown-linux-musl
-          - x86_64-pc-windows-gnu
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install cross
-        run: |
-          if ! command -v cross >/dev/null 2>&1; then
-            cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
-          fi
-      # Ordinary PRs disable full LTO to validate cross-linking faster; main, manual runs
-      # and release-sensitive PRs keep full release LTO.
-      - name: Cross build hermes
-        env:
-          FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
-        run: |
-          if [ "$FULL_LTO" = "true" ]; then
-            cross build --locked --release --target ${{ matrix.target }} -p hermes-cli
-          else
-            cross build --locked --release --config profile.release.lto=false --target ${{ matrix.target }} -p hermes-cli
-          fi
-
-  macos-build:
-    needs: [changes]
-    # Hosted macOS runners are scarce: drafts and non-Rust PRs skip them;
-    # ready Rust PRs, pushes, manual runs and classifier failures do not.
-    if: >-
-      !cancelled() &&
-      (github.event_name != 'pull_request' ||
-       (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true')))
-    strategy:
-      matrix:
-        include:
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-          - runner: macos-latest
-            target: x86_64-apple-darwin
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: |
-          rustup toolchain install
-          rustup target add x86_64-apple-darwin
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Ordinary PRs run a debug build to validate linking without spending
-      # ~35 minutes on LTO; pushes, manual runs and release-sensitive PRs keep --release.
-      - name: Build hermes
-        if: matrix.target == 'aarch64-apple-darwin'
-        env:
-          BUILD_RELEASE: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
-        run: |
-          if [ "$BUILD_RELEASE" = "true" ]; then
-            cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli
-          else
-            cargo build --locked --target ${{ matrix.target }} -p hermes-cli
-          fi
-      # The x86_64 leg cross-compiles on an arm64 runner and runs nothing, so a
-      # type check catches its target-specific errors; release.yml builds the
-      # shipped x86_64 binary.
-      - name: Check hermes
-        if: matrix.target == 'x86_64-apple-darwin'
-        run: cargo check --locked --target ${{ matrix.target }} -p hermes-cli
-      # macOS temp folders sit behind the /var -> /private/var link, which the
-      # own-home refusal must resolve; the Ubuntu job has no such link.
-      - name: Linked-home refusal tests
-        if: matrix.target == 'aarch64-apple-darwin'
-        run: |
-          cargo test --locked -p hermes-config --lib check_implicit_home
-          cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
-          cargo test --locked -p hermes-cli --lib backup_command
-
-  # Process, environment and path behaviour that differs on macOS, such as the
-  # write guard's /private/var/folders allowance; the macOS jobs above only
-  # build.
-  macos-test:
-    # Drafts skip this job, as they skip macos-build.
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: macos-latest
-    timeout-minutes: 30
-    env:
-      HERMES_NO_BROWSER: "1"
-      # Write one raw profile per process and build so parallel tests cannot corrupt .profraw files.
-      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install --component llvm-tools
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-llvm-cov@0.9.1
-          fallback: none
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Webhook launchd lifecycle
-        timeout-minutes: 3
-        env:
-          HERMES_TEST_LAUNCHD_LIFECYCLE: '1'
-        run: python3 -m unittest discover -s tests -p test_upstream_webhook_launchd.py -v
-      - name: Write guard tests
-        run: cargo test --locked -p hermes-tools --lib credential_guard
-      # One thread: these tests write scripts and run them, and a fork from a parallel
-      # test in the same process can make an exec fail with 'Text file busy'.
-      - name: Update tests
-        run: cargo test --locked -p hermes-cli --lib update::tests -- --test-threads=1
-      - name: Reply recovery tests with line coverage
-        if: ${{ !cancelled() }}
-        run: >-
-          cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
-          -p hermes-gateway --lib -- reply_recovery
-      - name: Native tests with line coverage
-        id: macos_coverage
-        if: ${{ !cancelled() }}
-        env:
-          REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
-        run: >-
-          cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
-          -p hermes-environments -p hermes-mcp -p reformed-desktop -p hermes-upstream-sync
-      - name: Native documentation tests
-        if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
-        env:
-          REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
-        run: cargo test --locked --no-fail-fast --doc -p hermes-environments -p hermes-mcp
-      # The login keychain of a hosted runner is unlocked and the test binary made the item it
-      # reads, so no access dialog appears; the time limit ends the step if one ever does.
-      - name: Token store key in Keychain
-        if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: cargo test --locked -p hermes-auth --test real_credential_store -- --ignored
-      - name: Keep the macOS coverage reports
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-rust-macos
-          path: |
-            coverage-rust-macos.lcov
-            coverage-rust-macos-reply.lcov
-          if-no-files-found: error
-          retention-days: 1
-      # Plugin records fold case and meet other name rules on macOS volumes.
-      - name: Plugin provenance tests
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p hermes-agent --lib plugin_provenance
-
-  desktop-gateway:
-    needs: [changes]
-    if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Drafts and PRs outside the desktop-gateway dependency graph leave out the macOS leg.
-        runner: ${{ fromJSON((github.event_name != 'pull_request' || (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop_gateway == 'true'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Desktop gateway tests
-        run: cargo test --locked -p hermes-desktop-gateway
-      - name: Desktop gateway clippy
-        run: cargo clippy --locked -p hermes-desktop-gateway --all-targets -- -D warnings
-      # The Ink TUI starts this binary when HERMES_TUI_GATEWAY_URL is unset; `cargo test`
-      # above built it in target/debug.
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: ui-tui/package-lock.json
-      - name: TUI starts the desktop gateway
-        working-directory: ui-tui
-        shell: bash
-        env:
-          HERMES_TUI_GATEWAY_IT_BIN: ${{ github.workspace }}/target/debug/hermes-desktop-gateway${{ runner.os == 'Windows' && '.exe' || '' }}
-        run: |
-          npm ci --ignore-scripts
-          npm run build --prefix packages/hermes-ink
-          npm test -- src/__tests__/gatewayClient.test.ts
-
-  desktop:
-    needs: [changes]
-    if: ${{ !cancelled() }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Drafts and PRs outside the desktop dependency graph leave out the macOS leg.
-        runner: ${{ fromJSON((github.event_name != 'pull_request' || (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      HERMES_HOME: ${{ github.workspace }}/../desktop-home
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install a virtual display
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
-      - name: Desktop app tests
-        env:
-          REFORMED_TEST_REQUIRE_DISPLAY: '1'
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}cargo test --locked -p reformed-desktop
-      - name: Desktop app clippy
-        run: cargo clippy --locked -p reformed-desktop --all-targets -- -D warnings
-      # Reports which graphics back end wgpu chose on this runner.
-      - name: First frame
-        timeout-minutes: 3
-        shell: bash
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}target/debug/reformed-desktop --exit-after-first-frame
-      # A report for now, not a gate; pushes to main only, as it costs minutes.
-      - name: Release binary size
-        if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
-        run: |
-          cargo build --locked --release -p reformed-desktop --bin reformed-desktop
-          size=$(stat -c %s target/release/reformed-desktop)
-          echo "reformed-desktop release binary: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
-
-  # Process trees, command lines, program lookup and file access lists differ
-  # on Windows; the cross build above compiles for Windows but runs nothing
-  # there.
-  windows-test:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      HERMES_NO_BROWSER: "1"
-      # Write one raw profile per process and build so parallel tests cannot corrupt .profraw files.
-      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned Rust toolchain
-        run: rustup toolchain install --component llvm-tools
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: cargo-llvm-cov@0.9.1
-          fallback: none
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Native tests with line coverage
-        id: windows_coverage
-        run: >-
-          cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov
-          -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
-          -p reformed-desktop
-      - name: Native documentation tests
-        if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
-        run: >-
-          cargo test --locked --no-fail-fast --doc
-          -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
-      - name: Token store key in Credential Manager
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: cargo test --locked -p hermes-auth --test real_credential_store -- --ignored
-      # Without debug assertions the crate is built as a release build is, so the test sets no
-      # setting and fails if the shipped default is not the credential store.
-      - name: Token store key in Credential Manager by default
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: >-
-          cargo test --locked -p hermes-auth --test real_credential_store
-          --config profile.dev.package.hermes-auth.debug-assertions=false -- --ignored
-      - name: Keep the Windows coverage report
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-rust-windows
-          path: coverage-rust-windows.lcov
-          if-no-files-found: error
-          retention-days: 1
-      # Plugin records fold case and meet reparse points on Windows.
-      - name: Plugin provenance tests
-        if: ${{ !cancelled() }}
-        run: cargo test --locked -p hermes-agent --lib plugin_provenance
-      # Compile the full hermes-cli binary test target on Windows and run the
-      # portable isolated-profile and redaction suites, failing if a filter matches 0 tests.
-      - name: Windows CLI binary unit tests
-        if: ${{ !cancelled() }}
-        run: |
-          cargo test --locked -p hermes-cli --bin reformed --no-run
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($filter in @('isolated_test_profile', 'debug_redaction')) {
-            $out = cargo test --locked -p hermes-cli --bin reformed $filter
-            $rc = $LASTEXITCODE
-            $out | Write-Host
-            if ($rc -ne 0) { exit $rc }
-            if (-not (($out -join "`n") -match 'test result: ok\. [1-9]\d* passed;')) {
-              throw "Filter '$filter' matched 0 tests"
-            }
-          }

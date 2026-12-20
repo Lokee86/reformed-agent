@@ -52,6 +52,46 @@ async fn reap_under_lock(
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
+
+#[cfg(unix)]
+async fn wait_for_reap_lock(
+    pid: Option<u32>,
+    signal_lock: &Arc<AsyncMutex<()>>,
+    try_wait: impl FnMut() -> std::io::Result<Option<std::process::ExitStatus>>,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    match pid {
+        Some(pid) if process_tree::wait_unreaped(pid).await => {
+            Some(signal_lock.clone().lock_owned().await)
+        }
+        _ => reap_under_lock(signal_lock, try_wait).await,
+    }
+}
+
+fn record_background_exit(
+    waited: std::io::Result<std::process::ExitStatus>,
+    status: &Mutex<ProcessStatus>,
+    output: &Mutex<String>,
+    max_output_chars: usize,
+) {
+    match waited {
+        Ok(exit) => {
+            let mut guard = status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.exited = true;
+            guard.exit_code = exit.code();
+        }
+        Err(err) => {
+            let mut guard = status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.exited = true;
+            guard.exit_code = Some(-1);
+            let note = format!("\n[wait error: {err}]");
+            LocalBackend::append_output(output, &note, max_output_chars);
+        }
+    }
+}
 /// How long a process tree has to stop after SIGTERM before SIGKILL.
 #[cfg(unix)]
 const PROCESS_TREE_TERM_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -81,6 +121,8 @@ struct ProcessSession {
     /// Held whilst the tree is signalled; on Unix the waiter reaps the shell
     /// only under it, so the group id stays reserved until the last signal.
     signal_lock: Arc<AsyncMutex<()>>,
+    #[cfg(test)]
+    before_signal_lock: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     started_at: u64,
     status: Arc<Mutex<ProcessStatus>>,
     exited_tx: tokio::sync::watch::Sender<bool>,
@@ -206,7 +248,7 @@ impl LocalBackend {
         input[start..].to_string()
     }
 
-    fn append_output(output: &Arc<Mutex<String>>, text: &str, max_chars: usize) {
+    fn append_output(output: &Mutex<String>, text: &str, max_chars: usize) {
         let mut guard = output.lock().unwrap_or_else(|e| e.into_inner());
         guard.push_str(text);
         if guard.len() > max_chars {
@@ -723,14 +765,12 @@ async fn write_resolved_file(
         .await
         .map_err(AgentError::ToolExecution)?;
 
-    if let Some(parent) = resolved.parent() {
-        if !parent.as_os_str().is_empty() {
-            tokio::fs::create_dir_all(parent).await.map_err(|error| {
-                AgentError::Io(format!(
-                    "Failed to create parent directory for '{requested}': {error}"
-                ))
-            })?;
-        }
+    if let Some(parent) = resolved.parent().filter(|p| !p.as_os_str().is_empty()) {
+        tokio::fs::create_dir_all(parent).await.map_err(|error| {
+            AgentError::Io(format!(
+                "Failed to create parent directory for '{requested}': {error}"
+            ))
+        })?;
     }
 
     let resolved_buf = resolved.to_path_buf();
@@ -831,6 +871,8 @@ impl TerminalBackend for LocalBackend {
                 pid,
                 tree: Arc::new(tree),
                 signal_lock: signal_lock.clone(),
+                #[cfg(test)]
+                before_signal_lock: Arc::new(Mutex::new(None)),
                 started_at: Self::now_unix_ts(),
                 status: status.clone(),
                 exited_tx: exited_tx.clone(),
@@ -849,31 +891,13 @@ impl TerminalBackend for LocalBackend {
                 // The shell is reaped only under the lock, which is never
                 // held whilst waiting for a running shell.
                 #[cfg(unix)]
-                let _signalling = match pid {
-                    Some(pid) if process_tree::wait_unreaped(pid).await => {
-                        Some(signal_lock.lock_owned().await)
-                    }
-                    _ => reap_under_lock(&signal_lock, || child.try_wait()).await,
-                };
+                let _signalling = wait_for_reap_lock(pid, &signal_lock, || child.try_wait()).await;
                 #[cfg(not(unix))]
                 drop(signal_lock);
                 let waited = child.wait().await;
                 #[cfg(unix)]
                 drop(_signalling);
-                match waited {
-                    Ok(exit) => {
-                        let mut guard = status.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.exited = true;
-                        guard.exit_code = exit.code();
-                    }
-                    Err(err) => {
-                        let mut guard = status.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.exited = true;
-                        guard.exit_code = Some(-1);
-                        let note = format!("\n[wait error: {err}]");
-                        Self::append_output(&output, &note, max_output_chars);
-                    }
-                }
+                record_background_exit(waited, &status, &output, max_output_chars);
                 let _ = exited_tx.send(true);
                 tokio::join!(
                     Self::await_reader(stdout_task),
@@ -1015,7 +1039,7 @@ impl TerminalBackend for LocalBackend {
         let sessions = self
             .background_processes
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .cloned()
             .collect::<Vec<_>>();
@@ -1172,7 +1196,13 @@ impl TerminalBackend for LocalBackend {
             let tree = session.tree.clone();
             let status = session.status.clone();
             let signal_lock = session.signal_lock.clone();
+            #[cfg(test)]
+            let before_signal_lock = session.before_signal_lock.clone();
             tokio::spawn(async move {
+                #[cfg(test)]
+                if let Some(tx) = before_signal_lock.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
                 let _signalling = signal_lock.lock().await;
                 if status.lock().unwrap_or_else(|e| e.into_inner()).exited {
                     return Ok(false);
@@ -1193,7 +1223,8 @@ impl TerminalBackend for LocalBackend {
         };
         let signalled = ending
             .await
-            .map_err(|e| AgentError::Io(format!("Failed to terminate process {session_id}: {e}")))?
+            .map_err(std::io::Error::other)
+            .and_then(std::convert::identity)
             .map_err(|e| {
                 AgentError::Io(format!("Failed to terminate process {session_id}: {e}"))
             })?;
@@ -1206,7 +1237,10 @@ impl TerminalBackend for LocalBackend {
         }
 
         {
-            let mut guard = session.status.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = session
+                .status
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.exited = true;
             guard.exit_code = Some(-15);
         }
@@ -1275,14 +1309,12 @@ impl TerminalBackend for LocalBackend {
                 true
             }
             #[cfg(target_os = "macos")]
-            Some(ProcessStdin::Pty(_)) => {
+            Some(ProcessStdin::Pty(stdin)) => {
+                let stdin = stdin.clone();
                 let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
                 // Run the close transaction in a task that owns `stdin_guard` so
                 // caller cancellation signals `cancel_rx` without releasing `session.stdin` mid-close.
                 let closing = tokio::spawn(async move {
-                    let Some(ProcessStdin::Pty(stdin)) = stdin_guard.as_ref() else {
-                        return Ok(false);
-                    };
                     stdin.close_cancellable(Some(cancel_rx)).await?;
                     let _ = stdin_guard.take();
                     Ok(true)

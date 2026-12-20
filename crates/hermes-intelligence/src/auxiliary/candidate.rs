@@ -304,4 +304,17 @@ mod tests {
         assert!(xiaomi.supports_vision);
         assert!(!kimi.supports_vision);
     }
+
+    #[tokio::test]
+    async fn dummy_provider_returns_error_and_empty_stream() {
+        use futures::StreamExt;
+
+        let err = DummyProvider
+            .chat_completion(&[], &[], None, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("dummy"));
+        let mut stream = DummyProvider.chat_completion_stream(&[], &[], None, None, None, None);
+        assert!(stream.next().await.is_none());
+    }
 }

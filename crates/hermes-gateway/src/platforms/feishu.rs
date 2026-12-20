@@ -1300,6 +1300,30 @@ fn format_message(content: &str) -> String {
 // PlatformAdapter trait implementation
 // ---------------------------------------------------------------------------
 
+impl FeishuAdapter {
+    async fn send_uploaded_image_with_caption(
+        &self,
+        chat_id: &str,
+        image_key: &str,
+        caption: Option<&str>,
+    ) -> Result<(), GatewayError> {
+        if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {
+            self.send_post(
+                chat_id,
+                "Image",
+                vec![
+                    vec![PostElement::image(image_key)],
+                    vec![PostElement::text(cap)],
+                ],
+            )
+            .await?;
+        } else {
+            self.send_image_by_key(chat_id, image_key).await?;
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl PlatformAdapter for FeishuAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
@@ -1371,7 +1395,7 @@ impl PlatformAdapter for FeishuAdapter {
                 let part = reqwest::multipart::Part::bytes(file_bytes)
                     .file_name(file_name.to_string())
                     .mime_str(mime)
-                    .map_err(|e| GatewayError::SendFailed(format!("MIME error: {e}")))?;
+                    .expect("mime_from_extension returns valid MIME");
                 let form = reqwest::multipart::Form::new()
                     .text("file_type", file_type.to_string())
                     .text("file_name", file_name.to_string())
@@ -1463,22 +1487,8 @@ impl PlatformAdapter for FeishuAdapter {
 
         let file_name = remote_image_file_name(image_url, content_type.as_deref());
         let image_key = self.upload_image(image_bytes, &file_name).await?;
-
-        if let Some(cap) = caption.map(str::trim).filter(|s| !s.is_empty()) {
-            self.send_post(
-                chat_id,
-                "Image",
-                vec![
-                    vec![PostElement::image(&image_key)],
-                    vec![PostElement::text(cap)],
-                ],
-            )
-            .await?;
-        } else {
-            self.send_image_by_key(chat_id, &image_key).await?;
-        }
-
-        Ok(())
+        self.send_uploaded_image_with_caption(chat_id, &image_key, caption)
+            .await
     }
 
     fn is_running(&self) -> bool {
@@ -1496,10 +1506,181 @@ impl PlatformAdapter for FeishuAdapter {
 
 include!("feishu/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "feishu_coverage_gen.rs"]
 mod coverage_gen_platforms_feishu;
 
 #[cfg(test)]
 #[path = "feishu/rest_contract.rs"]
 mod rest_contract;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    async fn mock_adapter(api_base: String) -> FeishuAdapter {
+        let mut adapter = FeishuAdapter::new(FeishuConfig {
+            app_id: "cli_fixture".into(),
+            app_secret: concat!("fixture", "-secret").into(),
+            verification_token: None,
+            encrypt_key: None,
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+        adapter.api_base = api_base;
+        adapter.client = Client::builder().no_proxy().build().unwrap();
+        *adapter.tenant_token.write().await = Some(CachedToken {
+            value: "tok-fixture".into(),
+            obtained_at: Instant::now(),
+        });
+        adapter
+    }
+
+    #[tokio::test]
+    async fn feishu_rest_success_and_error_edge_cases() {
+        use tokio::io::AsyncWriteExt;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let ok_msg = ResponseTemplate::new(200)
+            .set_body_json(serde_json::json!({"code": 0, "data": {"message_id": "om_1"}}));
+        Mock::given(method("POST"))
+            .and(path("/im/v1/messages"))
+            .respond_with(ok_msg.clone())
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/im/v1/messages/m_ok"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"code": 0})))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/im/v1/messages/m_err"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/im/v1/images"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"code": 0, "data": {"image_key": "img_1"}})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/im/v1/messages/m_ok/reply"))
+            .respond_with(ok_msg)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/im/v1/messages/m_ok/reactions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"code": 0})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/im/v1/messages/m_err/reactions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("react err"))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/im/v1/messages/m_ok"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"code": 0})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/im/v1/chats/c_bad_json"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&server)
+            .await;
+
+        let adapter = mock_adapter(server.uri()).await;
+        let card = FeishuCard {
+            header: None,
+            elements: vec![CardElement::Hr {}],
+        };
+
+        adapter.edit_text("m_ok", "updated").await.unwrap();
+        adapter
+            .send_post("c1", "Title", vec![vec![PostElement::text("hi")]])
+            .await
+            .unwrap();
+        adapter.send_card("c1", &card).await.unwrap();
+        adapter.update_card("m_ok", &card).await.unwrap();
+        assert!(adapter.update_card("m_err", &card).await.is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("pic.png");
+        tokio::fs::write(&img, b"png").await.unwrap();
+        adapter
+            .send_image("c1", img.to_str().unwrap())
+            .await
+            .unwrap();
+        adapter
+            .send_uploaded_image_with_caption("c1", "img_1", Some("cap"))
+            .await
+            .unwrap();
+        adapter
+            .send_uploaded_image_with_caption("c1", "img_1", None)
+            .await
+            .unwrap();
+
+        adapter.reply_message("m_ok", "hi").await.unwrap();
+        adapter
+            .reply_post("m_ok", "T", vec![vec![PostElement::text("hi")]])
+            .await
+            .unwrap();
+        adapter.reply_card("m_ok", &card).await.unwrap();
+        adapter.add_reaction("m_ok", "THUMBSUP").await.unwrap();
+        adapter.add_reaction("m_err", "THUMBSUP").await.unwrap();
+        adapter.delete_message("m_ok").await.unwrap();
+        assert!(adapter.get_chat_info("c_bad_json").await.is_err());
+
+        // send_audio + send_file upload error / bad JSON / missing file_key
+        let audio = dir.path().join("voice.opus");
+        tokio::fs::write(&audio, b"ogg").await.unwrap();
+        let bin = dir.path().join("data.bin");
+        tokio::fs::write(&bin, b"bin").await.unwrap();
+        for (status, body) in [(500, "err"), (200, "not json"), (200, r#"{"data":{}}"#)] {
+            let s = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/im/v1/files"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .mount(&s)
+                .await;
+            let a = mock_adapter(s.uri()).await;
+            assert!(a
+                .send_audio("c1", audio.to_str().unwrap(), Some(1000))
+                .await
+                .is_err());
+            if body == "not json" {
+                assert!(a
+                    .send_file("c1", bin.to_str().unwrap(), None)
+                    .await
+                    .is_err());
+            }
+        }
+
+        // send_file: upload succeeds, then message POST fails with transport error
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let body = r#"{"data":{"file_key":"fk_1"}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = s.write_all(resp.as_bytes()).await;
+            drop(s);
+            drop(listener);
+        });
+        let a = mock_adapter(format!("http://{addr}")).await;
+        assert!(a
+            .send_file("c1", bin.to_str().unwrap(), None)
+            .await
+            .is_err());
+        srv.await.unwrap();
+    }
+}

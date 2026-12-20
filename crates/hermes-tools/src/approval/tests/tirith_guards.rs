@@ -209,6 +209,17 @@ fn test_combined_guards_tirith_warn_and_dangerous_session_approves_both() {
             interactive: true,
             session_key: Some("session-combined".to_string()),
             tirith_result: Ok(Some(TirithResult::warn("homograph_url", "homograph URL"))),
+            authority: Some(hermes_core::authority::ExecutionAuthority::new(
+                hermes_core::authority::ExecutionOrigin::Cli,
+                hermes_core::authority::PrincipalId::opaque(
+                    hermes_core::authority::PrincipalKind::Cli,
+                    "session-combined",
+                ),
+                hermes_core::authority::ProfileId::default_profile(),
+                hermes_core::authority::ExecutionAttendance::Interactive,
+                hermes_core::authority::ApprovalPolicy::Strict,
+                hermes_core::authority::NetworkPolicy::Full,
+            )),
             ..CommandGuardContext::default()
         },
         Some(&mut callback),

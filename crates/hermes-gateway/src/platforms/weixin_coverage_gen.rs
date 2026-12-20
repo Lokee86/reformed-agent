@@ -117,9 +117,7 @@ fn from_platform_config_reads_extra_values() {
     );
     let c = WeixinConfig::from_platform_config(&p);
     assert_eq!(c.account_id, "acc1");
-    if p.token.clone().unwrap_or_default().is_empty() {
-        assert_eq!(c.token, "tok-x");
-    }
+    assert_eq!(c.token, "tok-x");
     assert_eq!(c.base_url, "https://base.example");
     assert_eq!(c.cdn_base_url, "https://cdn.example");
     assert_eq!(c.dm_policy, "allowlist");
@@ -646,4 +644,126 @@ async fn polling_reuses_the_cursor_after_failed_updates() {
     assert_eq!(bodies_for(&server, "/ilink/bot/getupdates").await.len(), 4);
 }
 
-include!("weixin_part2_coverage_gen.rs");
+#[tokio::test]
+async fn weixin_persisted_token_invalid_files_poll_exit_and_cdn_put_error() {
+    let unique = format!("cov-wx-{}", Uuid::new_v4().simple());
+
+    // new() with empty token and no saved file -> error (lines 338-340, 385-387)
+    let mut cfg = test_config("http://127.0.0.1:1");
+    cfg.account_id = unique.clone();
+    cfg.token.clear();
+    assert!(WeChatAdapter::new(cfg.clone()).is_err());
+
+    // new() loads persisted token from account file (lines 333-335, 385-394)
+    let acc_path = WeChatAdapter::account_json_path(&unique);
+    let _ = std::fs::create_dir_all(WeChatAdapter::accounts_dir());
+    std::fs::write(&acc_path, r#"{"token":" persisted-tok "}"#).expect("write acc");
+    let adapter = WeChatAdapter::new(cfg).expect("loaded persisted token");
+    assert_eq!(adapter.config().token, "persisted-tok");
+    let _ = std::fs::remove_file(&acc_path);
+
+    // load_sync_buf missing file (399) and invalid JSON (402)
+    assert_eq!(WeChatAdapter::load_sync_buf(&unique), "");
+    let sync_path = WeChatAdapter::sync_buf_path(&unique);
+    std::fs::write(&sync_path, "not-json").expect("write sync");
+    assert_eq!(WeChatAdapter::load_sync_buf(&unique), "");
+    let _ = std::fs::remove_file(&sync_path);
+
+    // restore_context with invalid JSON (749)
+    let ctx_path = WeChatAdapter::context_path(&unique);
+    std::fs::write(&ctx_path, "not-json").expect("write ctx");
+    WeChatAdapter::restore_context(&adapter.inner).await;
+    let _ = std::fs::remove_file(&ctx_path);
+
+    // process_inbound with inbound_tx == None (1005)
+    let tmp_dir = tempfile::tempdir().expect("tmp");
+    WeChatAdapter::process_inbound(
+        adapter.inner.clone(),
+        json!({
+            "from_user_id": "u1",
+            "message_id": "m-nosender",
+            "item_list": [{ "type": ITEM_TEXT, "text_item": { "text": "hello" } }]
+        }),
+        tmp_dir.path(),
+    )
+    .await;
+
+    // poll_loop exits immediately when not running (1063)
+    WeChatAdapter::poll_loop(adapter.inner.clone()).await;
+
+    // start() -> poll_loop exits cleanly via stop notify (1051, 1326)
+    let server = MockServer::start().await;
+    let seen_poll = Arc::new(tokio::sync::Notify::new());
+    let seen_poll_tx = seen_poll.clone();
+    Mock::given(method("POST"))
+        .and(path("/ilink/bot/getupdates"))
+        .respond_with(move |_: &wiremock::Request| {
+            seen_poll_tx.notify_one();
+            ResponseTemplate::new(200).set_body_json(json!({ "ret": 0, "msgs": [] }))
+        })
+        .mount(&server)
+        .await;
+    let mut poll_cfg = test_config(&server.uri());
+    poll_cfg.account_id = format!("cov-poll-{}", Uuid::new_v4().simple());
+    let poll_adapter = WeChatAdapter::new(poll_cfg).expect("poll adapter");
+    poll_adapter.start().await.expect("start");
+    tokio::time::timeout(Duration::from_secs(5), seen_poll.notified())
+        .await
+        .expect("polled");
+    poll_adapter.inner.base.mark_stopped();
+    poll_adapter.inner.stop.notify_waiters();
+    let mut task = poll_adapter
+        .poll_task
+        .write()
+        .await
+        .take()
+        .expect("poll task");
+    let res = tokio::time::timeout(Duration::from_secs(5), &mut task).await;
+    task.abort();
+    res.expect("poll task timed out")
+        .expect("poll task exited with error");
+
+    // poll_loop SESSION_EXPIRED branch (1025-1026) aborted after request observed
+    let exp_server = MockServer::start().await;
+    let exp_seen = Arc::new(tokio::sync::Notify::new());
+    let exp_seen_tx = exp_seen.clone();
+    Mock::given(method("POST"))
+        .and(path("/ilink/bot/getupdates"))
+        .respond_with(move |_: &wiremock::Request| {
+            exp_seen_tx.notify_one();
+            ResponseTemplate::new(200).set_body_json(json!({ "ret": SESSION_EXPIRED }))
+        })
+        .mount(&exp_server)
+        .await;
+    let mut exp_cfg = test_config(&exp_server.uri());
+    exp_cfg.account_id = format!("cov-exp-{}", Uuid::new_v4().simple());
+    let exp_adapter = WeChatAdapter::new(exp_cfg).expect("exp adapter");
+    exp_adapter.start().await.expect("start exp");
+    tokio::time::timeout(Duration::from_secs(5), exp_seen.notified())
+        .await
+        .expect("exp polled");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    exp_adapter.stop().await.expect("stop exp");
+
+    // send_ilink_file CDN PUT upload_full_url transport error (1186-1187)
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed.local_addr().unwrap();
+    drop(closed);
+    Mock::given(method("POST"))
+        .and(path("/ilink/bot/getuploadurl"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "upload_full_url": format!("http://{closed_addr}/put") })),
+        )
+        .mount(&server)
+        .await;
+    let file_path = tmp_dir.path().join("sample.txt");
+    std::fs::write(&file_path, b"hello").expect("write");
+    assert!(poll_adapter
+        .send_ilink_file("u1", &file_path, None)
+        .await
+        .is_err());
+}
+
+#[path = "weixin_part2_coverage_gen.rs"]
+mod weixin_part2_coverage_gen;

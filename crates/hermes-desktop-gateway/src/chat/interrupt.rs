@@ -89,3 +89,26 @@ pub(super) fn stopped(error: &str, streamed: &str) -> Option<Value> {
     }
     Some(payload)
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn interrupt_rejects_missing_or_non_string_session_id() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("config.yaml"), "model:\n  default: mock\n").unwrap();
+        let config = hermes_config::load_config(home.path().to_str()).unwrap();
+        let chat = Chat::new(config);
+        let empty = serde_json::Map::new();
+        assert_eq!(
+            chat.interrupt(&empty).unwrap_err(),
+            (INVALID_PARAMS, "session_id must be a string".to_string())
+        );
+        let non_string = json!({"session_id": 7}).as_object().unwrap().clone();
+        assert_eq!(
+            chat.interrupt(&non_string).unwrap_err(),
+            (INVALID_PARAMS, "session_id must be a string".to_string())
+        );
+    }
+}

@@ -11,6 +11,14 @@ use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, Ter
 
 const LAUNCH_TIMEOUT_SECS: u64 = 120;
 const CLEANUP_TIMEOUT_SECS: u64 = 10;
+const MOUNT_INSPECT_TIMEOUT_SECS: u64 = 10;
+
+mod mount_guard;
+
+struct ContainerSlot {
+    id: String,
+    mounts_verified: bool,
+}
 
 /// A `docker` command with `args`, killed when dropped, as a timeout drops it.
 fn docker<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> TokioCommand {
@@ -24,8 +32,8 @@ fn docker<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> Tokio
 
 /// A [`TerminalBackend`] that runs commands inside a Docker container.
 pub struct DockerBackend {
-    /// Active container ID (or name).
-    container_id: Mutex<Option<String>>,
+    /// Active container ID (or name) and whether its mounts passed reuse inspection.
+    container_id: Mutex<Option<ContainerSlot>>,
     /// Docker image to use if creating a new container.
     image: Option<String>,
     /// Mount the host cwd at /workspace when creating a container.
@@ -76,7 +84,10 @@ impl DockerBackend {
         max_output_size: usize,
     ) -> Self {
         Self {
-            container_id: Mutex::new(container_id),
+            container_id: Mutex::new(container_id.map(|id| ContainerSlot {
+                id,
+                mounts_verified: false,
+            })),
             image: image.or_else(|| Some("ubuntu:22.04".to_string())),
             mount_cwd_to_workspace,
             run_as_host_user,
@@ -101,6 +112,36 @@ impl DockerBackend {
             .filter(|entry| !entry.is_empty() && entry.contains('='))
             .map(ToString::to_string)
             .collect()
+    }
+
+    fn append_cwd_mount_args(&self, args: &mut Vec<String>) {
+        if self.mount_cwd_to_workspace {
+            if let Ok(cwd) = std::env::current_dir() {
+                self.append_cwd_mount_args_for(&cwd, args);
+            }
+        }
+    }
+
+    fn append_cwd_mount_args_for(&self, cwd: &std::path::Path, args: &mut Vec<String>) {
+        let Some(cwd_str) = cwd.to_str() else {
+            let msg = format!(
+                "Refusing to bind non-UTF-8 host cwd {} to /workspace; container will keep its own /workspace",
+                cwd.display()
+            );
+            tracing::warn!("{msg}");
+            return;
+        };
+        if let Some(reason) = mount_guard::host_cwd_mount_refusal(cwd) {
+            let msg = format!(
+                "Refusing to bind host cwd {cwd_str} to /workspace ({reason}); container will keep its own /workspace"
+            );
+            tracing::warn!("{msg}");
+        } else {
+            args.push("-v".to_string());
+            args.push(format!("{cwd_str}:/workspace"));
+            args.push("-w".to_string());
+            args.push("/workspace".to_string());
+        }
     }
 
     fn build_run_args(&self, image: &str) -> Vec<String> {
@@ -143,14 +184,7 @@ impl DockerBackend {
             args.push("-v".to_string());
             args.push(volume.clone());
         }
-        if self.mount_cwd_to_workspace {
-            if let Ok(cwd) = std::env::current_dir() {
-                args.push("-v".to_string());
-                args.push(format!("{}:/workspace", cwd.display()));
-                args.push("-w".to_string());
-                args.push("/workspace".to_string());
-            }
-        }
+        self.append_cwd_mount_args(&mut args);
         args.push("--".to_string());
         args.push(image.to_string());
         args.push("tail".to_string());
@@ -159,12 +193,61 @@ impl DockerBackend {
         args
     }
 
-    /// Ensure we have a running container. If `container_id` is None,
-    /// create one from the configured image.
+    async fn inspect_container_mounts_with(
+        cmd: &mut TokioCommand,
+        timeout: std::time::Duration,
+    ) -> Option<String> {
+        let Ok(Ok(output)) = tokio::time::timeout(timeout, cmd.output()).await else {
+            return None;
+        };
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    async fn verify_reuse_container(&self, container_ref: &str) -> Result<String, String> {
+        let mut cmd = docker([
+            "inspect",
+            "--format",
+            r#"{"Id":{{json .Id}},"Mounts":{{json .Mounts}}}"#,
+            "--",
+            container_ref,
+        ]);
+        let inspect_json = Self::inspect_container_mounts_with(
+            &mut cmd,
+            std::time::Duration::from_secs(MOUNT_INSPECT_TIMEOUT_SECS),
+        )
+        .await;
+        let requested = mount_guard::requested_volumes_map(&self.docker_volumes);
+        mount_guard::inspect_reuse_result(inspect_json.as_deref(), &requested)
+    }
+
+    /// Ensure we have a running container. Pre-existing containers are inspected
+    /// before reuse and pinned by full 64-hex container ID; one whose cwd binds fail
+    /// the mount guard (or cannot be read) is left in place and a fresh container is
+    /// started instead.
     async fn ensure_container(&self) -> Result<String, AgentError> {
         let mut cached_id = self.container_id.lock().await;
-        if let Some(id) = cached_id.as_ref() {
-            return Ok(id.clone());
+        if let Some(slot) = cached_id.as_mut() {
+            if slot.mounts_verified {
+                return Ok(slot.id.clone());
+            }
+            match self.verify_reuse_container(&slot.id).await {
+                Ok(full_id) => {
+                    slot.id = full_id;
+                    slot.mounts_verified = true;
+                    return Ok(slot.id.clone());
+                }
+                Err(reason) => {
+                    let short_id: String = slot.id.chars().take(12).collect();
+                    let msg = format!(
+                        "Existing Docker container {short_id} is not reused ({reason}) — left in place"
+                    );
+                    tracing::warn!("{msg}");
+                    *cached_id = None;
+                }
+            }
         }
 
         let image = self
@@ -176,7 +259,10 @@ impl DockerBackend {
 
         let id = self.launch_container(image, LAUNCH_TIMEOUT_SECS).await?;
         tracing::info!("Created container: {}", id);
-        *cached_id = Some(id.clone());
+        *cached_id = Some(ContainerSlot {
+            id: id.clone(),
+            mounts_verified: true,
+        });
         Ok(id)
     }
 
@@ -271,20 +357,22 @@ impl DockerBackend {
     }
 
     async fn container_is_gone(container_id: &str, timeout_secs: u64) -> bool {
-        let Ok(Ok(output)) = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            docker([
+        Self::container_is_gone_with(
+            &mut docker([
                 "container",
                 "inspect",
                 "--format",
                 "{{.State.Running}}",
                 "--",
                 container_id,
-            ])
-            .output(),
+            ]),
+            std::time::Duration::from_secs(timeout_secs),
         )
         .await
-        else {
+    }
+
+    async fn container_is_gone_with(cmd: &mut TokioCommand, timeout: std::time::Duration) -> bool {
+        let Ok(Ok(output)) = tokio::time::timeout(timeout, cmd.output()).await else {
             return false;
         };
         if output.status.success() {
@@ -384,7 +472,10 @@ impl TerminalBackend for DockerBackend {
             );
             {
                 let mut cached_id = self.container_id.lock().await;
-                if cached_id.as_deref() == Some(container_id.as_str()) {
+                if cached_id
+                    .as_ref()
+                    .is_some_and(|slot| slot.id == container_id)
+                {
                     *cached_id = None;
                 }
             }
@@ -511,35 +602,26 @@ impl TerminalBackend for DockerBackend {
 mod backend_lifecycle;
 
 #[cfg(test)]
+#[path = "docker/docker_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "docker/mount_guard_tests.rs"]
+mod mount_guard_tests;
+
+#[cfg(test)]
+#[path = "docker/mount_guard_hardening_tests.rs"]
+mod mount_guard_hardening_tests;
+
+#[cfg(test)]
 mod quote_tests {
+    use super::mount_guard_tests::SavedEnv;
     use super::*;
-
-    struct EnvGuard {
-        key: &'static str,
-        old: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let old = std::env::var(key).ok();
-            std::env::set_var(key, value);
-            Self { key, old }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            if let Some(old) = &self.old {
-                std::env::set_var(self.key, old);
-            } else {
-                std::env::remove_var(self.key);
-            }
-        }
-    }
 
     #[test]
     fn build_run_args_include_terminal_config_env_and_resource_flags() {
-        let _forward = EnvGuard::set("HERMES_DOCKER_FORWARD_TEST", "forwarded");
+        let _lock = hermes_config::managed_gateway::test_lock::lock();
+        let _env = SavedEnv::set(&[("HERMES_DOCKER_FORWARD_TEST", Some(Path::new("forwarded")))]);
         let backend = DockerBackend::new(
             None,
             Some("rust:1.90".to_string()),
@@ -555,7 +637,6 @@ mod quote_tests {
             120,
             1_048_576,
         );
-
         let args = backend.build_run_args("rust:1.90");
         assert!(args.windows(2).any(|w| w == ["--cpus", "2"]));
         assert!(args.windows(2).any(|w| w == ["--memory", "4096m"]));
@@ -579,83 +660,5 @@ mod quote_tests {
         assert!(!args.iter().any(|arg| arg == "--rm"));
         #[cfg(unix)]
         assert!(args.iter().any(|arg| arg == "--user"));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detects_docker_container_removed_or_stopped_messages() {
-        let missing = CommandOutput {
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: "Error response from daemon: No such container: abc".to_string(),
-        };
-        assert!(output_indicates_container_gone(&missing));
-
-        let stopped = CommandOutput {
-            exit_code: 1,
-            stdout: "Container abc is not running".to_string(),
-            stderr: String::new(),
-        };
-        assert!(output_indicates_container_gone(&stopped));
-
-        let normal_failure = CommandOutput {
-            exit_code: 2,
-            stdout: String::new(),
-            stderr: "command not found".to_string(),
-        };
-        assert!(!output_indicates_container_gone(&normal_failure));
-
-        let successful_text_match = CommandOutput {
-            exit_code: 0,
-            stdout: "No such container appeared in command output".to_string(),
-            stderr: String::new(),
-        };
-        assert!(!output_indicates_container_gone(&successful_text_match));
-    }
-
-    #[test]
-    fn retry_after_missing_container_is_persistent_only() {
-        let gone = CommandOutput {
-            exit_code: 1,
-            stdout: String::new(),
-            stderr: "No such object: abc".to_string(),
-        };
-        let persistent = DockerBackend::new(
-            None,
-            Some("ubuntu:22.04".to_string()),
-            false,
-            false,
-            None,
-            None,
-            None,
-            true,
-            None,
-            Vec::new(),
-            Vec::new(),
-            30,
-            1024,
-        );
-        assert!(persistent.should_recreate_after_exec_output(&gone));
-
-        let ephemeral = DockerBackend::new(
-            None,
-            Some("ubuntu:22.04".to_string()),
-            false,
-            false,
-            None,
-            None,
-            None,
-            false,
-            None,
-            Vec::new(),
-            Vec::new(),
-            30,
-            1024,
-        );
-        assert!(!ephemeral.should_recreate_after_exec_output(&gone));
     }
 }

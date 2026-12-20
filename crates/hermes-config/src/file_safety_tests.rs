@@ -21,8 +21,13 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
-    let home = dir.path().join("home");
-    let outside = dir.path().join("project");
+    // A symlink in the temp root (such as /var on macOS) consumes a test hop.
+    #[cfg(unix)]
+    let root = dir.path().canonicalize().expect("resolve temp root");
+    #[cfg(not(unix))]
+    let root = dir.path();
+    let home = root.join("home");
+    let outside = root.join("project");
     std::fs::create_dir_all(&home).expect("home");
     std::fs::create_dir_all(&outside).expect("project");
     Fixture {

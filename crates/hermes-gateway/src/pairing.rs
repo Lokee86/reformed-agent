@@ -45,3 +45,20 @@ impl PairingManager {
             .and_then(|s| s.get(user_id).cloned())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_lifecycle_transitions_state() {
+        let manager = PairingManager::new();
+        assert_eq!(manager.state("u1"), None);
+        manager.request("u1");
+        assert_eq!(manager.state("u1"), Some(PairingState::Pending));
+        manager.approve("u1");
+        assert_eq!(manager.state("u1"), Some(PairingState::Approved));
+        manager.deny("u1");
+        assert_eq!(manager.state("u1"), Some(PairingState::Denied));
+    }
+}

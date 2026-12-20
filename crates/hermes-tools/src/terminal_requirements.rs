@@ -60,7 +60,8 @@ pub fn check_terminal_requirements() -> bool {
 pub fn terminal_requirements_report() -> TerminalRequirementReport {
     let fingerprint = requirement_fingerprint();
     let cache = REQUIREMENT_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(guard) = cache.lock() {
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.as_ref() {
             if cached.fingerprint == fingerprint
                 && cached.checked_at.elapsed() < REQUIREMENT_CACHE_TTL
@@ -71,13 +72,11 @@ pub fn terminal_requirements_report() -> TerminalRequirementReport {
     }
 
     let report = terminal_requirements_report_uncached();
-    if let Ok(mut guard) = cache.lock() {
-        *guard = Some(CachedReport {
-            fingerprint,
-            checked_at: Instant::now(),
-            report: report.clone(),
-        });
-    }
+    *cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedReport {
+        fingerprint,
+        checked_at: Instant::now(),
+        report: report.clone(),
+    });
     report
 }
 
@@ -250,17 +249,17 @@ fn find_executable(names: &[&str]) -> Option<PathBuf> {
             return Some(candidate.to_path_buf());
         }
 
-        if let Some(found) = find_on_path(name) {
+        if let Some(found) =
+            find_on_path(name).or_else(|| first_executable(common_executable_locations(name)))
+        {
             return Some(found);
-        }
-
-        for common in common_executable_locations(name) {
-            if is_executable(&common) {
-                return Some(common);
-            }
         }
     }
     None
+}
+
+fn first_executable(candidates: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    candidates.into_iter().find(|path| is_executable(path))
 }
 
 fn find_on_path(name: &str) -> Option<PathBuf> {
@@ -308,13 +307,10 @@ fn command_success_with_timeout(executable: &Path, args: &[&str], timeout: Durat
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
-            Ok(None) if started.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
+            Ok(None) if started.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(25));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
-            Err(_) => {
+            _ => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return false;
@@ -326,7 +322,7 @@ fn command_success_with_timeout(executable: &Path, args: &[&str], timeout: Durat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::approval::TEST_ENV_LOCK;
+    use crate::test_env::lock_env;
 
     #[cfg(unix)]
     #[test]
@@ -462,14 +458,14 @@ esac
 
     #[test]
     fn local_terminal_requirements_pass_by_default() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _guards = clear_terminal_env();
         assert!(check_terminal_requirements());
     }
 
     #[test]
     fn unknown_terminal_env_is_unavailable() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _guards = clear_terminal_env();
         let _env = EnvGuard::set("TERMINAL_ENV", "unknown-backend");
         let report = terminal_requirements_report();
@@ -483,7 +479,7 @@ esac
 
     #[test]
     fn ssh_requires_host_and_user() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _guards = clear_terminal_env();
         let _env = EnvGuard::set("TERMINAL_ENV", "ssh");
         let report = terminal_requirements_report();
@@ -501,7 +497,7 @@ esac
 
     #[test]
     fn modal_managed_mode_requires_managed_gateway() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _guards = clear_terminal_env();
         let _env = EnvGuard::set("TERMINAL_ENV", "modal");
         let _mode = EnvGuard::set("TERMINAL_MODAL_MODE", "managed");
@@ -517,7 +513,7 @@ esac
 
     #[test]
     fn modal_direct_mode_requires_direct_credentials() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _guards = clear_terminal_env();
         let _env = EnvGuard::set("TERMINAL_ENV", "modal");
         let _mode = EnvGuard::set("TERMINAL_MODAL_MODE", "direct");
@@ -531,7 +527,7 @@ esac
 
     #[test]
     fn vercel_sandbox_is_known_but_not_exposed_without_rust_backend() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _guards = clear_terminal_env();
         let _env = EnvGuard::set("TERMINAL_ENV", "vercel_sandbox");
         let report = terminal_requirements_report();
@@ -542,5 +538,73 @@ esac
             .as_deref()
             .unwrap_or_default()
             .contains("not available in the Rust terminal runtime"));
+    }
+
+    #[test]
+    fn covers_docker_singularity_daytona_modal_auto_and_executable_lookup() {
+        let _lock = lock_env();
+        let _guards = clear_terminal_env();
+        let empty = tempfile::tempdir().unwrap();
+
+        // Docker & Singularity backend dispatch + common_executable_locations.
+        {
+            let _env = EnvGuard::set("TERMINAL_ENV", "docker");
+            let report = terminal_requirements_report();
+            assert_eq!(report.backend, "docker");
+        }
+        {
+            let _env = EnvGuard::set("TERMINAL_ENV", "singularity");
+            let report = terminal_requirements_report();
+            assert_eq!(report.backend, "singularity");
+        }
+
+        // Daytona missing and present API key.
+        {
+            let _env = EnvGuard::set("TERMINAL_ENV", "daytona");
+            assert!(!terminal_requirements_report().available);
+            let _key = EnvGuard::set("DAYTONA_API_KEY", "daytona-test-key");
+            assert!(terminal_requirements_report().available);
+        }
+
+        // Modal direct (managed enabled) + auto (managed disabled & enabled).
+        {
+            let _env = EnvGuard::set("TERMINAL_ENV", "modal");
+            {
+                let _mode = EnvGuard::set("TERMINAL_MODAL_MODE", "direct");
+                let _managed = EnvGuard::set("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
+                let r = terminal_requirements_report();
+                assert!(!r.available);
+                assert!(r.reason.as_deref().unwrap_or("").contains("managed/auto"));
+            }
+            {
+                let r = terminal_requirements_report();
+                assert!(!r.available);
+                let _managed = EnvGuard::set("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
+                let r2 = terminal_requirements_report();
+                assert!(!r2.available);
+                assert!(r2
+                    .reason
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("managed tool gateway"));
+            }
+        }
+
+        // find_executable via PATH (prepend so system binaries like git stay visible)
+        // and first_executable helper.
+        let dummy = empty.path().join("fake-bin");
+        std::fs::write(&dummy, "x").unwrap();
+        let mut paths = vec![empty.path().to_path_buf()];
+        if let Some(existing) = env::var_os("PATH") {
+            paths.extend(env::split_paths(&existing));
+        }
+        let joined = env::join_paths(paths).unwrap();
+        let _path = EnvGuard::set("PATH", joined.to_str().unwrap());
+        assert_eq!(find_executable(&["fake-bin"]), Some(dummy.clone()));
+        assert_eq!(
+            first_executable([empty.path().join("absent"), dummy.clone()]),
+            Some(dummy)
+        );
+        assert!(!common_executable_locations("docker").is_empty());
     }
 }

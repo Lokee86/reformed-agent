@@ -3,17 +3,19 @@ use serde_json::json;
 use std::fs;
 
 fn assert_config_error<T: std::fmt::Debug>(result: Result<T, AgentError>, prefix: &str) {
-    match result.expect_err("expected a configuration error") {
-        AgentError::Config(message) => assert!(message.starts_with(prefix), "{message}"),
-        error => panic!("expected a configuration error, got {error:?}"),
-    }
+    let err = result.expect_err("expected a configuration error");
+    assert!(
+        matches!(err, AgentError::Config(ref m) if m.starts_with(prefix)),
+        "{err:?}"
+    );
 }
 
 fn assert_io_error<T: std::fmt::Debug>(result: Result<T, AgentError>, prefix: &str) {
-    match result.expect_err("expected an I/O error") {
-        AgentError::Io(message) => assert!(message.starts_with(prefix), "{message}"),
-        error => panic!("expected an I/O error, got {error:?}"),
-    }
+    let err = result.expect_err("expected an I/O error");
+    assert!(
+        matches!(err, AgentError::Io(ref m) if m.starts_with(prefix)),
+        "{err:?}"
+    );
 }
 
 fn index_entry(value: serde_json::Value) -> HermesSkillsIndexEntry {

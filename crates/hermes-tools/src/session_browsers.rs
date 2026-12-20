@@ -443,11 +443,13 @@ mod tests {
         assert!(futures::poll!(shutdown.as_mut()).is_pending());
         // Every browser refuses new work whilst the active calls hold the locks.
         for browser in &browsers {
-            match browser.lock().now_or_never() {
-                Some(Err(error)) => assert!(error.to_string().contains("browser was closed")),
-                Some(Ok(_)) => panic!("a queued browser was still open"),
-                None => panic!("a retired browser waited for the backend lock"),
-            }
+            let error = browser
+                .lock()
+                .now_or_never()
+                .expect("a retired browser waited for the backend lock")
+                .err()
+                .expect("a queued browser was still open");
+            assert!(error.to_string().contains("browser was closed"));
         }
 
         // The first release batch has queued for its locks. Dropping the active
@@ -512,5 +514,22 @@ mod tests {
             0,
             "an unbound call started a session"
         );
+    }
+
+    #[tokio::test]
+    async fn browser_lease_debug_and_close_cover_present_and_absent_sessions() {
+        let sessions = SessionBrowsers::new(|| {
+            crate::backends::browser::unavailable_browser_backend("fixture")
+        });
+        let overrides = sessions.tool_overrides("s1");
+        let _ = overrides
+            .get("browser_navigate")
+            .expect("browser_navigate override")
+            .execute(serde_json::json!({"url": "https://example.com"}))
+            .await;
+        let lease = BrowserLease(overrides);
+        assert!(format!("{lease:?}").contains("BrowserLease"));
+        sessions.close("s1").await;
+        sessions.close("missing").await;
     }
 }

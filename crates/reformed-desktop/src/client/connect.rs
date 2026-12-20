@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::WebSocketStream;
 
 use super::wire;
-use super::{Error, Options, Token, PROTOCOL};
+use super::{Error, Options, Token};
 
 pub(super) type Socket = WebSocketStream<TcpStream>;
 
@@ -44,16 +44,19 @@ pub(super) async fn open(
             app: env!("CARGO_PKG_VERSION").to_owned(),
         });
     }
-    let url = token.url(addr);
+    let (url, protocols) = token.ws_url_and_protocols(addr);
     drop(token);
     let mut request = url
         .as_str()
         .into_client_request()
         .unwrap_or_else(|_| unreachable!("an address and a checked token make a valid URL"));
     drop(url);
+    let protocol_header = HeaderValue::from_str(protocols.as_str())
+        .unwrap_or_else(|_| unreachable!("checked token characters are valid HTTP header bytes"));
+    drop(protocols);
     request
         .headers_mut()
-        .insert("Sec-WebSocket-Protocol", HeaderValue::from_static(PROTOCOL));
+        .insert("Sec-WebSocket-Protocol", protocol_header);
     let config = WebSocketConfig::default()
         .max_message_size(Some(options.frame_bytes))
         .max_frame_size(Some(options.frame_bytes));

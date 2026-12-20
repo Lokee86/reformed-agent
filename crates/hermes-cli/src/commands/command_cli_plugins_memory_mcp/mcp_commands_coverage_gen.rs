@@ -1,5 +1,7 @@
 use super::{
-    command_on_path, handle_cli_mcp, SENTRUX_MCP_ARG, SENTRUX_MCP_COMMAND, SENTRUX_MCP_SERVER_NAME,
+    command_on_path, handle_cli_mcp, remove_reliquary_mcp_profile, upsert_reliquary_mcp_profile,
+    upsert_sentrux_mcp_profile, write_mcp_servers_with_yaml_rollback, RELIQUARY_MCP_COMMAND,
+    RELIQUARY_MCP_SERVER_NAME, SENTRUX_MCP_ARG, SENTRUX_MCP_COMMAND, SENTRUX_MCP_SERVER_NAME,
     UNREAL_MCP_SERVER_NAME, UNREAL_MCP_URL,
 };
 use serde_json::{json, Value};
@@ -83,9 +85,7 @@ impl McpSandbox {
 #[tokio::test]
 #[ignore = "run by the MCP coverage tests with an isolated home and stdio"]
 async fn coverage_mcp_child() {
-    let Some(home) = std::env::var_os(CHILD_HOME) else {
-        return;
-    };
+    let home = std::env::var_os(CHILD_HOME).expect("CHILD_HOME must be set");
     assert_eq!(
         hermes_config::hermes_home().canonicalize().unwrap(),
         Path::new(&home).canonicalize().unwrap()
@@ -114,12 +114,12 @@ async fn coverage_mcp_child() {
 
 fn run_child(command: &mut Command) -> Output {
     let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "MCP test worker failed: {}\nstdout:\n{}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        "MCP test worker failed: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
     );
     output
 }
@@ -322,6 +322,97 @@ fn mcp_add_list_configure_and_test_without_connecting() {
         ],
     );
     assert_eq!(sandbox.read_json(SERVERS_FILE), servers);
+}
+
+#[test]
+fn mcp_edge_cases_cover_reachable_http_non_object_files_and_yaml_errors() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let sandbox = McpSandbox::new();
+    // Non-object mcp_servers.json during remove (covers servers.as_object_mut() == None).
+    sandbox.write_json(SERVERS_FILE, &json!([]));
+    expect_ok(sandbox.cli(Some("remove")).env(NAME, "worker"), &[]);
+
+    // Non-object mcp_auth.json during remove (covers auth.as_object_mut() == None).
+    sandbox.write_json(
+        SERVERS_FILE,
+        &json!({"worker": {"command": "coverage-worker"}}),
+    );
+    sandbox.write_json(AUTH_FILE, &json!([]));
+    expect_ok(
+        sandbox.cli(Some("remove")).env(NAME, "worker"),
+        &["MCP server 'worker' removed."],
+    );
+
+    // Local ephemeral HTTP server for `mcp test` reachable branch.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_thread = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+    let url = format!("http://{addr}/mcp");
+    sandbox.write_json(SERVERS_FILE, &json!({"local_http": {"url": url}}));
+    expect_ok(
+        sandbox.cli(Some("test")).env(NAME, "local_http"),
+        &["Status: 200 OK (reachable)"],
+    );
+    server_thread.join().unwrap();
+
+    // Directory at config.yaml triggers update_yaml_mcp_server error in `mcp add` and `upsert_sentrux_mcp_profile`.
+    let yaml_blocked = McpSandbox::new();
+    fs::create_dir(yaml_blocked.path("config.yaml")).unwrap();
+    expect_error(
+        yaml_blocked
+            .cli(Some("add"))
+            .env(NAME, "worker")
+            .env(COMMAND, "coverage-worker"),
+        "config:",
+    );
+    assert!(upsert_sentrux_mcp_profile(yaml_blocked.root.path()).is_err());
+
+    // Rollback without pre-existing mcp_servers.json deletes the newly created JSON file.
+    let fresh_rollback = McpSandbox::new();
+    fs::create_dir(fresh_rollback.path("config.yaml")).unwrap();
+    assert!(upsert_reliquary_mcp_profile(fresh_rollback.root.path()).is_err());
+    assert!(!fresh_rollback.path(SERVERS_FILE).exists());
+
+    // Rollback failure itself is propagated alongside the original YAML error.
+    let rb_fail_path = fresh_rollback.path("rb_fail.json");
+    let rb_err = write_mcp_servers_with_yaml_rollback(
+        &rb_fail_path,
+        None,
+        &serde_json::Map::new(),
+        || {
+            fs::remove_file(&rb_fail_path).unwrap();
+            Err(hermes_core::AgentError::Config("yaml failed".into()))
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(rb_err.contains("yaml failed"));
+    assert!(rb_err.contains("failed to restore mcp_servers.json"));
+
+    // Existing JSON containing both reliquary and another server is preserved on both
+    // upsert and remove when YAML update fails (I3).
+    let rollback_sandbox = McpSandbox::new();
+    let original_json = r#"{"other":{"command":"echo"},"reliquary":{"command":"reliquary"}}"#;
+    fs::write(rollback_sandbox.path(SERVERS_FILE), original_json).unwrap();
+    fs::create_dir(rollback_sandbox.path("config.yaml")).unwrap();
+    assert!(upsert_reliquary_mcp_profile(rollback_sandbox.root.path()).is_err());
+    assert_eq!(
+        fs::read_to_string(rollback_sandbox.path(SERVERS_FILE)).unwrap(),
+        original_json
+    );
+    assert!(remove_reliquary_mcp_profile(rollback_sandbox.root.path()).is_err());
+    assert_eq!(
+        fs::read_to_string(rollback_sandbox.path(SERVERS_FILE)).unwrap(),
+        original_json
+    );
 }
 
 include!("mcp_commands_part2_coverage_gen.rs");

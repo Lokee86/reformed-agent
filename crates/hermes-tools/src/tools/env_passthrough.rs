@@ -284,4 +284,14 @@ mod tests {
 
         reset();
     }
+
+    #[test]
+    fn config_passthrough_ignores_relative_hermes_home() {
+        let _global_env = test_lock::lock();
+        reset();
+        let _home = EnvVarGuard::set("HERMES_HOME", "relative-hermes-home");
+        reset_config_passthrough_cache_for_tests();
+        assert!(get_all_passthrough().is_empty());
+        reset();
+    }
 }

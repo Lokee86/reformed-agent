@@ -1,6 +1,9 @@
 use super::*;
 use hermes_config::managed_gateway::test_lock;
 
+#[path = "command_contracts.rs"]
+mod command_contracts;
+
 pub(crate) struct EnvScope {
     original: Vec<(&'static str, Option<String>)>,
     _g: std::sync::MutexGuard<'static, ()>,
@@ -13,9 +16,7 @@ impl EnvScope {
         // The terminal and registration tests set TERMINAL_ENV under this
         // lock alone; clearing it without the lock let a concurrent test see
         // the local backend instead of the one it set.
-        let terminal = crate::approval::TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let terminal = crate::test_env::lock_env();
         let keys = [
             "HERMES_BROWSER_BACKEND",
             "BROWSER_CLOUD_PROVIDER",
@@ -1961,7 +1962,13 @@ async fn cdp_console_read_returns_replayed_messages() {
                 "sessionId": command["sessionId"],
                 "params": {
                     "type": "log",
-                    "args": [{"type": "string", "value": "hello"}, {"type": "number", "value": 2}],
+                    "args": [
+                        {"type": "string", "value": "hello"},
+                        {"type": "number", "value": 2},
+                        {"type": "number", "unserializableValue": "NaN"},
+                        {"type": "object", "description": "FixtureObject"},
+                        {"type": "undefined"},
+                    ],
                 },
             }));
             frames.push(json!({
@@ -1971,6 +1978,13 @@ async fn cdp_console_read_returns_replayed_messages() {
                     "exceptionDetails": {"text": "Uncaught", "exception": {"description": "Error: boom"}},
                 },
             }));
+            for details in [json!({"text": "Uncaught fixture error"}), json!({})] {
+                frames.push(json!({
+                    "method": "Runtime.exceptionThrown",
+                    "sessionId": command["sessionId"],
+                    "params": {"exceptionDetails": details},
+                }));
+            }
         }
         frames.push(cdp_result(command, json!({})));
         Some(frames)
@@ -1985,8 +1999,10 @@ async fn cdp_console_read_returns_replayed_messages() {
     assert_eq!(
         value["messages"],
         json!([
-            {"type": "log", "text": "hello 2"},
+            {"type": "log", "text": "hello 2 NaN FixtureObject undefined"},
             {"type": "exception", "text": "Error: boom"},
+            {"type": "exception", "text": "Uncaught fixture error"},
+            {"type": "exception", "text": "unknown exception"},
         ])
     );
     let methods: Vec<Value> = drain_commands(&mut commands)
@@ -3391,4 +3407,18 @@ async fn pruning_screenshots_keeps_a_file_a_credential_store_links_to() {
 
     assert!(linked.exists(), "the store's target was deleted");
     assert!(!stale.exists(), "an old screenshot was kept");
+}
+
+#[tokio::test]
+async fn pruning_screenshots_skips_entries_whose_mtime_lookup_fails() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shot = dir.path().join("browser_screenshot_unreadable.png");
+    std::fs::write(&shot, b"png").expect("write screenshot");
+
+    prune_old_screenshots_with_modified(dir.path(), |_| async {
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    })
+    .await;
+
+    assert!(shot.exists());
 }

@@ -9,10 +9,21 @@
 //! - **McpAuthProvider**: OAuth and bearer token authentication for remote MCP servers
 
 pub mod auth;
+pub mod boundary;
 pub mod client;
 mod http_request_headers;
+mod http_security;
+#[cfg(test)]
+mod http_security_edge_tests;
+#[cfg(test)]
+mod http_security_tests;
+#[cfg(test)]
+mod http_security_transport_tests;
+pub mod http_store;
 pub mod serve;
 pub mod server;
+#[cfg(test)]
+mod server_batch_tests;
 pub mod transport;
 
 use serde_json::{Number, Value};
@@ -244,6 +255,10 @@ pub use client::{
     sanitize_mcp_name_component, LlmCallback, McpClient, McpConnects, McpDiscoveryReport,
     McpManager, McpProbeResult, McpServerConfig, McpServerStatus, PromptArgument, PromptInfo,
     PromptMessage, PromptResult, ResourceInfo, SamplingConfig, SamplingMetrics,
+};
+pub use http_store::{
+    validate_server_entry, validate_server_name, HttpMcpServerStore, NamedHttpMcpServer,
+    NamedHttpMcpServerSummary,
 };
 pub use serve::{
     ApprovalStore as McpApprovalStore, BridgeEvent, EventBridge, HermesMcpServe,

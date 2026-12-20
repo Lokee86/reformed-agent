@@ -33,7 +33,7 @@ fn push_event_stream_string_header(out: &mut Vec<u8>, name: &str, value: &str) {
     out.extend_from_slice(value.as_bytes());
 }
 
-fn bedrock_env_lock() -> &'static AsyncMutex<()> {
+pub(super) fn bedrock_env_lock() -> &'static AsyncMutex<()> {
     static LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| AsyncMutex::new(()))
 }

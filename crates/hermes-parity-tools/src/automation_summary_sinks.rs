@@ -231,8 +231,15 @@ fn comment_github_issue(repo_root: &Path, issue: i64, content: &str) -> (bool, S
                 },
             )
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (false, "gh_cli_missing".to_string()),
-        Err(e) => (false, format!("gh_spawn_error:{e}")),
+        Err(e) => (false, gh_spawn_error(&e)),
+    }
+}
+
+fn gh_spawn_error(error: &io::Error) -> String {
+    if error.kind() == io::ErrorKind::NotFound {
+        "gh_cli_missing".to_string()
+    } else {
+        format!("gh_spawn_error:{error}")
     }
 }
 
@@ -243,16 +250,42 @@ fn append_local_log(path: &Path, content: &str) -> (bool, String) {
         }
     }
     let stamp = py::utc_isoformat();
-    match OpenOptions::new().create(true).append(true).open(path) {
-        Ok(mut f) => {
-            let suffix = if content.ends_with('\n') { "" } else { "\n" };
-            let block = format!("\n\n===== {stamp} =====\n{content}{suffix}");
-            match f.write_all(block.as_bytes()) {
-                Ok(()) => (true, py::path_str(path)),
-                Err(e) => (false, format!("error=OSError:{e}")),
-            }
-        }
+    let suffix = if content.ends_with('\n') { "" } else { "\n" };
+    let block = format!("\n\n===== {stamp} =====\n{content}{suffix}");
+    match OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(block.as_bytes()))
+    {
+        Ok(()) => (true, py::path_str(path)),
         Err(e) => (false, format!("error=OSError:{e}")),
+    }
+}
+
+fn dispatch_sink(
+    sink: &str,
+    args: &AutomationSummaryArgs,
+    api_key: &str,
+    repo_root: &Path,
+    project: &str,
+    local_path: &Path,
+    markdown: &str,
+) -> (bool, String) {
+    match sink {
+        "contextlattice" => write_contextlattice(args, api_key, project, markdown),
+        "github" => comment_github_issue(repo_root, args.github_issue, markdown),
+        "local" => append_local_log(local_path, markdown),
+        "stdout" => {
+            // Keep JSON stdout uncorrupted when --json is active.
+            if args.json {
+                eprintln!("{markdown}");
+            } else {
+                println!("{markdown}");
+            }
+            (true, "printed_stdout".to_string())
+        }
+        _ => (false, "unsupported_sink".to_string()),
     }
 }
 
@@ -266,21 +299,15 @@ pub(crate) fn try_sinks(
     let api_key = args.resolved_api_key();
     let mut attempts = Vec::new();
     for sink in parse_sink_order(&args.sink_order) {
-        let (ok, detail) = match sink.as_str() {
-            "contextlattice" => write_contextlattice(args, &api_key, project, markdown),
-            "github" => comment_github_issue(repo_root, args.github_issue, markdown),
-            "local" => append_local_log(local_path, markdown),
-            "stdout" => {
-                // Keep JSON stdout uncorrupted when --json is active.
-                if args.json {
-                    eprintln!("{markdown}");
-                } else {
-                    println!("{markdown}");
-                }
-                (true, "printed_stdout".to_string())
-            }
-            _ => (false, "unsupported_sink".to_string()),
-        };
+        let (ok, detail) = dispatch_sink(
+            sink.as_str(),
+            args,
+            &api_key,
+            repo_root,
+            project,
+            local_path,
+            markdown,
+        );
         attempts.push(Py::dict([
             ("sink", Py::from(sink.as_str())),
             ("ok", Py::from(if ok { "true" } else { "false" })),
@@ -392,6 +419,30 @@ mod tests {
             Some(Duration::from_secs(7200))
         );
         assert_eq!(bounded_timeout_secs(f64::INFINITY), None);
+    }
+
+    #[test]
+    fn try_sinks_skips_unsupported_and_prints_stdout() {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            args: super::AutomationSummaryArgs,
+        }
+        let parsed =
+            <Cli as clap::Parser>::try_parse_from(["t", "--sink-order", "bogus,stdout"]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log.txt");
+        let (ok, primary, attempts) =
+            super::try_sinks(&parsed.args, dir.path(), "proj", &log, "hello");
+        assert!(ok && primary == "stdout" && attempts.len() == 1);
+        assert_eq!(
+            super::dispatch_sink("bogus", &parsed.args, "", dir.path(), "proj", &log, "hello"),
+            (false, "unsupported_sink".to_string())
+        );
+        assert_eq!(
+            super::gh_spawn_error(&std::io::Error::other("boom")),
+            "gh_spawn_error:boom"
+        );
     }
 
     #[cfg(unix)]

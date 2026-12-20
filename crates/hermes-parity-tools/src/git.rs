@@ -76,12 +76,15 @@ pub fn objects_exist(repo_root: &Path, rev: &str, paths: &[String]) -> Result<Ve
         .map_err(|_| "git cat-file input thread panicked".to_string())?
         .map_err(|e| format!("git cat-file input failed: {e}"))?;
     let text = String::from_utf8_lossy(&output.stdout);
+    parse_batch_check(&text, paths.len())
+}
+
+fn parse_batch_check(text: &str, expected: usize) -> Result<Vec<bool>, String> {
     let lines: Vec<&str> = text.lines().collect();
-    if lines.len() != paths.len() {
+    if lines.len() != expected {
         return Err(format!(
-            "git cat-file --batch-check answered {} of {} paths",
-            lines.len(),
-            paths.len()
+            "git cat-file --batch-check answered {} of {expected} paths",
+            lines.len()
         ));
     }
     Ok(lines
@@ -177,5 +180,13 @@ pub(crate) fn branch_from_remote_ref<'a>(remote: &str, upstream_ref: &'a str) ->
     {
         Some(branch) if !branch.is_empty() => branch,
         _ => "main",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parse_batch_check_rejects_short_output() {
+        assert!(super::parse_batch_check("", 1).is_err());
     }
 }

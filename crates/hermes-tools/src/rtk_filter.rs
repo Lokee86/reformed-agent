@@ -255,29 +255,25 @@ fn extract_command(params: &Value) -> Option<&str> {
 
 fn command_field_mut(params: &mut Value) -> Option<&mut String> {
     let obj = params.as_object_mut()?;
-    let top_key = COMMAND_KEYS
+    let target = if COMMAND_KEYS
         .iter()
-        .copied()
-        .find(|key| matches!(obj.get(*key), Some(Value::String(_))));
-    if let Some(key) = top_key {
-        return match obj.get_mut(key) {
-            Some(Value::String(s)) => Some(s),
-            _ => None,
-        };
-    }
-    if let Some(args) = obj.get_mut("arguments").and_then(Value::as_object_mut) {
-        let nested_key = COMMAND_KEYS
-            .iter()
-            .copied()
-            .find(|key| matches!(args.get(*key), Some(Value::String(_))));
-        if let Some(key) = nested_key {
-            return match args.get_mut(key) {
-                Some(Value::String(s)) => Some(s),
+        .any(|key| matches!(obj.get(*key), Some(Value::String(_))))
+    {
+        obj
+    } else {
+        obj.get_mut("arguments").and_then(Value::as_object_mut)?
+    };
+    target
+        .iter_mut()
+        .filter_map(|(k, v)| {
+            let rank = COMMAND_KEYS.iter().position(|ck| ck == k)?;
+            match v {
+                Value::String(s) => Some((rank, s)),
                 _ => None,
-            };
-        }
-    }
-    None
+            }
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, s)| s)
 }
 
 fn normalize_command(command: &str) -> String {
@@ -357,9 +353,6 @@ fn drop_noise_lines(lines: Vec<String>) -> Vec<String> {
 }
 
 fn collapse_repeated_lines(lines: Vec<String>, keep_each: usize) -> Vec<String> {
-    if lines.is_empty() {
-        return lines;
-    }
     let mut out = Vec::with_capacity(lines.len());
     let mut last = String::new();
     let mut run = 0usize;
@@ -669,5 +662,9 @@ mod tests {
         let redacted = redact_secrets(text);
         assert!(!redacted.contains("1234567890:"));
         assert!(redacted.contains("<redacted>"));
+        assert_eq!(
+            command_field_mut(&mut serde_json::json!({"arguments": {"command": 123}})),
+            None
+        );
     }
 }

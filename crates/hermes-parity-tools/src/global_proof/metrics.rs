@@ -289,6 +289,6 @@ pub(super) fn calculate(root: &Path, reports: &Reports) -> Result<Metrics, Strin
     ])
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "metrics_coverage_gen.rs"]
 mod coverage_gen;

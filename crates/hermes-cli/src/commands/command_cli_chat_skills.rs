@@ -6,15 +6,19 @@ type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 fn resolve_cli_chat_provider_model(
-    config_model: Option<&str>,
+    config: &GatewayConfig,
     model_override: Option<&str>,
     provider_override: Option<&str>,
 ) -> Result<String, AgentError> {
-    resolve_cli_chat_provider_model_with(
-        config_model,
+    let configured_providers = provider_slugs_for_config(config);
+    resolve_cli_chat_provider_model_for_config_with(
+        config.model.as_deref(),
         model_override,
         provider_override,
-        normalize_provider_model,
+        &configured_providers,
+        |model| {
+            normalize_provider_model_for_providers(model, &configured_providers, provider_override)
+        },
     )
 }
 
@@ -59,9 +63,7 @@ pub fn read_chat_query(
     }
     let mut text = String::new();
     stdin.read_to_string(&mut text).map_err(|e| {
-        hermes_core::AgentError::Io(format!(
-            "Failed to read the query from standard input: {e}"
-        ))
+        hermes_core::AgentError::Io(format!("Failed to read the query from standard input: {e}"))
     })?;
     let text = text.trim();
     if text.is_empty() {
@@ -183,7 +185,7 @@ pub async fn handle_cli_chat(
     }
 
     let current_model = resolve_cli_chat_provider_model(
-        config.model.as_deref(),
+        &config,
         model_override.as_deref(),
         provider_override.as_deref(),
     )?;
@@ -217,7 +219,8 @@ pub async fn handle_cli_chat(
             .map_err(|e| hermes_core::AgentError::Config(format!("cron load: {e}")))?;
         // An agent job runs its own loop, which the run limits do not count, so under either flag
         // no due job is polled and the tool's `run` is refused.
-        let cron_backend = hermes_cron::ScheduledCronjobBackend::new(Arc::clone(&cron_scheduler));
+        let cron_backend = hermes_cron::ScheduledCronjobBackend::new(Arc::clone(&cron_scheduler))
+            .with_creator(crate::runtime_tool_wiring::local_cron_owner(&config));
         let cron_backend = if run_limits.any() {
             cron_backend.refusing_run(
                 "`run` is refused under --max-turns or --max-cost: an agent job runs its own \
@@ -235,10 +238,14 @@ pub async fn handle_cli_chat(
     } else {
         Vec::new()
     };
-    let agent_tool_registry = Arc::new(crate::app::bridge_offered_tools(&tool_registry, &tool_schemas));
+    let agent_tool_registry = Arc::new(crate::app::bridge_offered_tools(
+        &tool_registry,
+        &tool_schemas,
+    ));
 
     let build_query_callbacks = || {
-        let on_tool_start: ToolStartCallback = Box::new(move |name: &str, args: &serde_json::Value| {
+        let on_tool_start: ToolStartCallback =
+            Box::new(move |name: &str, args: &serde_json::Value| {
                 let emoji = tool_emoji(name);
                 let preview = build_tool_preview_from_value(name, args, 56).unwrap_or_default();
                 if preview.is_empty() {
@@ -248,17 +255,11 @@ pub async fn handle_cli_chat(
                 }
             });
         let on_tool_complete: ToolCompleteCallback = Box::new(move |name: &str, result: &str| {
-                let mut snippet: String = result.trim().chars().take(96).collect();
-                if result.trim().chars().count() > 96 {
-                    snippet.push_str("...");
-                }
-                let emoji = tool_emoji(name);
-                if snippet.is_empty() {
-                    println!("┊ {emoji} {name:<16} done");
-                } else {
-                    println!("┊ {emoji} {name:<16} done: {snippet}");
-                }
-            });
+            println!(
+                "{}",
+                format_tool_complete_line(name, result, tool_emoji(name))
+            );
+        });
         hermes_agent::AgentCallbacks {
             on_tool_start: Some(on_tool_start),
             on_tool_complete: Some(on_tool_complete),
@@ -280,11 +281,7 @@ pub async fn handle_cli_chat(
                         "[Model remediation: {} -> {}. Close matches: {}]",
                         active_model,
                         remediation.next_model,
-                        if remediation.close_matches.is_empty() {
-                            "(none)".to_string()
-                        } else {
-                            remediation.close_matches.join(", ")
-                        }
+                        format_remediation_matches(&remediation.close_matches),
                     );
                     active_model = remediation.next_model;
                 }
@@ -302,24 +299,16 @@ pub async fn handle_cli_chat(
             {
                 Ok(outcome) => outcome,
                 Err(err) => {
-                    if query_mode_model_not_found(&err) {
-                        if let Some(remediation) =
-                            query_mode_remediation_target(&active_model).await
-                        {
-                            return Err(hermes_core::AgentError::Config(format!(
-                                "{}\nModel remediation suggestion: {} -> {} (close matches: {})",
-                                err,
-                                active_model,
-                                remediation.next_model,
-                                if remediation.close_matches.is_empty() {
-                                    "(none)".to_string()
-                                } else {
-                                    remediation.close_matches.join(", ")
-                                }
-                            )));
-                        }
-                    }
-                    return Err(err);
+                    let remediation = if query_mode_model_not_found(&err) {
+                        query_mode_remediation_target(&active_model).await
+                    } else {
+                        None
+                    };
+                    return Err(annotate_model_not_found_error(
+                        err,
+                        &active_model,
+                        remediation,
+                    ));
                 }
             };
             println!("{}", outcome.reply);
@@ -380,7 +369,8 @@ fn run_limit_stop(
     }
     let turn_notice = Some(hermes_agent::AgentLoop::MAX_TURNS_NOTICE);
     if result.messages.iter().any(|message| {
-        message.role == hermes_core::MessageRole::System && message.content.as_deref() == turn_notice
+        message.role == hermes_core::MessageRole::System
+            && message.content.as_deref() == turn_notice
     }) {
         return limits
             .max_turns
@@ -402,14 +392,18 @@ fn run_limit_stop(
 }
 
 /// Handle `hermes skills [action] [name] [--extra ...]`.
-fn repo_root_for_skill_sync() -> PathBuf {
-    discover_repo_root_for_about().unwrap_or_else(|| {
+fn repo_root_for_skill_sync_from(discovered: Option<PathBuf>) -> PathBuf {
+    discovered.unwrap_or_else(|| {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
             .nth(2)
             .unwrap_or_else(|| Path::new("."))
             .to_path_buf()
     })
+}
+
+fn repo_root_for_skill_sync() -> PathBuf {
+    repo_root_for_skill_sync_from(discover_repo_root_for_about())
 }
 
 fn env_path_or_default(env_key: &str, default: PathBuf) -> PathBuf {
@@ -470,14 +464,55 @@ fn print_skill_sync_summary(result: &hermes_skills::SkillSyncResult) {
     }
 }
 
+fn format_tool_complete_line(name: &str, result: &str, emoji: &str) -> String {
+    let mut snippet: String = result.trim().chars().take(96).collect();
+    if result.trim().chars().count() > 96 {
+        snippet.push_str("...");
+    }
+    if snippet.is_empty() {
+        format!("┊ {emoji} {name:<16} done")
+    } else {
+        format!("┊ {emoji} {name:<16} done: {snippet}")
+    }
+}
+
+fn format_remediation_matches(matches: &[String]) -> String {
+    if matches.is_empty() {
+        "(none)".to_string()
+    } else {
+        matches.join(", ")
+    }
+}
+
+fn annotate_model_not_found_error(
+    err: hermes_core::AgentError,
+    active_model: &str,
+    remediation: Option<QueryModelRemediation>,
+) -> hermes_core::AgentError {
+    let Some(remediation) = remediation else {
+        return err;
+    };
+    hermes_core::AgentError::Config(format!(
+        "{}\nModel remediation suggestion: {} -> {} (close matches: {})",
+        err,
+        active_model,
+        remediation.next_model,
+        format_remediation_matches(&remediation.close_matches),
+    ))
+}
+
 fn confirm_pristine_skill_removal(count: usize) -> bool {
+    confirm_pristine_skill_removal_from(&mut std::io::stdin().lock(), count)
+}
+
+fn confirm_pristine_skill_removal_from(reader: &mut impl std::io::BufRead, count: usize) -> bool {
     print!(
         "Delete {} pristine bundled skill(s)? User-modified and local/hub skills are kept. [y/N]: ",
         count
     );
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
-    if std::io::stdin().read_line(&mut answer).is_err() {
+    if reader.read_line(&mut answer).is_err() {
         return false;
     }
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
@@ -626,34 +661,32 @@ pub async fn handle_cli_skills(
             println!("==============\n");
             let mut categories: std::collections::HashMap<String, Vec<(String, String)>> =
                 std::collections::HashMap::new();
-            if let Ok(entries) = read_dir_entries(&skills_dir).await {
-                for entry in entries {
-                    let path = entry.path();
-                    let skill_md = path.join("SKILL.md");
-                    if path.is_dir() && skill_md.exists() {
-                        let dir_name = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string();
-                        let content = tokio::fs::read_to_string(&skill_md)
-                            .await
-                            .unwrap_or_default();
-                        let first_line = content
-                            .lines()
-                            .find(|l| l.starts_with('#'))
-                            .map(|l| l.trim_start_matches('#').trim().to_string())
-                            .unwrap_or_else(|| "(no description)".to_string());
-                        let category = path
-                            .parent()
-                            .and_then(|p| p.file_name())
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "general".to_string());
-                        categories
-                            .entry(category)
-                            .or_default()
-                            .push((dir_name, first_line));
-                    }
+            for entry in read_dir_entries(&skills_dir).await.unwrap_or_default() {
+                let path = entry.path();
+                let skill_md = path.join("SKILL.md");
+                if path.is_dir() && skill_md.exists() {
+                    let dir_name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    let content = tokio::fs::read_to_string(&skill_md)
+                        .await
+                        .unwrap_or_default();
+                    let first_line = content
+                        .lines()
+                        .find(|l| l.starts_with('#'))
+                        .map(|l| l.trim_start_matches('#').trim().to_string())
+                        .unwrap_or_else(|| "(no description)".to_string());
+                    let category = path
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "general".to_string());
+                    categories
+                        .entry(category)
+                        .or_default()
+                        .push((dir_name, first_line));
                 }
             }
             for (category, skills) in &categories {
@@ -813,32 +846,30 @@ pub async fn handle_cli_skills(
                 println!("Checking all installed skills...");
                 let mut ok = 0u32;
                 let mut issues = 0u32;
-                if let Ok(entries) = read_dir_entries(&skills_dir).await {
-                    for entry in entries {
-                        let path = entry.path();
-                        if !path.is_dir() {
-                            continue;
-                        }
-                        let dir_name = path
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_string();
-                        let skill_md = path.join("SKILL.md");
-                        if !skill_md.exists() {
-                            println!("  ✗ {} — missing SKILL.md", dir_name);
+                for entry in read_dir_entries(&skills_dir).await.unwrap_or_default() {
+                    let path = entry.path();
+                    if !path.is_dir() {
+                        continue;
+                    }
+                    let dir_name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    let skill_md = path.join("SKILL.md");
+                    if !skill_md.exists() {
+                        println!("  ✗ {} — missing SKILL.md", dir_name);
+                        issues += 1;
+                    } else {
+                        let content = tokio::fs::read_to_string(&skill_md)
+                            .await
+                            .unwrap_or_default();
+                        if content.trim().is_empty() {
+                            println!("  ⚠ {} — SKILL.md is empty", dir_name);
                             issues += 1;
                         } else {
-                            let content = tokio::fs::read_to_string(&skill_md)
-                                .await
-                                .unwrap_or_default();
-                            if content.trim().is_empty() {
-                                println!("  ⚠ {} — SKILL.md is empty", dir_name);
-                                issues += 1;
-                            } else {
-                                println!("  ✓ {}", dir_name);
-                                ok += 1;
-                            }
+                            println!("  ✓ {}", dir_name);
+                            ok += 1;
                         }
                     }
                 }
@@ -881,9 +912,356 @@ pub async fn handle_cli_skills(
     Ok(())
 }
 
+fn package_skill_tarball_into<W: std::io::Write>(
+    writer: W,
+    skill_name: &str,
+    skill_path: &std::path::Path,
+) -> Result<(), hermes_core::AgentError> {
+    let mut tar_builder = tar::Builder::new(writer);
+    tar_builder
+        .append_dir_all(skill_name, skill_path)
+        .map_err(|e| hermes_core::AgentError::Io(format!("Tar error: {}", e)))?;
+    tar_builder
+        .finish()
+        .map_err(|e| hermes_core::AgentError::Io(format!("Tar finish error: {}", e)))?;
+    Ok(())
+}
+
 #[path = "command_cli_chat_skills/search.rs"]
 mod skill_search;
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_chat_skills_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_chat_skills;
+
+#[cfg(test)]
+mod cli_chat_skills_extra_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cli_chat_skills_and_subcommands_cover_remaining_branches() {
+        const ENV: &str = "HERMES_CLI_CHAT_SKILLS_EXTRA_SANDBOX";
+        let Ok(sandbox) = std::env::var(ENV) else {
+            let dir = tempfile::tempdir().unwrap();
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let test_name =
+                format!("{module}::cli_chat_skills_and_subcommands_cover_remaining_branches");
+            let output = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+                .args(["--exact", &test_name, "--test-threads=1"])
+                .env(ENV, dir.path())
+                .env("HERMES_HOME", dir.path())
+                .env("HOME", dir.path())
+                .env("USERPROFILE", dir.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "isolated cli_chat_skills test failed:\n{stdout}\n{stderr}"
+            );
+            return;
+        };
+
+        let home = std::path::PathBuf::from(sandbox);
+        std::env::set_current_dir(&home).unwrap();
+
+        assert!(query_mode_remediation_target("openai:openai:dynamic")
+            .await
+            .is_none());
+        assert!(format_tool_complete_line("tool", "  ", "🔧").ends_with("done"));
+        assert!(format_tool_complete_line("tool", "ok", "🔧").ends_with("done: ok"));
+        assert_eq!(format_remediation_matches(&[]), "(none)");
+        assert_eq!(
+            format_remediation_matches(&["a".into(), "b".into()]),
+            "a, b"
+        );
+        let annotated = annotate_model_not_found_error(
+            hermes_core::AgentError::Config("missing".into()),
+            "openai:bad",
+            Some(QueryModelRemediation {
+                next_model: "openai:gpt-4o".into(),
+                close_matches: vec![],
+            }),
+        );
+        assert!(annotated
+            .to_string()
+            .contains("Model remediation suggestion"));
+        assert!(!repo_root_for_skill_sync().as_os_str().is_empty());
+
+        let mut sync_res = hermes_skills::SkillSyncResult::default();
+        sync_res.errors.push("boom".into());
+        print_skill_sync_summary(&sync_res);
+
+        struct FailReader;
+        impl std::io::Read for FailReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("broken"))
+            }
+        }
+        assert!(!confirm_pristine_skill_removal_from(
+            &mut std::io::BufReader::new(FailReader),
+            1,
+        ));
+
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "chatcmpl-1",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "gpt-4o",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hi"},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+                })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/v1/chat/completions"))
+            .respond_with(wiremock::ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "error": {"message": "The model `gpt-4o` does not exist", "code": "model_not_found"}
+            })))
+            .mount(&server)
+            .await;
+        std::env::set_var("OPENAI_API_KEY", "sk-test");
+        std::env::set_var("OPENAI_BASE_URL", format!("{}/v1", server.uri()));
+        std::env::set_var("NO_PROXY", "127.0.0.1");
+        std::fs::write(home.join("sessions"), "block-oneshot-save").unwrap();
+        let _ = handle_cli_chat(
+            Some("hello".into()),
+            Some("demo".into()),
+            true,
+            Some("openai:gpt-4o-typo-xyz".into()),
+            None,
+            false,
+        )
+        .await;
+        assert!(handle_cli_chat(
+            Some("hello".into()),
+            None,
+            false,
+            Some("openai:gpt-4o".into()),
+            None,
+            false,
+        )
+        .await
+        .is_err());
+        assert!(handle_cli_chat(
+            None,
+            None,
+            false,
+            Some("bad:model".into()),
+            Some("unknown-provider-xyz".into()),
+            false,
+        )
+        .await
+        .unwrap()
+        .is_none());
+        assert!(handle_cli_chat(
+            Some("hello".into()),
+            None,
+            false,
+            Some("bad:model".into()),
+            Some("unknown-provider-xyz".into()),
+            false,
+        )
+        .await
+        .is_err());
+        assert!(
+            handle_cli_chat(None, None, false, Some("list".into()), None, false,)
+                .await
+                .is_err()
+        );
+        assert!(handle_cli_chat(
+            Some("hello".into()),
+            None,
+            false,
+            Some("openai:dynamic".into()),
+            None,
+            false,
+        )
+        .await
+        .is_err());
+
+        std::env::set_var("HERMES_SKILLS_TIER_BYPASS", "1");
+        handle_cli_skills(Some("browse".into()), None, None, false, false, false)
+            .await
+            .unwrap();
+        let skills_dir = home.join("skills");
+        std::fs::create_dir_all(&skills_dir).unwrap();
+        handle_cli_skills(Some("list".into()), None, None, false, false, false)
+            .await
+            .unwrap();
+        handle_cli_skills(Some("opt-in".into()), None, None, false, false, false)
+            .await
+            .unwrap();
+
+        let bundled = home.join("bundled");
+        std::fs::create_dir_all(bundled.join("clean-skill")).unwrap();
+        std::fs::write(
+            bundled.join("clean-skill").join("SKILL.md"),
+            "---\nname: clean-skill\ndescription: clean\n---\n# Clean\n",
+        )
+        .unwrap();
+        std::env::set_var("HERMES_BUNDLED_SKILLS", &bundled);
+        std::env::set_var("HERMES_OPTIONAL_SKILLS", home.join("optional-empty"));
+        handle_cli_skills(Some("sync".into()), None, None, false, false, false)
+            .await
+            .unwrap();
+        handle_cli_skills(Some("opt-out".into()), None, None, true, true, false)
+            .await
+            .unwrap();
+
+        assert!(
+            handle_cli_skills(Some("install".into()), None, None, false, false, false)
+                .await
+                .is_err()
+        );
+        assert!(handle_cli_skills(
+            Some("install".into()),
+            Some("github/bad".into()),
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
+        .is_err());
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        std::env::set_var("HTTPS_PROXY", &proxy);
+        std::env::remove_var("NO_PROXY");
+        assert!(handle_cli_skills(
+            Some("install".into()),
+            Some("owner/repo@demo".into()),
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
+        .is_err());
+
+        assert!(
+            handle_cli_skills(Some("publish".into()), None, None, false, false, false)
+                .await
+                .is_err()
+        );
+        let pub_dir = skills_dir.join("pub-skill");
+        std::fs::create_dir_all(pub_dir.join("SKILL.md")).unwrap();
+        let read_err = handle_cli_skills(
+            Some("publish".into()),
+            Some("pub-skill".into()),
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(read_err.to_string().contains("Read error:"));
+        std::fs::remove_dir_all(pub_dir.join("SKILL.md")).unwrap();
+        std::fs::write(
+            pub_dir.join("SKILL.md"),
+            "---\nname: pub-skill\nversion: 1.0.0\ndescription: demo\ncategory: tools\n---\n# Pub\n",
+        )
+        .unwrap();
+        handle_cli_skills(
+            Some("publish".into()),
+            Some("pub-skill".into()),
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+
+        let token_path = home.join("hub_token");
+        std::fs::create_dir_all(&token_path).unwrap();
+        let token_err = handle_cli_skills(
+            Some("publish".into()),
+            Some("pub-skill".into()),
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(token_err.to_string().contains("Token read error:"));
+        std::fs::remove_dir_all(&token_path).unwrap();
+
+        struct FailOnTrailerWriter;
+        impl std::io::Write for FailOnTrailerWriter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if buf.len() == 1024 && buf.iter().all(|&b| b == 0) {
+                    return Err(std::io::Error::other("finish boom"));
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut trailer_writer = FailOnTrailerWriter;
+        assert!(std::io::Write::flush(&mut trailer_writer).is_ok());
+        let tar_err = package_skill_tarball_into(Vec::new(), "missing", &home.join("no-such-dir"))
+            .unwrap_err();
+        assert!(tar_err.to_string().contains("Tar error:"));
+        let empty_skill = home.join("empty-skill");
+        std::fs::create_dir_all(&empty_skill).unwrap();
+        let finish_err =
+            package_skill_tarball_into(trailer_writer, "empty-skill", &empty_skill).unwrap_err();
+        assert!(finish_err.to_string().contains("Tar finish error:"));
+
+        std::fs::write(skills_dir.join("not-a-dir"), "file").unwrap();
+        assert!(handle_cli_skills(
+            Some("reset".into()),
+            Some("not-a-dir".into()),
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
+        .is_err());
+        assert!(handle_cli_skills(
+            Some("uninstall".into()),
+            Some("not-a-dir".into()),
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
+        .is_err());
+        std::fs::remove_dir_all(&skills_dir).unwrap();
+        std::fs::write(&skills_dir, "blocked").unwrap();
+        assert!(handle_cli_skills(
+            Some("reset".into()),
+            Some("new-skill".into()),
+            None,
+            false,
+            false,
+            false,
+        )
+        .await
+        .is_err());
+    }
+
+    #[test]
+    fn repo_root_for_skill_sync_from_falls_back_to_manifest_workspace_root() {
+        let fallback = repo_root_for_skill_sync_from(None);
+        assert!(fallback.join("Cargo.toml").is_file());
+    }
+}

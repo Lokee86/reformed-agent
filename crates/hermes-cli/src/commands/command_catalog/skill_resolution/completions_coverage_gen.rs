@@ -250,4 +250,9 @@ fn description_completions_add_only_distinct_single_word_alternatives() {
         }
         assert_eq!(command_subcommand_candidates(command), merged, "{command}");
     }
+
+    assert_eq!(
+        inferred_subcommands_from_text("/demo", "Run `demo|status|demo`"),
+        vec!["status"]
+    );
 }

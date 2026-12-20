@@ -335,6 +335,6 @@ pub fn run(args: GlobalProofArgs) -> Result<i32, String> {
     Ok(0)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "global_proof_coverage_gen.rs"]
 mod coverage_gen;

@@ -1151,14 +1151,10 @@ fn collect_graph_candidate_files(
     }
     let rd = std::fs::read_dir(root)
         .map_err(|e| AgentError::Io(format!("read_dir {}: {}", root.display(), e)))?;
-    for entry in rd {
+    for entry in rd.flatten() {
         if out.len() >= max_files {
             break;
         }
-        let entry = match entry {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
         let path = entry.path();
         let name = path
             .file_name()
@@ -1328,12 +1324,20 @@ fn extract_embedding_diag_line(payload: &serde_json::Value) -> String {
 }
 
 async fn contextlattice_embedding_diagnostics_lines() -> Vec<String> {
+    contextlattice_embedding_diagnostics_lines_with_client(
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(2))
+            .build(),
+    )
+    .await
+}
+
+async fn contextlattice_embedding_diagnostics_lines_with_client<E: std::fmt::Display>(
+    client_result: Result<reqwest::Client, E>,
+) -> Vec<String> {
     let base_url = contextlattice_base_url_for_graph();
     let mut lines = Vec::new();
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-    {
+    let client = match client_result {
         Ok(client) => client,
         Err(err) => {
             lines.push(format!("client_error: {}", err));
@@ -1430,6 +1434,6 @@ async fn contextlattice_embedding_diagnostics_lines() -> Vec<String> {
 
 include!("command_kanban_objective/graph_objective.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_kanban_objective_coverage_gen.rs"]
 mod coverage_gen_commands_command_kanban_objective;

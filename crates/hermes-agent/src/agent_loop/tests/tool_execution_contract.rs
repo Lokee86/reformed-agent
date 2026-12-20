@@ -329,6 +329,8 @@ fn tool_dispatch_accounts_for_errors_and_keeps_valid_results() {
             &[],
             true,
             None,
+            None,
+            usize::MAX,
             &mut errors,
         ));
 
@@ -369,6 +371,8 @@ fn tool_dispatch_accounts_for_errors_and_keeps_valid_results() {
         &[],
         false,
         None,
+        None,
+        usize::MAX,
         &mut errors,
     ));
     assert_eq!(results.len(), 1);

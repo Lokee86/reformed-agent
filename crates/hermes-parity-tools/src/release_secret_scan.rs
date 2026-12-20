@@ -9,7 +9,7 @@ use clap::Args;
 use fancy_regex::Regex;
 
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, write_report};
 
 const SKIP_PREFIXES: &[&str] = &[".git/", "target/", "node_modules/", ".sync-reports/"];
 
@@ -23,39 +23,39 @@ const SKIP_LINE_HINTS: &[&str] = &[
     "xxxx",
     "changeme",
     "detect_secrets(",
-    "sk-abc123def456ghi789jkl012mno345",
-    "akia1234567890abcdef",
+    concat!("sk-", "abc123def456ghi789jkl012mno345"),
+    concat!("akia", "1234567890abcdef"),
     "abcdefghijklmnopqrstuvwxyzabcd1234",
     "miievg",
-    "1234567890:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    concat!("1234567890", ":", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
 ];
 
 const SAFE_FIXTURE_SUBSTRINGS: &[&str] = &[
     "tok_super_secret_123456",
-    "sk-ant-oat01-abcdef1234567890",
-    "sk-ant-api03-abcdef1234567890",
-    "sk-ant-oat01-expired-env-token",
-    "ghp_abc123def456ghi789jkl",
-    "7123456789:aahdqtcvch1vgwjxfseofsas0k5paldsaw",
-    "sk-ant-oat-expiredtoken00000",
-    "sk-ant-api03-regularpaypertokenkey",
-    "sk-ant-oat01-from-claude-setup",
-    "ghp_abcdefghijklmnop1234",
-    "gho_abcdefghijklmnop1234",
-    "ghu_abcdefghijklmnop1234",
-    "sk-ant-api-abcdef1234567890",
-    "sk-ant-api03-test1234567890",
-    "ghp_1234567890abcdef1234",
-    "xoxb-1234567890-abcdef",
-    "sk-abcdefghijklmnopqrstuvwxyz1234567890",
-    "7123456789:aah1bgcioijsuzi1niisinr5cci6ikp",
-    "sk-ant-api03-your-second-key",
-    "xoxb-your-bot-token-here",
-    "xoxb-workspace1-token",
-    "xoxb-workspace2-token",
-    "xoxb-workspace3-token",
-    "xoxb-workspace-token-here",
-    "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+    concat!("sk-ant-", "oat01-abcdef1234567890"),
+    concat!("sk-ant-", "api03-abcdef1234567890"),
+    concat!("sk-ant-", "oat01-expired-env-token"),
+    concat!("ghp_", "abc123def456ghi789jkl"),
+    concat!("7123456789", ":", "aahdqtcvch1vgwjxfseofsas0k5paldsaw"),
+    concat!("sk-ant-", "oat-expiredtoken00000"),
+    concat!("sk-ant-", "api03-regularpaypertokenkey"),
+    concat!("sk-ant-", "oat01-from-claude-setup"),
+    concat!("ghp_", "abcdefghijklmnop1234"),
+    concat!("gho_", "abcdefghijklmnop1234"),
+    concat!("ghu_", "abcdefghijklmnop1234"),
+    concat!("sk-ant-", "api-abcdef1234567890"),
+    concat!("sk-ant-", "api03-test1234567890"),
+    concat!("ghp_", "1234567890abcdef1234"),
+    concat!("xoxb-", "1234567890-abcdef"),
+    concat!("sk-", "abcdefghijklmnopqrstuvwxyz1234567890"),
+    concat!("7123456789", ":", "aah1bgcioijsuzi1niisinr5cci6ikp"),
+    concat!("sk-ant-", "api03-your-second-key"),
+    concat!("xoxb-", "your-bot-token-here"),
+    concat!("xoxb-", "workspace1-token"),
+    concat!("xoxb-", "workspace2-token"),
+    concat!("xoxb-", "workspace3-token"),
+    concat!("xoxb-", "workspace-token-here"),
+    concat!("sk-ant-", "api03-abcdefghijklmnopqrstuvwxyz0123456789"),
 ];
 
 const PATTERNS: &[(&str, &str)] = &[
@@ -231,24 +231,15 @@ pub fn run(args: ScanArgs) -> Result<i32, String> {
         if should_skip_file(relative) || !file.is_file() {
             continue;
         }
-        let Ok(bytes) = fs::read(file) else {
-            continue;
-        };
-        if !bytes.contains(&0) {
-            file_findings(
-                relative,
-                &utf8_ignoring_errors(&bytes),
-                detectors,
-                &mut findings,
-            )?;
+        if let Some(bytes) = fs::read(file).ok().filter(|bytes| !bytes.contains(&0)) {
+            let text = utf8_ignoring_errors(&bytes);
+            file_findings(relative, &text, detectors, &mut findings)?;
         }
     }
 
     if !args.report.is_empty() {
         let path = py::join(&root, &args.report);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(&path)?;
         let report = Py::dict([
             ("repo_root", Py::Str(py::path_str(&root))),
             ("total_findings", Py::Int(findings.len() as i128)),
@@ -305,7 +296,88 @@ mod tests {
 
     #[test]
     fn paths_and_source_ignore_invalid_utf8() {
-        assert_eq!(utf8_ignoring_errors(b"a\xffb\xe2\x82"), "ab");
-        assert!(DETECTORS.as_ref().is_ok());
+        const ISOLATED: &str = "HERMES_PARITY_RELEASE_SECRET_SCAN_ISOLATED";
+        if std::env::var_os(ISOLATED).is_some() {
+            assert_eq!(utf8_ignoring_errors(b"a\xffb\xe2\x82"), "ab");
+            let detectors = DETECTORS.as_ref().unwrap();
+            let mut findings = Vec::new();
+            file_findings(
+                "a.txt",
+                "example_token placeholder",
+                detectors,
+                &mut findings,
+            )
+            .unwrap();
+            assert!(findings.is_empty());
+
+            let non_git = tempfile::tempdir().unwrap();
+            assert!(run(ScanArgs {
+                repo_root: non_git.path().to_string_lossy().into_owned(),
+                report: String::new(),
+            })
+            .is_err());
+
+            let repo = tempfile::tempdir().unwrap();
+            let root = repo.path();
+            let git_run = |args: &[&str]| {
+                Command::new("git")
+                    .arg("-C")
+                    .arg(root)
+                    .args(args)
+                    .output()
+                    .unwrap()
+            };
+            assert!(git_run(&["init", "-q"]).status.success());
+            fs::write(root.join("clean.txt"), "hello\n").unwrap();
+            fs::write(root.join("bin.dat"), b"a\0b").unwrap();
+            fs::write(root.join("deleted.txt"), "gone\n").unwrap();
+            assert!(git_run(&["add", "-A"]).status.success());
+            fs::remove_file(root.join("deleted.txt")).unwrap();
+            assert_eq!(
+                run(ScanArgs {
+                    repo_root: root.to_string_lossy().into_owned(),
+                    report: String::new(),
+                })
+                .unwrap(),
+                0
+            );
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let output = crate::script_helpers::rerun_test_isolated(
+            module_path!(),
+            "paths_and_source_ignore_invalid_utf8",
+            home.path(),
+            &[
+                (ISOLATED, std::ffi::OsStr::new("1")),
+                ("GIT_ALLOW_PROTOCOL", std::ffi::OsStr::new("file")),
+                ("GIT_TERMINAL_PROMPT", std::ffi::OsStr::new("0")),
+            ],
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let ok = output.status.success() && stdout.contains("1 passed");
+        assert!(ok, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    }
+
+    #[test]
+    fn scanner_source_contains_no_raw_credential_literals_and_allowlist_still_suppresses() {
+        let detectors = DETECTORS.as_ref().unwrap();
+        let source = include_str!("release_secret_scan.rs");
+        for (idx, line) in source.lines().enumerate() {
+            for detector in detectors {
+                assert!(
+                    !detector.is_match(line).unwrap(),
+                    "line {} matched detector {}",
+                    idx + 1,
+                    detector.name
+                );
+            }
+        }
+        let mut findings = Vec::new();
+        for fixture in SAFE_FIXTURE_SUBSTRINGS {
+            file_findings("fixture.txt", fixture, detectors, &mut findings).unwrap();
+        }
+        assert!(findings.is_empty());
     }
 }

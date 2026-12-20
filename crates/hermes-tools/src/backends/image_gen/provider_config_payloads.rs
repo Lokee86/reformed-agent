@@ -142,8 +142,11 @@ fn resolve_named_image_api_key(provider: &str, env_keys: &[&str]) -> Option<Stri
             return Some(value);
         }
     }
-    read_provider_auth_string(provider, &["api_key", "access_token", "token", "bearer_token"])
-        .or_else(|| read_provider_auth_tokens_string(provider, "access_token"))
+    read_provider_auth_string(
+        provider,
+        &["api_key", "access_token", "token", "bearer_token"],
+    )
+    .or_else(|| read_provider_auth_tokens_string(provider, "access_token"))
 }
 
 fn resolve_openai_image_base_url() -> String {
@@ -166,14 +169,19 @@ fn resolve_openai_image_api_key() -> Option<String> {
 fn resolve_xai_image_base_url() -> String {
     resolve_named_image_base_url(
         "xai",
-        &["HERMES_XAI_IMAGE_BASE_URL", "XAI_IMAGE_BASE_URL", "HERMES_XAI_BASE_URL", "XAI_BASE_URL"],
+        &[
+            "HERMES_XAI_IMAGE_BASE_URL",
+            "XAI_IMAGE_BASE_URL",
+            "HERMES_XAI_BASE_URL",
+            "XAI_BASE_URL",
+        ],
         DEFAULT_XAI_IMAGE_BASE_URL,
     )
 }
 
 fn resolve_xai_image_config() -> XaiImageGenConfig {
-    if let Some(api_key) = env_optional_nonempty("HERMES_XAI_API_KEY")
-        .or_else(|| env_optional_nonempty("XAI_API_KEY"))
+    if let Some(api_key) =
+        env_optional_nonempty("HERMES_XAI_API_KEY").or_else(|| env_optional_nonempty("XAI_API_KEY"))
     {
         return XaiImageGenConfig::new(Some(api_key), "env");
     }
@@ -225,7 +233,12 @@ fn resolve_xai_image_resolution() -> String {
             .and_then(|cfg| yaml_get_str(cfg, "resolution"))
             .map(ToOwned::to_owned)
     });
-    match value.as_deref().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+    match value
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
         Some("2k") => "2k".to_string(),
         _ => DEFAULT_XAI_IMAGE_RESOLUTION.to_string(),
     }
@@ -347,24 +360,19 @@ fn openrouter_compat_aspect_from_tool_size(size: Option<&str>) -> &'static str {
 }
 
 fn resolve_openai_image_tier() -> CodexImageTier {
-    if let Some(value) = env_optional_nonempty("OPENAI_IMAGE_MODEL") {
-        if let Some(tier) = codex_image_tier(&value) {
-            return tier;
-        }
+    if let Some(tier) = env_optional_nonempty("OPENAI_IMAGE_MODEL")
+        .as_deref()
+        .and_then(codex_image_tier)
+    {
+        return tier;
     }
-    if let Some(cfg) = load_image_gen_config() {
-        if let Some(openai) = yaml_get(&cfg, "openai") {
-            if let Some(value) = yaml_get_str(openai, "model") {
-                if let Some(tier) = codex_image_tier(value) {
-                    return tier;
-                }
-            }
-        }
-        if let Some(value) = yaml_get_str(&cfg, "model") {
-            if let Some(tier) = codex_image_tier(value) {
-                return tier;
-            }
-        }
+    if let Some(tier) = load_image_gen_config().and_then(|cfg| {
+        yaml_get(&cfg, "openai")
+            .and_then(|section| yaml_get_str(section, "model"))
+            .and_then(codex_image_tier)
+            .or_else(|| yaml_get_str(&cfg, "model").and_then(codex_image_tier))
+    }) {
+        return tier;
     }
     codex_image_tier(DEFAULT_OPENAI_IMAGE_MODEL).expect("default OpenAI image model tier")
 }
@@ -406,13 +414,15 @@ async fn openai_image_edit_form(
         .text("n", "1".to_string());
     for source in sources.iter().take(OPENAI_MAX_REFERENCE_IMAGES) {
         let loaded = load_image_source_bytes(client, source).await?;
-        let field = if sources.len() == 1 { "image" } else { "image[]" };
+        let field = if sources.len() == 1 {
+            "image"
+        } else {
+            "image[]"
+        };
         let part = reqwest::multipart::Part::bytes(loaded.bytes)
             .file_name(loaded.filename)
             .mime_str(loaded.mime)
-            .map_err(|e| {
-                ToolError::ExecutionFailed(format!("Could not set image multipart MIME: {e}"))
-            })?;
+            .expect("valid static image MIME");
         form = form.part(field, part);
     }
     Ok(form)
@@ -489,7 +499,10 @@ async fn load_image_source_bytes(
     }
     let path = Path::new(source);
     let bytes = tokio::fs::read(path).await.map_err(|e| {
-        ToolError::ExecutionFailed(format!("Could not read source image {}: {e}", path.display()))
+        ToolError::ExecutionFailed(format!(
+            "Could not read source image {}: {e}",
+            path.display()
+        ))
     })?;
     let filename = path
         .file_name()
@@ -569,7 +582,10 @@ fn xai_image_fields(sources: &mut [String]) -> Result<Vec<Value>, ToolError> {
         .iter()
         .map(|source| {
             let source = source.trim();
-            if source.starts_with("http://") || source.starts_with("https://") || source.starts_with("data:") {
+            if source.starts_with("http://")
+                || source.starts_with("https://")
+                || source.starts_with("data:")
+            {
                 return Ok(json!({"url": source, "type": "image_url"}));
             }
             let path = Path::new(source);

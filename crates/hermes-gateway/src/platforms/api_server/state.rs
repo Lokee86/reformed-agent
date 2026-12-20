@@ -104,10 +104,10 @@ impl ResponseStore {
     }
 
     fn evict_if_needed(&mut self) {
-        while self.entries.len() > self.max_size {
-            let Some(oldest) = self.lru.pop_front() else {
-                break;
-            };
+        while let Some(oldest) = (self.entries.len() > self.max_size)
+            .then(|| self.lru.pop_front())
+            .flatten()
+        {
             self.entries.remove(&oldest);
             self.conversation_to_response
                 .retain(|_, response_id| response_id != &oldest);

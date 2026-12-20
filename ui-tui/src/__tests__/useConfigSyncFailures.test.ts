@@ -241,6 +241,44 @@ const quietStreams = () => {
   }
 }
 
+it.each(['reloaded', 'refused'])('shares an in-flight reload across sessions when it is %s', async status => {
+  vi.useFakeTimers()
+
+  const servers = { applied: 'a' }
+  const activity = vi.spyOn(turnController, 'pushActivity').mockImplementation(() => {})
+  let finish!: (reply: { status: string }) => void
+  const pending = new Promise(done => { finish = done })
+  const reload = vi.fn().mockReturnValueOnce(pending).mockResolvedValue({ status: 'reloaded' })
+
+  const gw = { request: vi.fn((method, params) => {
+    if (method === 'reload.mcp') {
+      return reload(params)
+    }
+
+    return params.key === 'mtime' ? { mcp_rev: 'b', mtime: 1 } : { config: {} }
+  }) } as any
+
+  let stop = watchDisplayConfig(gw, 'first', vi.fn(), undefined, servers)
+
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reload).toHaveBeenCalledTimes(1)
+    stop()
+    stop = watchDisplayConfig(gw, 'second', vi.fn(), undefined, servers)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reload).toHaveBeenCalledTimes(1)
+    finish({ status })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(servers.applied).toBe('b')
+    expect(reload).toHaveBeenCalledTimes(status === 'reloaded' ? 1 : 2)
+    expect(activity).toHaveBeenCalledTimes(status === 'reloaded' ? 0 : 1)
+  } finally {
+    stop()
+    activity.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
 describe('useConfigSync', () => {
   it('waits for a session and reloads a change still pending when the session changes', async () => {
     vi.useFakeTimers()
@@ -271,11 +309,21 @@ describe('useConfigSync', () => {
       await vi.advanceTimersByTimeAsync(5000)
       expect(reload).toHaveBeenCalledTimes(1)
 
+      instance.rerender(React.createElement(Harness, { ...props, setBellOnComplete: vi.fn(), sid: 'first' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(reload).toHaveBeenCalledTimes(1)
+
       instance.rerender(React.createElement(Harness, { ...props, sid: 'second' }))
-      await vi.advanceTimersByTimeAsync(5000)
+      await vi.advanceTimersByTimeAsync(0)
       expect(reload).toHaveBeenCalledTimes(2)
       expect(reload).toHaveBeenLastCalledWith(expect.objectContaining({ session_id: 'second' }))
       expect(activity).toHaveBeenCalledTimes(1)
+
+      // A different gateway already runs its own initial revision.
+      revision = 'c'
+      instance.rerender(React.createElement(Harness, { ...props, gw: { ...gw }, sid: 'second' }))
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(reload).toHaveBeenCalledTimes(2)
 
       instance.unmount()
       const calls = gw.request.mock.calls.length

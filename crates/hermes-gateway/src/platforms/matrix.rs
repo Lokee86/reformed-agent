@@ -9,12 +9,17 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::HashSet;
-use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+type PipeReaderHandle = (
+    Arc<Mutex<Vec<u8>>>,
+    std::sync::mpsc::Receiver<std::io::Result<()>>,
+    thread::JoinHandle<()>,
+);
 
 use async_trait::async_trait;
 use matrix_sdk_crypto::{
@@ -146,26 +151,26 @@ struct MatrixNativeDecryptConfig {
 
 impl MatrixNativeDecryptConfig {
     fn from_env() -> Option<Self> {
-        if !Self::env_truthy(NATIVE_DECRYPT_ENABLED_ENV) {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    fn from_lookup<F: Fn(&str) -> Option<String>>(lookup: F) -> Option<Self> {
+        if !Self::is_truthy(lookup(NATIVE_DECRYPT_ENABLED_ENV).as_deref()) {
             return None;
         }
 
-        let device_id_override = std::env::var(NATIVE_DEVICE_ID_ENV)
-            .ok()
+        let device_id_override = lookup(NATIVE_DEVICE_ID_ENV)
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
 
         Some(Self { device_id_override })
     }
 
-    fn env_truthy(key: &str) -> bool {
-        std::env::var(key)
-            .ok()
-            .map(|v| {
-                let normalized = v.trim().to_ascii_lowercase();
-                matches!(normalized.as_str(), "1" | "true" | "yes" | "on")
-            })
-            .unwrap_or(false)
+    fn is_truthy(raw: Option<&str>) -> bool {
+        raw.is_some_and(|v| {
+            let normalized = v.trim().to_ascii_lowercase();
+            matches!(normalized.as_str(), "1" | "true" | "yes" | "on")
+        })
     }
 }
 

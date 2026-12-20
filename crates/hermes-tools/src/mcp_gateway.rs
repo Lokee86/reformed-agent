@@ -73,18 +73,19 @@ pub fn register_mcp_gateway(registry: &ToolRegistry, servers: &[String], scope: 
 /// schema stays, so the tool list stays byte-identical. False when no
 /// gateway is registered.
 pub fn rescope_mcp_gateway(registry: &ToolRegistry, scope: McpGatewayScope) -> bool {
-    if !is_mcp_gateway_registered(registry) {
-        return false;
+    let schema = is_mcp_gateway_registered(registry).then(|| {
+        registry
+            .get_definitions()
+            .into_iter()
+            .find(|schema| schema.name == MCP_GATEWAY_TOOL)
+    });
+    match schema.flatten() {
+        Some(schema) => {
+            register_handler(registry, schema, scope);
+            true
+        }
+        None => false,
     }
-    let Some(schema) = registry
-        .get_definitions()
-        .into_iter()
-        .find(|schema| schema.name == MCP_GATEWAY_TOOL)
-    else {
-        return false;
-    };
-    register_handler(registry, schema, scope);
-    true
 }
 
 /// Build an MCP gateway handler for `registry` enforcing `scope`, without

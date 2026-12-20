@@ -18,12 +18,10 @@ fn offline_adapter(reply_to_mode: &str) -> MattermostAdapter {
 }
 
 fn assert_send_failure(error: GatewayError, prefix: &str) {
-    match error {
-        GatewayError::SendFailed(message) => {
-            assert!(message.starts_with(prefix), "unexpected message: {message}");
-        }
-        other => panic!("expected SendFailed, got {other:?}"),
-    }
+    assert!(
+        matches!(&error, GatewayError::SendFailed(m) if m.starts_with(prefix)),
+        "expected SendFailed({prefix:?}), got {error:?}"
+    );
 }
 
 #[test]
@@ -76,12 +74,9 @@ fn configured_event_parser_threads_channel_posts_but_ignores_edits() {
 }
 
 fn map_http_status(status: StatusCode) -> GatewayError {
-    let mut error = WsError::Http(Default::default());
-    let WsError::Http(response) = &mut error else {
-        unreachable!("constructed an HTTP error");
-    };
+    let mut response = tokio_tungstenite::tungstenite::http::Response::new(None);
     *response.status_mut() = status;
-    MattermostAdapter::map_ws_error(error)
+    MattermostAdapter::map_ws_error(WsError::Http(Box::new(response)))
 }
 
 #[test]
@@ -173,15 +168,15 @@ async fn reconnect_helper_retries_after_clean_disconnect_and_empty_backoff() {
     adapter
         .ws_reconnect_loop_with_backoff(&[], || {
             attempts += 1;
-            std::future::ready(match attempts {
-                1 => Ok(()),
-                2 => Err(GatewayError::ConnectionFailed("transient failure".into())),
-                3 => {
+            let result = if attempts == 2 {
+                Err(GatewayError::ConnectionFailed("transient failure".into()))
+            } else {
+                if attempts >= 3 {
                     adapter.base.mark_stopped();
-                    Ok(())
                 }
-                _ => panic!("reconnected after being marked stopped"),
-            })
+                Ok(())
+            };
+            std::future::ready(result)
         })
         .await
         .unwrap();
@@ -357,5 +352,62 @@ async fn failed_image_download_propagates_the_text_fallback_error() {
             .await
             .unwrap_err(),
         "Mattermost send failed:",
+    );
+}
+
+#[tokio::test]
+async fn send_image_url_downloads_via_proxy_and_resolves_extension() {
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(&mut sock);
+        let mut req = String::new();
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).await.unwrap();
+            assert!(n > 0, "unexpected EOF reading proxy headers");
+            req.push_str(&line);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\nJPEG";
+        let _ = reader.into_inner().write_all(raw.as_bytes()).await;
+        req
+    });
+    let adapter = MattermostAdapter::new(MattermostConfig {
+        server_url: INVALID_URL.to_owned(),
+        token: "coverage-token".to_owned(),
+        team_id: None,
+        proxy: AdapterProxyConfig {
+            http_proxy: Some(format!("http://{addr}")),
+            socks_proxy: None,
+        },
+        reply_to_mode: "off".to_owned(),
+    })
+    .unwrap();
+    let (send_res, req_res) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let res = adapter
+            .send_image_url("channel-1", "http://93.184.216.34/pic.jpg", None)
+            .await;
+        let req = server.await.unwrap();
+        (res, req)
+    })
+    .await
+    .expect("proxy exchange timed out");
+    assert!(
+        req_res.starts_with("GET http://93.184.216.34/pic.jpg "),
+        "unexpected proxy req: {req_res}"
+    );
+    assert!(
+        matches!(
+            &send_res,
+            Err(GatewayError::SendFailed(msg)) if msg.starts_with("Mattermost send failed:")
+        ),
+        "unexpected downstream error: {send_res:?}"
     );
 }

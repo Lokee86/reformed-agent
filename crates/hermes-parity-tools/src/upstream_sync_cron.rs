@@ -298,5 +298,10 @@ mod tests {
             "a\nb\n"
         );
         assert_eq!(kept_lines(""), "");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("script.sh");
+        fs::write(&file, "#!/bin/sh\n").unwrap();
+        let meta = fs::metadata(&file).unwrap();
+        make_executable(file.to_str().unwrap(), &meta);
     }
 }

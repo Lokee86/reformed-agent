@@ -79,10 +79,10 @@ fn invalid_api_job_id_response(
         Ok(()) => None,
         Err(body) => {
             if let Some(ctx) = ctx {
+                let suffix = audit_log_suffix(ctx);
                 warn!(
                     "Cron jobs API rejected invalid job_id {:?}: {}",
-                    job_id,
-                    audit_log_suffix(ctx)
+                    job_id, suffix
                 );
             }
             Some((HTTP_BAD_REQUEST, body))
@@ -94,6 +94,7 @@ fn deliver_target_name(target: &DeliverTarget) -> &'static str {
     match target {
         DeliverTarget::Origin => "origin",
         DeliverTarget::Local => "local",
+        DeliverTarget::Inbox => "inbox",
         DeliverTarget::Telegram => "telegram",
         DeliverTarget::Discord => "discord",
         DeliverTarget::Slack => "slack",
@@ -117,6 +118,7 @@ fn parse_deliver_target(raw: &str) -> Option<DeliverTarget> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "origin" => Some(DeliverTarget::Origin),
         "local" => Some(DeliverTarget::Local),
+        "inbox" => Some(DeliverTarget::Inbox),
         "telegram" => Some(DeliverTarget::Telegram),
         "discord" => Some(DeliverTarget::Discord),
         "slack" => Some(DeliverTarget::Slack),

@@ -34,10 +34,10 @@ fn check_spill_threshold_restoration(test_name: &str) {
         .output()
         .expect("run isolated spill test");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed;"),
-        "expected one passing test for {test_name}:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr),
+        "expected one passing test for {test_name}:\n{stdout}\n{stderr}",
     );
 }
 

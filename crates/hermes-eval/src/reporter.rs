@@ -68,6 +68,10 @@ mod tests {
             JsonReporter.write_run(&record, &path.join("next.json")),
             Err(EvalError::Io(_))
         ));
+        assert!(matches!(
+            JsonReporter.write_run(&record, Path::new("")),
+            Err(EvalError::Io(_))
+        ));
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }

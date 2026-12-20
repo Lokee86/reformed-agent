@@ -14,10 +14,12 @@ use std::path::{Path, PathBuf};
 use hermes_core::{BudgetConfig, Message, MessageRole};
 
 pub mod cache_keep_alive;
+pub mod refill_watch;
 pub mod tool_result_prune;
 
 /// Number of recent messages to preserve during compression.
 const DEFAULT_RECENT_MESSAGES: usize = 4;
+const SUMMARY_NAME: &str = "reformed_context_summary";
 const MEMORY_ENTRY_DELIMITER: &str = "\n§\n";
 const MEMORY_CHAR_LIMIT: usize = 2200;
 const USER_CHAR_LIMIT: usize = 1375;
@@ -60,7 +62,7 @@ impl ContextCompressor {
     /// [system prompt(s)] [summary system message] [latest user message, if needed] [last N or more messages]
     /// ```
     ///
-    /// - All leading `System`-role messages are preserved verbatim.
+    /// - Leading instructions are preserved verbatim. Our own summaries are folded in.
     /// - Messages between the system prompt block and the kept block are
     ///   condensed into a single system message whose content is a truncated
     ///   plain-text summary.
@@ -77,11 +79,16 @@ impl ContextCompressor {
     /// that user message is left to summarise, or when a kept tool result's
     /// call is missing.
     pub fn compress(&self, messages: &[Message]) -> Vec<Message> {
+        self.compress_with_focus(messages, "")
+    }
+
+    /// Prioritise excerpts that mention the requested phrase, if any.
+    pub fn compress_with_focus(&self, messages: &[Message], focus: &str) -> Vec<Message> {
         if messages.is_empty() {
             return messages.to_vec();
         }
 
-        // 1. Identify the leading system messages (preserved verbatim).
+        // Only summaries carrying our marker may be replaced.
         let system_end = messages
             .iter()
             .take_while(|m| m.role == MessageRole::System)
@@ -133,17 +140,13 @@ impl ContextCompressor {
             return messages.to_vec();
         }
 
-        // 4. Build a compact summary from the middle messages.
-        let summary = Self::build_summary(middle_slice);
-
-        // 5. Assemble the compressed message list.
-        let mut compressed = Vec::with_capacity(messages.len() - middle_slice.len() + 2);
-
-        // Preserve leading system messages.
-        compressed.extend_from_slice(&messages[..system_end]);
-
-        // Insert the summary as a single system message.
-        compressed.push(Message::system(summary));
+        let (mut compressed, previous): (Vec<_>, Vec<_>) = messages[..system_end]
+            .iter()
+            .cloned()
+            .partition(|m| m.name.as_deref() != Some(SUMMARY_NAME));
+        let mut summary = Message::system(Self::build_summary(middle_slice, &previous, focus));
+        summary.name = Some(SUMMARY_NAME.into());
+        compressed.push(summary);
 
         if let Some(i) = kept_user_at {
             compressed.push(middle_slice[i].clone());
@@ -158,7 +161,7 @@ impl ContextCompressor {
     }
 
     /// Build a plain-text summary string from a slice of messages.
-    fn build_summary(messages: &[Message]) -> String {
+    fn build_summary(messages: &[Message], previous: &[Message], focus: &str) -> String {
         const MAX_SUMMARY_CHARS: usize = 2048;
         const MAX_ITEMS_PER_SECTION: usize = 5;
         const MAX_ITEM_CHARS: usize = 180;
@@ -167,6 +170,8 @@ impl ContextCompressor {
         let mut goals: Vec<String> = Vec::new();
         let mut assistant_updates: Vec<String> = Vec::new();
         let mut tool_updates: Vec<String> = Vec::new();
+        let focus = Self::compact_whitespace(focus).to_lowercase();
+        let mut matches = Vec::new();
 
         for msg in messages.iter().rev() {
             let content = msg.content.as_deref().unwrap_or("").trim();
@@ -174,10 +179,30 @@ impl ContextCompressor {
                 continue;
             }
             let compact = Self::compact_whitespace(content);
-            let concise = Self::truncate_item(&compact, MAX_ITEM_CHARS);
-            if concise.is_empty() {
-                continue;
+            if !focus.is_empty() && matches.len() < 3 && msg.role != MessageRole::System {
+                let lower = compact.to_lowercase();
+                if let Some(pos) = lower.find(&focus) {
+                    // Lowercasing can expand one source character into several.
+                    let mut folded_bytes = 0;
+                    let start = compact
+                        .chars()
+                        .take_while(|ch| {
+                            folded_bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+                            folded_bytes <= pos
+                        })
+                        .count()
+                        .saturating_sub(40);
+                    let excerpt = compact
+                        .chars()
+                        .skip(start)
+                        .take(MAX_ITEM_CHARS)
+                        .collect::<String>();
+                    if !matches.contains(&excerpt) {
+                        matches.push(excerpt);
+                    }
+                }
             }
+            let concise = Self::truncate_item(&compact, MAX_ITEM_CHARS);
 
             match msg.role {
                 MessageRole::User
@@ -201,33 +226,67 @@ impl ContextCompressor {
             }
         }
 
-        goals.reverse();
-        assistant_updates.reverse();
-        tool_updates.reverse();
-
-        let mut lines: Vec<String> = vec![
-            "[Conversation summary] Earlier conversation compressed into key points:".to_string(),
+        // Fill free slots with the prior summary's newest entries. Keep the
+        // first recorded goal even when a long session fills every slot.
+        let prior = previous.iter().rev().filter_map(|m| m.content.as_deref());
+        let mut lines = vec![
+            "[Conversation summary] Earlier conversation compressed into key points:".to_owned(),
         ];
-        if !goals.is_empty() {
-            lines.push("User goals and requests:".to_string());
-            for item in &goals {
-                lines.push(format!("- {item}"));
+        for (heading, items, limit) in [
+            ("Requested topic:", &mut matches, 3),
+            (
+                "User goals and requests:",
+                &mut goals,
+                MAX_ITEMS_PER_SECTION,
+            ),
+            (
+                "Assistant commitments and guidance:",
+                &mut assistant_updates,
+                MAX_ITEMS_PER_SECTION,
+            ),
+            (
+                "Tool outputs and execution state:",
+                &mut tool_updates,
+                MAX_ITEMS_PER_SECTION,
+            ),
+        ] {
+            for summary in prior.clone() {
+                let mut entries = summary
+                    .lines()
+                    .skip_while(|line| *line != heading)
+                    .skip(1)
+                    .map_while(|line| line.strip_prefix("- "));
+                let first = if heading == "User goals and requests:" {
+                    entries.next()
+                } else {
+                    None
+                };
+                for entry in entries.take(limit).collect::<Vec<_>>().into_iter().rev() {
+                    if items.len() >= limit {
+                        break;
+                    }
+                    if heading == "Requested topic:"
+                        && !focus.is_empty()
+                        && !entry.to_lowercase().contains(&focus)
+                    {
+                        continue;
+                    }
+                    if !items.iter().any(|item| item == entry) {
+                        items.push(entry.to_owned());
+                    }
+                }
+                if let Some(goal) = first {
+                    items.retain(|item| item != goal);
+                    items.truncate(limit - 1);
+                    items.push(goal.to_owned());
+                }
+            }
+            if !items.is_empty() {
+                lines.push(heading.to_owned());
+                lines.extend(items.iter().rev().map(|item| format!("- {item}")));
             }
         }
-        if !assistant_updates.is_empty() {
-            lines.push("Assistant commitments and guidance:".to_string());
-            for item in &assistant_updates {
-                lines.push(format!("- {item}"));
-            }
-        }
-        if !tool_updates.is_empty() {
-            lines.push("Tool outputs and execution state:".to_string());
-            for item in &tool_updates {
-                lines.push(format!("- {item}"));
-            }
-        }
-
-        if goals.is_empty() && assistant_updates.is_empty() && tool_updates.is_empty() {
+        if lines.len() == 1 {
             lines.push(format!("- {} message(s) were compressed.", messages.len()));
         }
 
@@ -236,14 +295,21 @@ impl ContextCompressor {
             out = out.chars().take(MAX_SUMMARY_CHARS).collect::<String>() + "...";
         }
         // Results a prune archived stay reachable: list their files, newest kept.
-        let archives: Vec<&str> = messages
-            .iter()
-            .filter(|m| m.role == MessageRole::Tool)
-            .filter_map(|m| {
-                m.content
-                    .as_deref()
-                    .and_then(tool_result_prune::archive_pointer)
-            })
+        let carried = prior
+            .filter_map(|s| s.rsplit_once(tool_result_prune::ARCHIVE_LIST_HEADING))
+            .flat_map(|(_, list)| list.lines().filter_map(|line| line.strip_prefix("- ")))
+            .filter(|path| tool_result_prune::is_archive(path));
+        let archives: Vec<&str> = carried
+            .chain(
+                messages
+                    .iter()
+                    .filter(|m| m.role == MessageRole::Tool)
+                    .filter_map(|m| {
+                        m.content
+                            .as_deref()
+                            .and_then(tool_result_prune::archive_pointer)
+                    }),
+            )
             .collect();
         if !archives.is_empty() {
             out.push('\n');
@@ -261,9 +327,6 @@ impl ContextCompressor {
     }
 
     fn truncate_item(input: &str, max_chars: usize) -> String {
-        if input.is_empty() {
-            return String::new();
-        }
         let mut clipped = input.to_string();
         if let Some((idx, _)) = input
             .char_indices()
@@ -1034,6 +1097,40 @@ pub fn load_builtin_memory_snapshot(
     )
 }
 
+/// Loads workspace-scoped project memory from `<workspace_root>/.hermes/project-memory/MEMORY.md`
+/// with strict symlink and path-containment checks. Returns `None` when no workspace is bound,
+/// when the file does not exist or when any path component is a symbolic link.
+pub fn load_project_memory_snapshot(workspace_root: Option<&Path>) -> Option<String> {
+    let root = workspace_root?;
+    let root_meta = std::fs::symlink_metadata(root).ok()?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return None;
+    }
+    let mut cur = std::fs::canonicalize(root).ok()?;
+    for seg in [".hermes", "project-memory", "MEMORY.md"] {
+        cur.push(seg);
+        let meta = std::fs::symlink_metadata(&cur).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = opts.open(&cur).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut raw = String::new();
+    std::io::Read::read_to_string(&mut file, &mut raw).ok()?;
+    let entries = dedup_entries(parse_memory_entries(&raw));
+    render_memory_block("project_memory", &entries)
+}
+
 // ---------------------------------------------------------------------------
 // SystemPromptBuilder
 // ---------------------------------------------------------------------------
@@ -1170,3 +1267,38 @@ impl Default for SystemPromptBuilder {
 }
 
 include!("context/tests.rs");
+
+#[cfg(test)]
+mod coverage_extra {
+    use super::*;
+
+    #[test]
+    fn context_misc_paths_and_defaults() {
+        let _ = SystemPromptBuilder::default();
+        let _ = load_soul_md();
+        assert!(resolve_personality("   ", None).is_none());
+        assert!(switch_personality("coder").is_some());
+
+        let before = vec![Message::tool_result("c1", "old")];
+        let after = vec![Message::tool_result("c1", "new")];
+        assert_eq!(replaced_with_calls(&before, &after).len(), 1);
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("SOUL.md"), [0xff_u8, 0xfe]).unwrap();
+        assert_eq!(
+            ensure_default_soul_md(tmp.path()).unwrap(),
+            SoulSeedOutcome::Preserved
+        );
+
+        let ctx_file_home = tempfile::tempdir().unwrap();
+        std::fs::write(ctx_file_home.path().join("context"), "not a dir").unwrap();
+        assert!(load_context_files(ctx_file_home.path()).is_empty());
+
+        let ctx_bad_home = tempfile::tempdir().unwrap();
+        let ctx_dir = ctx_bad_home.path().join("context");
+        std::fs::create_dir_all(&ctx_dir).unwrap();
+        std::fs::write(ctx_dir.join("bad.md"), [0xff_u8, 0xfe]).unwrap();
+        std::fs::write(ctx_dir.join("empty.md"), "   ").unwrap();
+        assert!(load_context_files(ctx_bad_home.path()).is_empty());
+    }
+}

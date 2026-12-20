@@ -117,9 +117,26 @@ paths = [
 ]
 
 [[allowlists]]
+description = "triaged synthetic credential-URL fixtures in plugin tests"
+condition = "AND"
+targetRules = ["generic-credential-uri"]
+regexTarget = "match"
+paths = [
+  '''^crates/hermes-agent/src/agent_plugins_tests\.rs$''',
+  '''^crates/hermes-cli/src/commands/command_cli_plugins_memory_mcp_catalogue_tests\.rs$''',
+]
+regexes = [
+  '''^https://:secret@example\.test/"$''',
+  '''^https://user:token@github\.com/example/tokened-portable"$''',
+]
+
+[[allowlists]]
 description = "generic-password in the files it was triaged in"
 targetRules = ["generic-password"]
 paths = [
+  # Interface catalogues copied from Hermes Agent v1.0.3: the key placeholder_password holds
+  # the prompt text 'type password (hidden), Enter to ...' in each language.
+  '''^crates/hermes-config/locales/[a-z-]+\.yaml$''',
   '''^crates/hermes-desktop-gateway/src/chat/host/unix/tests/redact_spans\.rs$''',
   '''^crates/hermes-gateway/src/platforms/email\.rs$''',
   '''^optional-skills/migration/openclaw-migration/scripts/openclaw_to_hermes\.py$''',

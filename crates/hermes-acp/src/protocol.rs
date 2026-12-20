@@ -81,6 +81,7 @@ pub enum AcpMethod {
     ForkSession,
     ListSessions,
     Cancel,
+    CloseSession,
 
     // -- Prompt (core) --
     Prompt,
@@ -115,6 +116,7 @@ impl From<&str> for AcpMethod {
             "session/fork" | "fork_session" => Self::ForkSession,
             "session/list" | "list_sessions" => Self::ListSessions,
             "session/cancel" | "cancel" => Self::Cancel,
+            "session/close" | "close_session" => Self::CloseSession,
             "session/prompt" | "prompt" => Self::Prompt,
             "session/set_model" | "set_session_model" => Self::SetSessionModel,
             "session/set_mode" | "set_session_mode" => Self::SetSessionMode,
@@ -176,16 +178,24 @@ pub struct PromptCapabilities {
     pub image: bool,
 }
 
-/// Session-level capabilities.
+/// Session-level capabilities: each is `{}` when supported and left out
+/// otherwise, as the protocol's schema has it.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SessionCapabilities {
-    #[serde(default)]
-    pub fork: bool,
-    #[serde(default)]
-    pub list: bool,
-    #[serde(default)]
-    pub resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close: Option<SessionCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<SessionCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<SessionCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<SessionCapability>,
 }
+
+/// A supported session capability; the protocol keeps the object for
+/// options it may add.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SessionCapability {}
 
 /// Client capabilities received during `initialize`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -460,6 +470,8 @@ mod tests {
         assert_eq!(AcpMethod::from("prompt"), AcpMethod::Prompt);
         assert_eq!(AcpMethod::from("session/prompt"), AcpMethod::Prompt);
         assert_eq!(AcpMethod::from("cancel"), AcpMethod::Cancel);
+        assert_eq!(AcpMethod::from("session/close"), AcpMethod::CloseSession);
+        assert_eq!(AcpMethod::from("close_session"), AcpMethod::CloseSession);
         assert_eq!(
             AcpMethod::from("session/set_config_option"),
             AcpMethod::SetConfigOption
@@ -470,10 +482,10 @@ mod tests {
             AcpMethod::from("conversation.create"),
             AcpMethod::CreateConversation
         );
-        match AcpMethod::from("unknown.method") {
-            AcpMethod::Unknown(s) => assert_eq!(s, "unknown.method"),
-            _ => panic!("Expected Unknown"),
-        }
+        assert!(matches!(
+            AcpMethod::from("unknown.method"),
+            AcpMethod::Unknown(s) if s == "unknown.method"
+        ));
     }
 
     #[test]
@@ -512,19 +524,17 @@ mod tests {
             "mimeType": "image/png"
         }))
         .unwrap();
-        match image {
+        assert!(matches!(
+            image,
             ContentBlock::Image {
                 url,
                 data,
                 mime_type,
                 ..
-            } => {
-                assert_eq!(url, "");
-                assert_eq!(data.as_deref(), Some("aGVsbG8="));
-                assert_eq!(mime_type.as_deref(), Some("image/png"));
-            }
-            _ => panic!("expected image block"),
-        }
+            } if url.is_empty()
+                && data.as_deref() == Some("aGVsbG8=")
+                && mime_type.as_deref() == Some("image/png")
+        ));
     }
 
     #[test]
@@ -546,9 +556,8 @@ mod tests {
             load_session: true,
             prompt_capabilities: Some(PromptCapabilities { image: true }),
             session_capabilities: Some(SessionCapabilities {
-                fork: true,
-                list: true,
-                resume: true,
+                close: Some(SessionCapability {}),
+                ..Default::default()
             }),
             streaming: true,
             ..Default::default()
@@ -556,7 +565,10 @@ mod tests {
         let json = serde_json::to_value(&caps).unwrap();
         assert_eq!(json["loadSession"], true);
         assert_eq!(json["promptCapabilities"]["image"], true);
-        assert_eq!(json["sessionCapabilities"]["fork"], true);
+        assert_eq!(
+            json["sessionCapabilities"],
+            serde_json::json!({"close": {}})
+        );
         assert_eq!(json["streaming"], true);
     }
 }

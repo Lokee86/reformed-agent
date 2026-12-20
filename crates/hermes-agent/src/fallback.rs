@@ -4,6 +4,7 @@
 //! switch to a configured fallback model, then restore the primary after a
 //! cooldown period.
 
+use hermes_core::sync::MutexExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -47,13 +48,13 @@ impl FallbackChain {
     }
 
     pub fn with_cooldown(self, cooldown: Duration) -> Self {
-        self.state.lock().unwrap().cooldown = cooldown;
+        self.state.lock_or_recover().cooldown = cooldown;
         self
     }
 
     /// Get the currently active provider.
     pub fn active_provider(&self) -> Arc<dyn LlmProvider> {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock_or_recover();
         if state.active_index == 0 {
             self.primary.clone()
         } else {
@@ -66,7 +67,7 @@ impl FallbackChain {
 
     /// Activate the next fallback in the chain.
     pub fn activate_fallback(&self) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_or_recover();
         if state.active_index < self.fallbacks.len() {
             state.active_index += 1;
             state.fallback_activated_at = Some(Instant::now());
@@ -80,23 +81,41 @@ impl FallbackChain {
 
     /// Try to restore the primary provider if the cooldown has elapsed.
     pub fn try_restore_primary(&self) -> bool {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock_or_recover();
         if state.active_index == 0 {
             return true;
         }
-        if let Some(activated_at) = state.fallback_activated_at {
-            if activated_at.elapsed() >= state.cooldown {
-                tracing::info!("Cooldown elapsed, restoring primary provider");
-                state.active_index = 0;
-                state.fallback_activated_at = None;
-                return true;
-            }
+        if state
+            .fallback_activated_at
+            .is_some_and(|activated_at| activated_at.elapsed() >= state.cooldown)
+        {
+            tracing::info!("Cooldown elapsed, restoring primary provider");
+            state.active_index = 0;
+            state.fallback_activated_at = None;
+            return true;
         }
         false
     }
 
     /// Check if we're currently using a fallback.
     pub fn is_on_fallback(&self) -> bool {
-        self.state.lock().unwrap().active_index > 0
+        self.state.lock_or_recover().active_index > 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn try_restore_primary_waits_for_cooldown() {
+        let primary = Arc::new(crate::OpenAiProvider::new("primary"));
+        let backup = Arc::new(crate::OpenAiProvider::new("backup"));
+        let chain = FallbackChain::new(primary)
+            .with_fallback(backup)
+            .with_cooldown(Duration::from_secs(3600));
+        assert!(chain.activate_fallback());
+        assert!(!chain.try_restore_primary());
+        assert!(chain.is_on_fallback());
     }
 }

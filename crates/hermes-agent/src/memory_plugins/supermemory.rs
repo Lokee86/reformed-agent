@@ -7,6 +7,7 @@
 //! Mirrors the Python `plugins/memory/supermemory/__init__.py` at capability
 //! level while using direct HTTP requests.
 
+use hermes_core::sync::MutexExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -121,10 +122,13 @@ impl SupermemoryConfig {
         let config_path = std::path::Path::new(hermes_home).join("supermemory.json");
         if let Ok(content) = std::fs::read_to_string(&config_path) {
             if let Ok(raw) = serde_json::from_str::<Value>(&content) {
-                if let Some(api_key) = raw.get("api_key").and_then(|v| v.as_str()) {
-                    if !api_key.trim().is_empty() {
-                        config.api_key = api_key.trim().to_string();
-                    }
+                if let Some(api_key) = raw
+                    .get("api_key")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                {
+                    config.api_key = api_key.to_string();
                 }
                 if let Some(tag) = raw.get("container_tag").and_then(|v| v.as_str()) {
                     if !tag.is_empty() {
@@ -272,8 +276,7 @@ impl SupermemoryMemoryPlugin {
 
     fn config_snapshot(&self) -> Result<SupermemoryConfig, String> {
         self.config
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .clone()
             .ok_or_else(|| "Supermemory is not configured".to_string())
     }
@@ -496,11 +499,11 @@ impl MemoryProviderPlugin for SupermemoryMemoryPlugin {
         let config = SupermemoryConfig::load(hermes_home);
         let has_key = !config.api_key.is_empty();
 
-        *self.session_id.lock().unwrap() = session_id.to_string();
-        *self.turn_count.lock().unwrap() = 0;
-        *self.active.lock().unwrap() = has_key;
-        *self.config.lock().unwrap() = Some(config);
-        *self.prefetch_result.lock().unwrap() = String::new();
+        *self.session_id.lock_or_recover() = session_id.to_string();
+        *self.turn_count.lock_or_recover() = 0;
+        *self.active.lock_or_recover() = has_key;
+        *self.config.lock_or_recover() = Some(config);
+        *self.prefetch_result.lock_or_recover() = String::new();
 
         if has_key {
             tracing::info!("SuperMemory plugin initialized for session {}", session_id);
@@ -508,13 +511,12 @@ impl MemoryProviderPlugin for SupermemoryMemoryPlugin {
     }
 
     fn system_prompt_block(&self) -> String {
-        if !*self.active.lock().unwrap() {
+        if !*self.active.lock_or_recover() {
             return String::new();
         }
         let tag = self
             .config
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .as_ref()
             .map(|c| c.container_tag.clone())
             .unwrap_or_else(|| DEFAULT_CONTAINER_TAG.to_string());
@@ -528,11 +530,11 @@ impl MemoryProviderPlugin for SupermemoryMemoryPlugin {
     }
 
     fn prefetch(&self, query: &str, _session_id: &str) -> String {
-        if !*self.active.lock().unwrap() {
+        if !*self.active.lock_or_recover() {
             return String::new();
         }
         let queued = {
-            let mut lock = self.prefetch_result.lock().unwrap();
+            let mut lock = self.prefetch_result.lock_or_recover();
             let value = lock.clone();
             lock.clear();
             value
@@ -571,7 +573,7 @@ impl MemoryProviderPlugin for SupermemoryMemoryPlugin {
     }
 
     fn sync_turn(&self, user_content: &str, assistant_content: &str, _session_id: &str) {
-        if !*self.active.lock().unwrap() {
+        if !*self.active.lock_or_recover() {
             return;
         }
         let config = match self.config_snapshot() {
@@ -609,7 +611,7 @@ impl MemoryProviderPlugin for SupermemoryMemoryPlugin {
     }
 
     fn handle_tool_call(&self, tool_name: &str, args: &Value) -> String {
-        if !*self.active.lock().unwrap() {
+        if !*self.active.lock_or_recover() {
             return json!({"error": "Supermemory is not configured"}).to_string();
         }
         let config = match self.config_snapshot() {
@@ -711,11 +713,11 @@ impl MemoryProviderPlugin for SupermemoryMemoryPlugin {
     }
 
     fn on_turn_start(&self, turn_number: u32, _message: &str) {
-        *self.turn_count.lock().unwrap() = turn_number;
+        *self.turn_count.lock_or_recover() = turn_number;
     }
 
     fn on_session_end(&self, messages: &[Value]) {
-        if !*self.active.lock().unwrap() {
+        if !*self.active.lock_or_recover() {
             return;
         }
         if messages.is_empty() {
@@ -725,7 +727,7 @@ impl MemoryProviderPlugin for SupermemoryMemoryPlugin {
             Ok(c) => c,
             Err(_) => return,
         };
-        let session_id = self.session_id.lock().unwrap().clone();
+        let session_id = self.session_id.lock_or_recover().clone();
         let cleaned: Vec<Value> = messages
             .iter()
             .filter_map(|m| {
@@ -760,7 +762,7 @@ impl MemoryProviderPlugin for SupermemoryMemoryPlugin {
         if action != "add" || content.trim().is_empty() {
             return;
         }
-        if !*self.active.lock().unwrap() {
+        if !*self.active.lock_or_recover() {
             return;
         }
         let config = match self.config_snapshot() {
@@ -848,6 +850,44 @@ mod tests {
     fn test_supermemory_plugin_name() {
         let plugin = SupermemoryMemoryPlugin::new();
         assert_eq!(plugin.name(), "supermemory");
+        // Cover blank api_key, invalid JSON config, unconfigured initialize, and EnvGuard restore.
+        let empty_dir = tempfile::tempdir().unwrap();
+        let _ = SupermemoryConfig::load(empty_dir.path().to_str().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("supermemory.json"), r#"{"api_key": "  "}"#).unwrap();
+        let _ = SupermemoryConfig::load(dir.path().to_str().unwrap());
+        std::fs::write(dir.path().join("supermemory.json"), "not-json").unwrap();
+        let _ = SupermemoryConfig::load(dir.path().to_str().unwrap());
+        plugin.initialize("s", dir.path().to_str().unwrap());
+        {
+            let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
+            let _g1 = EnvGuard::set("HERMES_SM_UNIT_PREV", "a");
+            let _g2 = EnvGuard::set("HERMES_SM_UNIT_PREV", "b");
+        }
+        // Cover background thread failure logs (sync_turn, ingest, memory write).
+        let dead_addr = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
+        let p = SupermemoryMemoryPlugin::new();
+        *p.active.lock().unwrap() = true;
+        *p.config.lock().unwrap() = Some(SupermemoryConfig {
+            api_key: "k".into(),
+            base_url: format!("http://{dead_addr}"),
+            container_tag: "t".into(),
+            auto_recall: false,
+            auto_capture: true,
+            max_recall_results: 3,
+            search_mode: "hybrid".into(),
+            api_timeout: 1.0,
+        });
+        p.sync_turn("hello user message here", "assistant reply here", "s1");
+        p.on_memory_write("add", "user", "remember this fact");
+        p.on_session_end(&[
+            json!({"role": "user", "content": "hello user message here"}),
+            json!({"role": "assistant", "content": "assistant reply here"}),
+        ]);
+        std::thread::sleep(std::time::Duration::from_millis(150));
     }
 
     #[test]
@@ -986,6 +1026,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "supermemory_coverage_gen.rs"]
 mod coverage_gen;

@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::tools::file::{file_edit_lock, PatchBackend, SearchBackend};
 use hermes_core::ToolError;
 
+mod nearest;
 pub(crate) mod v4a_apply;
 
 // ---------------------------------------------------------------------------
@@ -393,7 +394,7 @@ impl PatchBackend for LocalPatchBackend {
             hermes_config::read_regular_file_no_follow(&target_read)
         })
         .await
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read '{}': {}", path, e)))?
+        .expect("file read blocking task")
         .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read '{}': {}", path, e)))?;
         let content = read.content.as_str();
 
@@ -418,9 +419,10 @@ impl PatchBackend for LocalPatchBackend {
             // Simple replace all occurrences
             if !content.contains(old_string) {
                 return Err(ToolError::ExecutionFailed(format!(
-                    "Could not find '{}' in '{}'",
+                    "Could not find '{}' in '{}'{}",
                     &old_string[..old_string.floor_char_boundary(100)],
-                    path
+                    path,
+                    nearest::readable_span_hint(&target_path, content, old_string).await
                 )));
             }
             let new_content = content.replace(old_string, new_string);
@@ -439,8 +441,9 @@ impl PatchBackend for LocalPatchBackend {
             }
             let Some(found) = Self::fuzzy_find(content, old_string) else {
                 return Err(ToolError::ExecutionFailed(format!(
-                    "Could not find a match for the specified text in '{}'",
-                    path
+                    "Could not find a match for the specified text in '{}'{}",
+                    path,
+                    nearest::readable_span_hint(&target_path, content, old_string).await
                 )));
             };
             let mut new_content = String::with_capacity(content.len());
@@ -469,7 +472,7 @@ impl PatchBackend for LocalPatchBackend {
             )
         })
         .await
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to write '{}': {}", path, e)))?
+        .expect("file write blocking task")
         .map_err(|e| ToolError::ExecutionFailed(format!("Failed to write '{}': {}", path, e)))?;
 
         Ok(reply)
@@ -1330,5 +1333,143 @@ mod tests {
         assert!(std::fs::read_to_string(&mixed)
             .unwrap()
             .contains("key = sk-1234567890__SPLIT__"));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::default_constructed_unit_structs)]
+    async fn fuzzy_find_defaults_patch_errors_and_search_edge_cases() {
+        assert!(LocalPatchBackend::strategy_line_trimmed("a\nb", "").is_none());
+        assert_eq!(LocalPatchBackend::unicode_alias('\u{00a0}'), Some(" "));
+        assert!(LocalPatchBackend::strategy_unicode_normalized("abc", "").is_none());
+        assert!(LocalPatchBackend::strategy_block_anchor("a\nb\nc", "a\nb").is_some());
+        assert!(LocalPatchBackend::strategy_context_aware("a\nb", "").is_none());
+        let abc = "abc";
+        let abc_lines: Vec<&str> = abc.lines().collect();
+        assert_eq!(
+            LocalPatchBackend::line_positions(abc, &abc_lines, 0, 0),
+            (0, 0)
+        );
+        assert_eq!(LocalPatchBackend::sequence_similarity("", ""), 1.0);
+        assert_eq!(LocalPatchBackend::sequence_similarity("", "a"), 0.0);
+
+        let patch = LocalPatchBackend::default();
+        assert!(patch.patch_file("", "a", "b", false).await.is_err());
+
+        #[cfg(unix)]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            // 250-byte name fits NAME_MAX (255) for reading, while atomic_temp_path's
+            // ".<name>.tmp.<pid>.<nonce>" exceeds NAME_MAX and fails deterministically even as root.
+            let f = tmp.path().join("a".repeat(250));
+            std::fs::write(&f, "hello\n").unwrap();
+            let err = patch
+                .patch_file(f.to_str().unwrap(), "hello", "world", false)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("Failed to write"));
+        }
+
+        let _search = LocalSearchBackend::default();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.rs"), "needle1\nneedle2\n").unwrap();
+        std::fs::write(tmp.path().join("b.rs"), "needle3\n").unwrap();
+        std::fs::write(tmp.path().join("c.rs"), "nothing here\n").unwrap();
+        std::fs::write(tmp.path().join("skip.txt"), "needle4\n").unwrap();
+        std::fs::write(tmp.path().join("bad.rs"), [0xff_u8, 0xfe_u8]).unwrap();
+
+        let re = regex::Regex::new("needle").unwrap();
+        let mut found = ContentMatches::default();
+        LocalSearchBackend::search_dir_content_depth(
+            &re,
+            tmp.path(),
+            Some("*.rs"),
+            0,
+            1,
+            &mut found,
+            0,
+        )
+        .await;
+        assert_eq!(found.matches.len(), 1);
+
+        let mut at_depth = ContentMatches::default();
+        LocalSearchBackend::search_dir_content_depth(
+            &re,
+            tmp.path(),
+            None,
+            0,
+            10,
+            &mut at_depth,
+            MAX_SEARCH_DEPTH,
+        )
+        .await;
+        assert!(at_depth.matches.is_empty());
+
+        let missing = tmp.path().join("does-not-exist");
+        LocalSearchBackend::search_dir_content_depth(&re, &missing, None, 0, 10, &mut at_depth, 0)
+            .await;
+        assert!(at_depth.matches.is_empty());
+
+        // Visit the dangling link before the search can stop at its result limit.
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            tmp.path().join("nonexistent-target"),
+            tmp.path().join("dangling.rs"),
+        )
+        .unwrap();
+        let mut all_rs = ContentMatches::default();
+        LocalSearchBackend::search_dir_content_depth(
+            &re,
+            tmp.path(),
+            Some("*.rs"),
+            0,
+            10,
+            &mut all_rs,
+            0,
+        )
+        .await;
+        assert_eq!(all_rs.matches.len(), 3);
+        assert_eq!(all_rs.files.len(), 2);
+
+        let mut limited = ContentMatches::default();
+        LocalSearchBackend::search_dir_content_depth(
+            &re,
+            tmp.path(),
+            Some("*.rs"),
+            0,
+            1,
+            &mut limited,
+            0,
+        )
+        .await;
+        assert_eq!(limited.matches.len(), 1);
+
+        // Deterministic single-file directory with 2 matches guarantees hitting fetch_limit break.
+        let single_dir = tempfile::tempdir().unwrap();
+        std::fs::write(single_dir.path().join("only.rs"), "needle1\nneedle2\n").unwrap();
+        let mut single_limited = ContentMatches::default();
+        LocalSearchBackend::search_dir_content_depth(
+            &re,
+            single_dir.path(),
+            Some("*.rs"),
+            0,
+            1,
+            &mut single_limited,
+            0,
+        )
+        .await;
+        assert_eq!(single_limited.matches.len(), 1);
+        assert!(LocalPatchBackend::strategy_unicode_normalized("\u{2018}hi\u{2019}", "").is_none());
+        let patch_err = LocalPatchBackend::new()
+            .patch_file("~otheruser/nonexistent.txt", "a", "b", false)
+            .await
+            .unwrap_err();
+        assert!(patch_err.to_string().contains("Write denied"));
+
+        let mut files = Vec::new();
+        LocalSearchBackend::search_dir_names_depth("*", tmp.path(), &mut files, MAX_SEARCH_DEPTH)
+            .await;
+        assert!(files.is_empty());
+        LocalSearchBackend::search_dir_names_depth("*", &missing, &mut files, 0).await;
+        assert!(files.is_empty());
     }
 }

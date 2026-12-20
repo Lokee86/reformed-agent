@@ -175,14 +175,15 @@ impl LlmProvider for TurnBudgetProvider {
     }
 }
 
-fn turn_budget_agent(
-    home: &Path,
-    provider: Arc<TurnBudgetProvider>,
-) -> AgentLoop {
+fn turn_budget_agent(home: &Path, provider: Arc<TurnBudgetProvider>) -> AgentLoop {
     let mut registry = ToolRegistry::new();
     registry.register(
         "record_nest",
-        ToolSchema::new("record_nest", "Record the fixture", hermes_core::JsonSchema::new("object")),
+        ToolSchema::new(
+            "record_nest",
+            "Record the fixture",
+            hermes_core::JsonSchema::new("object"),
+        ),
         Arc::new(|_| Ok("one nest".to_string())),
     );
     let config = AgentConfig {
@@ -221,7 +222,10 @@ async fn streaming_turn_cap_preserves_tool_result_and_requests_summary() {
             && message.content.as_deref() == Some("one nest")
     }));
     assert_eq!(
-        result.messages.last().and_then(|message| message.content.as_deref()),
+        result
+            .messages
+            .last()
+            .and_then(|message| message.content.as_deref()),
         Some("Recorded one nest.")
     );
     assert_eq!(provider.streams.load(Ordering::Relaxed), 1);

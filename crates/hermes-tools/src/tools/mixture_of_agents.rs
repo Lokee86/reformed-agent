@@ -96,10 +96,7 @@ impl ToolHandler for MixtureOfAgentsHandler {
             );
         }
 
-        let client = reqwest::Client::builder()
-            .timeout(config.request_timeout)
-            .build()
-            .map_err(|e| ToolError::ExecutionFailed(format!("MoA HTTP client: {e}")))?;
+        let client = build_http_client(reqwest::Client::builder().timeout(config.request_timeout))?;
 
         let reference_futures = config.reference_models.iter().cloned().map(|model| {
             run_reference_model_safe(client.clone(), config.clone(), model, prompt.clone())
@@ -225,6 +222,12 @@ impl ToolHandler for MixtureOfAgentsHandler {
     }
 }
 
+fn build_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, ToolError> {
+    builder
+        .build()
+        .map_err(|e| ToolError::ExecutionFailed(format!("MoA HTTP client: {e}")))
+}
+
 impl MoaRuntimeConfig {
     fn from_params(params: &Value) -> Result<Self, ToolError> {
         let reference_models = model_list_from_params(params, "reference_models")
@@ -255,11 +258,6 @@ impl MoaRuntimeConfig {
         let aggregator_model = string_param(params, "aggregator_model")
             .or_else(|| env_nonempty(&["HERMES_MOA_AGGREGATOR_MODEL", "MOA_AGGREGATOR_MODEL"]))
             .unwrap_or_else(|| DEFAULT_AGGREGATOR_MODEL.to_string());
-        if aggregator_model.trim().is_empty() {
-            return Err(ToolError::InvalidParams(
-                "aggregator_model must not be empty".into(),
-            ));
-        }
         if is_moa_virtual_slot(&aggregator_model) {
             return Err(ToolError::InvalidParams(format!(
                 "aggregator_model must not be the MoA virtual provider ({})",
@@ -666,11 +664,11 @@ mod tests {
         }))
         .expect_err("moa reference slot must be rejected");
 
-        let ToolError::InvalidParams(message) = err else {
-            panic!("expected invalid params");
-        };
-        assert!(message.contains("reference_models"));
-        assert!(message.contains("MoA virtual provider"));
+        assert!(matches!(
+            err,
+            ToolError::InvalidParams(ref message)
+                if message.contains("reference_models") && message.contains("MoA virtual provider")
+        ));
     }
 
     #[test]
@@ -681,27 +679,38 @@ mod tests {
         }))
         .expect_err("moa aggregator slot must be rejected");
 
-        let ToolError::InvalidParams(message) = err else {
-            panic!("expected invalid params");
-        };
-        assert!(message.contains("aggregator_model"));
-        assert!(message.contains("MoA virtual provider"));
+        assert!(matches!(
+            err,
+            ToolError::InvalidParams(ref message)
+                if message.contains("aggregator_model") && message.contains("MoA virtual provider")
+        ));
     }
 
     #[tokio::test]
     async fn mixture_of_agents_rejects_env_derived_moa_virtual_slots() {
         let _env_lock = ENV_LOCK.lock().await;
         let _refs = EnvGuard::set("HERMES_MOA_REFERENCE_MODELS", "ref-a,moa:default");
+        drop(EnvGuard::set(
+            "HERMES_MOA_REFERENCE_MODELS",
+            "ref-a,moa:default",
+        ));
         let _legacy_refs = EnvGuard::remove("MOA_REFERENCE_MODELS");
         let _agg = EnvGuard::remove("HERMES_MOA_AGGREGATOR_MODEL");
         let _legacy_agg = EnvGuard::remove("MOA_AGGREGATOR_MODEL");
 
         let err = MoaRuntimeConfig::from_params(&json!({}))
             .expect_err("env-derived moa reference slot must be rejected");
-        let ToolError::InvalidParams(message) = err else {
-            panic!("expected invalid params");
-        };
-        assert!(message.contains("reference_models"));
+        assert!(matches!(
+            err,
+            ToolError::InvalidParams(ref message) if message.contains("reference_models")
+        ));
+
+        assert_eq!(
+            model_list_from_params(&json!({"m": "a, b"}), "m"),
+            Some(vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(model_list_from_params(&json!({"m": 42}), "m"), None);
+        assert!(!is_moa_virtual_slot("   "));
     }
 
     #[tokio::test]
@@ -973,5 +982,14 @@ mod tests {
         );
         assert_eq!(output["failed_models_count"], 1);
         assert_eq!(output["failed_models"][0]["model"], "ref-fail");
+    }
+
+    #[test]
+    fn build_http_client_maps_builder_error() {
+        assert!(
+            build_http_client(reqwest::Client::builder().timeout(Duration::from_secs(1))).is_ok()
+        );
+        let err = build_http_client(reqwest::Client::builder().user_agent("\n")).unwrap_err();
+        assert!(matches!(err, ToolError::ExecutionFailed(msg) if msg.contains("MoA HTTP client:")));
     }
 }

@@ -47,17 +47,23 @@ pub struct SwarmExecutionPlan {
 
 /// Return runtime status for swarm support compiled into this binary.
 pub fn swarm_runtime_status() -> SwarmRuntimeStatus {
-    let mut notes = Vec::new();
-    let feature_enabled = cfg!(feature = "swarms");
-    if feature_enabled {
-        notes.push("swarms compatibility feature compiled".to_string());
-        notes.push("using Hermes Rust-native quorum runtime".to_string());
-        notes.push("use Hermes guardrails for tool policy/objective before dispatch".to_string());
+    swarm_runtime_status_for(cfg!(feature = "swarms"))
+}
+
+fn swarm_runtime_status_for(feature_enabled: bool) -> SwarmRuntimeStatus {
+    let notes = if feature_enabled {
+        vec![
+            "swarms compatibility feature compiled".to_string(),
+            "using Hermes Rust-native quorum runtime".to_string(),
+            "use Hermes guardrails for tool policy/objective before dispatch".to_string(),
+        ]
     } else {
-        notes.push("swarms compatibility feature not compiled".to_string());
-        notes.push("using Hermes Rust-native quorum runtime".to_string());
-        notes.push("rebuild with `--features swarms` to expose compatibility status".to_string());
-    }
+        vec![
+            "swarms compatibility feature not compiled".to_string(),
+            "using Hermes Rust-native quorum runtime".to_string(),
+            "rebuild with `--features swarms` to expose compatibility status".to_string(),
+        ]
+    };
     SwarmRuntimeStatus {
         feature_enabled,
         engine: "quorum-native",
@@ -111,6 +117,8 @@ mod tests {
         let plan = build_swarm_execution_plan(SwarmExecutionMode::Concurrent, 5, vec![], None, 99);
         assert_eq!(plan.required_success, 3);
         assert_eq!(plan.pass_cap, 8);
+        let small = build_swarm_execution_plan(SwarmExecutionMode::Sequential, 2, vec![], None, 1);
+        assert_eq!(small.required_success, 2);
     }
 
     #[test]
@@ -121,5 +129,11 @@ mod tests {
             .notes
             .iter()
             .any(|note| note.contains("Rust-native quorum runtime")));
+        let enabled = swarm_runtime_status_for(true);
+        assert!(enabled.feature_enabled);
+        assert!(enabled
+            .notes
+            .iter()
+            .any(|note| note.contains("swarms compatibility feature compiled")));
     }
 }

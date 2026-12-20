@@ -385,4 +385,46 @@ mod tests {
         assert_eq!(std::env::var("DISCORD_IGNORED_CHANNELS").unwrap(), "999");
         assert_eq!(std::env::var("DISCORD_REPLY_TO_MODE").unwrap(), "first");
     }
+
+    #[test]
+    fn hydrate_env_covers_private_urls_require_mention_admins_and_extra_conversions() {
+        let _lock = test_env_lock::lock();
+        let _env = EnvGuard::capture(&[
+            "HERMES_ALLOW_PRIVATE_URLS",
+            "HERMES_PLATFORM_SLACK_REQUIRE_MENTION",
+            "SLACK_REQUIRE_MENTION",
+            "HERMES_PLATFORM_SLACK_ADMIN_USERS",
+            "SLACK_ADMIN_USERS",
+        ]);
+        let mut cfg = GatewayConfig::default();
+        cfg.security.allow_private_urls = true;
+        let slack = PlatformConfig {
+            require_mention: Some(true),
+            admin_users: vec!["U1".into(), "U2".into()],
+            ..PlatformConfig::default()
+        };
+        cfg.platforms.insert("slack".into(), slack);
+
+        hydrate_env_from_config(&cfg);
+        assert_eq!(std::env::var("HERMES_ALLOW_PRIVATE_URLS").unwrap(), "true");
+        assert_eq!(std::env::var("SLACK_REQUIRE_MENTION").unwrap(), "true");
+        assert_eq!(std::env::var("SLACK_ADMIN_USERS").unwrap(), "U1,U2");
+
+        assert_eq!(
+            scalarish_json_to_string(&Value::Array(vec![Value::Bool(true), Value::Bool(false)])),
+            Some("true,false".to_string())
+        );
+        assert_eq!(
+            scalarish_json_to_string(&Value::Array(vec![Value::Null])),
+            None
+        );
+        assert_eq!(
+            platform_extra_json_to_env_string("reply_to_mode", &Value::Bool(true)),
+            Some("all".to_string())
+        );
+        assert_eq!(
+            platform_extra_json_to_env_string("reply_to_mode", &Value::Null),
+            None
+        );
+    }
 }

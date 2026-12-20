@@ -641,6 +641,6 @@ fn fetch_call_record_artifact_from_payload(payload: &Value) -> Option<MeetingArt
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "graph_backend_coverage_gen.rs"]
 mod coverage_gen;

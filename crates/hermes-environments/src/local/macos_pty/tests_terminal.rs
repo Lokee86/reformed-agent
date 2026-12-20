@@ -7,26 +7,12 @@ use hermes_core::{AgentError, TerminalBackend};
 use tempfile::tempdir;
 
 fn spawn_stty_sync_child(slave: OwnedFd, script: &str) -> std::process::Child {
-    use std::os::unix::process::CommandExt;
-
     let mut cmd = std::process::Command::new("sh");
     cmd.args(["-c", script])
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave));
-    // SAFETY: `setsid`, `ioctl(TIOCSCTTY)` and `tcsetpgrp` are async-signal-safe.
-    unsafe {
-        cmd.pre_exec(|| {
-            let sid = libc::setsid();
-            if sid == -1
-                || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1
-                || libc::tcsetpgrp(libc::STDIN_FILENO, sid) == -1
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    attach_controlling_tty(&mut cmd);
     cmd.spawn().unwrap()
 }
 
@@ -35,8 +21,7 @@ fn wait_for_file(path: &std::path::Path) {
     while !path.exists() {
         assert!(
             std::time::Instant::now() < deadline,
-            "timed out waiting for {}",
-            path.display()
+            "timed out waiting for {path:?}"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -312,12 +297,11 @@ async fn run_foreground_timeout_with_worker_probe(
         probe.is_some() || probe_finished_after_deadline,
         "child never started before timeout"
     );
-    if let Some(handle) = probe.take() {
-        tokio::time::timeout(std::time::Duration::from_secs(2), handle)
-            .await
-            .expect("saturated PTY stdin timeout leaked tokio blocking worker")
-            .unwrap();
-    }
+    let probe_handle = probe.unwrap_or_else(|| tokio::task::spawn_blocking(|| {}));
+    tokio::time::timeout(std::time::Duration::from_secs(2), probe_handle)
+        .await
+        .expect("saturated PTY stdin timeout leaked tokio blocking worker")
+        .unwrap();
     timed_out
 }
 

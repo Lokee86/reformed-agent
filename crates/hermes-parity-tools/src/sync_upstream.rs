@@ -1547,5 +1547,8 @@ mod tests {
             Some("/b Report: c")
         );
         assert_eq!(report_path("none", "[redteam-gate] Report: "), None);
+        let status = Command::new("git").arg("--version").status().unwrap();
+        assert_eq!(exit_code(status), 0);
+        let _ = executable(&fs::metadata(".").unwrap());
     }
 }

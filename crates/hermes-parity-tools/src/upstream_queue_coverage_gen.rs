@@ -159,12 +159,7 @@ fn git_ok(root: &Path, args: &[&str]) -> String {
         .current_dir(root)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?} failed in {}: {}",
-        root.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(output.status.success(), "git {args:?} failed");
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
@@ -394,14 +389,9 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert!(row.needs_review);
     // Allowing Python tests disables only the dedicated test guard.
     let rust_primary = rust_primary_surface_only(&[incoming_test.to_owned()]);
-    assert_eq!(row.rust_primary, rust_primary);
-    let (status, rule) = if rust_primary {
-        ("superseded", "rust_primary_surface_guard")
-    } else {
-        ("pending", "default_pending")
-    };
-    assert_eq!(row.disposition.status, status);
-    assert_eq!(row.rule, rule);
+    assert!(rust_primary && row.rust_primary);
+    assert_eq!(row.disposition.status, "superseded");
+    assert_eq!(row.rule, "rust_primary_surface_guard");
 }
 
 /// A runtime-guard row needs review unless something shows it was looked at,
@@ -919,9 +909,5 @@ fn local_git_queue_behaviour() {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("running 1 test"),
-        "sandboxed Git test failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(output.status.success() && stdout.contains("running 1 test"));
 }

@@ -736,12 +736,12 @@ fn scan_plugin_root(
                     if !provenance.state.loads(strict) {
                         continue;
                     }
+                    let path_display = path.display();
+                    let source_str = source.as_str();
                     tracing::debug!(
-                        "Discovered plugin: {} v{} at {} (source={})",
+                        "Discovered plugin: {} v{} at {path_display} (source={source_str})",
                         manifest.name,
                         manifest.version,
-                        path.display(),
-                        source.as_str()
                     );
                     discovered.push(DiscoveredPlugin {
                         manifest,
@@ -1559,5 +1559,98 @@ dependencies:
             .iter()
             .any(|d| d.manifest.name == "project_dashboard"
                 && d.source == PluginDiscoverySource::Project));
+    }
+
+    struct FailingShutdownPlugin;
+
+    #[async_trait::async_trait]
+    impl Plugin for FailingShutdownPlugin {
+        fn meta(&self) -> PluginMeta {
+            PluginMeta {
+                name: "failing_shutdown".to_string(),
+                version: "0.1.0".to_string(),
+                description: "Uses default register and fails shutdown".to_string(),
+                author: None,
+            }
+        }
+        async fn initialize(&self) -> Result<(), AgentError> {
+            Ok(())
+        }
+        async fn shutdown(&self) -> Result<(), AgentError> {
+            Err(AgentError::Config("shutdown boom".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_lifecycle_middleware_panics_and_discovery_heuristics() {
+        let mut mgr = PluginManager::new();
+        mgr.register(Arc::new(TestPlugin));
+        mgr.register(Arc::new(HookPlugin));
+        mgr.register(Arc::new(PanicHookPlugin));
+        mgr.register(Arc::new(FailingShutdownPlugin));
+        mgr.initialize_all().await.unwrap();
+        mgr.shutdown_all().await.unwrap();
+
+        mgr.context
+            .tool_request_middleware
+            .push(Arc::new(|_| panic!("req mw panic")));
+        mgr.context.tool_request_middleware.push(Arc::new(|_| None));
+        let req_res =
+            mgr.apply_tool_request_middleware("read_file", serde_json::json!({"a": 1}), 1);
+        assert!(!req_res.changed);
+
+        mgr.context
+            .tool_execution_middleware
+            .push(Arc::new(|_, _| panic!("exec mw panic before next")));
+        let exec_res = mgr.run_tool_execution_middleware(
+            ToolExecutionMiddlewareContext {
+                tool_name: "read_file".into(),
+                tool_call_id: "tc1".into(),
+                args: serde_json::json!({}),
+                original_args: serde_json::json!({}),
+                turn: 1,
+            },
+            |_| ToolResult::ok("tc1", "terminal ok"),
+        );
+        assert_eq!(exec_res.content, "terminal ok");
+
+        // Discovery: missing dir + long __init__.py with MemoryProvider + plain __init__.py
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(PluginManager::discover_plugins_with_options(
+            &tmp.path().join("missing"),
+            None,
+            false
+        )
+        .is_empty());
+
+        let plugins_root = tmp.path().join("plugins");
+        let mem_dir = plugins_root.join("mem_plug");
+        let plain_dir = plugins_root.join("plain_plug");
+        std::fs::create_dir_all(&mem_dir).unwrap();
+        std::fs::create_dir_all(&plain_dir).unwrap();
+        std::fs::write(
+            mem_dir.join("plugin.yaml"),
+            "name: mem_plug\nversion: \"0.1.0\"\ndescription: mem\n",
+        )
+        .unwrap();
+        std::fs::write(
+            mem_dir.join("__init__.py"),
+            format!("class Custom(MemoryProvider):\n{}", "#".repeat(9000)),
+        )
+        .unwrap();
+        std::fs::write(
+            plain_dir.join("plugin.yaml"),
+            "name: plain_plug\nversion: \"0.1.0\"\ndescription: plain\n",
+        )
+        .unwrap();
+        std::fs::write(plain_dir.join("__init__.py"), "def hello(): pass\n").unwrap();
+
+        let discovered = PluginManager::discover_plugins_with_options(tmp.path(), None, false);
+        assert_eq!(discovered.len(), 2);
+        let mem = discovered
+            .iter()
+            .find(|d| d.manifest.name == "mem_plug")
+            .unwrap();
+        assert_eq!(mem.manifest.kind.as_deref(), Some("exclusive"));
     }
 }

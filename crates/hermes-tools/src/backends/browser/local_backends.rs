@@ -79,9 +79,7 @@ impl CdpBrowserBackend {
     /// backend's own tab when it is isolated, unless the browser was retired.
     async fn open_page(&self) -> Result<CdpConnection, ToolError> {
         if self.retired.load(Ordering::SeqCst) {
-            return Err(ToolError::ExecutionFailed(
-                BROWSER_RETIRED_MESSAGE.into(),
-            ));
+            return Err(ToolError::ExecutionFailed(BROWSER_RETIRED_MESSAGE.into()));
         }
         let failed = |failure: CdpFailure| ToolError::ExecutionFailed(failure.message());
         if !self.isolated {
@@ -104,10 +102,7 @@ impl CdpBrowserBackend {
                         .map_err(failed)?;
                     *tab = None;
                 }
-                let context_id = connection
-                    .create_isolated_context()
-                    .await
-                    .map_err(failed)?;
+                let context_id = connection.create_isolated_context().await.map_err(failed)?;
                 // Retain the context before the fallible target call. A tool
                 // timeout can cancel that call after the browser opened a tab.
                 let pending = tab.insert(IsolatedTab {
@@ -120,7 +115,11 @@ impl CdpBrowserBackend {
                         target_id
                     }
                     Err(failure) => {
-                        if connection.dispose_owned_context(&pending.context_id).await.is_ok() {
+                        if connection
+                            .dispose_owned_context(&pending.context_id)
+                            .await
+                            .is_ok()
+                        {
                             *tab = None;
                         }
                         return Err(failed(failure));
@@ -131,11 +130,13 @@ impl CdpBrowserBackend {
         if let Err(failure) = connection.attach_to_target(&target_id).await {
             // The tab is gone, as after a Chrome restart: the next call
             // starts a new context rather than reach any other page.
-            if let Some(gone) = tab.as_mut() {
+            let context_id = {
+                let gone = tab.as_mut().expect("isolated tab initialized above");
                 gone.target_id = None;
-                if connection.dispose_owned_context(&gone.context_id).await.is_ok() {
-                    *tab = None;
-                }
+                gone.context_id.clone()
+            };
+            if connection.dispose_owned_context(&context_id).await.is_ok() {
+                *tab = None;
             }
             return Err(failed(failure));
         }
@@ -164,9 +165,7 @@ async fn dispose_browser_context(
     context_id: &str,
 ) -> Result<bool, ToolError> {
     let failed = |failure: CdpFailure| ToolError::ExecutionFailed(failure.message());
-    let ws_url = resolve_cdp_ws_url(client, endpoint)
-        .await
-        .map_err(failed)?;
+    let ws_url = resolve_cdp_ws_url(client, endpoint).await.map_err(failed)?;
     let mut connection = CdpConnection::open(&ws_url).await.map_err(failed)?;
     let disposed = connection.dispose_owned_context(context_id).await;
     connection.close().await;
@@ -278,8 +277,7 @@ impl BrowserBackend for CamoFoxBrowserBackend {
             &alias,
         );
         let result = self.inner.navigate(&browser_url).await?;
-        let mut value =
-            serde_json::from_str::<Value>(&result).unwrap_or_else(|_| json!({"result": result}));
+        let mut value: Value = serde_json::from_str(&result).expect("cdp_navigate returns JSON");
         if let Some(obj) = value.as_object_mut() {
             obj.insert("camofox_profile".into(), self.profile.clone().into());
             if let Some(rewrite) = rewrite {

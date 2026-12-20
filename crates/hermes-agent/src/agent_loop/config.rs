@@ -280,7 +280,7 @@ fn should_inject_tool_enforcement_for_model(_model: &str) -> bool {
     !disabled
 }
 
-pub use hermes_config::{PromptConfig, PromptProfile};
+pub use hermes_config::{HarnessPresentationProfile, PromptConfig, PromptProfile};
 
 /// Configuration for the agent loop.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -318,6 +318,15 @@ pub struct AgentConfig {
     /// mandatory policy and identity under ~1k tokens).
     #[serde(default)]
     pub prompt_profile: PromptProfile,
+
+    /// Presentation-only harness profile (`full` by default; `thin` / `auto`
+    /// resolve to H1 `minimal` prompt presentation without changing authority).
+    #[serde(default)]
+    pub harness_profile: HarnessPresentationProfile,
+
+    /// Opt-in per-turn compact resource meter rendering (`display.turn_resource_meter`).
+    #[serde(default)]
+    pub turn_resource_meter: bool,
 
     /// Optional personality overlay appended to the system prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -389,6 +398,11 @@ pub struct AgentConfig {
     #[serde(default)]
     pub skip_context_files: bool,
 
+    /// Explicit workspace directory for project instruction file loading. When
+    /// unset, callers fall back to `TERMINAL_CWD` or the process working dir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_dir: Option<std::path::PathBuf>,
+
     /// Coding-context posture mode: auto/focus/on/off.
     #[serde(default = "default_coding_context")]
     pub coding_context: String,
@@ -412,6 +426,11 @@ pub struct AgentConfig {
     /// Optional deny-list for skill discovery/injection.
     #[serde(default)]
     pub disabled_skills: Vec<String>,
+
+    /// Optional character limit for skill descriptions in the system prompt index
+    /// (clamped to `[60, 1024]`, defaulting to `60`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_index_desc_limit: Option<usize>,
 
     /// Include session_id in system prompt timestamp block.
     #[serde(default)]
@@ -750,6 +769,8 @@ impl Default for AgentConfig {
             retry: RetryConfig::default(),
             system_prompt: None,
             prompt_profile: PromptProfile::Standard,
+            harness_profile: HarnessPresentationProfile::Full,
+            turn_resource_meter: false,
             personality: None,
             extra_body: None,
             stream: false,
@@ -767,12 +788,14 @@ impl Default for AgentConfig {
             hermes_home: None,
             skip_memory: false,
             skip_context_files: false,
+            workspace_dir: None,
             coding_context: default_coding_context(),
             smart_model_routing: SmartModelRoutingConfig::default(),
             provider: None,
             platform: None,
             enabled_skills: Vec::new(),
             disabled_skills: Vec::new(),
+            skills_index_desc_limit: None,
             pass_session_id: false,
             runtime_providers: HashMap::new(),
             ephemeral_system_prompt: None,

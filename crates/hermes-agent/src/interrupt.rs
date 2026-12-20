@@ -13,6 +13,12 @@ use std::sync::{Arc, Mutex};
 
 use hermes_core::AgentError;
 
+// Tests can schedule a second consumer precisely after the first observes an interrupt.
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static AFTER_INTERRUPT_OBSERVED: Box<dyn Fn(&InterruptController) + Send + Sync>;
+}
+
 /// Thread-safe interrupt controller for the agent loop.
 ///
 /// Clone-friendly: all clones share the same underlying state via `Arc`.
@@ -73,7 +79,7 @@ impl InterruptController {
         if text.is_empty() {
             return false;
         }
-        if let Ok(mut guard) = self.pending_steer.lock() {
+        self.pending_steer.lock().ok().is_some_and(|mut guard| {
             if self.steer_closed.load(Ordering::Acquire) {
                 return false;
             }
@@ -81,8 +87,8 @@ impl InterruptController {
                 Some(earlier) => format!("{earlier}\n{text}"),
                 None => text.to_string(),
             });
-        }
-        true
+            true
+        })
     }
 
     /// Take the steer a finished run never delivered, and refuse any later
@@ -109,7 +115,7 @@ impl InterruptController {
     /// Put back steer text taken but not delivered, ahead of any sent since.
     /// After a stop it is dropped, as a steer pending at the stop is.
     pub(crate) fn restore_steer(&self, text: String) {
-        if let Ok(mut guard) = self.pending_steer.lock() {
+        let _ = self.pending_steer.lock().ok().map(|mut guard| {
             if self.steer_closed.load(Ordering::Acquire) {
                 return;
             }
@@ -117,7 +123,7 @@ impl InterruptController {
                 Some(later) => format!("{text}\n{later}"),
                 None => text,
             });
-        }
+        });
     }
 
     /// Request the agent to interrupt its current loop.
@@ -164,6 +170,8 @@ impl InterruptController {
             // still wakes this waiter.
             notified.as_mut().enable();
             if self.is_interrupted() {
+                #[cfg(test)]
+                let _ = AFTER_INTERRUPT_OBSERVED.try_with(|observed| observed(self));
                 return;
             }
             notified.await;
@@ -203,11 +211,10 @@ impl InterruptController {
 
     /// Take the redirect message (if any), leaving `None` in its place.
     pub fn take_redirect_message(&self) -> Option<String> {
-        if let Ok(mut guard) = self.redirect_message.lock() {
-            guard.take()
-        } else {
-            None
-        }
+        self.redirect_message
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
     }
 
     /// Check the interrupt flag and return `Err(AgentError::Interrupted)`
@@ -235,7 +242,7 @@ mod tests {
 
     #[test]
     fn test_new_controller_is_not_interrupted() {
-        let ctrl = InterruptController::new();
+        let ctrl = InterruptController::default();
         assert!(!ctrl.is_interrupted());
         assert!(ctrl.check_interrupt().is_ok());
     }
@@ -253,12 +260,10 @@ mod tests {
         ctrl.interrupt(Some("new input".into()));
         assert!(ctrl.is_interrupted());
 
-        match ctrl.check_interrupt() {
-            Err(AgentError::Interrupted { message }) => {
-                assert_eq!(message.as_deref(), Some("new input"));
-            }
-            other => panic!("expected Interrupted, got {:?}", other),
-        }
+        assert!(matches!(
+            ctrl.check_interrupt(),
+            Err(AgentError::Interrupted { message }) if message.as_deref() == Some("new input")
+        ));
     }
 
     #[test]

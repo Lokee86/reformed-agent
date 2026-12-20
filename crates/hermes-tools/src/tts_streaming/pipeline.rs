@@ -19,12 +19,16 @@
 //! is delegated to a [`PcmSink`] that callers optionally plug in. A
 //! [`VecSentenceSink`] is provided for tests and non-audio contexts.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::StreamExt;
+use futures::future::{BoxFuture, Shared};
+use futures::{FutureExt, StreamExt};
+use hermes_core::sync::MutexExt;
+use tokio::sync::Notify;
 
 use hermes_core::ToolError;
 
@@ -74,6 +78,181 @@ pub trait PcmSink: Send + Sync {
     async fn on_sentence_end(&self, _sentence: &str) -> Result<(), ToolError> {
         Ok(())
     }
+    /// Called once per hard interruption after active audio callbacks exit.
+    /// The pipeline shares the result with all waiters for that interruption.
+    async fn on_cancel(&self) -> Result<(), ToolError> {
+        Ok(())
+    }
+}
+
+struct CancelCoordinator {
+    stop: Arc<AtomicBool>,
+    pending: Mutex<Pending>,
+    stats: Mutex<PipelineStats>,
+    pcm_sink: Option<Arc<dyn PcmSink>>,
+}
+
+// Keep the stop check, both stages of buffering and cancellation under one lock.
+struct Pending {
+    sanitizer: IncrementalThinkStripper,
+    buffer: SentenceBuffer,
+    playback: Arc<Playback>,
+    cancellations: u64,
+}
+
+impl Pending {
+    fn discard(&mut self) {
+        self.cancellations = self.cancellations.wrapping_add(1);
+        self.sanitizer.clear();
+        self.buffer.clear_pending();
+    }
+}
+
+// Old feeds retain their own cancellation even if the caller clears stop_handle.
+#[derive(Default)]
+struct Playback {
+    notify: Notify,
+    flush: OnceLock<Shared<BoxFuture<'static, Result<(), ToolError>>>>,
+    active_audio: AtomicUsize,
+    audio_idle: Notify,
+}
+
+impl CancelCoordinator {
+    fn mark_cancelled(&self) -> Arc<Playback> {
+        let mut pending = self.pending.lock_or_recover();
+        self.stats.lock_or_recover().aborted = true;
+        pending.discard();
+        let playback = pending.playback.clone();
+        let first = playback.flush.get().is_none();
+        if first {
+            let sink = self.pcm_sink.clone();
+            playback.flush.get_or_init(|| {
+                async move {
+                    if let Some(sink) = sink {
+                        sink.on_cancel().await?;
+                    }
+                    Ok(())
+                }
+                .boxed()
+                .shared()
+            });
+        }
+        // Publish the hard interruption before the legacy cooperative stop.
+        self.stop.store(true, Ordering::SeqCst);
+        drop(pending);
+        if first {
+            playback.notify.notify_waiters();
+            if self.pcm_sink.is_some() {
+                TtsCancelHandle::schedule_flush(playback.clone());
+            }
+        }
+        playback
+    }
+}
+
+impl Playback {
+    async fn coordinate_and_flush(&self) -> Result<(), ToolError> {
+        let Some(flush) = self.flush.get() else {
+            return Ok(());
+        };
+        loop {
+            let idle = self.audio_idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if self.active_audio.load(Ordering::SeqCst) == 0 {
+                // Keep an unpolled handle so a dropped waiter cannot abandon the
+                // callback, and all callers receive the same success or error.
+                return flush.clone().await;
+            }
+            idle.await;
+        }
+    }
+
+    async fn race_cancel<T>(&self, fut: impl Future<Output = T>) -> Option<T> {
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.flush.get().is_some() {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            _ = &mut notified => None,
+            value = fut => Some(value),
+        }
+    }
+}
+
+struct ActiveAudioGuard(Arc<Playback>);
+
+impl ActiveAudioGuard {
+    fn enter(playback: &Arc<Playback>) -> Self {
+        playback.active_audio.fetch_add(1, Ordering::SeqCst);
+        Self(playback.clone())
+    }
+}
+
+impl Drop for ActiveAudioGuard {
+    fn drop(&mut self) {
+        if self.0.active_audio.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.audio_idle.notify_waiters();
+        }
+    }
+}
+
+/// Cloneable cancellation handle for interrupting active and queued automatic TTS.
+#[derive(Clone)]
+pub struct TtsCancelHandle {
+    coord: Arc<CancelCoordinator>,
+}
+
+impl TtsCancelHandle {
+    /// Cancel any active audio stream, discard queued TTS sentences immediately,
+    /// and schedule playback-sink cancellation once active work exits.
+    pub fn cancel(&self) {
+        self.coord.mark_cancelled();
+    }
+
+    fn schedule_flush(playback: Arc<Playback>) {
+        fn report<T>(result: Result<T, impl std::fmt::Display>, context: &str) {
+            if let Err(err) = result {
+                tracing::warn!(%err, "{context}");
+            }
+        }
+
+        let flush = async move {
+            report(
+                playback.coordinate_and_flush().await,
+                "could not flush cancelled TTS",
+            );
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(flush);
+        } else {
+            // A UI thread can interrupt an idle pipeline without a Tokio context.
+            let thread = std::thread::Builder::new().spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+                report(
+                    runtime.map(|rt| rt.block_on(flush)),
+                    "could not start TTS flush runtime",
+                );
+            });
+            report(thread, "could not schedule TTS flush");
+        }
+    }
+
+    /// Cancel active and queued TTS and await the shared result of
+    /// [`PcmSink::on_cancel`] after all active audio work has stopped.
+    pub async fn cancel_and_flush(&self) -> Result<(), ToolError> {
+        self.coord.mark_cancelled().coordinate_and_flush().await
+    }
+
+    /// Returns `true` once cancellation has been requested.
+    pub fn is_cancelled(&self) -> bool {
+        self.coord.stop.load(Ordering::SeqCst)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -109,17 +288,17 @@ impl VecSentenceSink {
         Self::default()
     }
     pub fn take(&self) -> Vec<String> {
-        std::mem::take(&mut self.inner.lock().unwrap())
+        std::mem::take(&mut self.inner.lock_or_recover())
     }
     pub fn snapshot(&self) -> Vec<String> {
-        self.inner.lock().unwrap().clone()
+        self.inner.lock_or_recover().clone()
     }
 }
 
 #[async_trait]
 impl SentenceSink for VecSentenceSink {
     async fn on_sentence(&self, sentence: &str) -> Result<(), ToolError> {
-        self.inner.lock().unwrap().push(sentence.to_string());
+        self.inner.lock_or_recover().push(sentence.to_string());
         Ok(())
     }
 }
@@ -135,13 +314,9 @@ impl SentenceSink for VecSentenceSink {
 /// [`finish`](Self::finish).
 pub struct TtsStreamingPipeline {
     sentence_sink: Arc<dyn SentenceSink>,
-    pcm_sink: Option<Arc<dyn PcmSink>>,
     streaming_backend: Option<Arc<dyn StreamingTtsBackend>>,
     stream_config: ElevenLabsStreamConfig,
-    sanitizer: Mutex<IncrementalThinkStripper>,
-    buffer: Mutex<SentenceBuffer>,
-    stats: Mutex<PipelineStats>,
-    stop: Arc<AtomicBool>,
+    coord: Arc<CancelCoordinator>,
     strip_markdown_before_audio: bool,
 }
 
@@ -150,112 +325,151 @@ impl TtsStreamingPipeline {
         TtsStreamingPipelineBuilder::new()
     }
 
-    /// Cooperative abort signal. Callers flip this (e.g. on user interrupt)
-    /// and the pipeline stops forwarding audio chunks. In-flight sentences
-    /// are still emitted to the [`SentenceSink`] — Python's behaviour is to
-    /// skip only the audio, keeping the text record coherent.
+    /// Cooperative stop. An open stream still sends its sentence-end callback.
+    /// Clearing the flag resumes input after the previous cancellation has flushed.
+    /// Use [`Self::cancel`] to interrupt a pending callback or discard queued audio.
     pub fn stop_handle(&self) -> Arc<AtomicBool> {
-        self.stop.clone()
+        self.coord.stop.clone()
+    }
+
+    /// Return a cloneable handle that cancels both active audio streaming and
+    /// queued sentences immediately on user interruption.
+    pub fn cancel_handle(&self) -> TtsCancelHandle {
+        TtsCancelHandle {
+            coord: self.coord.clone(),
+        }
+    }
+
+    /// Cancel active and queued automatic TTS immediately, discarding any
+    /// buffered text that has not yet been spoken.
+    pub fn cancel(&self) {
+        self.cancel_handle().cancel();
+    }
+
+    /// Cancel active and queued TTS and await completion of the once-only
+    /// [`PcmSink::on_cancel`] flush after active audio work has stopped.
+    pub async fn cancel_and_flush(&self) -> Result<(), ToolError> {
+        self.cancel_handle().cancel_and_flush().await
+    }
+
+    /// Returns `true` once cancellation has been requested.
+    pub fn is_cancelled(&self) -> bool {
+        self.coord.stop.load(Ordering::SeqCst)
     }
 
     /// Push a single delta through the pipeline. Completed sentences are
     /// forwarded to the configured sinks before this method returns.
     pub async fn feed(&self, delta: TextDelta) -> Result<(), ToolError> {
-        if self.stop.load(Ordering::SeqCst) {
-            return Ok(());
-        }
         match delta {
             TextDelta::Chunk(s) => {
-                // (1) Strip <think> blocks across delta boundaries.
-                let visible = {
-                    let mut guard = self.sanitizer.lock().unwrap();
-                    guard.push(&s)
-                };
-                if visible.is_empty() {
-                    return Ok(());
-                }
-                // (2) Feed into the sentence buffer and emit completed ones.
-                let sentences = {
-                    let mut buf = self.buffer.lock().unwrap();
-                    buf.push(&visible)
-                };
-                for sentence in sentences {
-                    self.emit(&sentence).await?;
-                }
+                self.process(|pending| {
+                    let visible = pending.sanitizer.push(&s);
+                    pending.buffer.push_candidates(&visible)
+                })
+                .await
             }
-            TextDelta::End => {
-                self.drain_end().await?;
-            }
+            TextDelta::End => self.drain_end().await,
         }
-        Ok(())
     }
 
-    /// Attempt to force-flush the buffer if it has grown past the configured
-    /// threshold. Mirrors Python's timeout-triggered flush in the queue
-    /// reader. Callers can invoke this periodically (e.g. on a 500ms timer)
-    /// when deltas are sparse.
+    /// Emit pending text when it reaches the configured length threshold.
     pub async fn poll_force_flush(&self) -> Result<(), ToolError> {
-        if self.stop.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        let flushed = {
-            let mut buf = self.buffer.lock().unwrap();
-            buf.force_flush()
+        self.process(|pending| pending.buffer.force_candidate().into_iter().collect())
+            .await
+    }
+
+    async fn process(
+        &self,
+        collect: impl FnOnce(&mut Pending) -> Vec<String>,
+    ) -> Result<(), ToolError> {
+        let (playback, sentences) = 'ready: {
+            let (previous, cancellations) = {
+                let mut pending = self.coord.pending.lock_or_recover();
+                if self.is_cancelled() {
+                    break 'ready (pending.playback.clone(), Vec::new());
+                }
+                if pending.playback.flush.get().is_none() {
+                    break 'ready (pending.playback.clone(), collect(&mut pending));
+                }
+                (pending.playback.clone(), pending.cancellations)
+            };
+            // A resumed feed must not be flushed by the preceding interruption.
+            let result = previous.coordinate_and_flush().await;
+            let mut pending = self.coord.pending.lock_or_recover();
+            // A second cancel also discards input waiting outside the buffer,
+            // even when the caller has already cleared the stop flag again.
+            if pending.cancellations != cancellations || self.is_cancelled() {
+                return result;
+            }
+            if Arc::ptr_eq(&previous, &pending.playback) {
+                pending.playback = Arc::default();
+            }
+            result?;
+            (pending.playback.clone(), collect(&mut pending))
         };
-        if let Some(sentence) = flushed {
-            self.emit(&sentence).await?;
+        let mut result = Ok(());
+        for sentence in sentences {
+            {
+                let mut pending = self.coord.pending.lock_or_recover();
+                if playback.flush.get().is_some() || self.is_cancelled() {
+                    self.coord.stats.lock_or_recover().aborted = true;
+                    break;
+                }
+                if !pending.buffer.admit(&sentence) {
+                    continue;
+                }
+            }
+            result = self.emit(&playback, &sentence).await;
+            if result.is_err() {
+                break;
+            }
         }
-        Ok(())
+        // A callback may have cancelled and returned in the same poll. The
+        // audio guard must be gone before we wait for the shared flush.
+        result.and(playback.coordinate_and_flush().await)
     }
 
     /// End-of-stream: drain any pending sanitizer state and remaining
     /// buffered text, then notify sinks.
     pub async fn finish(&self) -> Result<PipelineOutcome, ToolError> {
         self.drain_end().await?;
-        let stats = self.stats.lock().unwrap().clone();
+        let stats = self.coord.stats.lock_or_recover().clone();
         self.sentence_sink.on_finish(&stats).await?;
         Ok(PipelineOutcome { stats })
     }
 
     async fn drain_end(&self) -> Result<(), ToolError> {
-        // Flush sanitizer remainder (dropped per Python semantics if inside
-        // an unclosed `<think>` block).
-        let tail = {
-            let mut guard = self.sanitizer.lock().unwrap();
-            guard.flush()
-        };
-        if !tail.is_empty() {
-            let sentences = {
-                let mut buf = self.buffer.lock().unwrap();
-                buf.push(&tail)
-            };
-            for sentence in sentences {
-                self.emit(&sentence).await?;
-            }
+        if self.is_cancelled() {
+            let playback = self.coord.pending.lock_or_recover().playback.clone();
+            self.coord.stats.lock_or_recover().aborted = true;
+            return playback.coordinate_and_flush().await;
         }
-        // Then flush any remaining buffered text.
-        let leftover = {
-            let mut buf = self.buffer.lock().unwrap();
-            buf.finish()
-        };
-        if let Some(sentence) = leftover {
-            self.emit(&sentence).await?;
-        }
-        Ok(())
+        self.process(|pending| {
+            let tail = pending.sanitizer.flush();
+            let mut sentences = pending.buffer.push_candidates(&tail);
+            sentences.extend(pending.buffer.take_tail());
+            sentences
+        })
+        .await
     }
 
-    async fn emit(&self, sentence: &str) -> Result<(), ToolError> {
-        if self.stop.load(Ordering::SeqCst) {
-            self.stats.lock().unwrap().aborted = true;
-            return Ok(());
-        }
-        self.stats.lock().unwrap().sentences_emitted += 1;
+    async fn emit(&self, playback: &Arc<Playback>, sentence: &str) -> Result<(), ToolError> {
+        self.coord.stats.lock_or_recover().sentences_emitted += 1;
         self.sentence_sink.on_sentence(sentence).await?;
-        if let (Some(backend), Some(pcm_sink)) =
-            (self.streaming_backend.as_ref(), self.pcm_sink.as_ref())
-        {
-            self.forward_audio(backend.clone(), pcm_sink.clone(), sentence)
-                .await?;
+        if let (Some(backend), Some(pcm_sink)) = (
+            self.streaming_backend.as_ref(),
+            self.coord.pcm_sink.as_ref(),
+        ) {
+            let _guard = ActiveAudioGuard::enter(playback);
+            return playback
+                .race_cancel(self.forward_audio(
+                    backend.clone(),
+                    pcm_sink.clone(),
+                    sentence,
+                    playback,
+                ))
+                .await
+                .unwrap_or(Ok(()));
         }
         Ok(())
     }
@@ -265,9 +479,8 @@ impl TtsStreamingPipeline {
         backend: Arc<dyn StreamingTtsBackend>,
         sink: Arc<dyn PcmSink>,
         sentence: &str,
+        playback: &Playback,
     ) -> Result<(), ToolError> {
-        // Apply the same markdown strip Python did before calling the TTS
-        // API, so fences and URLs don't end up in the synthesised audio.
         let tts_text = if self.strip_markdown_before_audio {
             strip_markdown_for_tts(sentence)
         } else {
@@ -279,19 +492,26 @@ impl TtsStreamingPipeline {
         let mut stream: PcmChunkStream = backend
             .stream_sentence(&tts_text, &self.stream_config)
             .await?;
-        while let Some(chunk) = stream.next().await {
-            if self.stop.load(Ordering::SeqCst) {
-                self.stats.lock().unwrap().aborted = true;
+        while !self.is_cancelled() {
+            let Some(chunk) = stream.next().await else {
+                break;
+            };
+            if self.is_cancelled() || playback.flush.get().is_some() {
                 break;
             }
             let bytes = chunk?;
             let len = bytes.len();
             sink.on_chunk(sentence, bytes).await?;
-            let mut stats = self.stats.lock().unwrap();
+            let mut stats = self.coord.stats.lock_or_recover();
             stats.pcm_chunks_forwarded += 1;
             stats.pcm_bytes_forwarded += len;
         }
-        sink.on_sentence_end(sentence).await?;
+        if self.is_cancelled() {
+            self.coord.stats.lock_or_recover().aborted = true;
+        }
+        if playback.flush.get().is_none() {
+            sink.on_sentence_end(sentence).await?;
+        }
         Ok(())
     }
 }
@@ -355,15 +575,22 @@ impl TtsStreamingPipelineBuilder {
         let sentence_sink = self.sentence_sink.ok_or_else(|| {
             ToolError::InvalidParams("TtsStreamingPipeline requires a sentence sink".into())
         })?;
+        let coord = Arc::new(CancelCoordinator {
+            stop: Arc::new(AtomicBool::new(false)),
+            pending: Mutex::new(Pending {
+                sanitizer: IncrementalThinkStripper::new(),
+                buffer: SentenceBuffer::new(self.buffer_config),
+                playback: Arc::default(),
+                cancellations: 0,
+            }),
+            stats: Mutex::new(PipelineStats::default()),
+            pcm_sink: self.pcm_sink,
+        });
         Ok(TtsStreamingPipeline {
             sentence_sink,
-            pcm_sink: self.pcm_sink,
             streaming_backend: self.streaming_backend,
             stream_config: self.stream_config,
-            sanitizer: Mutex::new(IncrementalThinkStripper::new()),
-            buffer: Mutex::new(SentenceBuffer::new(self.buffer_config)),
-            stats: Mutex::new(PipelineStats::default()),
-            stop: Arc::new(AtomicBool::new(false)),
+            coord,
             strip_markdown_before_audio: self.strip_markdown_before_audio,
         })
     }
@@ -375,315 +602,10 @@ impl Default for TtsStreamingPipelineBuilder {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
+#[cfg(test)]
+#[path = "pipeline_tests.rs"]
+mod tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tts_streaming::elevenlabs_stream::tests::FakeStreamingBackend;
-
-    fn feed_text(p: &TtsStreamingPipeline, chunks: &[&str]) {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(async {
-            for c in chunks {
-                p.feed(TextDelta::chunk(*c)).await.unwrap();
-            }
-            p.feed(TextDelta::End).await.unwrap();
-            p.finish().await.unwrap();
-        });
-    }
-
-    #[test]
-    fn end_to_end_text_only() {
-        let sink = Arc::new(VecSentenceSink::new());
-        let pipeline = TtsStreamingPipeline::builder()
-            .with_sentence_sink(sink.clone() as Arc<dyn SentenceSink>)
-            .build()
-            .unwrap();
-        feed_text(
-            &pipeline,
-            &[
-                "This is a fairly long opening sentence. ",
-                "Now here comes the second cool sentence. ",
-            ],
-        );
-        let got = sink.snapshot();
-        assert_eq!(got.len(), 2);
-        assert!(got[0].contains("opening sentence"));
-        assert!(got[1].contains("second cool"));
-    }
-
-    #[test]
-    fn think_block_is_stripped_end_to_end() {
-        let sink = Arc::new(VecSentenceSink::new());
-        let pipeline = TtsStreamingPipeline::builder()
-            .with_sentence_sink(sink.clone() as Arc<dyn SentenceSink>)
-            .build()
-            .unwrap();
-        feed_text(
-            &pipeline,
-            &[
-                "Hello there friend. ",
-                "<think>this is hidden from the user</think> ",
-                "Here is another spoken aloud sentence. ",
-            ],
-        );
-        let got = sink.snapshot();
-        let joined = got.join(" | ");
-        assert!(
-            !joined.contains("hidden"),
-            "think content leaked: {joined:?}"
-        );
-        assert!(joined.contains("Hello there friend"));
-        assert!(joined.contains("another spoken aloud"));
-    }
-
-    #[test]
-    fn split_think_block_across_deltas() {
-        let sink = Arc::new(VecSentenceSink::new());
-        let pipeline = TtsStreamingPipeline::builder()
-            .with_sentence_sink(sink.clone() as Arc<dyn SentenceSink>)
-            .build()
-            .unwrap();
-        feed_text(
-            &pipeline,
-            &[
-                "first half sentence is long enough. ",
-                "before <thi",
-                "nk>hidden stuff</thi",
-                "nk> after text that is sufficiently long. ",
-            ],
-        );
-        let got = sink.snapshot();
-        let joined = got.join(" | ");
-        assert!(!joined.contains("hidden stuff"));
-        assert!(joined.contains("before  after text"));
-    }
-
-    #[test]
-    fn dedup_runs_across_the_whole_pipeline() {
-        let sink = Arc::new(VecSentenceSink::new());
-        let pipeline = TtsStreamingPipeline::builder()
-            .with_sentence_sink(sink.clone() as Arc<dyn SentenceSink>)
-            .build()
-            .unwrap();
-        feed_text(
-            &pipeline,
-            &[
-                "Repeated line that is rather long. ",
-                "Repeated line that is rather long. ",
-                "A different fairly long sentence lives here. ",
-            ],
-        );
-        let got = sink.snapshot();
-        assert_eq!(got.len(), 2);
-        assert!(got[0].contains("Repeated line"));
-        assert!(got[1].contains("different fairly long"));
-    }
-
-    #[test]
-    fn finish_flushes_trailing_text_without_boundary() {
-        let sink = Arc::new(VecSentenceSink::new());
-        let pipeline = TtsStreamingPipeline::builder()
-            .with_sentence_sink(sink.clone() as Arc<dyn SentenceSink>)
-            .build()
-            .unwrap();
-        feed_text(&pipeline, &["A trailing sentence with no period at end"]);
-        let got = sink.snapshot();
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0], "A trailing sentence with no period at end");
-    }
-
-    // ---------- PCM sink integration -----------------------------------
-
-    #[derive(Default)]
-    struct RecordingPcmSink {
-        chunks: Mutex<Vec<(String, Bytes)>>,
-        sentence_ends: Mutex<Vec<String>>,
-        stop_after_chunk: std::sync::OnceLock<Arc<AtomicBool>>,
-    }
-
-    #[async_trait]
-    impl PcmSink for RecordingPcmSink {
-        async fn on_chunk(&self, sentence: &str, chunk: Bytes) -> Result<(), ToolError> {
-            self.chunks
-                .lock()
-                .unwrap()
-                .push((sentence.to_string(), chunk));
-            if let Some(stop) = self.stop_after_chunk.get() {
-                stop.store(true, Ordering::SeqCst);
-            }
-            Ok(())
-        }
-        async fn on_sentence_end(&self, sentence: &str) -> Result<(), ToolError> {
-            self.sentence_ends
-                .lock()
-                .unwrap()
-                .push(sentence.to_string());
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    async fn pcm_sink_receives_chunks_per_sentence() {
-        let sink = Arc::new(VecSentenceSink::new());
-        let pcm = Arc::new(RecordingPcmSink::default());
-        let backend = Arc::new(FakeStreamingBackend::with_chunks(vec![
-            vec![
-                Bytes::from_static(&[1u8; 8]),
-                Bytes::from_static(&[2u8; 16]),
-            ],
-            vec![Bytes::from_static(&[3u8; 4])],
-        ]));
-        let pipeline = TtsStreamingPipeline::builder()
-            .with_sentence_sink(sink.clone() as Arc<dyn SentenceSink>)
-            .with_pcm_sink(pcm.clone() as Arc<dyn PcmSink>)
-            .with_streaming_backend(backend.clone() as Arc<dyn StreamingTtsBackend>)
-            .build()
-            .unwrap();
-
-        pipeline
-            .feed(TextDelta::chunk(
-                "First long enough sentence for the pipeline. ",
-            ))
-            .await
-            .unwrap();
-        pipeline
-            .feed(TextDelta::chunk("Second reasonably long sentence here. "))
-            .await
-            .unwrap();
-        pipeline.feed(TextDelta::End).await.unwrap();
-        let outcome = pipeline.finish().await.unwrap();
-
-        assert_eq!(outcome.stats.sentences_emitted, 2);
-        let chunks = pcm.chunks.lock().unwrap();
-        assert_eq!(chunks.len(), 3);
-        assert_eq!(chunks[0].1.len(), 8);
-        assert_eq!(chunks[1].1.len(), 16);
-        assert_eq!(chunks[2].1.len(), 4);
-        let ends = pcm.sentence_ends.lock().unwrap();
-        assert_eq!(ends.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn stop_before_feed_discards_text_and_audio() {
-        let sink = Arc::new(VecSentenceSink::new());
-        let pcm = Arc::new(RecordingPcmSink::default());
-        let backend = Arc::new(FakeStreamingBackend::with_chunks(vec![vec![
-            Bytes::from_static(&[0u8; 4]),
-            Bytes::from_static(&[0u8; 4]),
-        ]]));
-        let pipeline = TtsStreamingPipeline::builder()
-            .with_sentence_sink(sink.clone())
-            .with_pcm_sink(pcm.clone())
-            .with_streaming_backend(backend.clone())
-            .build()
-            .unwrap();
-        let stop = pipeline.stop_handle();
-        stop.store(true, Ordering::SeqCst);
-
-        pipeline
-            .feed(TextDelta::chunk("Discard this unfinished fragment "))
-            .await
-            .unwrap();
-        pipeline.poll_force_flush().await.unwrap();
-        assert!(sink.snapshot().is_empty());
-        assert!(pcm.chunks.lock().unwrap().is_empty());
-
-        stop.store(false, Ordering::SeqCst);
-        let fresh = "Fresh text after the interruption";
-        pipeline.feed(TextDelta::chunk(fresh)).await.unwrap();
-        assert_eq!(pipeline.finish().await.unwrap().stats.sentences_emitted, 1);
-        assert_eq!(sink.snapshot(), [fresh]);
-        assert_eq!(*backend.seen_texts.lock().unwrap(), [fresh]);
-    }
-
-    #[tokio::test]
-    async fn stopping_mid_sentence_keeps_text_and_counts_only_forwarded_audio() {
-        let sink = Arc::new(VecSentenceSink::new());
-        let pcm = Arc::new(RecordingPcmSink::default());
-        let backend = Arc::new(FakeStreamingBackend::with_chunks(vec![vec![
-            Bytes::from_static(b"first"),
-            Bytes::from_static(b"second"),
-        ]]));
-        let pipeline = TtsStreamingPipeline::builder()
-            .with_sentence_sink(sink.clone())
-            .with_pcm_sink(pcm.clone())
-            .with_streaming_backend(backend)
-            .build()
-            .unwrap();
-        pcm.stop_after_chunk.set(pipeline.stop_handle()).unwrap();
-
-        let text = "Keep this sentence in the transcript";
-        pipeline.feed(TextDelta::chunk(text)).await.unwrap();
-        let outcome = pipeline.finish().await.unwrap();
-
-        assert_eq!(sink.take(), [text]);
-        assert!(sink.snapshot().is_empty());
-        assert_eq!(
-            *pcm.chunks.lock().unwrap(),
-            [(text.to_string(), Bytes::from_static(b"first"))]
-        );
-        assert_eq!(*pcm.sentence_ends.lock().unwrap(), [text]);
-        assert_eq!(outcome.stats.sentences_emitted, 1);
-        assert_eq!(outcome.stats.pcm_chunks_forwarded, 1);
-        assert_eq!(outcome.stats.pcm_bytes_forwarded, 5);
-        assert!(outcome.stats.aborted);
-    }
-
-    #[tokio::test]
-    async fn audio_markdown_stripping_respects_the_builder_setting() {
-        let text = "Read **this** aloud";
-        for (strip_markdown, expected) in [(true, "Read this aloud"), (false, text)] {
-            let sink = Arc::new(VecSentenceSink::new());
-            let backend = Arc::new(FakeStreamingBackend::with_chunks(vec![Vec::new()]));
-            let pipeline = TtsStreamingPipeline::builder()
-                .with_sentence_sink(sink.clone())
-                .with_pcm_sink(Arc::new(RecordingPcmSink::default()))
-                .with_streaming_backend(backend.clone())
-                .strip_markdown_before_audio(strip_markdown)
-                .build()
-                .unwrap();
-            pipeline.feed(TextDelta::chunk(text)).await.unwrap();
-            pipeline.finish().await.unwrap();
-
-            assert_eq!(sink.snapshot(), [text]);
-            assert_eq!(*backend.seen_texts.lock().unwrap(), [expected]);
-        }
-    }
-
-    #[test]
-    fn building_the_pipeline_requires_a_sentence_sink() {
-        assert!(matches!(
-            TtsStreamingPipelineBuilder::default().build(),
-            Err(ToolError::InvalidParams(message))
-                if message == "TtsStreamingPipeline requires a sentence sink"
-        ));
-    }
-
-    #[tokio::test]
-    async fn force_flush_emits_stalled_buffer() {
-        let sink = Arc::new(VecSentenceSink::new());
-        let cfg = SentenceBufferConfig {
-            min_sentence_len: 20,
-            long_flush_len: 10,
-            dedup_window: 16,
-        };
-        let pipeline = TtsStreamingPipeline::builder()
-            .with_sentence_sink(sink.clone() as Arc<dyn SentenceSink>)
-            .with_buffer_config(cfg)
-            .build()
-            .unwrap();
-        pipeline
-            .feed(TextDelta::chunk("a trickle of text without any boundary"))
-            .await
-            .unwrap();
-        pipeline.poll_force_flush().await.unwrap();
-        pipeline.finish().await.unwrap();
-        let got = sink.snapshot();
-        assert_eq!(got.len(), 1);
-        assert!(got[0].contains("trickle of text"));
-    }
-}
+#[path = "pipeline_cancel_tests.rs"]
+mod cancel_tests;

@@ -49,6 +49,7 @@ class FakeWebSocket {
       options !== null &&
       'once' in options &&
       Boolean((options as { once?: unknown }).once)
+
     const entries = this.listeners.get(type) ?? []
 
     entries.push({ callback, once })
@@ -99,6 +100,7 @@ class FakeWebSocket {
 
     for (const entry of entries) {
       entry.callback(event)
+
       if (entry.once) {
         this.removeEventListener(type, entry.callback)
       }
@@ -185,6 +187,7 @@ describe('GatewayClient websocket attach mode', () => {
       method: 'event',
       params: { type: 'tool.start', payload: { tool_id: 't1' } }
     })
+
     gatewaySocket.message(eventFrame)
 
     expect(seen).toContain('tool.start')
@@ -208,6 +211,41 @@ describe('GatewayClient websocket attach mode', () => {
     gatewaySocket.close(1011)
 
     expect(exits).toEqual([1011])
+  })
+
+  it('uses the advertised method list and forgets it on a new connection', async () => {
+    process.env.HERMES_TUI_GATEWAY_URL = 'ws://gateway.test/api/ws'
+    const gw = new GatewayClient()
+
+    gw.start()
+    const socket = FakeWebSocket.instances[0]!
+
+    socket.open()
+    gw.drain()
+
+    const ready = (payload: Record<string, unknown>) =>
+      socket.message(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload } }))
+
+    ready({ supported_methods: ['session.most_recent'] })
+    await expect(gw.request('session.create')).rejects.toThrow('does not support session.create')
+    expect(socket.sent).toHaveLength(0)
+    const recent = gw.request('session.most_recent')
+
+    await vi.waitFor(() => expect(socket.sent).toHaveLength(1))
+    const frame = JSON.parse(socket.sent[0]!)
+
+    socket.message(JSON.stringify({ id: frame.id, jsonrpc: '2.0', result: { session_id: 'recent' } }))
+    await expect(recent).resolves.toEqual({ session_id: 'recent' })
+    gw.start()
+    const replacement = FakeWebSocket.instances[1]!
+
+    replacement.open()
+    gw.drain()
+    const next = gw.request('session.create')
+
+    await vi.waitFor(() => expect(replacement.sent).toHaveLength(1))
+    gw.kill()
+    await expect(next).rejects.toThrow('gateway closed')
   })
 
   it('rejects pending RPCs with websocket wording when the attached socket closes', async () => {
@@ -294,6 +332,7 @@ describe('GatewayClient websocket attach mode', () => {
     gw.drain()
 
     expect(stderrLines.length).toBeGreaterThan(0)
+
     for (const line of stderrLines) {
       expect(line).not.toContain('hunter2')
       expect(line).not.toContain('channel=secret')
@@ -385,6 +424,7 @@ describe('GatewayClient websocket attach mode', () => {
     gw.drain()
 
     expect(stderrLines.length).toBeGreaterThan(0)
+
     for (const line of stderrLines) {
       expect(line).not.toContain('alice')
       expect(line).not.toContain('hunter2')
@@ -815,6 +855,52 @@ describe.skipIf(!realGateway)('GatewayClient with the real Rust gateway', () => 
 
     rmSync(home, { force: true, recursive: true })
   })
+
+  it('discovers and resumes a stored conversation on the Rust gateway', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const path = join(home, 'sessions.db')
+    const gw = new GatewayClient()
+    const exits: Array<null | number> = []
+
+    writeFileSync(join(home, 'config.yaml'), 'display:\n  tui_auto_resume_recent: true\n')
+    new DatabaseSync(path).close()
+    gw.on('exit', code => exits.push(code))
+    gw.start()
+    gw.drain()
+
+    try {
+      const cfg = await gw.request<{ config: { display: { tui_auto_resume_recent: boolean } } }>('config.get', {
+        key: 'full'
+      })
+
+      expect(cfg.config.display.tui_auto_resume_recent).toBe(true)
+      await expect(gw.request('session.most_recent')).resolves.toEqual({ session_id: null })
+      const db = new DatabaseSync(path)
+
+      try {
+        db.exec(`
+          INSERT INTO sessions (id, platform, created_at, updated_at, message_count)
+            VALUES ('recent', 'desktop', '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z', 1);
+          INSERT INTO messages (session_id, role, content, created_at)
+            VALUES ('recent', 'user', 'continue here', '2026-12-02T00:00:00Z');
+          INSERT INTO sessions (id, platform, created_at, updated_at, message_count)
+            VALUES ('newer', 'desktop', '2026-12-03T00:00:00Z', '2026-12-04T00:00:00Z', 1);
+          INSERT INTO messages (session_id, role, content, created_at)
+            VALUES ('newer', 'assistant', 'hello', '2026-12-04T00:00:00Z');
+        `)
+      } finally {
+        db.close()
+      }
+
+      const recent = await gw.request<{ session_id: string }>('session.most_recent')
+
+      expect(recent.session_id).toBe('recent')
+      await expect(gw.request('session.resume', recent)).resolves.toMatchObject({ session_id: 'recent' })
+    } finally {
+      gw.kill()
+      await vi.waitFor(() => expect(exits).toHaveLength(1), { timeout: 10_000 })
+    }
+  }, 30_000)
 
   it('starts the gateway, receives gateway.ready and answers a request', async () => {
     expect(existsSync(realGateway!)).toBe(true)

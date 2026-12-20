@@ -16,13 +16,13 @@ fn child_test(name: &str, fixture: &Path) -> Command {
 }
 
 fn assert_child_passed(command: &mut Command) {
-    let output = command.output().unwrap();
+    let output = crate::test_child::run_command_bounded(command, "child test");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains(CHILD_OK),
-        "child exited with {}\nstdout:\n{stdout}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        "child exited with {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
     );
 }
 
@@ -253,10 +253,11 @@ fn new_cache_reports_a_file_in_place_of_the_cache_directory() {
     let cache_path = fixture.path().join("not-a-directory");
     std::fs::write(&cache_path, b"keep me").unwrap();
 
-    let Err(GatewayError::ConnectionFailed(message)) = MediaCache::new(&cache_config(&cache_path))
-    else {
-        panic!("expected a cache directory creation error");
-    };
+    let err = MediaCache::new(&cache_config(&cache_path))
+        .err()
+        .expect("expected a cache directory creation error");
+    assert!(matches!(err, GatewayError::ConnectionFailed(_)));
+    let message = err.to_string();
     assert!(message.contains("Failed to create cache directory"));
     assert!(message.contains("not-a-directory"));
     assert_eq!(std::fs::read(&cache_path).unwrap(), b"keep me");
@@ -647,10 +648,11 @@ fn blank_file_names_are_rejected() {
         return;
     }
 
-    let Err(GatewayError::ConnectionFailed(message)) = sanitize_file_name(" \t\n ") else {
-        panic!("expected a connection error for a blank file name");
-    };
-    assert_eq!(message, "File name must not be empty");
+    let err = sanitize_file_name(" \t\n ").unwrap_err();
+    assert!(matches!(
+        err,
+        GatewayError::ConnectionFailed(ref msg) if msg == "File name must not be empty"
+    ));
 }
 
 #[cfg(unix)]
@@ -699,27 +701,39 @@ fn image_detection_validates_signatures_and_requires_nonempty_unknown_types() {
     assert!(!looks_like_image(b"", "image/x-custom"));
 }
 
-/// Re-runs one test of this module alone in a child test process with the isolation marker set,
-/// because these tests change process-wide state. Returns true in the parent (which then returns)
-/// once the child passed, and false inside the child, which runs the test body.
-fn run_isolated(test: &str) -> bool {
-    if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
-        return false;
+#[tokio::test]
+async fn expired_cached_entry_is_not_reused_when_ttl_elapsed() {
+    if run_isolated("expired_cached_entry_is_not_reused_when_ttl_elapsed") {
+        return;
     }
-    let path = format!("{}::{test}", module_path!());
-    let name = path
-        .split_once("::")
-        .map_or(path.as_str(), |(_, rest)| rest);
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
-        .args([name, "--exact", "--test-threads=1", "--nocapture"])
-        .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
-        .output()
-        .expect("run the isolated test");
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    true
+
+    let fixture = tempfile::tempdir().unwrap();
+    let mut cfg = cache_config(fixture.path());
+    cfg.ttl_seconds = 1;
+    let cache = MediaCache::new(&cfg).unwrap();
+    let cached_dir = fixture.path().join("images");
+    std::fs::create_dir_all(&cached_dir).unwrap();
+    let cached = cached_dir.join("stale.png");
+    std::fs::write(&cached, b"old").unwrap();
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&cached)
+        .unwrap();
+    file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
+        .unwrap();
+
+    let err = cache
+        .cache_file_from_request(
+            "http://127.0.0.1:1/stale.png",
+            "images",
+            "stale.png",
+            cache.client.get("http://127.0.0.1:1/stale.png"),
+        )
+        .await
+        .unwrap_err();
+    assert!(!err.to_string().is_empty());
+}
+
+fn run_isolated(test: &str) -> bool {
+    crate::test_child::run_isolated_in_module(module_path!(), test)
 }

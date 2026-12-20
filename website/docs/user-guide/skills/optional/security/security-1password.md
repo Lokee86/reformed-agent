@@ -14,7 +14,7 @@ Set up and use 1Password CLI (op). Use when installing the CLI, enabling desktop
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/security/1password` |
+| Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/security/1password` |
 | Path | `optional-skills/security/1password` |
 | Version | `1.0.0` |
 | Author | arceus77-7, enhanced by Hermes Agent |
@@ -25,8 +25,10 @@ Set up and use 1Password CLI (op). Use when installing the CLI, enabling desktop
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
+
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 # 1Password CLI
 
@@ -51,7 +53,7 @@ Use this skill when the user wants secrets managed through 1Password instead of 
 
 ### Service Account (recommended for Hermes)
 
-Set `OP_SERVICE_ACCOUNT_TOKEN` in `~/.hermes/.env` (the skill will prompt for this on first load).
+Set `OP_SERVICE_ACCOUNT_TOKEN` in `${HERMES_HOME:-~/.hermes}/.env` (the skill will prompt for this on first load).
 No desktop app needed. Supports `op read`, `op inject`, `op run`.
 
 ```bash

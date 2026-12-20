@@ -103,5 +103,8 @@ mod tests {
             .await
             .unwrap();
         assert!(result.contains("example.com"));
+
+        let missing = handler.execute(json!({})).await.unwrap_err();
+        assert!(matches!(missing, ToolError::InvalidParams(msg) if msg.contains("image_url")));
     }
 }

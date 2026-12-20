@@ -379,11 +379,6 @@ impl Lexer<'_> {
         let start = self.pos;
         let mut word = Builder::default();
         while !self.stop && self.word_step(&mut word, end, arith) {}
-        if self.pos == start {
-            // Nothing a word can hold: skip the byte so the scan advances.
-            self.pos += self.char_len();
-            return;
-        }
         let value = String::from_utf8_lossy(&word.value).into_owned();
         if let Some((strip_tabs, operator)) = self.delimiter.take() {
             self.record_delimiter(start, &value, word.quoted, strip_tabs, operator);

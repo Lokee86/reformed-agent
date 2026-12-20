@@ -14,9 +14,7 @@ fn tail_file_lines_reads_last_lines_and_reports_missing_file() {
     assert_eq!(tail, "c\nd");
 
     let missing = dir.path().join("missing.log");
-    let Err(err) = tail_file_lines(&missing, 5) else {
-        panic!("expected error for missing log");
-    };
+    let err = tail_file_lines(&missing, 5).unwrap_err();
     assert!(matches!(err, AgentError::Io(ref m) if m.contains("Failed to read background log")));
 }
 
@@ -153,21 +151,15 @@ fn load_messages_from_snapshot_parses_roles_and_errors() {
     assert_eq!(msgs[3].content.as_deref(), Some("t"));
     assert_eq!(msgs[4].content.as_deref(), Some("default"));
 
-    let Err(err) = load_messages_from_snapshot(&dir.path().join("missing.json")) else {
-        panic!("expected read error");
-    };
+    let err = load_messages_from_snapshot(&dir.path().join("missing.json")).unwrap_err();
     assert!(matches!(err, AgentError::Io(ref m) if m.contains("Failed to read session")));
 
     let bad = write_file(dir.path(), "bad.json", "nope");
-    let Err(err) = load_messages_from_snapshot(&bad) else {
-        panic!("expected parse error");
-    };
+    let err = load_messages_from_snapshot(&bad).unwrap_err();
     assert!(matches!(err, AgentError::Config(ref m) if m.contains("Failed to parse session")));
 
     let no_msgs = write_file(dir.path(), "nomsgs.json", r#"{"x":1}"#);
-    let Err(err) = load_messages_from_snapshot(&no_msgs) else {
-        panic!("expected missing messages error");
-    };
+    let err = load_messages_from_snapshot(&no_msgs).unwrap_err();
     assert!(matches!(err, AgentError::Config(ref m) if m.contains("no messages array")));
 }
 
@@ -277,10 +269,12 @@ fn which_on_path_finds_absolute_file_and_misses_unknown() {
 #[test]
 fn get_chrome_debug_candidates_only_returns_existing_darwin_apps() {
     let found = get_chrome_debug_candidates("Darwin");
-    for candidate in &found {
-        assert!(DARWIN_BROWSER_APPS.contains(&candidate.as_str()));
-        assert!(std::path::Path::new(candidate).is_file());
-    }
+    #[cfg(target_os = "macos")]
+    assert!(found.iter().all(|c| {
+        DARWIN_BROWSER_APPS.contains(&c.as_str()) && std::path::Path::new(c).is_file()
+    }));
+    #[cfg(not(target_os = "macos"))]
+    assert!(found.is_empty());
 }
 
 #[test]
@@ -321,9 +315,9 @@ async fn browser_probe_success_and_failures() {
         .mount(&ok_server)
         .await;
     let endpoint = format!("{}/", ok_server.uri());
-    let Ok(summary) = browser_probe(&endpoint).await else {
-        panic!("probe should succeed");
-    };
+    let summary = browser_probe(&endpoint)
+        .await
+        .expect("probe should succeed");
     assert!(summary.contains("Browser: Chrome/123"));
     assert!(summary.contains("WebSocket target: ws://127.0.0.1/devtools/browser/abc"));
     assert!(summary.contains(&format!("Connected CDP endpoint: {}", endpoint)));
@@ -334,9 +328,7 @@ async fn browser_probe_success_and_failures() {
         .respond_with(ResponseTemplate::new(500))
         .mount(&bad_status)
         .await;
-    let Err(err) = browser_probe(&bad_status.uri()).await else {
-        panic!("probe should fail on 500");
-    };
+    let err = browser_probe(&bad_status.uri()).await.unwrap_err();
     assert!(matches!(err, AgentError::Io(ref m) if m.contains("with status")));
 
     let bad_json = MockServer::start().await;
@@ -345,16 +337,112 @@ async fn browser_probe_success_and_failures() {
         .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
         .mount(&bad_json)
         .await;
-    let Err(err) = browser_probe(&bad_json.uri()).await else {
-        panic!("probe should fail on invalid json");
-    };
+    let err = browser_probe(&bad_json.uri()).await.unwrap_err();
     assert!(matches!(err, AgentError::Config(ref m) if m.contains("Browser probe parse failed")));
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     drop(listener);
-    let Err(err) = browser_probe(&format!("http://127.0.0.1:{port}")).await else {
-        panic!("probe should fail on closed port");
-    };
+    let err = browser_probe(&format!("http://127.0.0.1:{port}"))
+        .await
+        .unwrap_err();
     assert!(matches!(err, AgentError::Io(ref m) if m.contains("Browser probe failed at")));
+}
+
+#[tokio::test]
+async fn background_mission_sessions_and_browser_launch_cover_edges() {
+    const ENV: &str = "HERMES_BG_BROWSER_EDGES_SANDBOX";
+    let Ok(sandbox) = std::env::var(ENV) else {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test_name =
+            format!("{module}::background_mission_sessions_and_browser_launch_cover_edges");
+        let output = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+            .args(["--exact", &test_name, "--test-threads=1"])
+            .env(ENV, dir.path())
+            .env("HERMES_HOME", dir.path())
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "isolated bg/browser edge test failed:\n{stdout}\n{stderr}"
+        );
+        return;
+    };
+
+    let home = std::path::PathBuf::from(sandbox);
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+    let mut app = App::new(cli).await.unwrap();
+
+    // resolve_background_job blank input + /mission unknown + /mission trading refresh
+    assert!(resolve_background_job("   ").is_none());
+    assert!(handle_mission_command(&mut app, &["unknown"]).await.is_ok());
+    assert!(handle_mission_command(&mut app, &["trading", "refresh"])
+        .await
+        .is_ok());
+
+    // /load, /resume, /sessions doctor when sessions dir does not exist
+    let sessions_dir = home.join("sessions");
+    let _ = std::fs::remove_dir_all(&sessions_dir);
+    assert!(handle_load_command(&mut app, &[]).is_ok());
+    assert!(handle_resume_command(&mut app, &[]).is_ok());
+    assert!(handle_sessions_command(&mut app, &["doctor"]).is_ok());
+
+    // Valid unique session with a different model covers load_session_from_path model switch,
+    // /sessions doctor with 0 invalid & 0 split, and /sessions <name> fallback to resume.
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    let snap = write_file(
+        &sessions_dir,
+        "clean-session.json",
+        r#"{"session_info":{"session_id":"clean-session","model":"openai:gpt-4o-mini"},"messages":[{"role":"User","content":"hi"}]}"#,
+    );
+    app.current_model = "ollama:llama3".to_string();
+    assert!(load_session_from_path(&mut app, "clean-session", &snap, false).is_ok());
+    assert!(handle_sessions_command(&mut app, &["doctor"]).is_ok());
+    assert!(handle_sessions_command(&mut app, &["clean-session"]).is_ok());
+
+    // try_launch_chrome_debug_with_candidates false + /browser launch both launched and fallback paths
+    assert!(!try_launch_chrome_debug_with_candidates(9229, &[]));
+    assert!(!try_launch_chrome_debug_with_candidates(
+        9229,
+        &["/nonexistent-hermes-browser-binary".to_string()],
+    ));
+    assert!(handle_browser_launch_with(
+        &mut app,
+        &["launch", "9229"],
+        "Linux",
+        |_, _| true,
+        |_, _| None,
+    )
+    .is_ok());
+    assert!(handle_browser_launch_with(
+        &mut app,
+        &["launch", "9229"],
+        "Linux",
+        |_, _| false,
+        |_, _| Some("chrome --remote-debugging-port=9229".to_string()),
+    )
+    .is_ok());
+    assert!(handle_browser_launch_with(
+        &mut app,
+        &["launch", "9229"],
+        "Windows",
+        |_, _| false,
+        |_, _| None,
+    )
+    .is_ok());
+    assert!(handle_browser_command_with(
+        &mut app,
+        &["launch", "9229"],
+        "Linux",
+        |_, _| false,
+        |_, _| None,
+    )
+    .await
+    .is_ok());
+    assert!(handle_browser_command(&mut app, &["help"]).await.is_ok());
 }

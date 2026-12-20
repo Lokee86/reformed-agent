@@ -12,12 +12,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::tools::tts::TtsBackend;
 use crate::tts_streaming::minimax::MiniMaxTtsBackend;
+use hermes_config::managed_gateway::selection::is_truthy_str;
 use hermes_config::managed_gateway::{
     resolve_managed_tool_gateway, resolve_openai_audio_api_key, ManagedToolGatewayConfig,
     ResolveOptions,
@@ -153,23 +154,24 @@ pub(crate) fn resolve_command_provider_config(
 pub(crate) fn iter_command_providers(tts_config: &Value) -> Vec<CommandTtsProviderConfig> {
     let mut providers = BTreeMap::new();
     if let Some(object) = tts_config.as_object() {
-        if let Some(block) = object.get("providers").and_then(|v| v.as_object()) {
-            for (name, value) in block {
-                if let Some(cfg) = resolve_command_provider_config(name, tts_config) {
-                    providers.insert(name.to_ascii_lowercase(), cfg);
-                } else if !is_reserved_tts_provider(name) && is_command_provider_config(value) {
-                    // Unreachable for normal values, but keeps the helper
-                    // robust if lookup semantics change.
-                    let command = value["command"].as_str().unwrap_or("").trim().to_string();
-                    providers.insert(
-                        name.to_ascii_lowercase(),
-                        CommandTtsProviderConfig {
-                            name: name.clone(),
-                            command,
-                            config: value.clone(),
-                        },
-                    );
-                }
+        for (name, value) in object
+            .get("providers")
+            .and_then(|v| v.as_object())
+            .into_iter()
+            .flatten()
+        {
+            if let Some(cfg) = resolve_command_provider_config(name, tts_config) {
+                providers.insert(name.to_ascii_lowercase(), cfg);
+            } else if !is_reserved_tts_provider(name) && is_command_provider_config(value) {
+                let command = value["command"].as_str().unwrap_or("").trim().to_string();
+                providers.insert(
+                    name.to_ascii_lowercase(),
+                    CommandTtsProviderConfig {
+                        name: name.clone(),
+                        command,
+                        config: value.clone(),
+                    },
+                );
             }
         }
         for (name, value) in object {
@@ -268,11 +270,26 @@ pub(crate) fn tts_speed_for_provider(
     raw.map(|speed| speed.clamp(0.25, 4.0))
 }
 
+/// `tts.use_gateway` is truthy (Python's `is_truthy_value`): the managed
+/// Nous selection, whatever `provider` names.
+fn tts_uses_gateway(tts_config: &Value) -> bool {
+    match tts_config.get("use_gateway") {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::String(text)) => is_truthy_str(text),
+        Some(Value::Number(number)) => number.as_f64() != Some(0.0),
+        _ => false,
+    }
+}
+
 fn resolve_tts_provider_name(
     explicit_provider: Option<&str>,
     tts_config: &Value,
     elevenlabs_available: bool,
 ) -> String {
+    // The managed route is the openai-audio gateway; `openai_tts` keeps it managed-only.
+    if tts_uses_gateway(tts_config) {
+        return "openai".to_string();
+    }
     let configured_provider = tts_config
         .get("provider")
         .and_then(|v| v.as_str())
@@ -621,9 +638,18 @@ impl MultiTtsBackend {
         // 1. Managed Nous gateway (HERMES_ENABLE_NOUS_MANAGED_TOOLS + Nous token)
         // 2. Direct OpenAI with VOICE_TOOLS_OPENAI_KEY override, then
         //    HERMES_OPENAI_API_KEY, then legacy OPENAI_API_KEY.
+        // `tts.use_gateway: true` allows only the managed gateway.
         let managed = resolve_managed_tool_gateway("openai-audio", ResolveOptions::default());
         let (endpoint, bearer, transport) = match managed {
             Some(cfg) => Self::openai_audio_managed_endpoint(&cfg),
+            None if tts_uses_gateway(&self.tts_config) => {
+                return Err(ToolError::ExecutionFailed(
+                    "tts is configured to use nous (set via reformed tools), but the Nous Tool \
+                     Gateway is not available (not entitled or unreachable). Run 'reformed \
+                     tools' to change it."
+                        .into(),
+                ));
+            }
             None => {
                 let key = resolve_openai_audio_api_key();
                 if key.is_empty() {
@@ -714,34 +740,18 @@ impl MultiTtsBackend {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::piped());
 
-        if let Ok(config) = std::env::var("PIPER_CONFIG") {
-            let config = config.trim();
-            if !config.is_empty() {
-                cmd.arg("--config").arg(config);
-            }
-        }
-        if let Ok(v) = std::env::var("PIPER_SPEAKER") {
-            let v = v.trim();
-            if !v.is_empty() {
-                cmd.arg("--speaker").arg(v);
-            }
-        }
-        if let Ok(v) = std::env::var("PIPER_LENGTH_SCALE") {
-            let v = v.trim();
-            if !v.is_empty() {
-                cmd.arg("--length_scale").arg(v);
-            }
-        }
-        if let Ok(v) = std::env::var("PIPER_NOISE_SCALE") {
-            let v = v.trim();
-            if !v.is_empty() {
-                cmd.arg("--noise_scale").arg(v);
-            }
-        }
-        if let Ok(v) = std::env::var("PIPER_NOISE_W") {
-            let v = v.trim();
-            if !v.is_empty() {
-                cmd.arg("--noise_w").arg(v);
+        for (env_key, flag) in [
+            ("PIPER_CONFIG", "--config"),
+            ("PIPER_SPEAKER", "--speaker"),
+            ("PIPER_LENGTH_SCALE", "--length_scale"),
+            ("PIPER_NOISE_SCALE", "--noise_scale"),
+            ("PIPER_NOISE_W", "--noise_w"),
+        ] {
+            if let Ok(v) = std::env::var(env_key) {
+                let v = v.trim();
+                if !v.is_empty() {
+                    cmd.arg(flag).arg(v);
+                }
             }
         }
         cmd.suppress_windows_console();
@@ -750,17 +760,12 @@ impl MultiTtsBackend {
             ToolError::ExecutionFailed(format!("Failed to start piper binary '{}': {}", binary, e))
         })?;
 
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(text.as_bytes()).await.map_err(|e| {
-                ToolError::ExecutionFailed(format!("Failed writing to piper stdin: {}", e))
-            })?;
-            stdin.write_all(b"\n").await.map_err(|e| {
-                ToolError::ExecutionFailed(format!("Failed finalizing piper stdin: {}", e))
-            })?;
-            stdin.shutdown().await.map_err(|e| {
-                ToolError::ExecutionFailed(format!("Failed closing piper stdin: {}", e))
-            })?;
-        }
+        let mut stdin = child.stdin.take().expect("piper stdin piped");
+        let payload = format!("{text}\n");
+        stdin.write_all(payload.as_bytes()).await.map_err(|e| {
+            ToolError::ExecutionFailed(format!("Failed writing to piper stdin: {}", e))
+        })?;
+        drop(stdin);
 
         let output = child
             .wait_with_output()
@@ -854,39 +859,23 @@ impl MultiTtsBackend {
         cmd.suppress_windows_console();
 
         let duration = command_tts_timeout(&provider.config);
-        let mut child = cmd.spawn().map_err(|e| {
-            ToolError::ExecutionFailed(format!(
-                "TTS command provider '{}' failed to start: {e}",
-                provider.name
-            ))
-        })?;
-        let mut stderr = child.stderr.take().expect("piped command TTS stderr");
-        let mut diagnostics = Vec::new();
-        let status = match timeout(duration, async {
-            tokio::try_join!(child.wait(), stderr.read_to_end(&mut diagnostics))
-        })
-        .await
-        {
-            Ok(result) => {
-                result
-                    .map_err(|e| {
-                        ToolError::ExecutionFailed(format!(
-                            "TTS command provider '{}' failed whilst running: {e}",
-                            provider.name
-                        ))
-                    })?
-                    .0
-            }
-            Err(_) => {
-                // On Windows the child can hold the input open without delete sharing.
-                let _ = timeout(Duration::from_secs(2), child.kill()).await;
-                return Err(ToolError::ExecutionFailed(format!(
+        let output = timeout(duration, cmd.output())
+            .await
+            .map_err(|_| {
+                ToolError::ExecutionFailed(format!(
                     "TTS command provider '{}' timed out after {:.1}s",
                     provider.name,
                     duration.as_secs_f64()
-                )));
-            }
-        };
+                ))
+            })?
+            .map_err(|e| {
+                ToolError::ExecutionFailed(format!(
+                    "TTS command provider '{}' failed to start: {e}",
+                    provider.name
+                ))
+            })?;
+        let status = output.status;
+        let diagnostics = output.stderr;
         drop(input_path);
 
         if !status.success() {
@@ -1153,11 +1142,10 @@ mod tests {
     async fn command_provider_writes_output_and_reports_voice_compatibility() {
         let tmp = tempfile::tempdir().unwrap();
         let output = tmp.path().join("croft manor & clip %!.ogg");
-        let command = if cfg!(windows) {
-            "esentutl.exe /y {input_path} /d {output_path} /o"
-        } else {
-            "cp {input_path} {output_path}"
-        };
+        #[cfg(windows)]
+        let command = "esentutl.exe /y {input_path} /d {output_path} /o";
+        #[cfg(not(windows))]
+        let command = "cp {input_path} {output_path}";
         let backend = MultiTtsBackend::with_tts_config(json!({
             "provider": "copy-tts",
             "providers": {
@@ -1331,8 +1319,85 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn tts_invalid_json_managed_openai_piper_stdin_error_and_env_restore() {
+        let _lock = hermes_config::managed_gateway::test_lock::lock();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            std::env::set_var("HERMES_TTS_TEST_RESTORE", "orig");
+            {
+                let _g = EnvVarGuard::new("HERMES_TTS_TEST_RESTORE");
+                std::env::set_var("HERMES_TTS_TEST_RESTORE", "new");
+            }
+            assert_eq!(
+                std::env::var("HERMES_TTS_TEST_RESTORE").as_deref(),
+                Ok("orig")
+            );
+            std::env::remove_var("HERMES_TTS_TEST_RESTORE");
+
+            {
+                let _g = EnvVarGuard::new("HERMES_TTS_CONFIG_JSON");
+                std::env::set_var("HERMES_TTS_CONFIG_JSON", "{invalid");
+                let _ = load_tts_config_from_env_or_file();
+            }
+
+            {
+                let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = closed.local_addr().unwrap();
+                drop(closed);
+                let _e1 = EnvVarGuard::new("HERMES_ENABLE_NOUS_MANAGED_TOOLS");
+                let _e2 = EnvVarGuard::new("TOOL_GATEWAY_USER_TOKEN");
+                let _e3 = EnvVarGuard::new("OPENAI_AUDIO_GATEWAY_URL");
+                std::env::set_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
+                std::env::set_var("TOOL_GATEWAY_USER_TOKEN", "nous-tok");
+                std::env::set_var("OPENAI_AUDIO_GATEWAY_URL", format!("http://{addr}/"));
+                let out = tempfile::tempdir().unwrap().path().join("o.mp3");
+                let err = MultiTtsBackend::new()
+                    .synthesize(
+                        "hello",
+                        None,
+                        Some("openai"),
+                        Some(out.to_str().unwrap()),
+                        None,
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(!err.to_string().is_empty());
+            }
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let tmp = tempfile::tempdir().unwrap();
+                let fake_piper = tmp.path().join("fake-piper");
+                std::fs::write(&fake_piper, "#!/bin/sh\nexit 0\n").unwrap();
+                std::fs::set_permissions(&fake_piper, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+                let model = tmp.path().join("m.onnx");
+                std::fs::write(&model, b"m").unwrap();
+                let _b = EnvVarGuard::new("PIPER_BINARY");
+                let _m = EnvVarGuard::new("PIPER_MODEL");
+                std::env::set_var("PIPER_BINARY", &fake_piper);
+                std::env::set_var("PIPER_MODEL", &model);
+                let big = "a".repeat(512 * 1024);
+                let out = tmp.path().join("p.wav");
+                let err = MultiTtsBackend::new()
+                    .piper_tts(&big, None, Some(out.to_str().unwrap()))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    err.to_string().contains("Failed writing to piper stdin"),
+                    "{err}"
+                );
+            }
+        });
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "tts_coverage_gen.rs"]
 mod coverage_gen;

@@ -530,6 +530,25 @@ mod tests {
         assert_eq!(read_store_text(&path).unwrap(), "{\"providers\": {}}");
     }
 
+    #[test]
+    fn malformed_json_and_blank_tokens_return_default_or_cached() {
+        struct BlankReader;
+        impl TokenReader for BlankReader {
+            fn refresh(&self, _: i64) -> Option<String> {
+                Some("   ".into())
+            }
+        }
+
+        let _g = AuthGuard::new(None);
+        let auth_path = auth_json_path();
+        std::fs::write(&auth_path, "{not json").unwrap();
+        assert_eq!(read_nous_provider_state(), NousProviderState::default());
+
+        std::env::set_var(TOKEN_OVERRIDE_ENV, "   ");
+        assert_eq!(peek_nous_access_token(), None);
+        assert_eq!(read_nous_access_token(Some(&BlankReader)), None);
+    }
+
     #[cfg(windows)]
     #[test]
     fn read_store_text_waits_out_a_windows_sharing_hold() {

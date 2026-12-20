@@ -96,10 +96,8 @@ impl ToolHandler for ManagedToolGatewayHandler {
         let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
         let body = json!({ "tool": target_tool, "args": args });
 
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|e| ToolError::ExecutionFailed(format!("http client: {e}")))?;
+        let client =
+            build_http_client(reqwest::Client::builder().timeout(Duration::from_secs(120)))?;
 
         let mut req = client.post(&url).json(&body);
         if let Some(tok) = &transport.bearer {
@@ -157,6 +155,12 @@ impl ToolHandler for ManagedToolGatewayHandler {
             JsonSchema::object(props, vec!["tool".into()]),
         )
     }
+}
+
+fn build_http_client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, ToolError> {
+    builder
+        .build()
+        .map_err(|e| ToolError::ExecutionFailed(format!("http client: {e}")))
 }
 
 #[cfg(test)]
@@ -263,5 +267,77 @@ mod tests {
         assert!(ManagedToolGatewayHandler::resolve_transport(Some("firecrawl")).is_none());
         // No vendor and no legacy URL → also None.
         assert!(ManagedToolGatewayHandler::resolve_transport(None).is_none());
+        // Blank legacy URL falls through to None.
+        std::env::set_var(GATEWAY_URL_ENV, "   ");
+        assert!(ManagedToolGatewayHandler::resolve_transport(None).is_none());
+    }
+
+    #[tokio::test]
+    async fn schema_vendor_trim_and_transport_error_paths() {
+        let h = ManagedToolGatewayHandler;
+        assert_eq!(h.schema().name, "managed_tool_gateway");
+
+        let _g = EnvGuard::new(&[
+            GATEWAY_URL_ENV,
+            GATEWAY_TOKEN_ENV,
+            "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
+            "TOOL_GATEWAY_USER_TOKEN",
+        ]);
+        // Exercises vendor parsing on unconfigured path.
+        let unconf = h
+            .execute(json!({"tool": "ping", "vendor": "  firecrawl  "}))
+            .await
+            .expect("unconfigured");
+        assert!(unconf.contains("\"unconfigured\""));
+
+        // Exercises default args + req.send() error against a closed local port.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let closed_port = closed.local_addr().expect("addr").port();
+        drop(closed);
+        std::env::set_var(GATEWAY_URL_ENV, format!("http://127.0.0.1:{closed_port}"));
+        let send_err = h.execute(json!({"tool": "ping"})).await.unwrap_err();
+        assert!(send_err
+            .to_string()
+            .contains("managed_tool_gateway request"));
+
+        // Exercises resp.text() body error with a truncated HTTP response.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi")
+                .await;
+        });
+        std::env::set_var(GATEWAY_URL_ENV, format!("http://127.0.0.1:{port}"));
+        let body_err = h.execute(json!({"tool": "ping"})).await.unwrap_err();
+        assert!(body_err.to_string().contains("managed_tool_gateway body"));
+        let _ = server.await;
+    }
+
+    #[test]
+    fn build_http_client_maps_builder_error() {
+        assert!(
+            build_http_client(reqwest::Client::builder().timeout(Duration::from_secs(1))).is_ok()
+        );
+        let err = build_http_client(reqwest::Client::builder().user_agent("\n")).unwrap_err();
+        assert!(matches!(err, ToolError::ExecutionFailed(msg) if msg.contains("http client:")));
+    }
+
+    #[test]
+    fn env_guard_restores_previous_value() {
+        const TEST_KEY: &str = "HERMES_MANAGED_GATEWAY_TEST_RESTORE";
+        std::env::set_var(TEST_KEY, "before");
+        {
+            let _g = EnvGuard::new(&[TEST_KEY]);
+            assert!(std::env::var(TEST_KEY).is_err());
+        }
+        assert_eq!(std::env::var(TEST_KEY).as_deref(), Ok("before"));
+        std::env::remove_var(TEST_KEY);
     }
 }

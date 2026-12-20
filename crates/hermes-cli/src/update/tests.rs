@@ -43,6 +43,7 @@ fn binary_archive(data: &[u8]) -> Vec<u8> {
     )])
 }
 
+#[cfg(unix)]
 fn sums(archive: &[u8]) -> Vec<u8> {
     let other = "0".repeat(64);
     let hash = hex::encode(Sha256::digest(archive));
@@ -461,4 +462,32 @@ async fn downloads_stay_on_allowed_hosts_under_size_limits() {
         assert_eq!(message.contains("try again later"), hint, "{message}");
     }
     assert_eq!(listing(dir.path()), ["hermes-agent-ultra"]);
+}
+
+#[test]
+fn each_release_target_maps_to_its_archive_and_windows_to_none() {
+    for (os, arch, musl, want) in [
+        ("linux", "x86_64", false, Some("linux-x86_64")),
+        ("linux", "x86_64", true, Some("linux-x86_64-musl")),
+        ("linux", "aarch64", false, Some("linux-aarch64")),
+        ("linux", "aarch64", true, Some("linux-aarch64-musl")),
+        ("linux", "arm", true, Some("linux-armv7-musl")),
+        ("linux", "riscv64", true, Some("linux-riscv64-musl")),
+        ("linux", "x86", true, Some("linux-i686-musl")),
+        ("macos", "x86_64", false, Some("macos-x86_64")),
+        ("macos", "aarch64", false, Some("macos-aarch64")),
+        ("linux", "arm", false, None),
+        ("linux", "riscv64", false, None),
+        ("linux", "x86", false, None),
+        ("windows", "x86_64", false, None),
+        ("windows", "aarch64", false, None),
+        ("freebsd", "x86_64", false, None),
+    ] {
+        let want = want.map(|s| format!("reformed-agent-{s}.tar.gz"));
+        assert_eq!(
+            release_asset(os, arch, musl),
+            want.as_deref(),
+            "{os} {arch} musl={musl}"
+        );
+    }
 }

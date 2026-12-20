@@ -91,6 +91,23 @@ impl App {
             || (lower.contains("cannot access") && lower.contains("tools"))
     }
 
+    fn apply_nous_refresh_outcome(
+        &mut self,
+        res: Result<NousRuntimeCredentials, AgentError>,
+        ok_msg: &str,
+        err_prefix: &str,
+    ) -> (Option<String>, bool) {
+        match res {
+            Ok(creds) => {
+                if Self::apply_nous_runtime_credentials(&creds) {
+                    self.switch_model(&self.current_model.clone());
+                }
+                (Some(ok_msg.to_string()), true)
+            }
+            Err(err) => (Some(format!("{err_prefix}: {err}")), false),
+        }
+    }
+
     async fn force_auth_refresh_after_error(&mut self) -> bool {
         let (provider_name, _) = resolve_provider_and_model(&self.config, &self.current_model);
         let provider = normalize_runtime_provider_name(provider_name.as_str());
@@ -103,78 +120,42 @@ impl App {
             )
             .await
             {
-                Ok(creds) => {
-                    let changed = Self::apply_nous_runtime_credentials(&creds);
-                    if changed {
-                        self.switch_model(&self.current_model.clone());
-                    }
-                    (
-                        Some("Nous auth auto-refresh succeeded; retrying request.".to_string()),
-                        true,
-                    )
-                }
+                Ok(creds) => self.apply_nous_refresh_outcome(
+                    Ok(creds),
+                    "Nous auth auto-refresh succeeded; retrying request.",
+                    "Nous auth auto-refresh failed",
+                ),
                 Err(err) => {
                     if Self::nous_refresh_contention_error(&err) {
-                        match resolve_nous_runtime_credentials(
+                        let cached = resolve_nous_runtime_credentials(
                             false,
                             true,
                             NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
                             DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
                         )
-                        .await
-                        {
-                            Ok(creds) => {
-                                let changed = Self::apply_nous_runtime_credentials(&creds);
-                                if changed {
-                                    self.switch_model(&self.current_model.clone());
-                                }
-                                (
-                                    Some(
-                                        "Nous refresh busy; reused cached runtime credential and retrying request."
-                                            .to_string(),
-                                    ),
-                                    true,
-                                )
-                            }
-                            Err(cache_err) => (
-                                Some(format!(
-                                    "Nous cached credential hydration failed after refresh contention: {}",
-                                    cache_err
-                                )),
-                                false,
-                            ),
-                        }
+                        .await;
+                        self.apply_nous_refresh_outcome(
+                            cached,
+                            "Nous refresh busy; reused cached runtime credential and retrying request.",
+                            "Nous cached credential hydration failed after refresh contention",
+                        )
                     } else if Self::auth_error_requires_nous_login(&err)
                         && self
                             .attempt_interactive_nous_login("runtime auth refresh failed")
                             .await
                     {
-                        match resolve_nous_runtime_credentials(
+                        let retried = resolve_nous_runtime_credentials(
                             true,
                             true,
                             NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
                             DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
                         )
-                        .await
-                        {
-                            Ok(creds) => {
-                                let changed = Self::apply_nous_runtime_credentials(&creds);
-                                if changed {
-                                    self.switch_model(&self.current_model.clone());
-                                }
-                                (
-                                    Some(
-                                        "Nous auth re-login succeeded; retrying request."
-                                            .to_string(),
-                                    ),
-                                    true,
-                                )
-                            }
-                            Err(retry_err) => (
-                                Some(format!("Nous auth auto-refresh failed: {}", retry_err)),
-                                false,
-                            ),
-                        }
+                        .await;
+                        self.apply_nous_refresh_outcome(
+                            retried,
+                            "Nous auth re-login succeeded; retrying request.",
+                            "Nous auth auto-refresh failed",
+                        )
                     } else {
                         (
                             Some(format!("Nous auth auto-refresh failed: {}", err)),
@@ -246,13 +227,20 @@ impl App {
 
         if let Some(text) = notice {
             Self::emit_lifecycle_event(&self.stream_handle_shared, &text);
-            if self.stream_handle.is_some() {
-                self.push_ui_assistant(text);
-            } else {
-                println!("{}", text);
-            }
+            self.emit_ui_or_stdout(text);
         }
         refreshed
+    }
+
+    fn format_remediation_notice(current: &str, next: &str, close: &[String]) -> String {
+        let matches = if close.is_empty() {
+            "(none)".to_string()
+        } else {
+            close.join(", ")
+        };
+        format!(
+            "Model catalog remediation: `{current}` failed with not-found; switching to `{next}` and retrying once. close matches: {matches}"
+        )
     }
 
     async fn model_auto_remediation_target(&self, err: &AgentError) -> Option<(String, String)> {
@@ -282,20 +270,11 @@ impl App {
             return None;
         }
         let close = Self::rank_catalog_candidates(current_model_id, &catalog, 3);
-        let notice = format!(
-            "Model catalog remediation: `{}` failed with not-found; switching to `{}` and retrying once. close matches: {}",
-            self.current_model,
-            next_model,
-            if close.is_empty() {
-                "(none)".to_string()
-            } else {
-                close.join(", ")
-            }
-        );
+        let notice = Self::format_remediation_notice(&self.current_model, &next_model, &close);
         Some((next_model, notice))
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "model_remediation_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_interaction_model_remediation;

@@ -49,9 +49,7 @@ async fn handle_cli_plugins_with_registry(
                 let failed = rows
                     .iter()
                     .filter(|row| {
-                        !row.provenance
-                            .state
-                            .loads(false)
+                        !row.provenance.state.loads(false)
                             || matches!(
                                 row.provenance.state,
                                 hermes_agent::plugin_provenance::PluginState::RecordUnreadable(_)
@@ -83,11 +81,9 @@ async fn handle_cli_plugins_with_registry(
                 .map(|folder| folder.join(".disabled"))
                 .filter(|marker| hermes_agent::plugin_provenance::present(marker));
             if let Some(marker) = marker {
-                tokio::fs::remove_file(&marker)
-                    .await
-                    .map_err(|e| {
-                        hermes_core::AgentError::Io(format!("Failed to enable plugin: {}", e))
-                    })?;
+                tokio::fs::remove_file(&marker).await.map_err(|e| {
+                    hermes_core::AgentError::Io(format!("Failed to enable plugin: {}", e))
+                })?;
                 println!("Plugin '{}' enabled.", shown(&plugin_name));
             } else {
                 println!(
@@ -194,60 +190,16 @@ async fn handle_cli_plugins_with_registry(
                 }
 
                 // Parse and display plugin info
-                let manifest_content = tokio::fs::read_to_string(&manifest_path)
-                    .await
-                    .map_err(|e| hermes_core::AgentError::Io(format!("Read error: {}", e)))?;
-                let manifest: serde_json::Value =
-                    serde_yaml::from_str(&manifest_content).unwrap_or(serde_json::json!({}));
-
-                let p_name = manifest
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&repo_name);
-                let p_version = manifest
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                let p_desc = manifest
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-
-                // Security scan of cloned files
-                let (suspicious, hard_block) = inspect_plugin_install(&staged.dir);
-                if hard_block && !allow_untrusted_git_host {
-                    println!("\n  ✗ High-risk install patterns detected — clone removed.");
-                    for warning in &suspicious {
-                        println!("    - {}", warning);
-                    }
-                    println!(
-                        "\n  If you reviewed the code manually, re-run with --allow-untrusted-git-host."
-                    );
-                    return Ok(());
-                }
-                if !suspicious.is_empty() {
-                    println!("\n  ⚠ Security warnings found ({}):", suspicious.len());
-                    for warning in &suspicious {
-                        println!("    - {}", warning);
-                    }
-                    println!("\n  Review the warnings above before enabling this plugin.");
-                }
-
-                let commit = staged_commit(&staged.dir).await.ok();
-                place_plugin(&staged, &target)?;
-                println!("  ✓ Plugin installed successfully!");
-                println!("    Name:        {}", shown(p_name));
-                println!("    Version:     {}", shown(p_version));
-                println!("    Description: {}", shown(p_desc));
-                println!("    Path:        {}", target.display());
-                record_plugin_provenance(
+                finalize_staged_plugin_install(
+                    &staged,
                     &target,
-                    p_name,
-                    Some(&plugin_name),
-                    false,
-                    commit.as_deref(),
+                    &repo_name,
+                    &plugin_name,
                     git_ref.as_deref(),
-                );
+                    allow_untrusted_git_host,
+                    true,
+                )
+                .await?;
             } else if plugin_name.starts_with("gh:") || plugin_name.contains('/') {
                 // Convert gh:user/repo or user/repo to a GitHub HTTPS URL
                 let repo_path = plugin_name.trim_start_matches("gh:");
@@ -281,58 +233,16 @@ async fn handle_cli_plugins_with_registry(
                     return Ok(());
                 }
 
-                let manifest_content = tokio::fs::read_to_string(&manifest_path)
-                    .await
-                    .unwrap_or_default();
-                let manifest: serde_json::Value =
-                    serde_yaml::from_str(&manifest_content).unwrap_or(serde_json::json!({}));
-
-                let p_name = manifest
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(repo_name);
-                let p_version = manifest
-                    .get("version")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                let p_desc = manifest
-                    .get("description")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-
-                let (suspicious, hard_block) = inspect_plugin_install(&staged.dir);
-                if hard_block && !allow_untrusted_git_host {
-                    println!("\n  ✗ High-risk install patterns detected — clone removed.");
-                    for warning in &suspicious {
-                        println!("    - {}", warning);
-                    }
-                    println!(
-                        "\n  If you reviewed the code manually, re-run with --allow-untrusted-git-host."
-                    );
-                    return Ok(());
-                }
-                if !suspicious.is_empty() {
-                    println!("\n  ⚠ Security warnings found ({}):", suspicious.len());
-                    for warning in &suspicious {
-                        println!("    - {}", warning);
-                    }
-                }
-
-                let commit = staged_commit(&staged.dir).await.ok();
-                place_plugin(&staged, &target)?;
-                println!("  ✓ Plugin installed successfully!");
-                println!("    Name:        {}", shown(p_name));
-                println!("    Version:     {}", shown(p_version));
-                println!("    Description: {}", shown(p_desc));
-                println!("    Path:        {}", target.display());
-                record_plugin_provenance(
+                finalize_staged_plugin_install(
+                    &staged,
                     &target,
-                    p_name,
-                    Some(&git_url),
-                    false,
-                    commit.as_deref(),
+                    repo_name,
+                    &git_url,
                     git_ref.as_deref(),
-                );
+                    allow_untrusted_git_host,
+                    false,
+                )
+                .await?;
             } else {
                 let target = plugins_dir.join(&plugin_name);
                 if target.exists() {
@@ -340,7 +250,10 @@ async fn handle_cli_plugins_with_registry(
                     return Ok(());
                 }
                 // Registry lookup
-                println!("  Looking up '{}' in plugin registry...", shown(&plugin_name));
+                println!(
+                    "  Looking up '{}' in plugin registry...",
+                    shown(&plugin_name)
+                );
                 match reqwest::Client::new()
                     .get(format!("{registry_url}/{plugin_name}"))
                     .timeout(std::time::Duration::from_secs(10))
@@ -368,19 +281,16 @@ async fn handle_cli_plugins_with_registry(
                                     .await
                                     .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
 
-                                let staged = match stage_plugin(
-                                    &plugins_dir,
-                                    &url,
-                                    git_ref.as_deref(),
-                                )
-                                .await?
-                                {
-                                    Ok(staged) => staged,
-                                    Err(e) => {
-                                        println!("  ✗ {}", e);
-                                        return Ok(());
-                                    }
-                                };
+                                let staged =
+                                    match stage_plugin(&plugins_dir, &url, git_ref.as_deref())
+                                        .await?
+                                    {
+                                        Ok(staged) => staged,
+                                        Err(e) => {
+                                            println!("  ✗ {}", e);
+                                            return Ok(());
+                                        }
+                                    };
                                 let (suspicious, hard_block) = inspect_plugin_install(&staged.dir);
                                 if hard_block && !allow_untrusted_git_host {
                                     println!("  ✗ High-risk patterns — removed clone.");
@@ -394,9 +304,14 @@ async fn handle_cli_plugins_with_registry(
                                 }
                                 let commit = staged_commit(&staged.dir).await.ok();
                                 place_plugin(&staged, &target)?;
-                                println!("  ✓ Plugin '{}' v{} installed.", shown(&plugin_name), shown(version));
+                                println!(
+                                    "  ✓ Plugin '{}' v{} installed.",
+                                    shown(&plugin_name),
+                                    shown(version)
+                                );
                                 // Named as its manifest names it, as every other install records it.
-                                let named = listed(&target).map_or(plugin_name, |manifest| manifest.name);
+                                let named =
+                                    listed(&target).map_or(plugin_name, |manifest| manifest.name);
                                 record_plugin_provenance(
                                     &target,
                                     &named,
@@ -432,9 +347,13 @@ async fn handle_cli_plugins_with_registry(
             // leave it `unrecorded`, so such a plugin is reviewed and recorded
             // first, which drops that record.
             let record = hermes_agent::plugin_provenance::load(&home);
-            if let Some((named, path)) = plugins_named(&plugin_name).into_iter().find(|(named, path)| {
-                hermes_agent::plugin_provenance::held_by_missing(&record, path, named)
-            }) {
+            if let Some((named, path)) =
+                plugins_named(&plugin_name)
+                    .into_iter()
+                    .find(|(named, path)| {
+                        hermes_agent::plugin_provenance::held_by_missing(&record, path, named)
+                    })
+            {
                 return Err(hermes_core::AgentError::Config(format!(
                     "Nothing was removed and no record dropped: plugin '{}' in {} has no record of its own and reads {}, which drops the record of the missing plugin of that name beside it",
                     shown(&named),
@@ -534,7 +453,8 @@ async fn handle_cli_plugins_with_registry(
                     if hermes_agent::plugin_provenance::plain_file(&manifest) {
                         checked += 1;
                         // Commands that follow name the plugin as its manifest does.
-                        let name = listed(&path).map_or_else(|| dir_name.clone(), |manifest| manifest.name);
+                        let name = listed(&path)
+                            .map_or_else(|| dir_name.clone(), |manifest| manifest.name);
                         println!("  Checking updates for '{}'...", shown(&dir_name));
 
                         let git_dir = path.join(".git");
@@ -544,12 +464,12 @@ async fn handle_cli_plugins_with_registry(
                         }
                         // Only a recorded plugin whose files match the record is
                         // replaced, and never one developed in place.
-                        let prior =
-                            hermes_agent::plugin_provenance::check(&record, &path, &name);
+                        let prior = hermes_agent::plugin_provenance::check(&record, &path, &name);
                         let entry = match (&prior.state, &prior.entry) {
-                            (hermes_agent::plugin_provenance::PluginState::Verified, Some(entry)) => {
-                                entry.clone()
-                            }
+                            (
+                                hermes_agent::plugin_provenance::PluginState::Verified,
+                                Some(entry),
+                            ) => entry.clone(),
                             (hermes_agent::plugin_provenance::PluginState::Local, _) => {
                                 println!(
                                     "    Skipped: {}; developed in place: update it yourself, then {}.",
@@ -726,11 +646,7 @@ async fn handle_cli_plugins_with_registry(
                     "Status: {}",
                     if row.enabled { "enabled" } else { "disabled" }
                 );
-                let version = if row.version.trim().is_empty() {
-                    "unknown"
-                } else {
-                    row.version.as_str()
-                };
+                let version = format_plugin_surface_version(&row.version);
                 println!("Version: {}", shown(version));
                 if let Some(kind) = row.kind.as_deref().filter(|k| !k.trim().is_empty()) {
                     println!("Kind: {}", shown(kind));
@@ -745,13 +661,10 @@ async fn handle_cli_plugins_with_registry(
             let target = plugin_folder(&plugins_dir, &plugin_name)
                 .filter(|target| hermes_agent::plugin_provenance::present(target));
             let Some(target) = target else {
-                if surface_rows
+                let in_surface = surface_rows
                     .iter()
-                    .any(|row| row.name.eq_ignore_ascii_case(&plugin_name))
-                {
-                    return Ok(());
-                }
-                println!("Plugin '{}' not found.", shown(&plugin_name));
+                    .any(|row| row.name.eq_ignore_ascii_case(&plugin_name));
+                finish_missing_plugin_target(in_surface, &plugin_name);
                 return Ok(());
             };
             let manifest_path = target.join("plugin.yaml");
@@ -769,7 +682,10 @@ async fn handle_cli_plugins_with_registry(
                     println!("{}", shown(line));
                 }
             } else {
-                println!("Plugin '{}' has no plugin.yaml manifest.", shown(&plugin_name));
+                println!(
+                    "Plugin '{}' has no plugin.yaml manifest.",
+                    shown(&plugin_name)
+                );
             }
         }
         Some(other) => {
@@ -780,6 +696,98 @@ async fn handle_cli_plugins_with_registry(
         }
     }
     Ok(())
+}
+
+async fn finalize_staged_plugin_install(
+    staged: &StagedPlugin,
+    target: &Path,
+    repo_name: &str,
+    source_url: &str,
+    git_ref: Option<&str>,
+    allow_untrusted_git_host: bool,
+    strict_manifest_read: bool,
+) -> Result<(), hermes_core::AgentError> {
+    let manifest_path = staged.dir.join("plugin.yaml");
+    let manifest_content = if strict_manifest_read {
+        tokio::fs::read_to_string(&manifest_path)
+            .await
+            .map_err(|e| hermes_core::AgentError::Io(format!("Read error: {}", e)))?
+    } else {
+        tokio::fs::read_to_string(&manifest_path)
+            .await
+            .unwrap_or_default()
+    };
+    let manifest: serde_json::Value =
+        serde_yaml::from_str(&manifest_content).unwrap_or(serde_json::json!({}));
+
+    let p_name = manifest
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(repo_name);
+    let p_version = manifest
+        .get("version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    let p_desc = manifest
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if !check_staged_plugin_security(&staged.dir, allow_untrusted_git_host) {
+        return Ok(());
+    }
+
+    let commit = staged_commit(&staged.dir).await.ok();
+    place_plugin(staged, target)?;
+    println!("  ✓ Plugin installed successfully!");
+    println!("    Name:        {}", shown(p_name));
+    println!("    Version:     {}", shown(p_version));
+    println!("    Description: {}", shown(p_desc));
+    println!("    Path:        {}", target.display());
+    record_plugin_provenance(
+        target,
+        p_name,
+        Some(source_url),
+        false,
+        commit.as_deref(),
+        git_ref,
+    );
+    Ok(())
+}
+
+fn format_plugin_surface_version(version: &str) -> &str {
+    if version.trim().is_empty() {
+        "unknown"
+    } else {
+        version
+    }
+}
+
+fn finish_missing_plugin_target(in_surface: bool, plugin_name: &str) {
+    if in_surface {
+        return;
+    }
+    println!("Plugin '{}' not found.", shown(plugin_name));
+}
+
+fn check_staged_plugin_security(staged_dir: &Path, allow_untrusted_git_host: bool) -> bool {
+    let (suspicious, hard_block) = inspect_plugin_install(staged_dir);
+    if hard_block && !allow_untrusted_git_host {
+        println!("\n  ✗ High-risk install patterns detected — clone removed.");
+        for warning in &suspicious {
+            println!("    - {}", warning);
+        }
+        println!("\n  If you reviewed the code manually, re-run with --allow-untrusted-git-host.");
+        return false;
+    }
+    if !suspicious.is_empty() {
+        println!("\n  ⚠ Security warnings found ({}):", suspicious.len());
+        for warning in &suspicious {
+            println!("    - {}", warning);
+        }
+        println!("\n  Review the warnings above before enabling this plugin.");
+    }
+    true
 }
 
 /// Report a swap that failed. When the old folder could not be put back, its
@@ -808,7 +816,11 @@ fn plugin_git(cwd: &Path) -> tokio::process::Command {
     let mut git = tokio::process::Command::new("git");
     git.current_dir(cwd);
     for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+        if name
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
             git.env_remove(name);
         }
     }
@@ -850,8 +862,7 @@ pub async fn handle_cli_memory(
                 .map(str::trim)
                 .filter(|provider| !provider.is_empty())
                 .or_else(|| options.has_mem0_specific_options().then_some("mem0"));
-            if let Some(provider) = provider
-            {
+            if let Some(provider) = provider {
                 let target = provider.to_owned();
                 let result = tokio::task::spawn_blocking(move || {
                     setup_memory_provider_target(&target, &options)
@@ -859,7 +870,10 @@ pub async fn handle_cli_memory(
                 .await
                 .map_err(|error| AgentError::Io(format!("memory setup task failed: {error}")))??;
                 if result.dry_run {
-                    println!("Dry run complete; memory provider '{}' was not written.", provider);
+                    println!(
+                        "Dry run complete; memory provider '{}' was not written.",
+                        provider
+                    );
                     println!("  Config: {}", result.config_path.display());
                 } else {
                     println!("Configured memory provider '{}'.", provider);
@@ -996,6 +1010,6 @@ pub async fn handle_cli_memory(
 
 include!("command_cli_plugins_memory_mcp/mcp_commands.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_cli_plugins_memory_mcp_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_plugins_memory_mcp;

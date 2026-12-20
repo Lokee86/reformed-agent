@@ -1,3 +1,5 @@
+use super::*;
+
 impl Gateway {
     /// Create a new `Gateway` with the given session manager and config.
     pub fn new(
@@ -20,19 +22,21 @@ impl Gateway {
             streaming_handler: RwLock::new(None),
             streaming_handler_with_context: RwLock::new(None),
             session_rewind_handler: RwLock::new(None),
+            session_stop_continuation_handler: RwLock::new(None),
             runtime_state: RwLock::new(HashMap::new()),
-            default_model: RwLock::new(default_model),
+            default_model: Arc::new(RwLock::new(default_model)),
+            model_writer: Arc::new(tokio::sync::Mutex::new(())),
             tool_progress_modes: RwLock::new(BTreeMap::new()),
             usage_stats: RwLock::new(HashMap::new()),
             background_tasks: Arc::new(BackgroundTaskManager::new(8)),
             mcp_reload_generation: RwLock::new(0),
             hook_registry: RwLock::new(None),
+            decision_sink: RwLock::new(None),
             platform_access_policies: RwLock::new(HashMap::new()),
             fail_closed_default_warnings: RwLock::new(HashSet::new()),
             message_deduplicator: RwLock::new(MessageDeduplicator::default()),
             busy_sessions: Arc::new(RwLock::new(BusySessionCoordinator::default())),
             reply_records: std::sync::OnceLock::new(),
-            reply_writer_alive: std::sync::OnceLock::new(),
         }
     }
 
@@ -45,6 +49,23 @@ impl Gateway {
     pub fn with_browser_retirement(mut self, retirer: BrowserRetirer) -> Self {
         self.browser_retirer = Some(retirer);
         self
+    }
+
+    /// Attach an authoritative policy decision sink for fail-closed audit logging.
+    pub async fn set_decision_sink(&self, sink: hermes_core::authority::SharedDecisionSink) {
+        *self.decision_sink.write().await = Some(sink);
+    }
+
+    /// Emit an authoritative policy decision to the configured sink, if any.
+    pub(crate) async fn record_authority_decision(
+        &self,
+        decision: &hermes_core::authority::AuthorityDecision,
+    ) -> Result<(), String> {
+        let sink = self.decision_sink.read().await.clone();
+        match sink {
+            Some(sink) => sink.record(decision),
+            None => Ok(()),
+        }
     }
 
     /// Merge per-request runtime hints (HTTP API, webhooks) for the composed session key.
@@ -103,7 +124,7 @@ impl Gateway {
         self.effective_session_model(&key).await
     }
 
-    fn reaction_lifecycle_plan(
+    pub(super) fn reaction_lifecycle_plan(
         incoming: &IncomingMessage,
         access_policy: Option<&PlatformAccessPolicy>,
     ) -> Option<ReactionLifecyclePlan> {
@@ -184,6 +205,13 @@ impl Gateway {
         *self.session_rewind_handler.write().await = Some(handler);
     }
 
+    pub async fn set_session_stop_continuation_handler(
+        &self,
+        handler: SessionStopContinuationHandler,
+    ) {
+        *self.session_stop_continuation_handler.write().await = Some(handler);
+    }
+
     /// Attach gateway hook registry for emitting lifecycle/progress events.
     pub async fn set_hook_registry(&self, registry: Arc<HookRegistry>) {
         *self.hook_registry.write().await = Some(registry);
@@ -200,7 +228,10 @@ impl Gateway {
             .collect();
     }
 
-    async fn platform_access_policy(&self, platform: &str) -> Option<PlatformAccessPolicy> {
+    pub(super) async fn platform_access_policy(
+        &self,
+        platform: &str,
+    ) -> Option<PlatformAccessPolicy> {
         let key = platform.trim().to_ascii_lowercase();
         self.platform_access_policies
             .read()
@@ -232,7 +263,7 @@ impl Gateway {
         })
     }
 
-    async fn notify_finalized_session(
+    pub(super) async fn notify_finalized_session(
         registry: &HookRegistry,
         session_key: &str,
         session: Arc<Session>,
@@ -245,14 +276,19 @@ impl Gateway {
         registry.emit_finalized_session(&event, session).await;
     }
 
-    async fn emit_session_finalize(&self, session_key: &str, session: Arc<Session>, reason: &str) {
+    pub(super) async fn emit_session_finalize(
+        &self,
+        session_key: &str,
+        session: Arc<Session>,
+        reason: &str,
+    ) {
         let registry = self.hook_registry.read().await.clone();
         if let Some(registry) = registry {
             Self::notify_finalized_session(&registry, session_key, session, reason).await;
         }
     }
 
-    async fn run_admission_lifecycle(
+    pub(super) async fn run_admission_lifecycle(
         registry: &HookRegistry,
         incoming: &IncomingMessage,
         session_key: &str,
@@ -261,8 +297,13 @@ impl Gateway {
         let reason = match transition {
             SessionTransition::Created => "new",
             SessionTransition::PolicyReset(previous) => {
-                Self::notify_finalized_session(registry, session_key, Arc::from(previous), "auto_reset")
-                    .await;
+                Self::notify_finalized_session(
+                    registry,
+                    session_key,
+                    Arc::from(previous),
+                    "auto_reset",
+                )
+                .await;
                 "auto_reset"
             }
             SessionTransition::Existing => return,
@@ -281,7 +322,7 @@ impl Gateway {
             .await;
     }
 
-    async fn run_reset_lifecycle(
+    pub(super) async fn run_reset_lifecycle(
         registry: &HookRegistry,
         incoming: &IncomingMessage,
         session_key: &str,
@@ -290,35 +331,50 @@ impl Gateway {
     ) {
         if let Some(old_session) = old_session {
             let ended = Arc::new(old_session);
-            let event = HookEvent::new("session:end", serde_json::json!({
-                "platform": incoming.platform,
-                "chat_id": incoming.chat_id,
-                "user_id": incoming.user_id,
-                "session_id": session_key,
-                "logical_session_id": ended.id,
-            }));
+            let event = HookEvent::new(
+                "session:end",
+                serde_json::json!({
+                    "platform": incoming.platform,
+                    "chat_id": incoming.chat_id,
+                    "user_id": incoming.user_id,
+                    "session_id": session_key,
+                    "logical_session_id": ended.id,
+                }),
+            );
             registry.emit_finalized_session(&event, ended.clone()).await;
             Self::notify_finalized_session(registry, session_key, ended, "reset").await;
         } else {
-            registry.emit(&HookEvent::new("session:start", serde_json::json!({
-                "platform": incoming.platform,
-                "chat_id": incoming.chat_id,
-                "user_id": incoming.user_id,
-                "session_id": session_key,
-                "reason": "new",
-            }))).await;
+            registry
+                .emit(&HookEvent::new(
+                    "session:start",
+                    serde_json::json!({
+                        "platform": incoming.platform,
+                        "chat_id": incoming.chat_id,
+                        "user_id": incoming.user_id,
+                        "session_id": session_key,
+                        "reason": "new",
+                    }),
+                ))
+                .await;
         }
-        registry.emit(&HookEvent::new("session:reset", serde_json::json!({
-            "platform": incoming.platform,
-            "chat_id": incoming.chat_id,
-            "user_id": incoming.user_id,
-            "session_id": session_key,
-            "logical_session_id": reset_session.id,
-        }))).await;
-        registry.emit(&HookEvent::new(
-            "on_session_reset",
-            Self::session_lifecycle_context(session_key, &reset_session, "reset"),
-        )).await;
+        registry
+            .emit(&HookEvent::new(
+                "session:reset",
+                serde_json::json!({
+                    "platform": incoming.platform,
+                    "chat_id": incoming.chat_id,
+                    "user_id": incoming.user_id,
+                    "session_id": session_key,
+                    "logical_session_id": reset_session.id,
+                }),
+            ))
+            .await;
+        registry
+            .emit(&HookEvent::new(
+                "on_session_reset",
+                Self::session_lifecycle_context(session_key, &reset_session, "reset"),
+            ))
+            .await;
     }
 
     async fn finalize_active_sessions(&self, reason: &str) -> usize {
@@ -332,7 +388,7 @@ impl Gateway {
         count
     }
 
-    fn busy_input_mode(&self) -> BusyInputMode {
+    pub(super) fn busy_input_mode(&self) -> BusyInputMode {
         match self.config.display.normalized_busy_input_mode() {
             "queue" => BusyInputMode::Queue,
             "steer" => BusyInputMode::Steer,
@@ -340,7 +396,18 @@ impl Gateway {
         }
     }
 
-    fn incoming_to_busy_event(incoming: &IncomingMessage, text: impl Into<String>) -> MessageEvent {
+    pub(super) fn incoming_to_busy_event(
+        incoming: &IncomingMessage,
+        text: impl Into<String>,
+    ) -> MessageEvent {
+        Self::incoming_to_busy_event_with_sender(incoming, text, IncomingSender::human())
+    }
+
+    pub(super) fn incoming_to_busy_event_with_sender(
+        incoming: &IncomingMessage,
+        text: impl Into<String>,
+        sender: IncomingSender,
+    ) -> MessageEvent {
         let mut source = SessionSource::new(
             &incoming.platform,
             &incoming.chat_id,
@@ -358,11 +425,23 @@ impl Gateway {
         let mut event = MessageEvent::text(text, source);
         event.message_id = incoming.message_id.clone();
         event.message_type = MessageType::Text;
+        if sender.is_bot {
+            event
+                .metadata
+                .insert("sender_is_bot".to_string(), serde_json::Value::Bool(true));
+        }
         event
     }
 
-    fn busy_event_to_incoming(event: MessageEvent) -> IncomingMessage {
-        IncomingMessage {
+    pub(super) fn busy_event_to_incoming_with_sender(
+        event: MessageEvent,
+    ) -> (IncomingMessage, IncomingSender) {
+        let is_bot = event
+            .metadata
+            .get("sender_is_bot")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let incoming = IncomingMessage {
             platform: event.source.platform,
             chat_id: event.source.chat_id,
             user_id: event
@@ -373,7 +452,8 @@ impl Gateway {
             message_id: event.message_id,
             thread_id: event.source.thread_id,
             is_dm: event.source.chat_type.eq_ignore_ascii_case("dm"),
-        }
+        };
+        (incoming, IncomingSender { is_bot })
     }
 
     /// Register a platform adapter under the given name.

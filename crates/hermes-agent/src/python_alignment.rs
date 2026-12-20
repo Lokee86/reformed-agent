@@ -112,10 +112,8 @@ pub fn inject_budget_pressure_into_last_tool_result(
     };
     if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&last.content) {
         map.insert("_budget_warning".to_string(), Value::String(w.to_string()));
-        if let Ok(s) = serde_json::to_string(&map) {
-            last.content = s;
-            return;
-        }
+        last.content = serde_json::to_string(&map).expect("valid JSON object");
+        return;
     }
     last.content = format!("{}\n\n{}", last.content, w);
 }
@@ -273,5 +271,16 @@ mod tests {
         );
         let v: serde_json::Value = serde_json::from_str(&results[0].content).unwrap();
         assert!(v["_budget_warning"].as_str().unwrap().contains("BUDGET"));
+
+        let mut empty_tool = Message::tool_result("tc2", "");
+        empty_tool.content = None;
+        let mut msgs = [
+            empty_tool,
+            Message::tool_result("tc3", r#"{"note":"[BUDGET: Iteration 1/2. 1 left.]"}"#),
+        ];
+        strip_budget_warnings_from_messages(&mut msgs);
+        assert!(msgs[0].content.is_none());
+        assert_eq!(msgs[1].content.as_deref(), Some(r#"{"note":""}"#));
+        assert!(!looks_like_codex_intermediate_ack("check file", "", false));
     }
 }

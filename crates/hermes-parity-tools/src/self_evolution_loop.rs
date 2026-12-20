@@ -74,11 +74,7 @@ fn run_slim(command: &str, repo_root: &Path) -> Result<(bool, Py), String> {
     let mut report_payload: Option<Py> = None;
     if let Some(raw_path) = report_path_raw {
         let candidate = py::expanduser(&raw_path)?;
-        let resolved = if candidate.is_absolute() {
-            resolve_argument(&candidate)?
-        } else {
-            resolve_argument(&repo_root.join(candidate))?
-        };
+        let resolved = resolve_argument(&repo_root.join(candidate))?;
         report_path = py::path_str(&resolved);
         if resolved.exists() {
             report_payload = read_json_dict(&resolved);
@@ -279,8 +275,33 @@ pub fn run(args: SelfEvolutionLoopArgs) -> Result<i32, String> {
     write_json_pretty(&report_path, &report, false)?;
     report.set("report_path", Py::from(py::path_str(&report_path)));
 
-    if args.json {
-        println!("{}", py::dumps(&report, Some(2), false));
+    print_loop_output(
+        args.json,
+        ok,
+        passed,
+        total,
+        intelligence_index,
+        &report,
+        &report_path,
+        &recommendations,
+    );
+
+    Ok(i32::from(!ok))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn print_loop_output(
+    json: bool,
+    ok: bool,
+    passed: usize,
+    total: usize,
+    intelligence_index: f64,
+    report: &Py,
+    report_path: &Path,
+    recommendations: &[LoopRecommendation],
+) {
+    if json {
+        println!("{}", py::dumps(report, Some(2), false));
     } else {
         let status = if ok { "PASSED" } else { "FAILED" };
         println!(
@@ -289,15 +310,24 @@ pub fn run(args: SelfEvolutionLoopArgs) -> Result<i32, String> {
         );
         println!(
             "[self-evolution-loop] Report: {}",
-            py::path_str(&report_path)
+            py::path_str(report_path)
         );
         if !recommendations.is_empty() {
             println!("[self-evolution-loop] Recommendations:");
-            for rec in &recommendations {
+            for rec in recommendations {
                 println!("- [{}] {} :: {}", rec.severity, rec.title, rec.command);
             }
         }
     }
+}
 
-    Ok(i32::from(!ok))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn print_loop_output_handles_empty_recommendations() {
+        let empty = Py::dict::<&str>([]);
+        print_loop_output(false, true, 1, 1, 100.0, &empty, Path::new("r.json"), &[]);
+    }
 }

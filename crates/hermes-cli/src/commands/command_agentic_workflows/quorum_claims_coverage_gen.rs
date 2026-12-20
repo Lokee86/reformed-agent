@@ -13,13 +13,8 @@ fn swarm_mode_defaults_to_concurrent() {
 #[test]
 fn swarm_mode_recognizes_sequential_and_graph_aliases() {
     for input in ["sequential", " SeQuEnCe "] {
-        assert!(
-            matches!(
-                parse_swarm_mode(Some(input)),
-                SwarmExecutionMode::Sequential
-            ),
-            "expected sequential mode for {input:?}"
-        );
+        let mode = parse_swarm_mode(Some(input));
+        assert!(matches!(mode, SwarmExecutionMode::Sequential));
     }
 
     for input in ["graph", " DAG "] {

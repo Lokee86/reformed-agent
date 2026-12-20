@@ -31,6 +31,20 @@ pub(crate) struct SourceDir {
     path: PathBuf,
 }
 
+pub(crate) fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 impl SourceDir {
     /// Opens the folder `path`, following it when it is a link: the root of
     /// a read is a folder the user named or their own.
@@ -80,11 +94,7 @@ impl SourceDir {
                 Err(err) => return Err(err.into()),
             }
             #[cfg(test)]
-            tests::BETWEEN.with(|between| {
-                if let Some(between) = &*between.borrow() {
-                    between(name);
-                }
-            });
+            tests::before_open(name);
             let flags = OFlags::RDONLY
                 | OFlags::NOFOLLOW
                 | OFlags::NONBLOCK
@@ -115,17 +125,14 @@ impl SourceDir {
                 Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
                 Err(err) => return Err(err),
             };
-            Ok(Some(if meta.file_type().is_symlink() {
+            #[cfg(test)]
+            tests::before_open(name);
+            Ok(Some(if is_symlink_or_reparse(&meta) {
                 Entry::Link
             } else if meta.is_dir() {
                 Entry::Dir(Self { path })
-            } else if meta.is_file() {
-                Entry::File(File::open(&path).map_err(|err| match err.kind() {
-                    io::ErrorKind::NotFound => gone(),
-                    _ => err,
-                })?)
             } else {
-                Entry::Other
+                open_file_entry(&path, &meta)?
             }))
         }
     }
@@ -153,6 +160,20 @@ impl SourceDir {
         names.sort();
         Ok(names)
     }
+}
+
+/// The path-based fallback must never open a socket, FIFO or device.
+#[cfg(any(not(unix), test))]
+fn open_file_entry(path: &Path, meta: &std::fs::Metadata) -> io::Result<Entry> {
+    if !meta.is_file() {
+        return Ok(Entry::Other);
+    }
+    File::open(path)
+        .map(Entry::File)
+        .map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => gone(),
+            _ => err,
+        })
 }
 
 /// An entry that went away between its classing and its open. Not of kind
@@ -274,7 +295,7 @@ impl Tree {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use std::cell::RefCell;
@@ -285,6 +306,48 @@ pub(crate) mod tests {
         /// Runs between an entry's classing and its open, so a test can
         /// change the entry in between.
         pub(crate) static BETWEEN: RefCell<Hook> = RefCell::new(None);
+    }
+
+    pub(super) fn before_open(name: &OsStr) {
+        BETWEEN.with(|between| {
+            if let Some(between) = &*between.borrow() {
+                between(name);
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn make_junction(link: &Path, target: &Path) {
+        use hermes_core::subprocess::CommandNoWindowExt;
+        let status = std::process::Command::new("cmd")
+            .suppress_windows_console()
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed: {status}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn junctions_are_links_and_unreadable_entries_are_errors() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        make_junction(&tmp.path().join("link"), &folder);
+        let dir = SourceDir::open(tmp.path()).unwrap();
+        assert!(matches!(dir.entry("link").unwrap(), Some(Entry::Link)));
+        assert!(dir.entry("bad\0name").is_err());
+
+        let file = tmp.path().join("busy");
+        std::fs::write(&file, "busy").unwrap();
+        assert!(SourceDir::open(&file).is_err());
+        let _locked = File::options().read(true).share_mode(0).open(file).unwrap();
+        assert!(dir.entry("busy").is_err());
     }
 
     #[test]
@@ -305,5 +368,81 @@ pub(crate) mod tests {
             .expect("an entry gone before its open was taken for none");
         assert_ne!(err.kind(), io::ErrorKind::NotFound, "{err}");
         assert!(dir.entry("SKILL.md").unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_based_open_skips_sockets_and_reports_vanished_files() {
+        use std::os::{fd::OwnedFd, unix::net::UnixDatagram};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("regular");
+        let socket = UnixDatagram::unbound().unwrap();
+        let meta = File::from(OwnedFd::from(socket)).metadata().unwrap();
+        assert!(matches!(open_file_entry(&path, &meta), Ok(Entry::Other)));
+
+        std::fs::write(&path, "contents").unwrap();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        let entry = open_file_entry(&path, &meta).unwrap();
+        assert!(
+            matches!(entry, Entry::File(ref file) if io::read_to_string(file).unwrap() == "contents")
+        );
+        std::fs::remove_file(&path).unwrap();
+        assert!(
+            matches!(open_file_entry(&path, &meta), Err(e) if e.kind() == io::ErrorKind::Other)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn socket_or_fifo_swapped_in_between_class_and_open_becomes_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = SourceDir::open(tmp.path()).unwrap();
+
+        let sock = tmp.path().join("swapped.sock");
+        std::fs::write(&sock, "regular").unwrap();
+        let sock_path = sock.clone();
+        let listener = std::cell::RefCell::new(None);
+        BETWEEN.with(|between| {
+            *between.borrow_mut() = Some(Box::new(move |_: &OsStr| {
+                let _ = std::fs::remove_file(&sock_path);
+                let _ = listener
+                    .borrow_mut()
+                    .insert(std::os::unix::net::UnixListener::bind(&sock_path).ok());
+            }))
+        });
+        let sock_entry = dir.entry("swapped.sock").unwrap();
+        BETWEEN.with(|between| *between.borrow_mut() = None);
+        assert!(matches!(sock_entry, Some(Entry::Other)));
+
+        let fifo = tmp.path().join("swapped.fifo");
+        std::fs::write(&fifo, "regular").unwrap();
+        let fifo_path = fifo.clone();
+        BETWEEN.with(|between| {
+            *between.borrow_mut() = Some(Box::new(move |_: &OsStr| {
+                let _ = std::fs::remove_file(&fifo_path);
+                let _ = std::process::Command::new("mkfifo")
+                    .arg(&fifo_path)
+                    .status();
+            }))
+        });
+        let fifo_entry = dir.entry("swapped.fifo").unwrap();
+        BETWEEN.with(|between| *between.borrow_mut() = None);
+        assert!(matches!(fifo_entry, Some(Entry::Other)));
+
+        let link = tmp.path().join("swapped.link");
+        let target = tmp.path().join("target.txt");
+        std::fs::write(&target, "target").unwrap();
+        std::fs::write(&link, "regular").unwrap();
+        let link_path = link.clone();
+        BETWEEN.with(|between| {
+            *between.borrow_mut() = Some(Box::new(move |_: &OsStr| {
+                let _ = std::fs::remove_file(&link_path);
+                let _ = std::os::unix::fs::symlink(&target, &link_path);
+            }))
+        });
+        let link_entry = dir.entry("swapped.link").unwrap();
+        BETWEEN.with(|between| *between.borrow_mut() = None);
+        assert!(matches!(link_entry, Some(Entry::Link)));
     }
 }

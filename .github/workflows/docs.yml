@@ -1,0 +1,84 @@
+name: Docs
+
+# Builds the documentation site in website/. A pull request only builds it; a
+# push to main or a manual run on main also deploys it to GitHub Pages. The
+# prebuild step copies scripts/install.sh and install.ps1 into the site with
+# their SHA-256 files. No npm cache is restored, so nothing another workflow
+# cached can reach the published site.
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - .github/workflows/docs.yml
+      - website/**
+      - scripts/install.sh
+      - scripts/install.ps1
+      - crates/hermes-parity-tools/**
+      - skills/**
+      - optional-skills/**
+  pull_request:
+    paths:
+      - .github/workflows/docs.yml
+      - website/**
+      - scripts/install.sh
+      - scripts/install.ps1
+      - crates/hermes-parity-tools/**
+      - skills/**
+      - optional-skills/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - name: Install dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check site types
+        run: npm run typecheck
+      # onBrokenLinks and onBrokenMarkdownLinks are 'throw', so a broken link fails the build.
+      - name: Build
+        run: npm run build
+      - name: Upload the site
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: website/build
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

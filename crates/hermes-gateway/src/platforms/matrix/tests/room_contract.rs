@@ -444,6 +444,124 @@ async fn decrypt_bridge_reports_process_output_and_timeout_errors() {
     );
 }
 
+#[test]
+fn decrypt_bridge_pipe_helpers_propagate_io_errors_and_timeouts() {
+    struct ScriptedReader(std::collections::VecDeque<std::io::Result<Vec<u8>>>);
+    impl std::io::Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.pop_front() {
+                Some(Ok(bytes)) => {
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    Ok(n)
+                }
+                Some(Err(err)) => Err(err),
+                None => Ok(0),
+            }
+        }
+    }
+
+    struct ScriptedWriter {
+        written: Arc<Mutex<Vec<u8>>>,
+        fail_write: bool,
+        fail_flush: bool,
+    }
+    impl std::io::Write for ScriptedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail_write {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "write boom",
+                ));
+            }
+            self.written.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            if self.fail_flush {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "flush boom",
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    let timeout = Duration::from_secs(1);
+
+    let (buf, done, handle) =
+        MatrixAdapter::spawn_pipe_reader(ScriptedReader(std::collections::VecDeque::from([
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "retry",
+            )),
+            Ok(b"hello ".to_vec()),
+            Ok(b"world".to_vec()),
+        ])));
+    MatrixAdapter::recv_io_result(&done, "read stdout", timeout).unwrap();
+    handle.join().unwrap();
+    assert_eq!(*buf.lock().unwrap(), b"hello world");
+
+    let (_, err_done, err_handle) = MatrixAdapter::spawn_pipe_reader(ScriptedReader(
+        std::collections::VecDeque::from([Err(std::io::Error::other("pipe broken"))]),
+    ));
+    let read_err = MatrixAdapter::recv_io_result(&err_done, "read stderr", timeout).unwrap_err();
+    err_handle.join().unwrap();
+    assert!(read_err.contains("read stderr: pipe broken"), "{read_err}");
+
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let (ok_stdin, ok_handle) = MatrixAdapter::spawn_stdin_writer(
+        ScriptedWriter {
+            written: Arc::clone(&written),
+            fail_write: false,
+            fail_flush: false,
+        },
+        b"payload".to_vec(),
+    );
+    MatrixAdapter::recv_io_result(&ok_stdin, "stdin", timeout).unwrap();
+    ok_handle.join().unwrap();
+    assert_eq!(*written.lock().unwrap(), b"payload");
+
+    let (write_err_rx, write_err_handle) = MatrixAdapter::spawn_stdin_writer(
+        ScriptedWriter {
+            written: Arc::new(Mutex::new(Vec::new())),
+            fail_write: true,
+            fail_flush: false,
+        },
+        b"payload".to_vec(),
+    );
+    let write_err = MatrixAdapter::recv_io_result(&write_err_rx, "stdin", timeout).unwrap_err();
+    write_err_handle.join().unwrap();
+    assert!(
+        write_err.contains("write stdin failed: write boom"),
+        "{write_err}"
+    );
+
+    let (flush_err_rx, flush_err_handle) = MatrixAdapter::spawn_stdin_writer(
+        ScriptedWriter {
+            written: Arc::new(Mutex::new(Vec::new())),
+            fail_write: false,
+            fail_flush: true,
+        },
+        b"payload".to_vec(),
+    );
+    let flush_err = MatrixAdapter::recv_io_result(&flush_err_rx, "stdin", timeout).unwrap_err();
+    flush_err_handle.join().unwrap();
+    assert!(
+        flush_err.contains("flush stdin failed: flush boom"),
+        "{flush_err}"
+    );
+
+    let (_tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let timeout_err =
+        MatrixAdapter::recv_io_result(&rx, "stdin", Duration::from_millis(1)).unwrap_err();
+    assert!(
+        timeout_err.contains("stdin did not finish:"),
+        "{timeout_err}"
+    );
+}
+
 #[tokio::test]
 async fn room_management_preserves_membership_and_names_across_loopback_requests() {
     let server = MockServer::start().await;

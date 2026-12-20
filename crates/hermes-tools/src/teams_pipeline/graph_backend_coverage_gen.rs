@@ -77,13 +77,15 @@ mod teams_pipeline {
                             default_authority,
                             default_base,
                         ),
-                        "credentials" => (
-                            None,
-                            "test-scope",
-                            "https://identity.example.invalid",
-                            "https://graph.example.invalid/beta",
-                        ),
-                        _ => panic!("unknown environment fixture: {case}"),
+                        _ => {
+                            assert_eq!(case, "credentials");
+                            (
+                                None,
+                                "test-scope",
+                                "https://identity.example.invalid",
+                                "https://graph.example.invalid/beta",
+                            )
+                        }
                     };
                     let has_credentials = case == "credentials";
                     assert_eq!(client.base_url, base);
@@ -108,7 +110,40 @@ mod teams_pipeline {
                 let executable = std::env::current_exe().unwrap();
                 let qualified_name = concat!(module_path!(), "::graph_environment_configuration");
                 let (_, test_name) = qualified_name.split_once("::").unwrap();
-                for case in ["missing", "legacy", "primary", "credentials"] {
+                for (case, envs) in [
+                    (
+                        "missing",
+                        &[
+                            ("MSGRAPH_TENANT_ID", "tenant"),
+                            ("MSGRAPH_CLIENT_ID", "client"),
+                        ][..],
+                    ),
+                    (
+                        "legacy",
+                        &[
+                            ("MSGRAPH_ACCESS_TOKEN", ""),
+                            ("TEAMS_GRAPH_ACCESS_TOKEN", "legacy-token"),
+                        ][..],
+                    ),
+                    (
+                        "primary",
+                        &[
+                            ("MSGRAPH_ACCESS_TOKEN", "primary-token"),
+                            ("TEAMS_GRAPH_ACCESS_TOKEN", "legacy-token"),
+                        ][..],
+                    ),
+                    (
+                        "credentials",
+                        &[
+                            ("MSGRAPH_TENANT_ID", "tenant"),
+                            ("MSGRAPH_CLIENT_ID", "client"),
+                            ("MSGRAPH_CLIENT_SECRET", "secret"),
+                            ("MSGRAPH_SCOPE", "test-scope"),
+                            ("MSGRAPH_AUTHORITY_URL", "https://identity.example.invalid"),
+                            ("MSGRAPH_BASE_URL", "https://graph.example.invalid/beta"),
+                        ][..],
+                    ),
+                ] {
                     let mut command = std::process::Command::new(&executable);
                     command
                         .args(["--exact", test_name])
@@ -118,40 +153,16 @@ mod teams_pipeline {
                     for key in GRAPH_KEYS {
                         command.env_remove(key);
                     }
-                    match case {
-                        "missing" => {
-                            command
-                                .env("MSGRAPH_TENANT_ID", "tenant")
-                                .env("MSGRAPH_CLIENT_ID", "client");
-                        }
-                        "legacy" => {
-                            command
-                                .env("MSGRAPH_ACCESS_TOKEN", "")
-                                .env("TEAMS_GRAPH_ACCESS_TOKEN", "legacy-token");
-                        }
-                        "primary" => {
-                            command
-                                .env("MSGRAPH_ACCESS_TOKEN", "primary-token")
-                                .env("TEAMS_GRAPH_ACCESS_TOKEN", "legacy-token");
-                        }
-                        "credentials" => {
-                            command
-                                .env("MSGRAPH_TENANT_ID", "tenant")
-                                .env("MSGRAPH_CLIENT_ID", "client")
-                                .env("MSGRAPH_CLIENT_SECRET", "secret")
-                                .env("MSGRAPH_SCOPE", "test-scope")
-                                .env("MSGRAPH_AUTHORITY_URL", "https://identity.example.invalid")
-                                .env("MSGRAPH_BASE_URL", "https://graph.example.invalid/beta");
-                        }
-                        _ => unreachable!(),
+                    for &(k, v) in envs {
+                        command.env(k, v);
                     }
 
                     let output = command.output().unwrap();
                     let stdout = String::from_utf8_lossy(&output.stdout);
+                    let stderr = String::from_utf8_lossy(&output.stderr);
                     assert!(
                         output.status.success() && stdout.contains("1 passed"),
-                        "{case}: {stdout}\n{}",
-                        String::from_utf8_lossy(&output.stderr)
+                        "{case}: {stdout}\n{stderr}"
                     );
                 }
             }

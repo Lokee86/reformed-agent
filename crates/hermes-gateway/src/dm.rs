@@ -419,11 +419,10 @@ impl DmManager {
             if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
                 continue;
             }
-            let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            let Some(raw_key) = file_name
-                .strip_prefix("lid-mapping-")
+            let Some(raw_key) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix("lid-mapping-"))
                 .and_then(|s| s.strip_suffix(".json"))
             else {
                 continue;
@@ -573,11 +572,10 @@ mod tests {
     async fn dm_manager_pair_behavior() {
         let dm = DmManager::with_pair_behavior();
         let decision = dm.handle_dm("unknown_user", "telegram").await;
-        let DmDecision::Pair { message } = decision else {
-            panic!("expected pairing decision");
-        };
-        let message = message.expect("pairing message");
-        assert!(message.contains("pairing code"));
+        assert!(matches!(
+            decision,
+            DmDecision::Pair { message: Some(ref message) } if message.contains("pairing code")
+        ));
     }
 
     #[tokio::test]
@@ -648,16 +646,49 @@ mod tests {
     async fn dm_manager_rate_limited_pairing_gets_no_response() {
         let dm = DmManager::with_pair_behavior();
         let first = dm.handle_dm("15551234567@s.whatsapp.net", "whatsapp").await;
-        let DmDecision::Pair { message } = first else {
-            panic!("expected pairing decision");
-        };
-        assert!(message.expect("pairing message").contains("pairing code"));
+        assert!(matches!(
+            first,
+            DmDecision::Pair { message: Some(ref message) } if message.contains("pairing code")
+        ));
 
         dm.record_pairing_rate_limit("whatsapp", "15551234567@s.whatsapp.net");
         assert_eq!(
             dm.handle_dm("15551234567@s.whatsapp.net", "whatsapp").await,
             DmDecision::Deny
         );
+    }
+
+    #[test]
+    fn dm_manager_variants_admins_counts_and_lid_loader_edges() {
+        let mut dm = DmManager::with_ignore_behavior();
+        dm.authorize_user("   ");
+        dm.authorize_user("+15551234567");
+        assert_eq!(dm.authorized_user_count(), 2);
+        assert!(!dm.is_authorized("other"));
+        assert!(dm.is_authorized_for_platform("whatsapp", "15551234567@s.whatsapp.net"));
+        assert!(dm.is_authorized_for_platform("whatsapp", "+15551234567@lid"));
+        assert!(!dm.is_authorized_source("telegram", "nope", "   ", false));
+
+        dm.add_user_alias_for_platform("whatsapp", "", "a");
+        dm.add_user_alias_for_platform("telegram", "@", "bob");
+        dm.add_admin("adm1");
+        dm.add_admin_for_platform("telegram", "adm2");
+        assert_eq!(dm.admin_user_count(), 1);
+        assert!(dm.is_authorized_for_platform("telegram", "adm2"));
+        dm.remove_admin("adm1");
+        assert_eq!(dm.admin_user_count(), 0);
+        dm.record_pairing_rate_limit("", "u1");
+        dm.record_pairing_rate_limit("telegram", "   ");
+
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(dm.load_whatsapp_lid_mappings_from_home(tmp.path()), 0);
+        let session_dir = tmp.path().join("whatsapp").join("session");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        std::fs::write(session_dir.join("ignore.txt"), "x").unwrap();
+        std::fs::write(session_dir.join("other.json"), "\"x\"").unwrap();
+        std::fs::create_dir_all(session_dir.join("lid-mapping-dir.json")).unwrap();
+        std::fs::write(session_dir.join("lid-mapping-bad.json"), "{}").unwrap();
+        assert_eq!(dm.load_whatsapp_lid_mappings_from_home(tmp.path()), 0);
     }
 
     #[test]
@@ -675,5 +706,16 @@ mod tests {
         let deny = DmDecision::Deny;
         let json = serde_json::to_string(&deny).unwrap();
         assert!(json.contains("deny"));
+    }
+
+    #[test]
+    fn whatsapp_non_numeric_variants_and_blank_chat_match() {
+        let variants = DmManager::user_variants_for_platform("whatsapp", "alice@s.whatsapp.net");
+        assert!(variants.contains("alice"));
+        let empty_base = DmManager::user_variants_for_platform("whatsapp", "@lid");
+        assert!(empty_base.contains("@lid"));
+
+        let set: HashSet<String> = ["*".to_string()].into_iter().collect();
+        assert!(!DmManager::chat_matches_any("   ", &set));
     }
 }

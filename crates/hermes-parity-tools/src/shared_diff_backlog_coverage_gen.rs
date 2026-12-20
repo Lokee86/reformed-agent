@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
-use std::{env, process::Command};
+use std::env;
+use std::ffi::OsStr;
 
 fn fixture_entry<'a>(path: &'a str, classification: &str, source: Option<&'a Py>) -> Entry<'a> {
     Entry {
@@ -277,33 +278,19 @@ fn run_validates_registry_and_writes_reports_using_only_local_git() {
 
     // Isolate Git's configuration without changing the environment of other tests.
     let home = tempfile::tempdir().unwrap();
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let name = format!("{module}::run_validates_registry_and_writes_reports_using_only_local_git");
-    let mut child = Command::new(env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
-    for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            child.env_remove(key);
-        }
-    }
-    let output = child
-        .args(["--exact", &name, "--nocapture"])
-        .env(ISOLATED, "1")
-        .env("HOME", home.path())
-        .env("USERPROFILE", home.path())
-        .env("XDG_CONFIG_HOME", home.path())
-        .env("GIT_CONFIG_GLOBAL", home.path().join("gitconfig"))
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_ALLOW_PROTOCOL", "file")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .unwrap();
+    let output = crate::script_helpers::rerun_test_isolated(
+        module_path!(),
+        "run_validates_registry_and_writes_reports_using_only_local_git",
+        home.path(),
+        &[
+            (ISOLATED, OsStr::new("1")),
+            ("GIT_ALLOW_PROTOCOL", OsStr::new("file")),
+            ("GIT_TERMINAL_PROMPT", OsStr::new("0")),
+        ],
+    );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains("\"total_shared_different\""), "{stdout}");
 }
 
@@ -407,9 +394,7 @@ fn check_run_with_local_repositories() {
     }
     let malformed = "{";
     fs::write(&registry, malformed).unwrap();
-    let Err(parse_error) = py::loads(malformed) else {
-        panic!("fixture should not parse");
-    };
+    let parse_error = py::loads(malformed).expect_err("fixture should not parse");
     assert_eq!(run(args(true)).unwrap_err(), parse_error);
 
     let mut directory_input = args(true);

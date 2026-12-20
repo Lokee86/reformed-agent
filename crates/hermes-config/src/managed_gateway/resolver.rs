@@ -51,9 +51,6 @@ fn resolve_managed_tool_gateway_with_token(
     }
 
     let token = token_reader_fn(opts.token_reader)?;
-    if token.is_empty() {
-        return None;
-    }
 
     Some(ManagedToolGatewayConfig {
         vendor: vendor.to_string(),
@@ -90,12 +87,18 @@ mod tests {
         original_domain: Option<String>,
         original_scheme: Option<String>,
         original_vendor: Option<String>,
-        _g: std::sync::MutexGuard<'static, ()>,
+        _g: Option<std::sync::MutexGuard<'static, ()>>,
     }
 
     impl Guard {
         fn new(payload: Option<&serde_json::Value>) -> Self {
-            let g = test_lock::lock();
+            Self::with_guard(payload, Some(test_lock::lock()))
+        }
+
+        fn with_guard(
+            payload: Option<&serde_json::Value>,
+            _g: Option<std::sync::MutexGuard<'static, ()>>,
+        ) -> Self {
             let tmp = tempfile::tempdir().unwrap();
             let original_home = std::env::var("HERMES_HOME").ok();
             let original_auth_file = std::env::var("HERMES_AUTH_FILE").ok();
@@ -127,7 +130,7 @@ mod tests {
                 original_domain,
                 original_scheme,
                 original_vendor,
-                _g: g,
+                _g,
             }
         }
     }
@@ -230,14 +233,17 @@ mod tests {
         assert_eq!(cfg.gateway_origin, "https://test.local/firecrawl");
     }
 
+    struct CountingReader(std::sync::atomic::AtomicUsize);
+    impl TokenReader for CountingReader {
+        fn refresh(&self, _: i64) -> Option<String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some("refreshed".into())
+        }
+    }
+
     #[test]
     fn injected_token_reader_used_when_disk_token_expiring() {
-        struct StubReader;
-        impl TokenReader for StubReader {
-            fn refresh(&self, _: i64) -> Option<String> {
-                Some("refreshed".into())
-            }
-        }
+        let reader = CountingReader(std::sync::atomic::AtomicUsize::new(0));
         let payload = json!({
             "providers": {"nous": {
                 "access_token": "stale",
@@ -248,10 +254,17 @@ mod tests {
         std::env::set_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
         let opts = ResolveOptions {
             gateway_builder: None,
-            token_reader: Some(&StubReader),
+            token_reader: Some(&reader),
         };
         let cfg = resolve_managed_tool_gateway("firecrawl", opts).unwrap();
         assert_eq!(cfg.nous_user_token, "refreshed");
+        assert_eq!(reader.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        drop(Guard::with_guard(None, None));
+        assert_eq!(
+            std::env::var("HERMES_ENABLE_NOUS_MANAGED_TOOLS").as_deref(),
+            Ok("1")
+        );
     }
 
     #[test]
@@ -272,12 +285,7 @@ mod tests {
 
     #[test]
     fn is_ready_peeks_expired_cached_token_without_refreshing() {
-        struct PanickingReader;
-        impl TokenReader for PanickingReader {
-            fn refresh(&self, _: i64) -> Option<String> {
-                panic!("availability checks must not refresh Nous OAuth tokens");
-            }
-        }
+        let reader = CountingReader(std::sync::atomic::AtomicUsize::new(0));
 
         let payload = json!({
             "providers": {"nous": {
@@ -289,9 +297,10 @@ mod tests {
         std::env::set_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
         let opts = ResolveOptions {
             gateway_builder: None,
-            token_reader: Some(&PanickingReader),
+            token_reader: Some(&reader),
         };
         assert!(is_managed_tool_gateway_ready("firecrawl", opts));
+        assert_eq!(reader.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! thinking, step completion, message streaming) to ACP session update
 //! notifications.
 
+use hermes_core::sync::MutexExt;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -589,6 +590,8 @@ pub fn plan_entries_from_todo_result(result: Option<&str>) -> Option<Vec<PlanEnt
 // ToolCallIdTracker
 // ---------------------------------------------------------------------------
 
+const MAX_TOOL_CALL_IDS_PER_TOOL: usize = 1024;
+
 /// Tracks tool call IDs per tool name using a FIFO queue.
 #[derive(Debug, Default)]
 pub struct ToolCallIdTracker {
@@ -603,12 +606,13 @@ impl ToolCallIdTracker {
 
     /// Generate a new tool call ID and enqueue it for the given tool name.
     pub fn push(&mut self, tool_name: &str) -> String {
-        self.counter += 1;
+        self.counter = self.counter.wrapping_add(1);
         let id = format!("tc_{:08x}", self.counter);
-        self.queues
-            .entry(tool_name.to_string())
-            .or_default()
-            .push_back(id.clone());
+        let queue = self.queues.entry(tool_name.to_string()).or_default();
+        if queue.len() >= MAX_TOOL_CALL_IDS_PER_TOOL {
+            queue.pop_front();
+        }
+        queue.push_back(id.clone());
         id
     }
 
@@ -645,7 +649,7 @@ impl EventSink {
 
     pub fn push(&self, event: AcpEvent) {
         {
-            let mut events = self.events.lock().unwrap();
+            let mut events = self.events.lock_or_recover();
             events.push_back(event);
             while events.len() > self.max_events {
                 events.pop_front();
@@ -661,31 +665,24 @@ impl EventSink {
     }
 
     pub fn drain_all(&self) -> Vec<AcpEvent> {
-        let mut events = self.events.lock().unwrap();
+        let mut events = self.events.lock_or_recover();
         events.drain(..).collect()
     }
 
     pub fn drain_for_session(&self, session_id: &str) -> Vec<AcpEvent> {
-        let mut events = self.events.lock().unwrap();
-        let mut remaining = VecDeque::new();
-        let mut result = Vec::new();
-        for event in events.drain(..) {
-            if event.session_id == session_id {
-                result.push(event);
-            } else {
-                remaining.push_back(event);
-            }
-        }
-        *events = remaining;
+        let mut events = self.events.lock_or_recover();
+        let (result, remaining): (Vec<_>, Vec<_>) =
+            events.drain(..).partition(|e| e.session_id == session_id);
+        *events = VecDeque::from(remaining);
         result
     }
 
     pub fn len(&self) -> usize {
-        self.events.lock().unwrap().len()
+        self.events.lock_or_recover().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.events.lock().unwrap().is_empty()
+        self.events.lock_or_recover().is_empty()
     }
 }
 
@@ -830,4 +827,30 @@ mod tests {
         let empty = plan_entries_from_todo_result(Some(r#"{"todos":[]}"#)).expect("empty plan");
         assert!(empty.is_empty());
     }
+
+    #[test]
+    fn todo_plan_update_rejects_blank_results_and_skips_blank_entries() {
+        assert!(plan_entries_from_todo_result(Some("   ")).is_none());
+        assert!(plan_entries_from_todo_result(None).is_none());
+
+        let entries = plan_entries_from_todo_result(Some(
+            r#"{"todos":[{"content":"  ","status":"pending"},{"id":"kept","status":"cancelled"}]}"#,
+        ))
+        .expect("todo entries");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].content, "[cancelled] kept");
+        assert_eq!(entries[0].status, "completed");
+    }
+
+    #[test]
+    fn event_sink_is_empty_tracks_pushes_and_drains() {
+        let sink = EventSink::default();
+        assert!(sink.is_empty());
+        sink.push(AcpEvent::thinking("s1", "hmm"));
+        assert!(!sink.is_empty());
+        assert_eq!(sink.drain_all().len(), 1);
+        assert!(sink.is_empty());
+    }
+
+    include!("events_tracker_tests.rs");
 }

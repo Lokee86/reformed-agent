@@ -20,10 +20,10 @@
 //! desktop) or an http(s) origin naming this listener. Each refusal happens before any
 //! session is touched.
 //!
-//! Local mode ([`local`], Unix) serves the same routes to the desktop on this machine. There the
+//! Local mode ([`local`], Unix and Windows) serves the same routes on this machine. There the
 //! token path is off: the WebSocket upgrade needs a one-use `interactive` ticket in its `ticket`
 //! query and the messages route a one-use `native-http` ticket in `X-Hermes-Gateway-Ticket`, both
-//! minted on the runtime's private control socket, and any `Origin` refuses the request. The
+//! minted over a private Unix socket or Windows named pipe. Any `Origin` refuses the request. The
 //! desktop's native dial offers its ticket as the `hermes-gateway-ticket.` subprotocol beside
 //! `hermes-gateway-v1` instead, and that connection speaks the canonical wire ([`chat`]'s
 //! `canonical` module).
@@ -53,9 +53,11 @@ mod attach;
 pub mod chat;
 mod children;
 mod config_get;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub mod local;
 mod private;
+pub mod rpc_authorize;
+pub mod rpc_scope;
 mod tickets;
 pub mod webapp;
 
@@ -129,7 +131,7 @@ enum Auth {
     /// Remote mode: the session token.
     Token(String),
     /// Local mode: one-use tickets from the control socket, and no browser origin.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
     Native(Arc<Tickets>),
 }
 
@@ -172,6 +174,23 @@ pub fn new_token() -> String {
     )
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static STOP_SERVER: bool;
+}
+
+async fn run_server(listener: tokio::net::TcpListener, app: Router) -> std::io::Result<()> {
+    #[cfg(test)]
+    let stop = STOP_SERVER.try_with(|stop| *stop).unwrap_or(false);
+    #[cfg(not(test))]
+    let stop = false;
+    if stop {
+        Ok(())
+    } else {
+        axum::serve(listener, app).await
+    }
+}
+
 /// Serves the desktop gateway on `listener`, which the caller has bound to a loopback address.
 pub async fn serve(
     listener: tokio::net::TcpListener,
@@ -179,7 +198,7 @@ pub async fn serve(
     chat: Chat,
 ) -> std::io::Result<()> {
     let port = listener.local_addr()?.port();
-    axum::serve(
+    run_server(
         listener,
         router(Auth::Token(token), port, chat, Extras::default()),
     )
@@ -205,7 +224,7 @@ pub async fn serve_with_profiles(
         Some(children),
         false,
     );
-    axum::serve(listener, app).await
+    run_server(listener, app).await
 }
 
 /// As [`serve`] for a child of [`serve_with_profiles`]: the parent's dial with `token` that
@@ -216,7 +235,7 @@ pub async fn serve_child(
     chat: Chat,
 ) -> std::io::Result<()> {
     let port = listener.local_addr()?.port();
-    axum::serve(
+    run_server(
         listener,
         router_with(
             Auth::Token(token),
@@ -674,9 +693,9 @@ fn browser_socket(
     let Some(generation) = webapp.take_socket_ticket(ticket) else {
         return Some(Err(StatusCode::UNAUTHORIZED));
     };
-    let Some((changes, open)) = webapp.open_socket() else {
-        return Some(Err(StatusCode::UNAUTHORIZED));
-    };
+    let (changes, open) = webapp
+        .open_socket()
+        .expect("serving credential is immutable");
     Some(Ok(Revoke {
         generation,
         changes,
@@ -738,6 +757,7 @@ async fn session(
             "skin": {},
             "change_events": false,
             "replay_epoch": chat.replay_epoch(),
+            "supported_methods": chat::registered_method_names(canonical),
         }},
     });
     if canonical {
@@ -748,10 +768,15 @@ async fn session(
     let (outbox, mut events) = mpsc::unbounded_channel::<Outgoing>();
     // Cannot fail: `events` lives until the session ends.
     let _ = outbox.send(Outgoing::from(ready));
-    let mut conn = Conn::new(
+    let gate = crate::rpc_authorize::RpcAuthGate::for_gateway_connection(
+        host_input && origin == Origin::Local,
+        chat.revocation_generation(),
+    );
+    let mut conn = Conn::with_gate(
         CONNECTIONS.fetch_add(1, Ordering::Relaxed),
         outbox,
         canonical,
+        gate,
     );
     conn.origin = origin;
     conn.host_input = host_input;
@@ -903,6 +928,7 @@ fn json_len(value: &Value) -> usize {
     let mut count = Count(0);
     // Writing to a counter cannot fail.
     let _ = serde_json::to_writer(&mut count, value);
+    let _ = std::io::Write::flush(&mut count);
     count.0
 }
 
@@ -1124,26 +1150,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_write_is_not_started_once_its_deadline_has_passed() {
-        let polls = Cell::new(0);
-        let write = std::future::poll_fn(|_| {
-            polls.set(polls.get() + 1);
-            Poll::Ready(Ok::<(), ()>(()))
-        });
-        assert!(!write_by(Instant::now(), write).await);
-        assert_eq!(polls.get(), 0);
+        assert!(!write_by::<()>(Instant::now(), async { unreachable!() }).await);
     }
 
     #[tokio::test]
     async fn a_pending_write_is_not_polled_again_once_its_deadline_has_passed() {
-        // Pending at first and ready on the next poll, which only the deadline's timer causes.
+        // Never ready: only the deadline's timer could cause a second poll.
         let polls = Cell::new(0);
         let write = std::future::poll_fn(|_| {
             polls.set(polls.get() + 1);
-            if polls.get() == 1 {
-                Poll::Pending
-            } else {
-                Poll::Ready(Ok::<(), ()>(()))
-            }
+            Poll::<Result<(), ()>>::Pending
         });
         assert!(!write_by(Instant::now() + Duration::from_millis(50), write).await);
         assert_eq!(polls.get(), 1);
@@ -1385,15 +1401,152 @@ mod tests {
         >,
     ) -> Value {
         use futures::StreamExt;
-        loop {
-            let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+        let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("a frame within 5 s")
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&frame.into_text().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn lib_edge_cases_serve_origin_revoke_attach_ids_and_binary_frames() {
+        use futures::{SinkExt, StreamExt};
+
+        // serve, serve_with_profiles, serve_child return cleanly when stopped.
+        let dir = tempfile::tempdir().unwrap();
+        let make_chat = || Chat::new(hermes_config::load_config(dir.path().to_str()).unwrap());
+        STOP_SERVER
+            .scope(true, async {
+                let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                serve(l1, new_token(), make_chat()).await.unwrap();
+                let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                serve_with_profiles(
+                    l2,
+                    new_token(),
+                    make_chat(),
+                    ChildGateways::new(std::path::PathBuf::from("unused")),
+                )
                 .await
-                .expect("a frame within 5 s")
-                .unwrap()
                 .unwrap();
-            if let tokio_tungstenite::tungstenite::Message::Text(text) = frame {
-                return serde_json::from_str(&text).unwrap();
-            }
+                let l3 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                serve_child(l3, new_token(), make_chat()).await.unwrap();
+            })
+            .await;
+
+        // Non-UTF-8 Origin header is refused.
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ORIGIN,
+            axum::http::HeaderValue::from_bytes(b"\xff").unwrap(),
+        );
+        assert!(!origin_allowed(&headers, 9119));
+        #[cfg(not(unix))]
+        {
+            let chat = Arc::new(make_chat());
+            let api = Arc::new(webapp::api::Api {
+                chat: Arc::clone(&chat),
+                home: None,
+                profile: "default".to_string(),
+            });
+            let gw = Gateway {
+                auth: Auth::Token(new_token()),
+                port: 9119,
+                chat,
+                api,
+                children: None,
+                child: false,
+                private: None,
+            };
+            assert!(browser_admit(&gw, &headers).is_none());
         }
+
+        // Dropped watch sender keeps Revoke::ended pending.
+        let (tx, rx) = tokio::sync::watch::channel(1u64);
+        drop(tx);
+        let mut revoke = Some(Revoke {
+            generation: 1,
+            changes: rx,
+            _open: Box::new(()),
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), Revoke::ended(&mut revoke))
+                .await
+                .is_err()
+        );
+
+        // attach_request Id visitor: string, i64, f64, invalid bool.
+        let base = |id: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"file.attach","params":{{"session_id":"s","data_url":"data:text/plain;base64,AA=="}}}}"#
+            )
+        };
+        assert_eq!(
+            attach_request(&base(r#""str-id""#)).unwrap()["id"],
+            "str-id"
+        );
+        assert_eq!(attach_request(&base("-5")).unwrap()["id"], -5);
+        assert_eq!(attach_request(&base("1.5")).unwrap()["id"], 1.5);
+        assert!(attach_request(&base("true")).is_none());
+
+        // Small binary frame is ignored; oversized binary frame closes the socket.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = new_token();
+        let app = router(
+            Auth::Token(token.clone()),
+            addr.port(),
+            make_chat(),
+            Extras::default(),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = format!("ws://{addr}/api/ws?token={token}");
+        let (mut ws, _) = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio_tungstenite::connect_async(&url),
+        )
+        .await
+        .expect("ws connect within 5 s")
+        .unwrap();
+        let _ready = read(&mut ws).await;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            ws.send(tokio_tungstenite::tungstenite::Message::Binary(
+                vec![1, 2, 3].into(),
+            )),
+        )
+        .await
+        .expect("small binary send within 5 s")
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            ws.send(tokio_tungstenite::tungstenite::Message::text(
+                json!({"jsonrpc": "2.0", "id": 1, "method": "session.create", "params": {}})
+                    .to_string(),
+            )),
+        )
+        .await
+        .expect("json-rpc send within 5 s")
+        .unwrap();
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["id"], 1, "{reply}");
+        assert!(reply["result"]["session_id"].is_string(), "{reply}");
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            ws.send(tokio_tungstenite::tungstenite::Message::Binary(
+                vec![0u8; MAX_MESSAGE_BYTES + 1].into(),
+            )),
+        )
+        .await
+        .expect("oversized binary send within 5 s")
+        .unwrap();
+        let closed = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+        assert!(
+            matches!(
+                closed,
+                Ok(None | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_)))
+            ),
+            "oversized binary frame should close the socket"
+        );
     }
 }

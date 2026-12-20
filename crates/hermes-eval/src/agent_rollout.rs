@@ -92,6 +92,6 @@ impl TaskRollout for AgentLoopRollout {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "agent_rollout_coverage_gen.rs"]
 mod coverage_gen;

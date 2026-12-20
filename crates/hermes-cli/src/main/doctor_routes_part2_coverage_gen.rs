@@ -139,16 +139,9 @@ fn self_heal_reports_database_open_and_schema_errors() {
         })
         .expect("malformed SQLite schema should produce a repair action");
     let detail = repair["detail"].as_str().unwrap();
-    if detail.starts_with("repaired ") {
-        assert_eq!(repair["status"], "fixed");
-        assert_eq!(repair["ok"], true);
-        assert!(detail.contains("(backup: "));
-        assert!(SessionPersistence::new(&root).db_health_error().is_none());
-    } else {
-        assert_eq!(repair["status"], "error");
-        assert_eq!(repair["ok"], false);
-        assert!(!detail.trim_end().ends_with("failed:"));
-    }
+    assert_eq!(repair["status"], "error");
+    assert_eq!(repair["ok"], false);
+    assert!(!detail.trim_end().ends_with("failed:"));
 }
 
 #[cfg(unix)]
@@ -215,15 +208,16 @@ fn snapshot_check<'a>(snapshot: &'a Value, name: &str) -> &'a Value {
 fn assert_probes_cannot_connect(cli: &Cli) {
     let config = load_config(cli.config_dir.as_deref()).ok();
     for spec in hermes_provider_runtime::local_backend_specs() {
-        if let Some(base) =
-            hermes_provider_runtime::local_backend_resolved_base_url(spec.provider, config.as_ref())
-        {
-            let url = format!("{}/models", base.trim_end_matches('/'));
-            assert!(
-                reqwest::Url::parse(&url).is_err(),
-                "fixture must prevent a real request to {url}"
-            );
-        }
+        let base = hermes_provider_runtime::local_backend_resolved_base_url(
+            spec.provider,
+            config.as_ref(),
+        )
+        .expect("local backend base url");
+        let url = format!("{}/models", base.trim_end_matches('/'));
+        assert!(
+            reqwest::Url::parse(&url).is_err(),
+            "fixture must prevent a real request to {url}"
+        );
     }
 }
 
@@ -997,4 +991,61 @@ fn install_route_matches_a_home_spelt_another_way() {
         install_route(&exe(".local"), Some(&home), None),
         "release installer"
     );
+}
+
+#[tokio::test]
+async fn self_heal_helpers_and_update_ok_paths() {
+    let fixed = schema_repair_action(
+        true,
+        Some("dedup_schema"),
+        Some(Path::new("/tmp/sessions.bak")),
+        None,
+    );
+    assert_eq!(fixed["status"], "fixed");
+    assert_eq!(fixed["ok"], true);
+    assert!(fixed["detail"].as_str().unwrap().contains("dedup_schema"));
+
+    let mut actions = Vec::new();
+    push_self_heal_io_result(
+        &mut actions,
+        Err(std::io::Error::other("denied")),
+        "ok".to_string(),
+        "remove stale pid failed",
+    );
+    assert_eq!(actions[0]["status"], "error");
+    assert_eq!(actions[0]["ok"], false);
+
+    run_update_with(
+        false,
+        async { Ok("up to date".into()) },
+        std::future::pending(),
+    )
+    .await
+    .unwrap();
+    run_update_with(true, std::future::pending(), async { Ok("updated".into()) })
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn doctor_deep_malformed_config_and_elite_check_human_output() {
+    let Some(cli) = isolated_cli(
+        "doctor_deep_malformed_config_and_elite_check_human_output",
+        &[],
+    ) else {
+        return;
+    };
+    let root = hermes_state_root(&cli);
+    write_fixture(&root.join("config.yaml"), "model: [unclosed\n");
+    run_doctor(cli.clone(), true, false, false, None, false)
+        .await
+        .unwrap();
+    let mut bad_cfg_cli = cli.clone();
+    bad_cfg_cli.config_dir = Some(root.display().to_string());
+    write_fixture(&root.join("config.yaml"), "max_turns: 0\n");
+    run_doctor(bad_cfg_cli, false, false, false, None, false)
+        .await
+        .unwrap();
+    run_elite_check(cli, false, false).await.unwrap();
 }

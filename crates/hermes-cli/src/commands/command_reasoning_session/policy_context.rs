@@ -250,6 +250,14 @@ fn handle_recap_command(app: &mut App, args: &[&str]) -> Result<CommandResult, A
     Ok(CommandResult::Handled)
 }
 
+fn context_cache_hint(expiring: bool) -> &'static str {
+    if expiring {
+        "\nprompt cache: estimated expiry within 30s. Compressing now can discard a warm prefix. Wait to retain it."
+    } else {
+        ""
+    }
+}
+
 fn handle_context_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     let action = args
         .first()
@@ -269,6 +277,7 @@ fn handle_context_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
             } else {
                 "enabled"
             };
+            let cache_hint = context_cache_hint(app.agent.prompt_cache_expiring());
             emit_command_output(
                 app,
                 format!(
@@ -276,7 +285,7 @@ fn handle_context_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
                      model: {}\n\
                      transcript_messages: {}\n\
                      approx_tokens: {}\n\
-                     context_files: {}\n\
+                     context_files: {}{cache_hint}\n\
                      hint: run `/context breakdown` for per-message footprint or `/context compress` for immediate compaction",
                     app.current_model,
                     transcript.len(),
@@ -381,51 +390,23 @@ async fn handle_auth_command(app: &mut App, args: &[&str]) -> Result<CommandResu
                 ),
             );
         }
-        "verify" => {
+        "verify" | "refresh" | "force" => {
+            let force = action != "verify";
+            let label = if force { "refresh" } else { "verify" };
             let provider = app.current_runtime_provider();
-            if let Some((ok, detail)) = oauth_runtime_gate_for_provider(&provider) {
-                if !ok {
-                    emit_command_output(
-                        app,
-                        format!(
-                            "Auth verify blocked by OAuth runtime gate for `{}`.\n{}\nUpgrade runtime and retry.",
-                            provider, detail
-                        ),
-                    );
-                    return Ok(CommandResult::Handled);
-                }
+            if let Some(msg) =
+                auth_gate_block_message(label, &provider, oauth_runtime_gate_for_provider(&provider))
+            {
+                emit_command_output(app, msg);
+                return Ok(CommandResult::Handled);
             }
-            let summary = app.verify_runtime_auth(false).await?;
-            emit_command_output(
-                app,
-                format!(
-                    "{}\nnext: if provider rejects again, run `/auth refresh` then retry.",
-                    summary
-                ),
-            );
-        }
-        "refresh" | "force" => {
-            let provider = app.current_runtime_provider();
-            if let Some((ok, detail)) = oauth_runtime_gate_for_provider(&provider) {
-                if !ok {
-                    emit_command_output(
-                        app,
-                        format!(
-                            "Auth refresh blocked by OAuth runtime gate for `{}`.\n{}\nUpgrade runtime and retry.",
-                            provider, detail
-                        ),
-                    );
-                    return Ok(CommandResult::Handled);
-                }
-            }
-            let summary = app.verify_runtime_auth(true).await?;
-            emit_command_output(
-                app,
-                format!(
-                    "{}\nforced refresh complete; retry your request now.",
-                    summary
-                ),
-            );
+            let summary = app.verify_runtime_auth(force).await?;
+            let suffix = if force {
+                "forced refresh complete; retry your request now."
+            } else {
+                "next: if provider rejects again, run `/auth refresh` then retry."
+            };
+            emit_command_output(app, format!("{summary}\n{suffix}"));
         }
         _ => emit_command_output(
             app,
@@ -433,6 +414,19 @@ async fn handle_auth_command(app: &mut App, args: &[&str]) -> Result<CommandResu
         ),
     }
     Ok(CommandResult::Handled)
+}
+
+fn auth_gate_block_message(
+    action: &str,
+    provider: &str,
+    gate: Option<(bool, String)>,
+) -> Option<String> {
+    match gate {
+        Some((false, detail)) => Some(format!(
+            "Auth {action} blocked by OAuth runtime gate for `{provider}`.\n{detail}\nUpgrade runtime and retry."
+        )),
+        _ => None,
+    }
 }
 
 fn handle_telemetry_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
@@ -638,30 +632,20 @@ fn handle_pet_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Age
             );
         }
         "on" | "off" | "toggle" | "wake" | "sleep" | "tuck" => {
-            let action_lc = action.to_ascii_lowercase();
-            let normalized_toggle = match action_lc.as_str() {
-                "wake" => Some("on"),
-                "sleep" | "tuck" => Some("off"),
-                other => Some(other),
+            settings.enabled = match action.to_ascii_lowercase().as_str() {
+                "on" | "wake" => true,
+                "off" | "sleep" | "tuck" => false,
+                _ => !settings.enabled,
             };
-            match parse_toggle_arg(normalized_toggle, settings.enabled) {
-                Ok(enabled) => {
-                    settings.enabled = enabled;
-                    app.set_pet_settings(settings.clone())?;
-                    emit_command_output(
-                        app,
-                        format!(
-                            "Pet {}.\n{}",
-                            if settings.enabled { "enabled" } else { "hidden" },
-                            render_pet_status(&settings)
-                        ),
-                    );
-                }
-                Err(_) => emit_command_output(
-                    app,
-                    "Usage: /pet [status|on|off|toggle|wake|tuck|list|set <species>|mood <mood>|dock <left|right>|speed <ms>]",
+            app.set_pet_settings(settings.clone())?;
+            emit_command_output(
+                app,
+                format!(
+                    "Pet {}.\n{}",
+                    if settings.enabled { "enabled" } else { "hidden" },
+                    render_pet_status(&settings)
                 ),
-            }
+            );
         }
         "set" | "species" => {
             let Some(raw) = args.get(1).copied() else {
@@ -773,6 +757,6 @@ fn handle_toolsets_command(app: &mut App) -> Result<CommandResult, AgentError> {
 
 include!("skills_memory_cron.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "policy_context_coverage_gen.rs"]
 mod coverage_gen_commands_command_reasoning_session_policy_context;

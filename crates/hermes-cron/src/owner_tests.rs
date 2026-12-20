@@ -236,6 +236,7 @@ fn legacy_cron_job_deserializes_with_none_owner_and_platform_names_cover_all_tar
     let targets = [
         (DeliverTarget::Origin, "origin"),
         (DeliverTarget::Local, "local"),
+        (DeliverTarget::Inbox, "inbox"),
         (DeliverTarget::Telegram, "telegram"),
         (DeliverTarget::Discord, "discord"),
         (DeliverTarget::Slack, "slack"),
@@ -256,4 +257,36 @@ fn legacy_cron_job_deserializes_with_none_owner_and_platform_names_cover_all_tar
     for (target, expected) in targets {
         assert_eq!(deliver_target_platform_name(&target), expected);
     }
+}
+
+#[test]
+fn inbox_delivery_enforces_owner_and_rejects_overrides_and_invalid_segments() {
+    let cur = allowed(&["read_file"]);
+    let inbox = DeliverConfig {
+        target: DeliverTarget::Inbox,
+        platform: None,
+    };
+    let inbox_override = DeliverConfig {
+        target: DeliverTarget::Inbox,
+        platform: Some("chat-123".to_string()),
+    };
+    let local = CronJobOwner::local_cli(vec!["read_file".to_string()]);
+    let external = CronJobOwner {
+        platform: "telegram".to_string(),
+        chat_id: Some("chat-123".to_string()),
+        user_id: Some("user-456".to_string()),
+        tool_scope: vec!["read_file".to_string()],
+    };
+
+    assert!(validate_owner_for_delivery(None, &inbox).is_err());
+    assert!(validate_owner_for_delivery(Some(&local), &inbox).is_ok());
+    assert!(validate_owner_for_delivery(Some(&local), &inbox_override).is_err());
+    assert!(validate_and_intersect_owner(Some(&external), &cur, Some(&inbox)).is_ok());
+    assert!(validate_owner_for_delivery(Some(&external), &inbox_override).is_err());
+
+    let colon_chat = CronJobOwner {
+        chat_id: Some("chat:123".to_string()),
+        ..external
+    };
+    assert!(validate_owner_for_delivery(Some(&colon_chat), &inbox).is_err());
 }

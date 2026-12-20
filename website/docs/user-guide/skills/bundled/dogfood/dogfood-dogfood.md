@@ -14,7 +14,7 @@ Exploratory QA of web apps: find bugs, evidence, reports.
 
 | | |
 |---|---|
-| Source | Bundled (installed by default) |
+| Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/dogfood` |
 | Version | `1.0.0` |
 | Platforms | linux, macos, windows |
@@ -23,8 +23,10 @@ Exploratory QA of web apps: find bugs, evidence, reports.
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
+
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 # Dogfood: Systematic Web Application QA Testing
 

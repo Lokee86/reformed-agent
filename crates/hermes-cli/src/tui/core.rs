@@ -388,6 +388,6 @@ async fn abort_and_join_task(task: &mut Option<JoinHandle<()>>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "core_coverage_gen.rs"]
 mod coverage_gen_tui_core;

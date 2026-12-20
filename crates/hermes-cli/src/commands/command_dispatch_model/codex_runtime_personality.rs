@@ -257,6 +257,6 @@ fn handle_personality_command(app: &mut App, args: &[&str]) -> Result<CommandRes
     Ok(CommandResult::Handled)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "codex_runtime_personality_coverage_gen.rs"]
 mod coverage_gen_commands_command_dispatch_model_codex_runtime_personality;

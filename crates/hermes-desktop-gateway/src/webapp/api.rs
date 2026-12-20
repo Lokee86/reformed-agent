@@ -224,4 +224,13 @@ mod tests {
             assert_eq!(status.as_u16(), want, "{path} as {caller}");
         }
     }
+
+    #[tokio::test]
+    async fn ctx_rejects_requests_without_guard_extensions() {
+        let (mut parts, ()) = axum::http::Request::new(()).into_parts();
+        assert_eq!(
+            Ctx::from_request_parts(&mut parts, &()).await.err(),
+            Some(StatusCode::INTERNAL_SERVER_ERROR)
+        );
+    }
 }

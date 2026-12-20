@@ -321,3 +321,244 @@ fn macos_pty_reader_does_not_starve_tokio_blocking_pool() {
         );
     });
 }
+
+#[test]
+fn attach_controlling_tty_in_child_succeeds_once_then_fails_as_session_leader() {
+    if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
+        let (_master, slave, _) = openpty_cloexec().unwrap();
+        let mut cmd = child_test_command(
+            "local::macos_pty::tests::attach_controlling_tty_in_child_succeeds_once_then_fails_as_session_leader",
+            &[],
+        );
+        cmd.stdin(Stdio::from(slave));
+        assert!(child_passed(cmd));
+        return;
+    }
+
+    attach_controlling_tty_in_child().unwrap();
+    assert!(attach_controlling_tty_in_child().is_err());
+}
+
+#[tokio::test]
+async fn macos_pty_low_level_helpers_and_eof_modes() {
+    let mut attempts = 0;
+    let val = retry_on_eintr(|| {
+        attempts += 1;
+        if attempts == 1 {
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        } else {
+            Ok(42)
+        }
+    })
+    .unwrap();
+    assert_eq!(val, 42);
+    assert!(retry_on_eintr(|| Err::<(), _>(io::Error::other("err"))).is_err());
+
+    // On macOS, negative poll() timeouts behave as INFTIM (wait forever) rather than EINVAL.
+    poll_retrying(&mut [], 0).unwrap();
+    assert!(set_cloexec(-1).is_err());
+    assert!(set_nonblocking(-1).is_err());
+
+    let (rx, tx) = pipe_cloexec().unwrap();
+    let (cancel_rx, cancel_tx) = pipe_cloexec().unwrap();
+    drop(cancel_tx);
+    assert_eq!(
+        poll_pty_reader(rx.as_raw_fd(), cancel_rx.as_raw_fd()).unwrap(),
+        None
+    );
+    drop(tx);
+
+    let mut seen = Vec::new();
+    let mut on_chunk = |b: &[u8]| seen.extend_from_slice(b);
+    assert!(!handle_pty_read_result(
+        Ok(0),
+        libc::POLLIN,
+        b"abc",
+        &mut on_chunk
+    ));
+    assert!(handle_pty_read_result(
+        Ok(3),
+        libc::POLLIN,
+        b"abc",
+        &mut on_chunk
+    ));
+    assert!(handle_pty_read_result(
+        Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        libc::POLLIN,
+        b"",
+        &mut on_chunk
+    ));
+    assert!(!handle_pty_read_result(
+        Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        libc::POLLHUP,
+        b"",
+        &mut on_chunk
+    ));
+    assert!(!handle_pty_read_result(
+        Err(io::Error::from_raw_os_error(libc::EIO)),
+        0,
+        b"",
+        &mut on_chunk
+    ));
+    assert!(!handle_pty_read_result(
+        Err(io::Error::other("read fail")),
+        0,
+        b"",
+        &mut on_chunk
+    ));
+    assert!(String::from_utf8_lossy(&seen).contains("[stream read error: read fail]"));
+
+    assert_eq!(
+        classify_pty_write(Ok(0), libc::POLLOUT).unwrap_err().kind(),
+        io::ErrorKind::WriteZero
+    );
+    assert_eq!(classify_pty_write(Ok(4), libc::POLLOUT).unwrap(), 4);
+    assert_eq!(
+        classify_pty_write(
+            Err(io::Error::from(io::ErrorKind::WouldBlock)),
+            libc::POLLOUT
+        )
+        .unwrap(),
+        0
+    );
+    assert!(classify_pty_write(
+        Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        libc::POLLHUP
+    )
+    .is_err());
+    assert!(classify_pty_write(Err(io::Error::other("write fail")), 0).is_err());
+
+    assert_eq!(
+        write_pty_cancellable(-1, b"x", None, std::mem::drop)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(libc::EBADF)
+    );
+
+    let (master, slave, _) = openpty_cloexec().unwrap();
+    let orig = get_termios(slave.as_raw_fd()).unwrap();
+    assert!(set_termios(-1, &orig).is_err());
+    let mut raw = orig;
+    raw.c_lflag &= !libc::ICANON;
+    set_termios(slave.as_raw_fd(), &raw).unwrap();
+    send_silent_pty_eof_fd(master.as_fd(), slave.as_raw_fd(), None).unwrap();
+
+    let mut no_echo = orig;
+    no_echo.c_lflag |= libc::ICANON;
+    no_echo.c_lflag &= !(libc::ECHO | libc::ECHONL);
+    set_termios(slave.as_raw_fd(), &no_echo).unwrap();
+    send_silent_pty_eof_fd(master.as_fd(), slave.as_raw_fd(), None).unwrap();
+
+    let mut cmd = TokioCommand::new("sleep");
+    cmd.arg("30");
+    let (mut child, tree) = process_tree::spawn_in_own_session(&mut cmd).unwrap();
+    assert!(finish_spawn::<()>(&mut child, &tree, Err(io::Error::other("boom"))).is_err());
+    let _ = child.wait().await;
+}
+
+#[test]
+fn close_cancellable_aborts_before_opening_slave_when_already_cancelled() {
+    struct GateRelease(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+    impl Drop for GateRelease {
+        fn drop(&mut self) {
+            let (lock, cv) = &*self.0;
+            *lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            cv.notify_all();
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (master, _slave, slave_path) = openpty_cloexec().unwrap();
+        let stdin = MacosPtyStdin::new(master, slave_path);
+        let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let release = GateRelease(Arc::clone(&gate));
+        let entered = Arc::new(tokio::sync::Semaphore::new(0));
+        let blocker = tokio::task::spawn_blocking({
+            let gate = Arc::clone(&gate);
+            let entered = Arc::clone(&entered);
+            move || {
+                entered.add_permits(1);
+                let (lock, cv) = &*gate;
+                let guard = lock.lock().unwrap();
+                let _ = cv
+                    .wait_timeout_while(guard, std::time::Duration::from_secs(5), |ready| !*ready);
+            }
+        });
+        entered.acquire().await.unwrap().forget();
+
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+        cancel_tx.send(()).unwrap();
+        let mut close_fut = Box::pin(stdin.close_cancellable(Some(cancel_rx)));
+        // Poll once so `await_blocking_cancellable` sees `cancel_rx` and writes to `cancel_tx`.
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(20), &mut close_fut).await;
+        drop(release);
+        blocker.await.unwrap();
+        let err = tokio::time::timeout(std::time::Duration::from_secs(5), close_fut)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    });
+}
+
+#[test]
+fn interrupted_pty_io_repolls_cancellation_descriptor() {
+    use std::io::Write;
+
+    let (rx, tx) = pipe_cloexec().unwrap();
+    let mut tx_file = std::fs::File::from(tx);
+    tx_file.write_all(b"x").unwrap();
+    let (cancel_rx, cancel_tx) = pipe_cloexec().unwrap();
+    let mut cancel_tx = Some(cancel_tx);
+    let mut read_attempts = 0;
+    let mut chunks = Vec::new();
+    read_pty_output_with(
+        rx.as_raw_fd(),
+        cancel_rx.as_raw_fd(),
+        |buf| {
+            read_attempts += 1;
+            if read_attempts == 1 {
+                buf[0] = b'a';
+                Ok(1)
+            } else {
+                cancel_tx.take();
+                Err(io::Error::from(io::ErrorKind::Interrupted))
+            }
+        },
+        &mut |chunk| chunks.extend_from_slice(chunk),
+    );
+    assert_eq!(read_attempts, 2);
+    assert_eq!(chunks, b"a");
+
+    let (_write_rx, write_tx) = pipe_cloexec().unwrap();
+    let (cancel_rx, cancel_tx) = pipe_cloexec().unwrap();
+    let mut cancel_tx = Some(cancel_tx);
+    let mut write_attempts = 0;
+    let mut written_bytes = Vec::new();
+    let err = write_pty_cancellable_with(
+        write_tx.as_raw_fd(),
+        b"abc",
+        Some(&cancel_rx),
+        |_| {
+            write_attempts += 1;
+            if write_attempts == 1 {
+                Ok(1)
+            } else {
+                cancel_tx.take();
+                Err(io::Error::from(io::ErrorKind::Interrupted))
+            }
+        },
+        |b| written_bytes.push(b),
+    )
+    .unwrap_err();
+    assert_eq!(write_attempts, 2);
+    assert_eq!(written_bytes, vec![b'a']);
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+}

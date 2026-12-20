@@ -102,8 +102,8 @@ async fn configure_platform_basic_prompts_unknown_key_preserves_existing_fields(
 #[tokio::test]
 async fn run_gateway_unknown_action_returns_ok_without_touching_state() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let mut cli = <Cli as clap::Parser>::try_parse_from(["reformed"])
-        .expect("cli parses without arguments");
+    let mut cli =
+        <Cli as clap::Parser>::try_parse_from(["reformed"]).expect("cli parses without arguments");
     let path_str = dir.path().to_str().expect("utf-8 temp path");
     cli.config_dir = Some(path_str.parse().expect("config dir parses"));
 
@@ -133,4 +133,11 @@ async fn run_gateway_unknown_action_returns_ok_without_touching_state() {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(!after.iter().any(|k| k.ends_with(".pid")));
+
+    let mut cfg = GatewayConfig {
+        home_dir: Some(dir.path().display().to_string()),
+        ..Default::default()
+    };
+    cfg.sessions.auto_prune = true;
+    run_sessions_db_auto_maintenance(&cfg);
 }

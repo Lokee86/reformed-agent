@@ -105,10 +105,7 @@ fn sign(app: &WeComCallbackApp, enc: &str) -> String {
 }
 
 fn err_text<T>(r: Result<T, GatewayError>) -> String {
-    match r {
-        Ok(_) => panic!("expected an error"),
-        Err(e) => format!("{e}"),
-    }
+    r.err().expect("expected an error").to_string()
 }
 
 fn decrypt_err(app: &WeComCallbackApp, enc: &str) -> String {
@@ -294,4 +291,122 @@ fn decrypt_xml_rejects_bad_keys() {
     assert!(e.contains("invalid aes key length"), "{e}");
 }
 
-include!("wecom_callback_part2_coverage_gen.rs");
+#[tokio::test]
+async fn wecom_callback_token_bind_transport_and_no_sender_branches() {
+    let server = MockServer::start().await;
+    let app = make_app("a", "ww_test", 5);
+    let mut adapter =
+        WeComCallbackAdapter::new(make_config("127.0.0.1", 0, vec![app.clone()])).expect("adapter");
+    adapter.api_base = server.uri();
+
+    // empty access_token error (line 356)
+    Mock::given(method("GET"))
+        .and(path("/gettoken"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "access_token": "   " })),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    assert!(adapter.get_access_token_for_app(&app).await.is_err());
+
+    // cached access_token hit (line 340)
+    adapter.access_tokens.write().await.insert(
+        app.name.clone(),
+        (
+            "cached-tok".into(),
+            Instant::now() + Duration::from_secs(60),
+        ),
+    );
+    assert_eq!(
+        adapter
+            .get_access_token_for_app(&app)
+            .await
+            .expect("cached"),
+        "cached-tok"
+    );
+
+    // spawn_listener bind failure (lines 387-389)
+    let task = adapter
+        .spawn_listener(async { Err(std::io::Error::other("simulated bind fail")) })
+        .await;
+    task.await.expect("bind fail task exits");
+
+    // transport errors for send_message (473-475) and send_file upload (536-541)
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed.local_addr().unwrap();
+    drop(closed);
+    adapter.api_base = format!("http://{closed_addr}");
+    assert!(adapter
+        .send_message("ww_test:u1", "hi", None)
+        .await
+        .is_err());
+    let tmp = tempfile::Builder::new()
+        .suffix(".txt")
+        .tempfile()
+        .expect("tmp");
+    std::fs::write(tmp.path(), b"data").expect("write");
+    assert!(adapter
+        .send_file("ww_test:u1", tmp.path().to_str().unwrap(), None)
+        .await
+        .is_err());
+
+    // transport error for send_file step 2 (595-600)
+    let drop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let drop_addr = drop_listener.local_addr().unwrap();
+    let mut srv = tokio::spawn(async move {
+        let accept_timeout = std::time::Duration::from_secs(5);
+        let (mut s1, _) = tokio::time::timeout(accept_timeout, drop_listener.accept())
+            .await
+            .expect("accept upload timed out")
+            .expect("accept upload");
+        let mut buf = [0u8; 4096];
+        let _ = s1.read(&mut buf).await;
+        let body = r#"{"media_id":"m1"}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = s1.write_all(resp.as_bytes()).await;
+        drop(s1);
+        let (s2, _) = tokio::time::timeout(accept_timeout, drop_listener.accept())
+            .await
+            .expect("accept send timed out")
+            .expect("accept send");
+        drop(s2);
+    });
+    adapter.api_base = format!("http://{drop_addr}");
+    assert!(adapter
+        .send_file("ww_test:u1", tmp.path().to_str().unwrap(), None)
+        .await
+        .is_err());
+    let res = tokio::time::timeout(std::time::Duration::from_secs(5), &mut srv).await;
+    srv.abort();
+    res.expect("drop server task timed out")
+        .expect("drop server task failed");
+
+    // handle_callback_request with inbound_tx == None (line 830)
+    let xml = "<xml><MsgType><![CDATA[text]]></MsgType><FromUserName><![CDATA[u1]]></FromUserName><Content><![CDATA[hi]]></Content><MsgId>777</MsgId></xml>";
+    let req = post_request(&app, 5, xml);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let apps = vec![app];
+    let inbound: Inbound = Arc::new(RwLock::new(None));
+    let seen: Seen = Arc::new(RwLock::new(HashMap::new()));
+    let h = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        handle_callback_request(stream, peer, &apps, PATH, inbound, seen)
+            .await
+            .unwrap();
+    });
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(&req).await.unwrap();
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).await.unwrap();
+    h.await.unwrap();
+    assert!(reply.contains("200 OK"), "{reply}");
+}
+
+#[path = "wecom_callback_part2_coverage_gen.rs"]
+mod wecom_callback_part2_coverage_gen;

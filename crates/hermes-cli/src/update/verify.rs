@@ -23,11 +23,34 @@ pub(super) async fn run(
     mut command: tokio::process::Command,
     limit: Duration,
 ) -> Result<Output, String> {
-    command.stdin(Stdio::null()).kill_on_drop(true);
-    match tokio::time::timeout(limit, command.output()).await {
-        Ok(Ok(output)) => Ok(output),
-        Ok(Err(e)) => Err(format!("could not run ({e})")),
-        Err(_) => Err(format!("did not finish within {} s", limit.as_secs())),
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // On Unix a newly staged file can briefly have a writer. Retry only a
+    // failed launch. A started process, including its output, is never replayed.
+    let deadline = tokio::time::Instant::now() + limit;
+    let expired = || format!("did not finish within {} s", limit.as_secs());
+    let mut delay = 5;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(expired());
+        }
+        match command.spawn() {
+            Ok(child) => {
+                return tokio::time::timeout_at(deadline, child.wait_with_output())
+                    .await
+                    .map_err(|_| expired())?
+                    .map_err(|e| format!("could not run ({e})"))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && delay <= 80 => {
+                let wake = tokio::time::Instant::now() + Duration::from_millis(delay);
+                tokio::time::sleep_until(wake.min(deadline)).await;
+                delay *= 2;
+            }
+            Err(e) => return Err(format!("could not run ({e})")),
+        }
     }
 }
 

@@ -222,6 +222,7 @@ impl AuxiliaryClient {
         let max_tokens = request.max_tokens.or_else(|| task.default_max_tokens());
         let extra_body = request.extra_body.clone();
 
+        let task_key = task.as_key();
         let mut errors: Vec<(String, String)> = Vec::new();
 
         for candidate in chain.iter() {
@@ -268,7 +269,7 @@ impl AuxiliaryClient {
                     Ok(Ok(response)) => {
                         tracing::debug!(
                             "auxiliary {}: succeeded via {} ({})",
-                            task.as_key(),
+                            task_key,
                             label,
                             model
                         );
@@ -282,7 +283,7 @@ impl AuxiliaryClient {
                         if attempt_temperature.is_some() && is_unsupported_temperature_error(&err) {
                             tracing::info!(
                                 "auxiliary {}: provider {} rejected temperature; retrying without it",
-                                task.as_key(),
+                                task_key,
                                 label
                             );
                             attempt_temperature = None;
@@ -295,7 +296,7 @@ impl AuxiliaryClient {
                             if should_retry_max_tokens(&err) {
                                 tracing::info!(
                                     "auxiliary {}: provider {} rejected max_tokens; retrying with max_completion_tokens",
-                                    task.as_key(),
+                                    task_key,
                                     label
                                 );
                                 attempt_max_tokens = None;
@@ -308,7 +309,7 @@ impl AuxiliaryClient {
                         if should_fallback(&err) {
                             tracing::info!(
                                 "auxiliary {}: payment/connection error on {} ({}), trying next",
-                                task.as_key(),
+                                task_key,
                                 label,
                                 err
                             );
@@ -324,7 +325,7 @@ impl AuxiliaryClient {
                     Err(_elapsed) => {
                         tracing::info!(
                             "auxiliary {}: provider {} timed out after {:?}, trying next",
-                            task.as_key(),
+                            task_key,
                             label,
                             settings.timeout
                         );
@@ -1069,5 +1070,14 @@ mod tests {
             with_max_completion_tokens(extra_body.clone(), 32),
             extra_body
         );
+    }
+
+    #[tokio::test]
+    async fn scripted_provider_stream_is_empty() {
+        use futures::StreamExt;
+
+        let provider = ScriptedProvider::new("openrouter", vec![]);
+        let mut stream = provider.chat_completion_stream(&[], &[], None, None, None, None);
+        assert!(stream.next().await.is_none());
     }
 }

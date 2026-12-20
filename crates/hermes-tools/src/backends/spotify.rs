@@ -239,13 +239,10 @@ fn resolve_spotify_runtime_credentials() -> Result<SpotifyRuntimeCredentials, To
         });
     }
 
-    for path in auth_store_candidates() {
-        if let Some(credentials) = read_spotify_credentials_from_auth_store(&path) {
-            return Ok(credentials);
-        }
-    }
-
-    Err(ToolError::ExecutionFailed(SPOTIFY_AUTH_ERROR.into()))
+    auth_store_candidates()
+        .into_iter()
+        .find_map(|path| read_spotify_credentials_from_auth_store(&path))
+        .ok_or_else(|| ToolError::ExecutionFailed(SPOTIFY_AUTH_ERROR.into()))
 }
 
 fn env_string(name: &str) -> Option<String> {
@@ -551,5 +548,118 @@ mod tests {
                 "{token} is not masked"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn spotify_http_url_parse_error_branches_and_dedup() {
+        use wiremock::matchers::{method as http_method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        assert_eq!(method(SpotifyHttpMethod::Delete), Method::DELETE);
+        assert!(build_url(
+            "://bad-url",
+            &SpotifyApiRequest::new(SpotifyHttpMethod::Get, "/me")
+        )
+        .is_err());
+
+        assert!(
+            friendly_spotify_error_message(StatusCode::FORBIDDEN, "", "/me/player/play", None)
+                .contains("Playback control")
+        );
+        assert!(friendly_spotify_error_message(
+            StatusCode::FORBIDDEN,
+            "denied",
+            "/me/playlists",
+            None
+        )
+        .contains("may not have permission"));
+        assert_eq!(
+            friendly_spotify_error_message(StatusCode::NOT_FOUND, "", "/tracks/1", None),
+            "Spotify resource not found."
+        );
+        assert_eq!(
+            friendly_spotify_error_message(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "upstream boom",
+                "/tracks/1",
+                None
+            ),
+            "upstream boom"
+        );
+        assert!(friendly_spotify_error_message(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "   ",
+            "/tracks/1",
+            None
+        )
+        .contains("failed with status 500"));
+
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let closed_backend = SpotifyWebApiBackend::new(SpotifyRuntimeCredentials {
+            access_token: "tok".into(),
+            base_url: format!("http://{closed_addr}/v1"),
+            source: "test".into(),
+        });
+        assert!(closed_backend
+            .call(SpotifyApiRequest::new(SpotifyHttpMethod::Get, "/me"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Spotify API request failed"));
+
+        let server = MockServer::start().await;
+        let backend = SpotifyWebApiBackend::new(SpotifyRuntimeCredentials {
+            access_token: "tok".into(),
+            base_url: format!("{}/v1", server.uri()),
+            source: "test".into(),
+        });
+        Mock::given(http_method("GET"))
+            .and(path("/v1/bad-json"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw("not-json", "application/json"))
+            .mount(&server)
+            .await;
+        assert!(backend
+            .call(SpotifyApiRequest::new(SpotifyHttpMethod::Get, "/bad-json"))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Failed to parse Spotify response"));
+
+        Mock::given(http_method("GET"))
+            .and(path("/v1/plain"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/plain")
+                    .set_body_string("ok"),
+            )
+            .mount(&server)
+            .await;
+        let plain = backend
+            .call(SpotifyApiRequest::new(SpotifyHttpMethod::Get, "/plain"))
+            .await
+            .unwrap();
+        assert_eq!(plain["text"], "ok");
+
+        // Exercise auth_store_candidates deduplication + EnvGuard restoring a pre-set value.
+        {
+            let mut guard = EnvGuard::new();
+            let auth_file =
+                std::path::PathBuf::from(std::env::var("HERMES_HOME").unwrap()).join("auth.json");
+            std::fs::write(&auth_file, "{}").unwrap();
+            std::env::set_var("HERMES_AUTH_FILE", &auth_file);
+            assert_eq!(
+                auth_store_candidates()
+                    .iter()
+                    .filter(|p| *p == &auth_file)
+                    .count(),
+                1
+            );
+            guard
+                .original
+                .push(("HERMES_SPOTIFY_TEST_RESTORE", Some("1".into())));
+        }
+        std::env::remove_var("HERMES_SPOTIFY_TEST_RESTORE");
     }
 }

@@ -54,6 +54,66 @@ fn coding_context_prunes_non_coding_skill_categories_in_prompt_only() {
     assert!(prompt.contains("mode='replace'"));
 }
 
+#[test]
+fn skills_index_desc_limit_truncates_and_invalidates_skill_index_cache() {
+    let _lock = env_test_lock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let skill = home.join("skills").join("github").join("long-desc-skill");
+    std::fs::create_dir_all(&skill).expect("skill dir");
+    let long_desc = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega";
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!("---\nname: long-desc-skill\ndescription: {long_desc}\n---\nBody"),
+    )
+    .expect("write skill");
+
+    let config = AgentConfig {
+        platform: Some("cli".to_string()),
+        coding_context: "off".to_string(),
+        hermes_home: Some(home.to_string_lossy().to_string()),
+        skip_memory: true,
+        skip_context_files: true,
+        skills_index_desc_limit: Some(60),
+        ..AgentConfig::default()
+    };
+    let mut agent = AgentLoop::new(
+        config,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(DummyProvider),
+    );
+    // The full system prompt includes the current time, which can change between reads.
+    let tools = HashSet::from(["skills_list", "skill_view"]);
+    let prompt_60 = agent.skills_system_prompt(&tools, &[]).unwrap();
+    assert!(prompt_60.contains("long-desc-skill"));
+    assert!(!prompt_60.contains("omega"));
+    assert_eq!(agent.skill_index_cache.lock().unwrap().build_count(), 1);
+
+    // Repeating with the same limit and skill catalog reuses the cached index.
+    let prompt_60_cached = agent.skills_system_prompt(&tools, &[]).unwrap();
+    assert_eq!(prompt_60, prompt_60_cached);
+    assert_eq!(agent.skill_index_cache.lock().unwrap().build_count(), 1);
+
+    // Updating skills_index_desc_limit invalidates the cache and renders the fuller description.
+    agent.config.skills_index_desc_limit = Some(200);
+    let prompt_200 = agent.skills_system_prompt(&tools, &[]).unwrap();
+    assert!(prompt_200.contains("omega"));
+    assert_eq!(agent.skill_index_cache.lock().unwrap().build_count(), 2);
+
+    // A poisoned cache must still honour the requested limit without reusing stale rows.
+    let cache = agent.skill_index_cache.clone();
+    std::thread::spawn(move || {
+        let _guard = cache.lock().unwrap();
+        panic!("interrupt a cache update");
+    })
+    .join()
+    .unwrap_err();
+    assert!(agent.skill_index_cache.is_poisoned());
+    agent.config.skills_index_desc_limit = Some(60);
+    let uncached = agent.skills_system_prompt(&tools, &[]).unwrap();
+    assert_eq!(uncached, prompt_60);
+}
+
 #[tokio::test]
 async fn mid_turn_steer_is_appended_to_last_tool_result() {
     use futures::stream::BoxStream;

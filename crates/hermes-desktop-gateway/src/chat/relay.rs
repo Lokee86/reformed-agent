@@ -1,7 +1,8 @@
 //! `bot_relay.roster.sync`: the Desktop pushes the agents it reaches on its other connections, and
 //! the gateway keeps them as upstream does (tui_gateway/methods_bot_relay.py, tools/bot_relay.py):
-//! each row checked and trimmed, one per (connection, profile), in `<root>/bot_relay/roster.json`
-//! with owner-only access.
+//! each row checked and trimmed, one per (connection, profile), in `bot_relay/roster.json` under
+//! the gateway's own home, a named profile's folder for a gateway on that profile, with owner-only
+//! access.
 //!
 //! Nothing in this runtime reads the roster yet: no tool that desktop turns are offered is
 //! `message_agent`, so no call resolves a name through it. It is kept in upstream's place and
@@ -12,7 +13,7 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
-use super::profiles::{install_root, off_thread};
+use super::profiles::off_thread;
 use super::{Chat, Handler, RpcError};
 
 /// Upstream's code for a roster that could not be written.
@@ -176,7 +177,7 @@ fn create_private(path: &Path) -> std::io::Result<()> {
 impl Chat {
     /// `bot_relay.roster.sync {agents}`: replaces the roster, answering `{count}`.
     fn roster_sync(&self, agents: Option<&Value>) -> Result<Value, RpcError> {
-        write_roster(&install_root(&self.home), agents)
+        write_roster(&self.home, agents)
             .map(|count| json!({ "count": count }))
             .map_err(|err| (ROSTER_WRITE_FAILED, err))
     }

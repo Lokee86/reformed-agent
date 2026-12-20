@@ -134,8 +134,36 @@ async fn server_startup_prunes_only_expired_sessions_when_enabled() {
 
     config.sessions.retention_days = 7;
     config.sessions.vacuum_after_prune = true;
-    HttpServerState::build(config).await.unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(std::io::sink)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    HttpServerState::build(config.clone()).await.unwrap();
     assert!(store.load_session("older-fixture").unwrap().is_empty());
+
+    store
+        .import_sessions(|import| {
+            import.add_session(&ImportedSession {
+                id: "older-no-vacuum",
+                model: None,
+                platform: Some("http"),
+                title: None,
+                system_prompt: None,
+                model_config: None,
+                parent_session_id: None,
+                created_at: &old_time,
+                updated_at: &old_time,
+                ended_at: None,
+                end_reason: None,
+                messages: &old_messages,
+            })
+        })
+        .unwrap();
+    config.sessions.vacuum_after_prune = false;
+    run_sessions_db_auto_maintenance(&config);
+    assert!(store.load_session("older-no-vacuum").unwrap().is_empty());
+    drop(_guard);
     assert_eq!(
         store.load_session("fresh-fixture").unwrap()[0]
             .content
@@ -424,6 +452,13 @@ async fn gateway_errors_become_bad_gateway_responses() {
     .unwrap_err();
     assert_eq!(error.status, StatusCode::BAD_GATEWAY);
     assert!(error.message.contains(FAILURE));
+
+    assert!(RejectDelivery.start().await.is_ok());
+    assert!(RejectDelivery.stop().await.is_ok());
+    assert!(RejectDelivery.edit_message("c", "m", "t").await.is_err());
+    assert!(RejectDelivery.send_file("c", "f", None).await.is_err());
+    assert!(RejectDelivery.is_running());
+    assert_eq!(RejectDelivery.platform_name(), HTTP_PLATFORM);
 }
 
 #[tokio::test]
@@ -472,6 +507,199 @@ fn rpc_params_distinguish_omission_invalid_values_and_explicit_values() {
     assert!(variables.is_empty());
     assert!(rpc_param_variables(&json!({})).is_empty());
     assert!(rpc_param_variables(&json!({ "variables": ["not an object"] })).is_empty());
+}
+
+#[test]
+fn handle_stream_chunk_controls_mute_and_stream_breaks() {
+    let ui_state = Mutex::new((false, false));
+    let emitted = Mutex::new(Vec::<String>::new());
+    let emit = |s: String| emitted.lock().unwrap().push(s);
+    let send = |content: Option<&str>, extra: Option<Value>| {
+        handle_stream_chunk(
+            StreamChunk {
+                delta: Some(hermes_core::StreamDelta {
+                    content: content.map(str::to_owned),
+                    tool_calls: None,
+                    extra,
+                }),
+                finish_reason: None,
+                usage: None,
+            },
+            &ui_state,
+            &emit,
+        );
+    };
+
+    handle_stream_chunk(
+        StreamChunk {
+            delta: None,
+            finish_reason: None,
+            usage: None,
+        },
+        &ui_state,
+        &emit,
+    );
+    send(Some("hello"), None);
+    send(
+        None,
+        Some(json!({ "control": "mute_post_response", "enabled": true })),
+    );
+    send(Some("suppressed"), None);
+    send(
+        None,
+        Some(json!({ "control": "mute_post_response", "enabled": false })),
+    );
+    send(None, Some(json!({ "control": "stream_break" })));
+    send(None, Some(json!({ "control": "unknown" })));
+    send(None, Some(json!({ "other": 1 })));
+    send(Some("after"), None);
+    assert_eq!(*emitted.lock().unwrap(), vec!["hello", "\n\n", "after"]);
+}
+
+#[tokio::test]
+async fn build_agent_for_gateway_context_applies_personality_override() {
+    let home = TempDir::new().unwrap();
+    let config = GatewayConfig {
+        home_dir: Some(home.path().to_string_lossy().into_owned()),
+        model: Some("openai:gpt-4o-mini".into()),
+        ..GatewayConfig::default()
+    };
+    let state = offline_state(home.path()).await;
+    state
+        .gateway
+        .set_message_handler_with_context(Arc::new(move |_, mut ctx| {
+            let cfg = config.clone();
+            Box::pin(async move {
+                ctx.personality = Some("concise".into());
+                let tools = Arc::new(hermes_agent::agent_loop::ToolRegistry::new());
+                let _agent = build_agent_for_gateway_context(&cfg, &ctx, tools);
+                Ok("personality checked".into())
+            })
+        }))
+        .await;
+    let Json(resp) = send_message(
+        Path("personality-chat".into()),
+        State(state),
+        HeaderMap::new(),
+        Json(message_request("hi")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.reply, "personality checked");
+}
+
+#[tokio::test]
+async fn run_server_with_shutdown_binds_and_exits_cleanly() {
+    let home = TempDir::new().unwrap();
+    let config = GatewayConfig {
+        home_dir: Some(home.path().to_string_lossy().into_owned()),
+        ..GatewayConfig::default()
+    };
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    run_server_with_shutdown(addr, config, std::future::ready(()))
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_server_handles_sigint_gracefully_in_isolated_child() {
+    const CHILD_FLAG: &str = "HERMES_HTTP_RUN_SERVER_SIGINT_CHILD";
+    if std::env::var_os(CHILD_FLAG).is_none() {
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let home = TempDir::new().unwrap();
+        let logs = TempDir::new().unwrap();
+        let stdout_path = logs.path().join("stdout.log");
+        let stderr_path = logs.path().join("stderr.log");
+        let stdout_file = std::fs::File::create(&stdout_path).unwrap();
+        let stderr_file = std::fs::File::create(&stderr_path).unwrap();
+        let qualified = concat!(
+            module_path!(),
+            "::run_server_handles_sigint_gracefully_in_isolated_child"
+        );
+        let (_, test_name) = qualified.split_once("::").unwrap();
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", test_name, "--nocapture"])
+            .env(CHILD_FLAG, home.path())
+            .env("HERMES_HOME", home.path())
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|p| {
+                (
+                    "LLVM_PROFILE_FILE",
+                    std::env::current_dir().unwrap().join(p),
+                )
+            }))
+            .stdout(std::process::Stdio::from(stdout_file))
+            .stderr(std::process::Stdio::from(stderr_file));
+        let mut child = ChildGuard(cmd.spawn().unwrap());
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let status = loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                break status;
+            }
+            let within_deadline = std::time::Instant::now() < deadline;
+            assert!(within_deadline, "SIGINT child test timed out");
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        let stdout = std::fs::read_to_string(&stdout_path).unwrap();
+        let stderr = std::fs::read_to_string(&stderr_path).unwrap();
+        let exit_msg =
+            format!("SIGINT child exited with {status}\nstdout:\n{stdout}\nstderr:\n{stderr}");
+        let child_passed = status.success()
+            && stdout.contains("1 passed")
+            && stdout.contains("run_server_handles_sigint_gracefully_in_isolated_child");
+        assert!(child_passed, "{exit_msg}");
+        return;
+    }
+    let home = std::env::var(CHILD_FLAG).unwrap();
+    let config = GatewayConfig {
+        home_dir: Some(home),
+        ..GatewayConfig::default()
+    };
+    let _sigint_guard =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
+    async fn probe_health(addr: std::net::SocketAddr) -> bool {
+        let Ok(mut stream) = tokio::net::TcpStream::connect(addr).await else {
+            return false;
+        };
+        let req = b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        stream.write_all(req).await.is_ok() && stream.read(&mut [0u8; 32]).await.unwrap_or(0) > 0
+    }
+    assert!(!probe_health(addr).await);
+    let pid = std::process::id().to_string();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_signaler = Arc::clone(&stop);
+    let signaler = tokio::spawn(async move {
+        let mut ready = false;
+        while !ready && !stop_signaler.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            ready = probe_health(addr).await;
+        }
+        assert!(ready, "server never answered /health");
+        let status = std::process::Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .expect("send SIGINT to test child");
+        assert!(status.success(), "kill -INT failed: {status}");
+    });
+    let server_result =
+        tokio::time::timeout(Duration::from_secs(10), run_server(addr, config)).await;
+    stop.store(true, std::sync::atomic::Ordering::Release);
+    let signaler_result = tokio::time::timeout(Duration::from_secs(5), signaler).await;
+    signaler_result
+        .expect("signaler task did not exit")
+        .expect("signaler task failed");
+    server_result
+        .expect("run_server did not exit on SIGINT")
+        .unwrap();
 }
 
 include!("lib_part2_coverage_gen.rs");

@@ -417,11 +417,9 @@ async fn handle_ops_eval_command(
             Ok(CommandResult::Handled)
         }
         "run" => {
-            let (report, path) = run_session_eval_harness_native(
-                &session_eval_report_dir(),
-                &hermes_config::hermes_home().join("sessions"),
-                25,
-            )?;
+            let report_dir = session_eval_report_dir();
+            let sessions_dir = hermes_config::hermes_home().join("sessions");
+            let (report, path) = run_session_eval_harness_native(&report_dir, &sessions_dir, 25)?;
             let out = format_json_report_with_path(&report, &path)?;
             emit_command_output(app, out);
             Ok(CommandResult::Handled)
@@ -540,10 +538,6 @@ async fn handle_qos_command(app: &mut App, args: &[&str]) -> Result<CommandResul
             emit_command_output(app, out);
             Ok(CommandResult::Handled)
         }
-        "help" => {
-            emit_command_output(app, "Usage: /qos [status|health|autotune [plan|apply]]");
-            Ok(CommandResult::Handled)
-        }
         _ => {
             emit_command_output(app, "Usage: /qos [status|health|autotune [plan|apply]]");
             Ok(CommandResult::Handled)
@@ -593,12 +587,19 @@ async fn handle_ops_gate_command(
     app: &mut App,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
+    handle_ops_gate_with_root(app, args, discover_repo_root_for_about()).await
+}
+
+async fn handle_ops_gate_with_root(
+    app: &mut App,
+    args: &[&str],
+    repo_root: Option<PathBuf>,
+) -> Result<CommandResult, AgentError> {
     let sub = args
         .first()
         .copied()
         .unwrap_or("status")
         .to_ascii_lowercase();
-    let repo_root = discover_repo_root_for_about();
     match sub.as_str() {
         "status" => {
             if let Some(repo_root) = repo_root.as_ref() {
@@ -623,16 +624,12 @@ async fn handle_ops_gate_command(
                 emit_command_output(app, "Eval gate unavailable outside source checkout.");
                 return Ok(CommandResult::Handled);
             };
-            let (report, path) = run_eval_trend_gate_native(
-                repo_root,
-                None,
-                None,
-                None,
-                EvalTrendGateOptions {
-                    allow_missing_baseline: true,
-                    ..Default::default()
-                },
-            )?;
+            let eval_opts = EvalTrendGateOptions {
+                allow_missing_baseline: true,
+                ..Default::default()
+            };
+            let (report, path) =
+                run_eval_trend_gate_native(repo_root, None, None, None, eval_opts)?;
             let out = format_json_report_with_path(&report, &path)?;
             emit_command_output(app, out);
             Ok(CommandResult::Handled)
@@ -678,12 +675,20 @@ async fn handle_ops_evolve_command(
     app: &mut App,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
+    handle_ops_evolve_with_root(app, args, discover_repo_root_for_about()).await
+}
+
+async fn handle_ops_evolve_with_root(
+    app: &mut App,
+    args: &[&str],
+    repo_root: Option<PathBuf>,
+) -> Result<CommandResult, AgentError> {
     let sub = args
         .first()
         .copied()
         .unwrap_or("status")
         .to_ascii_lowercase();
-    let Some(repo_root) = discover_repo_root_for_about() else {
+    let Some(repo_root) = repo_root else {
         emit_command_output(
             app,
             "Self-evolution controls are unavailable outside source checkout.",
@@ -757,6 +762,14 @@ async fn handle_ops_autopilot_command(
     app: &mut App,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
+    handle_ops_autopilot_with_root(app, args, discover_repo_root_for_about()).await
+}
+
+async fn handle_ops_autopilot_with_root(
+    app: &mut App,
+    args: &[&str],
+    repo_root: Option<PathBuf>,
+) -> Result<CommandResult, AgentError> {
     let sub = args
         .first()
         .copied()
@@ -771,7 +784,7 @@ async fn handle_ops_autopilot_command(
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| "off".to_string());
 
-    let Some(repo_root) = discover_repo_root_for_about() else {
+    let Some(repo_root) = repo_root else {
         emit_command_output(
             app,
             "Autopilot controls are unavailable outside source checkout.",
@@ -857,15 +870,7 @@ async fn handle_ops_autopilot_command(
                 }
             }
             write_autopilot_runtime_event(&report_dir, &app.session_id, &mode, &profile, &applied);
-            let applied_keys = if applied.is_empty() {
-                "(none)".to_string()
-            } else {
-                applied
-                    .iter()
-                    .map(|(k, _)| k.clone())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
+            let applied_keys = format_applied_autopilot_keys(&applied);
             emit_command_output(
                 app,
                 format!(
@@ -1039,29 +1044,9 @@ async fn handle_ops_command(app: &mut App, args: &[&str]) -> Result<CommandResul
                 .tool_registry
                 .dispatch_async("dashboard_control", serde_json::json!({"action":"status"}))
                 .await;
-            let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(
-                |_| serde_json::json!({"enabled":false,"url":"unknown","error":"unparseable"}),
-            );
-            dashboard_status_line_from_payload(&parsed)
+            parse_dashboard_status_line(&raw)
         };
-        let gate_status = if let Some(repo_root) = discover_repo_root_for_about() {
-            let report_dir = repo_root.join(".sync-reports");
-            let eval = latest_json_report(&report_dir, "eval-trend-gate-")
-                .and_then(|p| summarize_gate_report(&p, "eval"))
-                .unwrap_or_else(|| "eval=unknown".to_string());
-            let slo = latest_json_report(&report_dir, "slo-auto-rollback-")
-                .and_then(|p| summarize_gate_report(&p, "slo"))
-                .unwrap_or_else(|| "slo=unknown".to_string());
-            let evolve = latest_json_report(&report_dir, "self-evolution-loop-")
-                .and_then(|p| summarize_self_evolution_report(&p, "evolve"))
-                .unwrap_or_else(|| "evolve=unknown".to_string());
-            let autopilot = latest_json_report(&report_dir, "performance-autopilot-")
-                .and_then(|p| summarize_performance_autopilot_report(&p, "autopilot"))
-                .unwrap_or_else(|| "autopilot=unknown".to_string());
-            format!("{eval}; {slo}; {evolve}; {autopilot}")
-        } else {
-            "unavailable (non-source checkout)".to_string()
-        };
+        let gate_status = format_ops_gate_status(discover_repo_root_for_about().as_deref());
         let autopilot_mode = std::env::var("HERMES_PERF_AUTOPILOT_MODE")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -1219,6 +1204,46 @@ async fn handle_ops_command(app: &mut App, args: &[&str]) -> Result<CommandResul
     }
 }
 
-#[cfg(test)]
+fn format_applied_autopilot_keys(applied: &[(String, String)]) -> String {
+    if applied.is_empty() {
+        "(none)".to_string()
+    } else {
+        applied
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn parse_dashboard_status_line(raw: &str) -> String {
+    let parsed: serde_json::Value = serde_json::from_str(raw).unwrap_or_else(
+        |_| serde_json::json!({"enabled":false,"url":"unknown","error":"unparseable"}),
+    );
+    dashboard_status_line_from_payload(&parsed)
+}
+
+fn format_ops_gate_status(repo_root: Option<&Path>) -> String {
+    if let Some(repo_root) = repo_root {
+        let report_dir = repo_root.join(".sync-reports");
+        let eval = latest_json_report(&report_dir, "eval-trend-gate-")
+            .and_then(|p| summarize_gate_report(&p, "eval"))
+            .unwrap_or_else(|| "eval=unknown".to_string());
+        let slo = latest_json_report(&report_dir, "slo-auto-rollback-")
+            .and_then(|p| summarize_gate_report(&p, "slo"))
+            .unwrap_or_else(|| "slo=unknown".to_string());
+        let evolve = latest_json_report(&report_dir, "self-evolution-loop-")
+            .and_then(|p| summarize_self_evolution_report(&p, "evolve"))
+            .unwrap_or_else(|| "evolve=unknown".to_string());
+        let autopilot = latest_json_report(&report_dir, "performance-autopilot-")
+            .and_then(|p| summarize_performance_autopilot_report(&p, "autopilot"))
+            .unwrap_or_else(|| "autopilot=unknown".to_string());
+        format!("{eval}; {slo}; {evolve}; {autopilot}")
+    } else {
+        "unavailable (non-source checkout)".to_string()
+    }
+}
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "evolve_and_ops_coverage_gen.rs"]
 mod coverage_gen_commands_command_ops_eval_evolve_and_ops;

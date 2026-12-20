@@ -109,13 +109,11 @@ pub async fn maintain_graph_subscriptions(
         };
         let seconds_until_expiry = expiration.duration_since(now).as_secs();
         if seconds_until_expiry < 0 {
-            store.upsert_subscription(
-                &subscription_id,
-                json!({
-                    "status": "expired",
-                    "expiration_datetime": format!("{expiration:.0}")
-                }),
-            )?;
+            let expired_update = json!({
+                "status": "expired",
+                "expiration_datetime": format!("{expiration:.0}")
+            });
+            store.upsert_subscription(&subscription_id, expired_update)?;
             skipped.push(json!({
                 "subscription_id": subscription_id,
                 "reason": "already_expired",
@@ -157,24 +155,23 @@ pub async fn maintain_graph_subscriptions(
             )
             .await?;
         let mut merged = raw.clone();
-        if let (Some(base), Some(patch)) = (merged.as_object_mut(), patched.as_object()) {
-            for (key, value) in patch {
-                base.insert(key.clone(), value.clone());
-            }
-        }
+        let _ = merged
+            .as_object_mut()
+            .zip(patched.as_object())
+            .map(|(base, patch)| {
+                base.extend(patch.iter().map(|(k, v)| (k.clone(), v.clone())));
+            });
         sync_graph_subscription_record(store, merged, Some("active"), true)?;
         renewed.push(json!({"candidate": candidate, "result": patched}));
     }
 
     for subscription_id in store.list_subscriptions()?.keys() {
         if !remote_ids.contains(subscription_id) {
-            store.upsert_subscription(
-                subscription_id,
-                json!({
-                    "status": "missing_remote",
-                    "last_seen_missing_remote_at": utc_now_iso()
-                }),
-            )?;
+            let missing_update = json!({
+                "status": "missing_remote",
+                "last_seen_missing_remote_at": utc_now_iso()
+            });
+            store.upsert_subscription(subscription_id, missing_update)?;
         }
     }
 

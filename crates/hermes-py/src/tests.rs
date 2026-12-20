@@ -196,6 +196,7 @@ fn resolve_keeps_a_missing_tail() {
     assert!(resolved.ends_with("not-yet/report.json"));
     assert!(resolved.is_absolute());
     assert!(!path_str(&resolved).starts_with(r"\\?\"));
+    assert_eq!(resolve(Path::new("")), PathBuf::from(""));
 }
 
 #[test]
@@ -229,6 +230,48 @@ fn expanduser_reads_a_named_users_home() {
     // pathlib.Path("~root/x").expanduser() and an unknown user's RuntimeError.
     assert_eq!(expanduser("~root/x").unwrap(), PathBuf::from("/root/x"));
     assert!(expanduser("~no-such-user-w6/x").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn expanduser_resolves_bare_tilde_from_home_and_passwd() {
+    const CHILD: &str = "HERMES_PY_EXPANDUSER_CHILD";
+    match std::env::var(CHILD).as_deref() {
+        Ok("home") => {
+            assert_eq!(
+                expanduser("~/x").unwrap(),
+                PathBuf::from("/tmp/hermes-py-home/x")
+            );
+        }
+        #[cfg(target_os = "linux")]
+        Ok("passwd") => {
+            assert!(expanduser("~/x").unwrap().ends_with("x"));
+        }
+        _ => {
+            #[cfg(target_os = "linux")]
+            let cases: &[(&str, Option<&str>)] =
+                &[("home", Some("/tmp/hermes-py-home")), ("passwd", None)];
+            #[cfg(not(target_os = "linux"))]
+            let cases: &[(&str, Option<&str>)] = &[("home", Some("/tmp/hermes-py-home"))];
+            let exe = std::env::current_exe().expect("test executable"); // nosemgrep: rust.lang.security.current-exe.current-exe
+            for &(case, home) in cases {
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.args([
+                    "--exact",
+                    "tests::expanduser_resolves_bare_tilde_from_home_and_passwd",
+                ])
+                .env(CHILD, case);
+                if let Some(dir) = home {
+                    cmd.env("HOME", dir);
+                } else {
+                    cmd.env_remove("HOME");
+                }
+                let output = cmd.output().expect("run isolated expanduser test");
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(output.status.success(), "{case} failed: {stderr}");
+            }
+        }
+    }
 }
 
 #[cfg(windows)]

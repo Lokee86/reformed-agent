@@ -1,0 +1,1032 @@
+name: CI (ready)
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+    # Runs coverage, Windows, desktop, cross-platform builds and macOS jobs once a
+    # pull request is ready for review, sparing the shared runner pool on drafts.
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-ready-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}
+
+jobs:
+  # Classifies changed files on ready pull requests so heavy legs can skip
+  # unrelated work and use debug builds on ordinary PRs. Pushes, manual runs
+  # and diff failures fail open (all outputs 'true').
+  changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust_changed: ${{ steps.classify.outputs.rust_changed }}
+      release_sensitive: ${{ steps.classify.outputs.release_sensitive }}
+      desktop_gateway: ${{ steps.classify.outputs.desktop_gateway }}
+      desktop: ${{ steps.classify.outputs.desktop }}
+      macos_desktop_gateway: ${{ steps.classify.outputs.macos_desktop_gateway }}
+      macos_desktop: ${{ steps.classify.outputs.macos_desktop }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Classify changed paths
+        id: classify
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          emit_all_true() {
+            {
+              echo "rust_changed=true"
+              echo "release_sensitive=true"
+              echo "desktop_gateway=true"
+              echo "desktop=true"
+              echo "macos_desktop_gateway=true"
+              echo "macos_desktop=true"
+            } >> "$GITHUB_OUTPUT"
+          }
+
+          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ]; then
+            emit_all_true
+            exit 0
+          fi
+
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          if ! git rev-parse --verify --quiet HEAD^2 >/dev/null || ! git diff --name-only --no-renames -z HEAD^1 HEAD > "$tmp"; then
+            emit_all_true
+            exit 0
+          fi
+
+          rust_changed=false
+          release_sensitive=false
+          desktop_gateway=false
+          desktop=false
+          macos_desktop_gateway=false
+          macos_desktop=false
+
+          while IFS= read -r -d '' f; do
+            [ -n "$f" ] || continue
+            # Whitelist known-safe docs/metadata paths; fail open to rust_changed=true
+            # on any unrecognised path (scripts, tests, config, etc.) so windows-test
+            # and coverage are never bypassed for test-affecting changes.
+            case "$f" in
+              # Rust tests read these files or embed them at compile time.
+              README.md|crates/*.md|docs/parity/*.json|docs/parity/upstream-reference.txt|docs/architecture/rust-module-size-allowlist.txt)
+                rust_changed=true
+                ;;
+              *.md|docs/*|website/*|.github/mutation-score/*|.github/dependabot.yml|.github/ISSUE_TEMPLATE/*|.github/assets/*|LICENSE|NOTICE|CHANGELOG*)
+                ;;
+              ui-tui/*)
+                ;;
+              *)
+                rust_changed=true
+                ;;
+            esac
+            case "$f" in
+              Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|build.rs|*/build.rs|.github/workflows/ci.yml|.github/workflows/ci-ready.yml)
+                release_sensitive=true
+                ;;
+            esac
+            # Run the heavy desktop/gateway GUI and TUI integration legs on PRs
+            # that touch desktop, gateway, TUI or workspace manifests; workspace
+            # unit tests in ci.yml/windows-test/macos-test still cover all crates,
+            # and main pushes fail open via emit_all_true above.
+            case "$f" in
+              Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | third_party/* | \
+              .github/workflows/ci.yml | .github/workflows/ci-ready.yml | \
+              crates/hermes-desktop-gateway/*)
+                desktop_gateway=true
+                desktop=true
+                ;;
+              ui-tui/*)
+                desktop_gateway=true
+                ;;
+              packaging/desktop/* | crates/reformed-desktop/*)
+                desktop=true
+                ;;
+            esac
+            # Keep scarce macOS runners focused on required checks unless a PR
+            # directly touches desktop/gateway/TUI code or workspace manifests.
+            # Main pushes always fail open via emit_all_true above.
+            case "$f" in
+              Cargo.toml | Cargo.lock | rust-toolchain* | .cargo/* | third_party/* | \
+              .github/workflows/ci-ready.yml | crates/hermes-desktop-gateway/*)
+                macos_desktop_gateway=true
+                macos_desktop=true
+                ;;
+              ui-tui/*)
+                macos_desktop_gateway=true
+                ;;
+              packaging/desktop/* | crates/reformed-desktop/*)
+                macos_desktop=true
+                ;;
+            esac
+          done < "$tmp"
+
+          {
+            echo "rust_changed=$rust_changed"
+            echo "release_sensitive=$release_sensitive"
+            echo "desktop_gateway=$desktop_gateway"
+            echo "desktop=$desktop"
+            echo "macos_desktop_gateway=$macos_desktop_gateway"
+            echo "macos_desktop=$macos_desktop"
+          } >> "$GITHUB_OUTPUT"
+
+  # The workspace tests once more under instrumentation, for Codecov, unless
+  # Sonar PR coverage has already measured this exact tree (see the reuse step).
+  # On docs/metadata-only ready PRs (rust_changed == 'false'), this job is
+  # skipped while macos-test -> codecov-macos still uploads flags: macos so
+  # Codecov receives a commit upload, carries forward flags: core (per
+  # codecov.yml), and reports the required codecov/patch check as passing.
+  coverage:
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      HERMES_NO_BROWSER: "1"
+      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%b.profraw
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A draft is marked ready once Sonar PR coverage has passed, and its measure
+      # job runs the same instrumented suite as below on the head. When this merge
+      # has the head's own tree, take that report rather than run it again. Reader records
+      # (.github/sonar) are not Codecov's, so such a report is measured afresh, as
+      # is any failure to find, fetch or check one.
+      - name: Reuse Sonar PR coverage of this exact tree
+        id: reuse
+        # Only a run of this same pull request counts: a head SHA alone can also
+        # belong to another pull request against another base, or to a fork.
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ && $PR_NUMBER =~ ^[0-9]+$ ]] || exit 0
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$HEAD_SHA" --jq .tree.sha) || exit 0
+          if [[ $tree != "$(git rev-parse 'HEAD^{tree}')" ]]; then
+            echo "The base has moved on from this head, so the suite runs here." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for run in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/sonar-pr.yml/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100" --jq ".workflow_runs[] | select(any(.pull_requests[]; .number == $PR_NUMBER)) | .id"); do
+            dir="$RUNNER_TEMP/sonar-pr-$run"
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" --name coverage-rust --dir "$dir" || continue
+            report="$dir/coverage-rust.lcov"
+            # A whole report ends with end_of_record; a cut-off one is measured afresh.
+            if grep -q '^SF:' "$report" && ! grep -q '^SF:\.github/sonar/' "$report" &&
+              [[ $(tail -n 1 "$report") == end_of_record ]]; then
+              mv "$report" coverage-rust.lcov
+              echo 'reused=true' >> "$GITHUB_OUTPUT"
+              echo "Reused the report of Sonar PR coverage run $run for $HEAD_SHA." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          done
+      - name: Fetch upstream parity reference
+        if: steps.reuse.outputs.reused != 'true'
+        run: |
+          git remote add upstream https://github.com/NousResearch/hermes-agent.git || true
+          git fetch --no-tags --depth=1 upstream \
+            "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
+      - name: Install the pinned Rust toolchain
+        if: steps.reuse.outputs.reused != 'true'
+        run: |
+          rustup toolchain install
+          rustup component add llvm-tools
+      - name: Install cargo-llvm-cov and cargo-nextest
+        if: steps.reuse.outputs.reused != 'true'
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
+          fallback: none
+      - name: Cache cargo
+        if: steps.reuse.outputs.reused != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install a virtual display and mold linker
+        if: steps.reuse.outputs.reused != 'true'
+        run: &install_xvfb |
+          retry_apt() {
+            local attempt
+            for attempt in 1 2 3; do
+              if sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 "$@"; then
+                return 0
+              fi
+              echo "::warning::apt-get $1 failed (attempt $attempt/3)" >&2
+              if (( attempt < 3 )); then sleep "$((attempt * 5))"; fi
+            done
+            return 1
+          }
+          retry_apt update -qq
+          retry_apt install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers mold clang
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Run the tests with line coverage
+        id: measure_coverage
+        if: steps.reuse.outputs.reused != 'true'
+        shell: bash
+        env:
+          REFORMED_TEST_REQUIRE_DISPLAY: '1'
+          REFORMED_TEST_REQUIRE_ENGINE: '1'
+        run: |
+          xvfb-run -a cargo llvm-cov nextest --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
+            2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
+      - name: Identify invalid LLVM raw profiles
+        if: ${{ failure() && steps.measure_coverage.outcome == 'failure' }}
+        shell: bash
+        run: |
+          mapfile -t names < <(sed -nE \
+            's@.*(reformed-agent-[0-9]+-[0-9a-f]+\.profraw): invalid instrumentation profile data.*@\1@p' \
+            "$RUNNER_TEMP/reformed-coverage.log" | sort -u)
+          if ((${#names[@]} == 0)); then exit 0; fi
+
+          dir=target/llvm-cov-target
+          df -h .
+          for name in "${names[@]}"; do
+            raw="$dir/$name"
+            if [[ -f "$raw" ]]; then
+              printf '%s: %s bytes, %s\n' "$name" "$(stat -c %s -- "$raw")" "$(file -b -- "$raw")"
+            else
+              printf 'Raw profile unavailable: %s\n' "$name"
+            fi
+          done
+
+          if [[ ! -d "$dir/debug" ]]; then exit 0; fi
+          while IFS= read -r -d '' binary; do
+            build_id=$(readelf -n -- "$binary" 2>/dev/null | sed -n 's/.*Build ID: //p') || continue
+            for name in "${names[@]}"; do
+              if [[ "$name" == *-"$build_id".profraw ]]; then
+                printf 'ELF matching %s: %s\n' "$name" "$binary"
+              fi
+            done
+          done < <(find "$dir/debug" -maxdepth 2 -type f -executable -print0)
+      - name: Keep the coverage report for the Codecov upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rust
+          path: coverage-rust.lcov
+          retention-days: 1
+
+  # Process trees, command lines, program lookup and file access lists differ
+  # on Windows; this required check fast-passes on docs/YAML-only ready PRs.
+  windows-test:
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      HERMES_NO_BROWSER: "1"
+      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
+      RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' }}
+    steps:
+      - name: Docs/metadata fast-pass
+        if: env.RUN_RUST != 'true'
+        shell: pwsh
+        run: |
+          Write-Output "No Rust changes; fast-passed required windows-test check."
+      - name: Checkout
+        if: env.RUN_RUST == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        if: env.RUN_RUST == 'true'
+        run: rustup toolchain install --component llvm-tools
+      - name: Install cargo-llvm-cov and cargo-nextest
+        if: env.RUN_RUST == 'true'
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
+          fallback: none
+      - name: Cache cargo
+        if: env.RUN_RUST == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Configure rust-lld linker
+        if: env.RUN_RUST == 'true'
+        shell: pwsh
+        run: |
+          $lldDir = Join-Path (rustc --print sysroot).Trim() 'lib\rustlib\x86_64-pc-windows-msvc\bin'
+          $lld = Join-Path $lldDir 'rust-lld.exe'
+          if (Test-Path $lld) {
+            $lldDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld' | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Output "Using fast linker: $lld"
+          } else {
+            Write-Output 'rust-lld not found; falling back to default MSVC linker.'
+          }
+      - name: Native tests with line coverage
+        id: windows_coverage
+        if: env.RUN_RUST == 'true'
+        shell: pwsh
+        run: |
+          cargo llvm-cov clean --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # gateway_windows builds the matching CLI for the real desktop close and reopen tests.
+          $env:REFORMED_TEST_REQUIRE_ENSURE_PROFILE = '1'
+          cargo llvm-cov nextest --locked --no-fail-fast --no-report -p hermes-cli --test '*'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:REFORMED_TEST_REQUIRE_ENGINE = '1'
+          cargo llvm-cov nextest --locked --no-fail-fast --no-report --features hermes-environments/docker `
+            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
+            -p hermes-skills -p hermes-app-runtime -p reformed-desktop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($suite in @(
+            @{
+              pkg = 'hermes-desktop-gateway'
+              filters = @(
+                'local::windows::tests::',
+                'chat::images::',
+                'chat::model::tests_reload::',
+                'chat::pty',
+                'attach::tests::',
+                'chat::host::tests::',
+                'chat::slash::tests::',
+                'lib_edge_cases_serve_origin_revoke_attach_ids_and_binary_frames',
+                'webapp::routes::store::tests::'
+              )
+            },
+            @{
+              pkg = 'hermes-tools'
+              filters = @(
+                'git_checkpoint::',
+                'backends::tts::tests::',
+                'credential_guard::tests::write_deny_matches_the_stores_whatever_their_case_or_stream_suffix',
+                'credential_guard::tests::windows_device_namespaces_and_dos_device_names_are_detected',
+                'credential_guard::tests::write_deny_refuses_a_protected_file_through_the_loopback_share',
+                'credential_guard::tests::covers_credential_guard_edge_helpers',
+                'credential_guard::tests::test_check_write_access_blocked_path',
+                'credential_guard::tests::write_deny_matches_upstream_sensitive_paths',
+                'credential_guard::tests::write_deny_judges_the_path_after_folding_dots_and_separators',
+                'credential_guard::tests::write_deny_expands_tilde_as_the_local_backend_does',
+                'credential_guard::tests::write_deny_judges_relative_paths_from_the_terminal_directory',
+                'tools::file::read_guard_tests::unc_tests::check_read_path_access_rejects_nt_and_remote_unc_before_mapping_and_maps_loopback',
+                'git_hook_approval::',
+                'hashline::tests::',
+                'test_env::tests::',
+                'tools::raw_trace_control::tests::',
+                'edge_cases_for_paths_focus_verify_export_and_env_guard',
+                'tools::skills::tests::',
+                'tools::disk_cleanup::tests::terminal_path_extraction_reads_windows_drive_paths_only',
+                'tools::dashboard_control::tests::',
+                'backends::computer_use::tests::',
+                'backends::file::tests::concurrent_patches_on_one_file_all_apply',
+                'backends::file::v4a_apply::tests::',
+                'backends::browser::coverage_gen::browser_environment_cases',
+                'tools::ultra_features::tests::concurrent_hash_edits_on_one_file_all_apply'
+              )
+            },
+            @{
+              pkg = 'hermes-cron'
+              filters = @(
+                'tool_script_reference_rejects_windows_rooted_drive_unc_and_verbatim_paths',
+                'test_script_path_is_the_checked_path_without_the_verbatim_prefix',
+                'catalog_seed_lists_pending_and_is_idempotent',
+                'two_schedulers_observe_pauses_removals_edits_and_one_shot_completion',
+                'lifecycle_guard::'
+              )
+            },
+            @{
+              pkg = 'hermes-gateway'
+              features = 'matrix'
+              filters = @(
+                'try_run_command_bounded_captures_output',
+                'try_run_command_bounded_kills_hung_child',
+                'configured_home_keeps_the_channel_cache_and_provider_discovery_local',
+                'a_start_takes_over_only_records_that_stopped_processes_left',
+                'windows_reaps_a_running_bridge_child'
+              )
+            },
+            @{
+              pkg = 'hermes-cli'
+              bin = 'reformed'
+              filters = @(
+                'gateway_pid_repair_tests',
+                'gateway_service_cov_tests',
+                'absent_streams_are_skipped_and_an_unusable_one_is_reported',
+                'windows_local_mode_off_',
+                'isolated_test_profile',
+                'debug_redaction'
+              )
+            },
+            @{
+              pkg = 'hermes-cli'
+              filters = @(
+                'objective_pid_probe_',
+                'isolated_child_uses_disposable_profile_dirs',
+                'walkthrough_persistence_and_insights_follow_recorded_progress',
+                'browserless_login_rejects_bad_token_responses_without_saving_credentials',
+                'read_provider_auth_state_falls_back_to_global_store_when_primary_missing_provider',
+                'read_valid_nous_auth_state_ignores_malformed_fallback_store',
+                'cli_backup_import_round_trips_openviking_external_state',
+                'windows_profiles_reject_invalid_names_and_existing_destinations',
+                'windows_migration_resolves_local_app_data_and_fallback',
+                'windows_prompt_uses_notepad_without_editor_overrides',
+                'tui_shutdown_waits_for_an_os_signal',
+                'windows_uninstall_preview_preserves_a_marked_home_and_rejects_system_roots',
+                'windows_uninstall_removes_a_junction_without_touching_its_target',
+                'windows_uninstall_removes_a_file_link_without_touching_its_target',
+                'source_tree::tests::',
+                'windows_browser_command_passes_the_whole_url_without_a_shell',
+                'plugins_security_scan_platform_tests::',
+                'manifest_identity_matches_exact_and_rejects_unrelated_names_and_kinds',
+                'test_app_impl_edge_branches_across_quorum_objective_snapshots_and_ui',
+                'a_copy_that_fails_part_way_leaves_nothing_behind',
+                'two_manifest_keys_for_one_file_are_refused_before_writing',
+                'callback_waits_for_a_request_after_the_connection_opens',
+                'callback_skips_an_idle_connection_before_the_overall_deadline',
+                'claude_code_plan_writes_nothing_and_apply_imports_each_item',
+                'codex_imports_agents_md_memories_servers_and_skills',
+                'expand_home_handles_tilde_and_plain_paths',
+                'available_disk_space_bytes_nonexistent_path_is_none',
+                'clear_queue_only_removes_recognized_json_status_files',
+                'background_mission_sessions_and_browser_launch_cover_edges',
+                'background_queue_cancellation_and_recovery_use_persisted_status',
+                'triage_background_terminate_finish_and_subconscious_clear_edges',
+                'staged_plugin_security_reports_warnings_and_hard_blocks',
+                'scan_plugin_security_handles_missing_root_and_extra_hosts_and_interactive_toggle',
+                'suggestion_store_error_keeps_its_context',
+                'stat_only_lists_untracked_names_without_diffs',
+                'windows_device_ports_and_missing_profile_leaf_are_rejected',
+                'open_readonly_rejects_nonempty_journal_and_encodes_uri_bytes',
+                'an_existing_home_is_refused_unless_asked_and_its_items_left_unchanged',
+                'apply_moves_every_item_privately',
+                'state_db_sessions_match_the_jsonl_import',
+                'test_generate_shared_secret_length',
+                'handle_cli_policy_dispatches_validate_end_to_end',
+                'status_reports_absent_active_and_fails_closed_on_error',
+                'validate_accepts_valid_file_and_rejects_unsafe_or_invalid_inputs',
+                'wait_for_child_bounded_kills_and_reaps_timed_out_child',
+                'mount_and_safety_error_paths_fail_closed',
+                'state_db_family_matches_suffixes_including_raw_non_utf8',
+                'exclusive_marker_creation_refuses_preexisting_file',
+                'ownership_validates_marker_file_type_and_gateway_pid',
+                'remove_entry_no_follow_refuses_out_of_boundary_missing_depth_and_nested_mount',
+                'root_identity_mount_and_metadata_error_helpers_fail_closed',
+                'battery::tests::'
+              )
+            },
+            @{
+              pkg = 'hermes-auth'
+              filters = @(
+                'store_key::keyring_map_tests::'
+              )
+            },
+            @{
+              pkg = 'hermes-agent'
+              filters = @(
+                'context_files',
+                'plugin_provenance',
+                'context_references::tests::',
+                'explicit_state::io::unit_tests::',
+                'memory_plugins::config_io::tests::',
+                'memory_plugins::honcho::coverage_gen::persist_oauth_replaces_non_object_hosts',
+                'memory_plugins::honcho::coverage_gen::config_refresh_lock_acquires_and_fails_gracefully',
+                'memory_plugins::honcho::config_refresh_lock_handles_parentless_invalid_path',
+                'memory_plugins::tests::'
+              )
+            }
+          )) {
+            $features = @()
+            if ($suite.features) { $features = @('--features', $suite.features) }
+            $target = @('--lib')
+            if ($suite.bin) { $target = @('--bin', $suite.bin) }
+            $out = cargo llvm-cov --locked --no-report -p $suite.pkg @features @target -- --test-threads=1 @($suite.filters)
+            $rc = $LASTEXITCODE
+            $out | Write-Host
+            if ($rc -ne 0) { exit $rc }
+            $passed = @(
+              $out | ForEach-Object {
+                if ($_ -cmatch '^test (\S+) \.\.\. ok$') { $Matches[1] }
+              }
+            )
+            if ($passed.Count -eq 0) {
+              throw "Package $($suite.pkg) ran 0 passing tests"
+            }
+            foreach ($f in $suite.filters) {
+              if (-not ($passed | Where-Object { $_ -cmatch [regex]::Escape($f) })) {
+                throw "Filter '$f' in $($suite.pkg) matched 0 passing tests"
+              }
+            }
+          }
+          $credOut = cargo llvm-cov --locked --no-report -p hermes-auth --test real_credential_store -- --ignored
+          $credRc = $LASTEXITCODE
+          $credOut | Write-Host
+          if ($credRc -ne 0) { exit $credRc }
+          if (-not ($credOut | Where-Object { $_ -cmatch '^test a_new_store_keeps_its_key_in_the_real_credential_store \.\.\. ok$' })) {
+            throw "real_credential_store did not run a_new_store_keeps_its_key_in_the_real_credential_store"
+          }
+          $profdata = Get-ChildItem (Join-Path (rustc --print sysroot) "lib\rustlib") -Recurse -Filter "llvm-profdata.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if ($profdata -and (Test-Path "target\llvm-cov-target")) {
+            foreach ($raw in Get-ChildItem "target\llvm-cov-target" -Filter "*.profraw" -File) {
+              if ($raw.Length -eq 0) {
+                Write-Warning "Dropping empty LLVM raw profile $($raw.Name)"
+                Remove-Item -Force $raw.FullName
+                continue
+              }
+              & $profdata show $raw.FullName 2>&1 | Out-Null
+              if ($LASTEXITCODE -ne 0) {
+                Write-Warning "Dropping corrupt LLVM raw profile $($raw.Name) ($($raw.Length) bytes)"
+                Remove-Item -Force $raw.FullName
+              }
+            }
+          }
+          cargo llvm-cov report --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov `
+            --ignore-filename-regex '(^|[/\\])tests[/\\]|[/\\](tests\.rs|[0-9a-zA-Z_-]+[_-]tests\.rs)$' `
+            -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py `
+            -p hermes-skills -p hermes-app-runtime -p hermes-auth -p hermes-desktop-gateway -p hermes-tools -p hermes-agent `
+            -p hermes-cron -p hermes-gateway -p hermes-cli -p reformed-desktop
+          exit $LASTEXITCODE
+      - name: Native documentation tests
+        if: ${{ !cancelled() && env.RUN_RUST == 'true' && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
+        run: >-
+          cargo test --locked --no-fail-fast --doc
+          -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
+      - name: Token store key in Credential Manager by default
+        if: ${{ !cancelled() && env.RUN_RUST == 'true' }}
+        timeout-minutes: 10
+        run: >-
+          cargo test --locked -p hermes-auth --test real_credential_store
+          --config profile.dev.package.hermes-auth.debug-assertions=false -- --ignored
+      - name: Keep the Windows coverage report
+        if: env.RUN_RUST == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rust-windows
+          path: coverage-rust-windows.lcov
+          if-no-files-found: error
+          retention-days: 1
+      - name: Plugin provenance tests
+        if: ${{ !cancelled() && env.RUN_RUST == 'true' && steps.windows_coverage.outcome != 'success' }}
+        run: cargo test --locked -p hermes-agent --lib plugin_provenance
+
+  # Uploads core Linux + Windows coverage to Codecov, keeping the OIDC token
+  # isolated from test execution. Same-repo PRs and pushes authenticate via
+  # OIDC; external fork PRs use Codecov's tokenless public-repo upload with no
+  # privileged credentials exposed. Docs-only PRs satisfy codecov/patch via
+  # codecov-macos + codecov.yml carryforward.
+  codecov:
+    name: upload coverage to Codecov
+    needs: [coverage, windows-test]
+    if: >-
+      !cancelled() && needs.coverage.result == 'success' && needs.windows-test.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-rust
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-rust-windows
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          flags: core
+          files: coverage-rust.lcov,coverage-rust-windows.lcov
+          disable_search: true
+          fail_ci_if_error: true
+
+  desktop-gateway-linux-win:
+    name: desktop-gateway (${{ matrix.runner }})
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop_gateway == 'true')))
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Desktop gateway tests
+        run: cargo test --locked -p hermes-desktop-gateway
+      - name: Desktop gateway clippy
+        run: cargo clippy --locked -p hermes-desktop-gateway --all-targets -- -D warnings
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: ui-tui/package-lock.json
+      - name: TUI starts the desktop gateway
+        working-directory: ui-tui
+        shell: bash
+        env:
+          HERMES_TUI_GATEWAY_IT_BIN: ${{ github.workspace }}/target/debug/hermes-desktop-gateway${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          npm ci --ignore-scripts
+          npm run build --prefix packages/hermes-ink
+          npm test -- src/__tests__/gatewayClient.test.ts
+
+  desktop-linux-win:
+    name: desktop (${{ matrix.runner }})
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true')))
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      HERMES_HOME: ${{ github.workspace }}/../desktop-home
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install a virtual display
+        if: runner.os == 'Linux'
+        run: *install_xvfb
+      - name: Desktop app tests
+        env:
+          REFORMED_TEST_REQUIRE_DISPLAY: '1'
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}cargo test --locked -p reformed-desktop
+      - name: Desktop app clippy
+        run: cargo clippy --locked -p reformed-desktop --all-targets -- -D warnings
+      - name: First frame
+        timeout-minutes: 3
+        shell: bash
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}target/debug/reformed-desktop --exit-after-first-frame
+      - name: Release binary size
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
+        run: |
+          cargo build --locked --release -p reformed-desktop --bin reformed-desktop
+          size=$(stat -c %s target/release/reformed-desktop)
+          echo "reformed-desktop release binary: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  cross-build:
+    needs: [changes]
+    # Branch protection requires each target by name. Skipping the matrix
+    # leaves those checks pending even on documentation changes.
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-unknown-linux-musl
+          - x86_64-pc-windows-gnu
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cross
+        run: |
+          if ! command -v cross >/dev/null 2>&1; then
+            cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
+          fi
+      - name: Pull pinned cross container image with retry
+        run: |
+          image=$(awk -v section="[target.${{ matrix.target }}]" '
+            $0 == section { in_target = 1; next }
+            /^\[/ { in_target = 0 }
+            in_target && $1 == "image" {
+              gsub(/^[^"]*"|"[^"]*$/, "")
+              print
+              exit
+            }
+          ' Cross.toml)
+          if [ -z "$image" ]; then
+            echo "Missing image pin for ${{ matrix.target }} in Cross.toml" >&2
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            if docker pull "$image"; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Failed to pull $image after 3 attempts" >&2
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "Transient pull failure on attempt $attempt; retrying in ${delay}s..." >&2
+            sleep "$delay"
+          done
+      - name: Cross build hermes
+        env:
+          FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
+        run: |
+          if [ "$FULL_LTO" = "true" ]; then
+            cross build --locked --release --target ${{ matrix.target }} -p hermes-cli
+          else
+            cross build --locked --release --config profile.release.lto=false --target ${{ matrix.target }} -p hermes-cli
+          fi
+
+  macos-build:
+    needs: [changes]
+    # Both macOS targets are required by name, as in cross-build.
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    strategy:
+      matrix:
+        include:
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUN_RUST: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.rust_changed != 'false' }}
+    steps:
+      - name: Docs/metadata fast-pass
+        if: env.RUN_RUST != 'true'
+        run: echo "No Rust changes; fast-passed required macos-build (${{ matrix.target }}) check."
+      - name: Checkout
+        if: env.RUN_RUST == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        if: env.RUN_RUST == 'true'
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - name: Cache cargo
+        if: env.RUN_RUST == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build hermes
+        if: env.RUN_RUST == 'true' && matrix.target == 'aarch64-apple-darwin'
+        env:
+          BUILD_RELEASE: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
+        run: |
+          if [ "$BUILD_RELEASE" = "true" ]; then
+            cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli
+          else
+            cargo build --locked --target ${{ matrix.target }} -p hermes-cli
+          fi
+      - name: Check hermes
+        if: env.RUN_RUST == 'true' && matrix.target == 'x86_64-apple-darwin'
+        run: cargo check --locked --target ${{ matrix.target }} -p hermes-cli
+
+  macos-test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      HERMES_NO_BROWSER: "1"
+      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --component llvm-tools
+      - name: Install cargo-llvm-cov and cargo-nextest
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
+          fallback: none
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Webhook launchd lifecycle
+        timeout-minutes: 3
+        env:
+          HERMES_TEST_LAUNCHD_LIFECYCLE: '1'
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/webhook-launchd.log"
+          python3 -m unittest discover -s tests -p test_upstream_webhook_launchd.py -v 2>&1 | tee "$log"
+          grep -q '^test_installer_starts_restarts_and_stops_both_agents ' "$log"
+          grep -q '^test_rust_listener_restarts_and_queues_signed_deliveries ' "$log"
+          grep -Fxq OK "$log"
+      - name: Write guard tests
+        run: cargo test --locked -p hermes-tools --lib credential_guard
+      - name: Update tests
+        run: cargo test --locked -p hermes-cli --lib update::tests -- --test-threads=1
+      - name: Linked-home refusal tests
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p hermes-config --lib check_implicit_home
+          cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
+          cargo test --locked -p hermes-cli --lib backup_command
+      - name: Reply recovery tests with line coverage
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
+          -p hermes-gateway --lib -- reply_recovery
+      - name: Native tests with line coverage
+        id: macos_coverage
+        if: ${{ !cancelled() }}
+        env:
+          REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
+        run: >-
+          cargo llvm-cov nextest --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
+          -p hermes-config -p hermes-environments -p hermes-mcp -p reformed-desktop -p hermes-upstream-sync
+      - name: Native documentation tests
+        if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
+        env:
+          REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
+        run: cargo test --locked --no-fail-fast --doc -p hermes-environments -p hermes-mcp
+      - name: Token store key in Keychain
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: cargo test --locked -p hermes-auth --test real_credential_store -- --ignored
+      - name: Keep the macOS coverage reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rust-macos
+          path: |
+            coverage-rust-macos.lcov
+            coverage-rust-macos-reply.lcov
+          if-no-files-found: error
+          retention-days: 1
+      - name: Plugin provenance tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p hermes-agent --lib plugin_provenance
+
+  # Uploads macOS coverage on every ready PR (including docs-only and fork PRs)
+  # so Codecov always receives a commit upload and evaluates codecov/patch.
+  codecov-macos:
+    name: upload macOS coverage to Codecov
+    needs: [macos-test]
+    if: >-
+      !cancelled() && needs.macos-test.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-rust-macos
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          flags: macos
+          files: coverage-rust-macos.lcov,coverage-rust-macos-reply.lcov
+          disable_search: true
+          fail_ci_if_error: true
+
+  desktop-gateway:
+    name: desktop-gateway (macos-latest)
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.macos_desktop_gateway == 'true')))
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Desktop gateway tests
+        run: cargo test --locked -p hermes-desktop-gateway
+      - name: Desktop gateway clippy
+        run: cargo clippy --locked -p hermes-desktop-gateway --all-targets -- -D warnings
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: ui-tui/package-lock.json
+      - name: TUI starts the desktop gateway
+        working-directory: ui-tui
+        shell: bash
+        env:
+          HERMES_TUI_GATEWAY_IT_BIN: ${{ github.workspace }}/target/debug/hermes-desktop-gateway
+        run: |
+          npm ci --ignore-scripts
+          npm run build --prefix packages/hermes-ink
+          npm test -- src/__tests__/gatewayClient.test.ts
+
+  desktop:
+    name: desktop (macos-latest)
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+        (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.macos_desktop == 'true')))
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      HERMES_HOME: ${{ github.workspace }}/../desktop-home
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Desktop app tests
+        env:
+          REFORMED_TEST_REQUIRE_DISPLAY: '1'
+        run: cargo test --locked -p reformed-desktop
+      - name: Desktop app clippy
+        run: cargo clippy --locked -p reformed-desktop --all-targets -- -D warnings
+      - name: First frame
+        timeout-minutes: 3
+        shell: bash
+        run: target/debug/reformed-desktop --exit-after-first-frame

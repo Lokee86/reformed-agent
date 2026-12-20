@@ -44,7 +44,7 @@ pub(crate) fn file_identity_no_follow(path: &Path) -> Option<FileIdentity> {
 }
 
 #[cfg(unix)]
-fn file_identity_from_metadata(meta: &std::fs::Metadata) -> FileIdentity {
+pub(crate) fn file_identity_from_metadata(meta: &std::fs::Metadata) -> FileIdentity {
     use std::os::unix::fs::MetadataExt;
     FileIdentity {
         volume: meta.dev(),
@@ -116,21 +116,17 @@ pub(crate) fn file_identity_and_kind_from_file(
         BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_TAG_INFO,
     };
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the handle is open for the call and `info` is a valid out pointer.
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-        return None;
-    }
     let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
-    // SAFETY: as above; the size passed is the size of `tag`.
+    // SAFETY: the handle is open for both calls and `info`/`tag` are valid out pointers.
     if unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileAttributeTagInfo,
-            (&raw mut tag).cast(),
-            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
-        )
-    } == 0
-    {
+        GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0
+            || GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileAttributeTagInfo,
+                (&raw mut tag).cast(),
+                std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            ) == 0
+    } {
         return None;
     }
     let id = FileIdentity {
@@ -201,5 +197,11 @@ mod tests {
         assert!(!first.same_file(&other));
         assert_eq!(second.links, 2);
         assert!(file_identity(&dir.path().join("missing")).is_none());
+        assert!(file_identity_no_follow(dir.path()).is_none());
+        #[cfg(windows)]
+        {
+            let nul = std::fs::File::open(r"\\.\NUL").unwrap();
+            assert!(file_identity_and_kind_from_file(&nul).is_none());
+        }
     }
 }

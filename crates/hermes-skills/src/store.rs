@@ -10,6 +10,11 @@ use tracing::{debug, instrument};
 
 use hermes_core::types::{Skill, SkillMeta};
 
+use crate::admission::{
+    canonicalize_skill_id, evaluate_admission, load_skill_admission_policy,
+    read_and_fingerprint_skill_under_root, AdmissionError, SkillAdmissionPolicy,
+    SkillProvenanceAttestation, VerifiedSkillProvenance,
+};
 use crate::guard::SkillGuard;
 use crate::skill::SkillError;
 
@@ -62,12 +67,160 @@ struct SkillFrontmatter {
 /// content in Markdown.
 pub struct FileSkillStore {
     skills_dir: PathBuf,
+    admission_policy_override: Option<Result<Option<SkillAdmissionPolicy>, AdmissionError>>,
 }
 
 impl FileSkillStore {
     /// Create a new store rooted at `skills_dir`.
     pub fn new(skills_dir: PathBuf) -> Self {
-        Self { skills_dir }
+        Self {
+            skills_dir,
+            admission_policy_override: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_admission_policy_result(
+        mut self,
+        result: Result<Option<SkillAdmissionPolicy>, AdmissionError>,
+    ) -> Self {
+        self.admission_policy_override = Some(result);
+        self
+    }
+
+    fn resolve_admission_policy(&self) -> Result<Option<SkillAdmissionPolicy>, SkillError> {
+        let result = match &self.admission_policy_override {
+            Some(override_res) => override_res.clone(),
+            None => load_skill_admission_policy(),
+        };
+        result.map_err(|e| SkillError::GuardViolation(e.to_string()))
+    }
+
+    /// Loads a skill while enforcing OS-trusted admission policy against cryptographically
+    /// verified provenance and frontmatter/request identity consistency.
+    pub async fn load_with_provenance(
+        &self,
+        name: &str,
+        attestation: Option<&SkillProvenanceAttestation>,
+    ) -> Result<Option<Skill>, SkillError> {
+        let policy = self.resolve_admission_policy()?;
+        let candidates = self.candidate_dirs(name).await?;
+        let root = self.canonical_root().await?;
+
+        for dir in candidates {
+            let path = dir.join("SKILL.md");
+            if !fs::try_exists(&path).await.unwrap_or(false) {
+                continue;
+            }
+            if let Some(ref active_policy) = policy {
+                return self
+                    .load_admitted_skill(&root, &dir, name, active_policy, attestation)
+                    .await
+                    .map(Some);
+            }
+            let Some(real) = Self::contained_skill_file(&dir, &root).await? else {
+                continue;
+            };
+            let raw = fs::read_to_string(&real)
+                .await
+                .map_err(|e| SkillError::Io(e.to_string()))?;
+            let (fm, content) = Self::parse_skill_file(&raw)?;
+            let skill = Skill {
+                name: fm.name,
+                content,
+                category: fm.category,
+                description: fm.description,
+            };
+            SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
+            return Ok(Some(skill));
+        }
+        Ok(None)
+    }
+
+    async fn load_admitted_skill(
+        &self,
+        root: &Path,
+        dir: &Path,
+        requested_name: &str,
+        policy: &SkillAdmissionPolicy,
+        attestation: Option<&SkillProvenanceAttestation>,
+    ) -> Result<Skill, SkillError> {
+        let rel = dir.strip_prefix(&self.skills_dir).map_err(|_| {
+            SkillError::GuardViolation("skill path is outside configured skills root".into())
+        })?;
+        let segments: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let root_owned = root.to_path_buf();
+        let bundle = tokio::task::spawn_blocking(move || {
+            let seg_refs: Vec<&str> = segments.iter().map(String::as_str).collect();
+            read_and_fingerprint_skill_under_root(&root_owned, &seg_refs)
+        })
+        .await
+        .map_err(|e| SkillError::Io(format!("admission worker failed: {e}")))?
+        .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+
+        let raw_bytes = Self::find_skill_entrypoint(&bundle)?.ok_or_else(|| {
+            SkillError::Io(format!(
+                "SKILL.md missing from verified bundle for '{requested_name}'"
+            ))
+        })?;
+        let raw = std::str::from_utf8(raw_bytes)
+            .map_err(|e| SkillError::Io(format!("SKILL.md is not valid UTF-8: {e}")))?;
+        let (fm, content) = Self::parse_skill_file(raw)?;
+        let requested_id = canonicalize_skill_id(requested_name)
+            .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+        let frontmatter_id = canonicalize_skill_id(&fm.name)
+            .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+        if frontmatter_id != requested_id {
+            return Err(SkillError::GuardViolation(format!(
+                "skill frontmatter identity '{frontmatter_id}' does not match requested '{requested_id}'"
+            )));
+        }
+
+        let verified_prov = match attestation {
+            Some(att) => Some(
+                VerifiedSkillProvenance::verify(att, &bundle, policy)
+                    .map_err(|e| SkillError::GuardViolation(e.to_string()))?,
+            ),
+            None => None,
+        };
+        evaluate_admission(
+            Some(policy),
+            &frontmatter_id,
+            verified_prov.as_ref(),
+            &bundle,
+        )
+        .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
+
+        let skill = Skill {
+            name: frontmatter_id,
+            content,
+            category: fm.category,
+            description: fm.description,
+        };
+        SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
+        Ok(skill)
+    }
+
+    fn find_skill_entrypoint(
+        bundle: &crate::admission::VerifiedSkillBundle,
+    ) -> Result<Option<&[u8]>, SkillError> {
+        let mut matches = bundle
+            .files()
+            .iter()
+            .filter(|(k, _)| !k.contains('/') && k.eq_ignore_ascii_case("SKILL.md"))
+            .map(|(_, v)| v.as_slice());
+        let Some(first) = matches.next() else {
+            return Ok(None);
+        };
+        if matches.next().is_some() {
+            return Err(SkillError::GuardViolation(
+                "ambiguous SKILL.md case variants in skill bundle".into(),
+            ));
+        }
+        Ok(Some(first))
     }
 
     /// Return the default skills directory: `~/.hermes/skills/`.
@@ -253,6 +406,11 @@ impl FileSkillStore {
 impl SkillStore for FileSkillStore {
     #[instrument(skip(self, skill), fields(name = %skill.name))]
     async fn save(&self, skill: &Skill) -> Result<(), SkillError> {
+        let safe_name = Self::validate_new_segment(&skill.name, "name")?;
+        let root = self.canonical_root().await?;
+        let _mutation_lock = crate::proposals::acquire_skill_mutation_lock(&root, &safe_name)
+            .map_err(|e| SkillError::Io(e.to_string()))?;
+
         let dir = self.skill_dir(&skill.name, skill.category.as_deref())?;
         self.ensure_path_within_root(&dir).await?;
         fs::create_dir_all(&dir)
@@ -280,35 +438,7 @@ impl SkillStore for FileSkillStore {
 
     #[instrument(skip(self), fields(name = %name))]
     async fn load(&self, name: &str) -> Result<Option<Skill>, SkillError> {
-        // Search in all category subdirectories and the root.
-        let candidates = self.candidate_dirs(name).await?;
-        let root = self.canonical_root().await?;
-
-        for dir in candidates {
-            let path = dir.join("SKILL.md");
-            if fs::try_exists(&path).await.unwrap_or(false) {
-                let Some(real) = Self::contained_skill_file(&dir, &root).await? else {
-                    continue;
-                };
-                let raw = fs::read_to_string(&real)
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?;
-
-                let (fm, content) = Self::parse_skill_file(&raw)?;
-                let skill = Skill {
-                    name: fm.name,
-                    content,
-                    category: fm.category,
-                    description: fm.description,
-                };
-                // Mandatory pre-use security gate.
-                SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
-
-                return Ok(Some(skill));
-            }
-        }
-
-        Ok(None)
+        self.load_with_provenance(name, None).await
     }
 
     #[instrument(skip(self))]
@@ -326,13 +456,31 @@ impl SkillStore for FileSkillStore {
 
     #[instrument(skip(self), fields(name = %name))]
     async fn delete(&self, name: &str) -> Result<(), SkillError> {
-        let candidates = self.candidate_dirs(name).await?;
+        self.delete_with_canonicalize(name, |dir| async move { fs::canonicalize(dir).await })
+            .await
+    }
+}
+
+impl FileSkillStore {
+    async fn delete_with_canonicalize<F, Fut>(
+        &self,
+        name: &str,
+        canonicalize: F,
+    ) -> Result<(), SkillError>
+    where
+        F: Fn(PathBuf) -> Fut,
+        Fut: std::future::Future<Output = std::io::Result<PathBuf>>,
+    {
+        let safe_name = Self::validate_segment(name, "name", false)?;
         let root = self.canonical_root().await?;
+        let _mutation_lock = crate::proposals::acquire_skill_mutation_lock(&root, &safe_name)
+            .map_err(|e| SkillError::Io(e.to_string()))?;
+        let candidates = self.candidate_dirs(name).await?;
 
         for dir in candidates {
             let path = dir.join("SKILL.md");
             if fs::try_exists(&path).await.unwrap_or(false) {
-                let real = fs::canonicalize(&dir)
+                let real = canonicalize(dir.clone())
                     .await
                     .map_err(|e| SkillError::Io(e.to_string()))?;
                 if !real.starts_with(&root) {
@@ -352,9 +500,6 @@ impl SkillStore for FileSkillStore {
         // Idempotent: deleting a non-existent skill is fine.
         Ok(())
     }
-}
-
-impl FileSkillStore {
     /// The real path of `dir/SKILL.md` when it resolves inside its boundary:
     /// the link target when the skill folder `dir` is itself a symlink or
     /// junction (std reports a junction as a symlink), otherwise the
@@ -376,10 +521,8 @@ impl FileSkillStore {
             .await
             .map_err(|e| SkillError::Io(e.to_string()))?;
         if !real.starts_with(&boundary) {
-            tracing::warn!(
-                "Skipping skill file outside its boundary: {}",
-                dir.display()
-            );
+            let dir_display = dir.display();
+            tracing::warn!("Skipping skill file outside its boundary: {dir_display}");
             return Ok(None);
         }
         Ok(Some(real))
@@ -392,46 +535,44 @@ impl FileSkillStore {
         let root = self.canonical_root().await?;
         let mut dirs = vec![self.skills_dir.join(&safe_name)];
 
-        if self.skills_dir.exists() {
-            let mut entries = fs::read_dir(&self.skills_dir)
+        let mut entries = fs::read_dir(&self.skills_dir)
+            .await
+            .map_err(|e| SkillError::Io(e.to_string()))?;
+
+        while let Some(entry) = entries
+            .next_entry()
+            .await
+            .map_err(|e| SkillError::Io(e.to_string()))?
+        {
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if Self::is_hidden_name(&name) {
+                continue;
+            }
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
                 .await
                 .map_err(|e| SkillError::Io(e.to_string()))?;
-
-            while let Some(entry) = entries
-                .next_entry()
+            if !file_type.is_dir() && !file_type.is_symlink() {
+                continue;
+            }
+            let canonical = fs::canonicalize(&path)
+                .await
+                .map_err(|e| SkillError::Io(e.to_string()))?;
+            if !fs::metadata(&canonical)
                 .await
                 .map_err(|e| SkillError::Io(e.to_string()))?
+                .is_dir()
             {
-                let file_name = entry.file_name();
-                let name = file_name.to_string_lossy();
-                if Self::is_hidden_name(&name) {
-                    continue;
-                }
-                let path = entry.path();
-                let file_type = entry
-                    .file_type()
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?;
-                if !file_type.is_dir() && !file_type.is_symlink() {
-                    continue;
-                }
-                let canonical = fs::canonicalize(&path)
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?;
-                if !fs::metadata(&canonical)
-                    .await
-                    .map_err(|e| SkillError::Io(e.to_string()))?
-                    .is_dir()
-                {
-                    continue;
-                }
-                if !canonical.starts_with(&root) {
-                    tracing::warn!("Skipping category outside root: {}", path.display());
-                    continue;
-                }
-                let candidate = path.join(&safe_name);
-                dirs.push(candidate);
+                continue;
             }
+            if !canonical.starts_with(&root) {
+                tracing::warn!("Skipping category outside root: {}", path.display());
+                continue;
+            }
+            let candidate = path.join(&safe_name);
+            dirs.push(candidate);
         }
 
         Ok(dirs)
@@ -642,6 +783,29 @@ mod tests {
 
         let result = store.load("temp").await.unwrap();
         assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_reports_canonicalize_io_error() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let skill = Skill {
+            name: "vanished".to_string(),
+            content: "Temporary".to_string(),
+            category: None,
+            description: None,
+        };
+        store.save(&skill).await.unwrap();
+
+        let err = store
+            .delete_with_canonicalize("vanished", |_| async {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SkillError::Io(_)));
+        let saved = store.load(&skill.name).await.unwrap().unwrap();
+        assert_eq!(saved.content, skill.content);
     }
 
     #[tokio::test]
@@ -1008,7 +1172,33 @@ mod tests {
         )
         .unwrap();
 
-        assert!(store.load("sneaky").await.unwrap().is_none());
+        struct EnableAllTrace;
+        impl tracing::Subscriber for EnableAllTrace {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, _: &tracing::Event<'_>) {}
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+
+        assert!(tracing::instrument::WithSubscriber::with_subscriber(
+            async {
+                let span = tracing::info_span!("t", k = tracing::field::Empty);
+                span.record("k", 1u64);
+                span.follows_from(&span);
+                tracing::Instrument::instrument(store.load("sneaky"), span).await
+            },
+            EnableAllTrace,
+        )
+        .await
+        .unwrap()
+        .is_none());
         let metas = store.list().await.unwrap();
         assert!(!metas.iter().any(|m| m.name == "sneaky"));
     }
@@ -1132,5 +1322,152 @@ mod tests {
             fs::read_to_string(category).await.unwrap(),
             "Workshop notes"
         );
+    }
+
+    #[tokio::test]
+    async fn load_admitted_skill_rejects_outside_root_and_missing_skill_md() {
+        let root = tempdir().unwrap();
+        let store = FileSkillStore::new(root.path().to_path_buf());
+        let pol = crate::admission::parse_skill_admission_policy(r#"{"schema_version":1}"#)
+            .expect("policy");
+        let outside = tempdir().unwrap();
+        assert!(matches!(
+            store
+                .load_admitted_skill(root.path(), outside.path(), "demo", &pol, None)
+                .await,
+            Err(SkillError::GuardViolation(_))
+        ));
+        let no_skill = root.path().join("no-skill");
+        fs::create_dir_all(&no_skill).await.unwrap();
+        fs::write(no_skill.join("notes.txt"), "hi").await.unwrap();
+        assert!(matches!(
+            store
+                .load_admitted_skill(root.path(), &no_skill, "no-skill", &pol, None)
+                .await,
+            Err(SkillError::Io(_))
+        ));
+
+        // Cross-platform entrypoint case resolution (handles Windows and macOS APFS without ambiguity).
+        let mut single_ci = std::collections::BTreeMap::new();
+        single_ci.insert("skill.md".to_owned(), b"# lower\n".to_vec());
+        let b_single = crate::admission::VerifiedSkillBundle::from_files_for_test(single_ci);
+        assert_eq!(
+            FileSkillStore::find_skill_entrypoint(&b_single).unwrap(),
+            Some(&b"# lower\n"[..])
+        );
+        let mut ambig = std::collections::BTreeMap::new();
+        ambig.insert("skill.md".to_owned(), b"a".to_vec());
+        ambig.insert("Skill.md".to_owned(), b"b".to_vec());
+        let b_ambig = crate::admission::VerifiedSkillBundle::from_files_for_test(ambig);
+        assert!(matches!(
+            FileSkillStore::find_skill_entrypoint(&b_ambig),
+            Err(SkillError::GuardViolation(_))
+        ));
+        let mut exact_plus_variant = std::collections::BTreeMap::new();
+        exact_plus_variant.insert("SKILL.md".to_owned(), b"exact".to_vec());
+        exact_plus_variant.insert("skill.md".to_owned(), b"lower".to_vec());
+        let b_exact_ambig =
+            crate::admission::VerifiedSkillBundle::from_files_for_test(exact_plus_variant);
+        assert!(matches!(
+            FileSkillStore::find_skill_entrypoint(&b_exact_ambig),
+            Err(SkillError::GuardViolation(_))
+        ));
+
+        #[cfg(windows)]
+        {
+            let mixed_dir = root.path().join("DemoCase");
+            fs::create_dir_all(&mixed_dir).await.unwrap();
+            fs::write(
+                mixed_dir.join("skill.md"),
+                "---\nname: democase\n---\n# Clean skill\n",
+            )
+            .await
+            .unwrap();
+            let enforced = FileSkillStore::new(root.path().to_path_buf())
+                .with_admission_policy_result(Ok(Some(pol)));
+            let loaded = enforced
+                .load("democase")
+                .await
+                .expect("case-insensitive windows load")
+                .expect("skill found");
+            assert_eq!(loaded.name, "democase");
+        }
+    }
+
+    #[tokio::test]
+    async fn path_boundary_and_missing_root_edge_cases() {
+        let root = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let store = FileSkillStore::new(root.path().to_path_buf());
+
+        assert!(matches!(
+            store.ensure_path_within_root(Path::new("")).await,
+            Err(SkillError::GuardViolation(_))
+        ));
+        assert!(matches!(
+            store
+                .ensure_path_within_root(&outside.path().join("missing-parent/skill"))
+                .await,
+            Err(SkillError::GuardViolation(_))
+        ));
+        assert!(matches!(
+            store.ensure_path_within_root(outside.path()).await,
+            Err(SkillError::GuardViolation(_))
+        ));
+
+        let regular_file = root.path().join("plain.txt");
+        fs::write(&regular_file, "x").await.unwrap();
+        assert!(store
+            .ensure_path_within_root(&regular_file.join(".."))
+            .await
+            .is_ok());
+
+        let mut metas = Vec::new();
+        store
+            .collect_metas(outside.path(), &mut metas)
+            .await
+            .unwrap();
+        assert!(metas.is_empty());
+        store
+            .collect_metas(&root.path().join("missing-dir"), &mut metas)
+            .await
+            .unwrap();
+        assert!(metas.is_empty());
+
+        let missing_store = FileSkillStore::new(root.path().join("does-not-exist"));
+        assert!(missing_store.load("any").await.unwrap().is_none());
+        assert!(missing_store.list().await.unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_symlink_to_file_and_delete_permission_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempdir().unwrap();
+        let store = FileSkillStore::new(root.path().to_path_buf());
+        let plain = root.path().join("note.txt");
+        fs::write(&plain, "hello").await.unwrap();
+        std::os::unix::fs::symlink(&plain, root.path().join("link-to-file")).unwrap();
+
+        assert!(store.load("anything").await.unwrap().is_none());
+        assert!(store.list().await.unwrap().is_empty());
+
+        let skill = Skill {
+            name: "locked-del".to_string(),
+            content: "# Locked\n".to_string(),
+            category: None,
+            description: None,
+        };
+        store.save(&skill).await.unwrap();
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = root.path().join(".write-probe");
+        let write_blocked = std::fs::write(&probe, b"").is_err();
+        let _ = std::fs::remove_file(&probe);
+        let del_res = store.delete("locked-del").await;
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        if write_blocked {
+            assert!(matches!(del_res, Err(SkillError::Io(_))));
+        }
     }
 }

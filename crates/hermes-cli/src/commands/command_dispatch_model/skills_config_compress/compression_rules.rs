@@ -189,8 +189,7 @@ fn set_compression_rule_field(
         "assistant_lines" => plane.max_assistant_render_lines = Some(value.clamp(40, 4000)),
         "tool_lines" => plane.max_tool_output_lines = Some(value.clamp(20, 5000)),
         "tool_line_chars" => plane.max_tool_output_line_chars = Some(value.clamp(120, 4000)),
-        "tool_total_chars" => plane.max_tool_output_total_chars = Some(value.clamp(2000, 500_000)),
-        _ => {}
+        _ => plane.max_tool_output_total_chars = Some(value.clamp(2000, 500_000)),
     }
     Ok(())
 }
@@ -277,8 +276,7 @@ fn recommend_compression_policy_for_app(
             next.max_tool_output_total_chars =
                 next.max_tool_output_total_chars.clamp(96_000, 500_000);
         } else if tool_total_chars < 24_000 {
-            next.max_tool_output_total_chars =
-                next.max_tool_output_total_chars.clamp(2000, 40_000);
+            next.max_tool_output_total_chars = next.max_tool_output_total_chars.clamp(2000, 40_000);
         }
     }
 
@@ -504,12 +502,11 @@ fn handle_compress_command(app: &mut App, args: &[&str]) -> Result<CommandResult
         return Ok(CommandResult::Handled);
     }
 
-    let before_count = msg_count;
     let before_tokens = estimate_message_tokens_for_compress(&app.messages);
     let keep = std::cmp::max(2, msg_count / 3);
     // The run loop's compressor, which keeps each tool result with its call.
-    let compressed =
-        hermes_agent::context::ContextCompressor::new(keep).compress(&app.messages);
+    let compressed = hermes_agent::context::ContextCompressor::new(keep)
+        .compress_with_focus(&app.messages, &args.join(" "));
     if compressed == app.messages {
         emit_command_output(
             app,
@@ -519,11 +516,13 @@ fn handle_compress_command(app: &mut App, args: &[&str]) -> Result<CommandResult
     }
 
     let replaced = std::mem::replace(&mut app.messages, compressed);
+    // Compacted by hand: lift any automatic-compaction pause.
+    app.agent.refill_watch().reset();
     let after_count = app.messages.len();
     let after_tokens = estimate_message_tokens_for_compress(&app.messages);
     // Every message but the new summary is carried over unchanged.
     let kept = after_count - 1;
-    let removed = before_count - kept;
+    let removed = msg_count - kept;
     // Save now: a later save without `replaced` would drop those turns from
     // session search.
     if let Err(err) = app.persist_compressed_session_snapshot(&[replaced]) {
@@ -534,12 +533,12 @@ fn handle_compress_command(app: &mut App, args: &[&str]) -> Result<CommandResult
         app,
         format!(
             "Compressed: {} → {} messages / ~{} → ~{} tokens.\nCompressed context: removed {} messages, kept {}. Total now: {}.",
-            before_count, after_count, before_tokens, after_tokens, removed, kept, after_count
+            msg_count, after_count, before_tokens, after_tokens, removed, kept, after_count
         ),
     );
     Ok(CommandResult::Handled)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "compression_rules_coverage_gen.rs"]
 mod coverage_gen_commands_command_dispatch_model_skills_config_compress_compression_rules;

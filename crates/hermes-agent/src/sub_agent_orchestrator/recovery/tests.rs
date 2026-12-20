@@ -467,3 +467,45 @@ async fn a_run_without_a_new_user_message_leaves_results_pending() {
     assert_eq!(notes_in(&provider.seen.lock().unwrap()[0]), 0);
     assert_eq!(read(home.path(), "later").delivered, Some(false));
 }
+
+#[test]
+fn recovery_edge_cases_cover_write_failures_missing_outcomes_and_unknown_delivery() {
+    let home = tempfile::tempdir().unwrap();
+    // Atomic write failure: place a directory where the JSON record file would go.
+    let blocked_file = record_path(home.path(), "dir-in-way");
+    std::fs::create_dir_all(&blocked_file).unwrap();
+    write_lineage(
+        home.path(),
+        &record("dir-in-way", "s", SubAgentStatus::Completed),
+    );
+    assert!(blocked_file.is_dir());
+
+    // Pending marker write failure: place a regular file where the pending dir goes.
+    let pending = pending_dir(home.path(), "s-blocked");
+    std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+    std::fs::write(&pending, b"file").unwrap();
+    write_lineage(
+        home.path(),
+        &record("ok-record", "s-blocked", SubAgentStatus::Completed),
+    );
+    assert!(pending.is_file());
+
+    // Interrupted with no result/error AND completed with no result/error.
+    let mut interrupted_rec = record("int-1", "s-empty", SubAgentStatus::Started);
+    interrupted_rec.result = None;
+    interrupted_rec.error = None;
+    write_lineage(home.path(), &interrupted_rec);
+
+    let mut empty_done = record("done-1", "s-empty", SubAgentStatus::Completed);
+    empty_done.result = None;
+    empty_done.error = None;
+    write_lineage(home.path(), &empty_done);
+
+    let (note, ids) = recover(home.path(), "s-empty", std::time::Duration::from_secs(60)).unwrap();
+    assert!(note.contains("the process running it stopped before it finished"));
+    assert!(note.contains("no result recorded"));
+    assert_eq!(ids.len(), 2);
+
+    // Unknown sub-agent id is a no-op.
+    mark_one_delivered(home.path(), "does-not-exist");
+}

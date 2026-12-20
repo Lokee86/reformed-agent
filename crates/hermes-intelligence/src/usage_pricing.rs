@@ -407,6 +407,10 @@ pub fn calculate_cost(
         }
     };
 
+    calculate_cost_for_entry(&entry, usage)
+}
+
+fn calculate_cost_for_entry(entry: &PricingEntry, usage: &CanonicalUsage) -> CostResult {
     let million = 1_000_000.0_f64;
     let mut amount = 0.0_f64;
 
@@ -445,7 +449,7 @@ pub fn calculate_cost(
     CostResult {
         amount_usd: Some(amount),
         status: CostStatus::Estimated,
-        source: entry.source,
+        source: entry.source.clone(),
         label: format_cost(amount),
     }
 }
@@ -948,5 +952,24 @@ mod tests {
             None
         ));
         assert!(!has_known_pricing("unknown-model", Some("unknown"), None));
+    }
+
+    #[test]
+    fn calculate_cost_for_entry_includes_per_request_fee() {
+        let entry = PricingEntry {
+            input_cost_per_million: None,
+            output_cost_per_million: None,
+            cache_read_cost_per_million: None,
+            cache_write_cost_per_million: None,
+            request_cost: Some(0.05),
+            source: CostSource::OfficialDocsSnapshot,
+        };
+        let usage = CanonicalUsage {
+            request_count: 2,
+            ..Default::default()
+        };
+        let result = calculate_cost_for_entry(&entry, &usage);
+        assert_eq!(result.status, CostStatus::Estimated);
+        assert_eq!(result.amount_usd, Some(0.1));
     }
 }

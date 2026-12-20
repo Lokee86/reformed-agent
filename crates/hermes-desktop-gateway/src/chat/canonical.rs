@@ -55,7 +55,7 @@ pub(super) const METHODS: &[(&str, Handler)] = &[
         ready(r.chat.canonical_create(&r.params, &r.conn))
     }),
     ("session.resume", |r| {
-        ready(r.chat.canonical_resume(&r.params, &r.conn))
+        Box::pin(async move { r.chat.canonical_resume(&r.params, &r.conn).await })
     }),
     ("prompt.submit", |r| {
         ready(r.chat.canonical_submit(&r.params, &r.conn))
@@ -217,7 +217,8 @@ impl Chat {
             Some(found) => found,
             None => {
                 let id = uuid::Uuid::new_v4().to_string();
-                let session = self.new_session();
+                let session =
+                    self.new_session_with_policy(&id, conn.allows_workspace_instructions());
                 self.lock_sessions()
                     .insert(id.clone(), Arc::clone(&session));
                 if remembered {
@@ -237,11 +238,11 @@ impl Chat {
             Some(Ok(rows)) => rows,
             _ => Vec::new(),
         };
-        Ok(self.snapshot(&id, &session, rows, false))
+        Ok(self.snapshot(&id, &session, rows, false, None))
     }
 
     /// Attaches `conn` to a live session, or to one saved earlier (a restarted gateway's).
-    fn canonical_resume(
+    async fn canonical_resume(
         &self,
         params: &Map<String, Value>,
         conn: &Conn,
@@ -252,27 +253,55 @@ impl Chat {
                 "invalid_params: session_id must be a string".into(),
             ));
         };
-        let not_found = || (REFUSED, "session_not_found".to_string());
-        let rows = match self.history(id) {
-            None => return Err(not_found()),
-            Some(Err(e)) => return Err((STORAGE_UNAVAILABLE, format!("storage_unavailable: {e}"))),
-            Some(Ok(rows)) => rows,
-        };
-        let session = {
-            let mut sessions = self.lock_sessions();
-            match sessions.get(id) {
-                Some(session) => Arc::clone(session),
-                None if rows.is_empty() => return Err(not_found()),
-                None => Arc::clone(
-                    sessions
-                        .entry(id.clone())
-                        .or_insert_with(|| self.new_session()),
-                ),
+        let input = match params.get("submission_id") {
+            None => None,
+            Some(Value::String(input)) if !input.is_empty() && input.len() <= MAX_CLIENT_ID => {
+                Some(input)
             }
+            Some(_) => return Err((REFUSED, "invalid_params: invalid submission_id".into())),
         };
-        session.subscribe(conn.id, &conn.outbox);
+        let not_found = || (REFUSED, "session_not_found".to_string());
+        let history = || match self.history(id) {
+            None => Err(not_found()),
+            Some(Err(e)) => Err((STORAGE_UNAVAILABLE, format!("storage_unavailable: {e}"))),
+            Some(Ok(rows)) => Ok(rows),
+        };
+        let live = self.lock_sessions().get(id).cloned();
+        let session = match live {
+            Some(session) => session,
+            None if history()?.is_empty() => return Err(not_found()),
+            None => Arc::clone(
+                self.lock_sessions()
+                    .entry(id.clone())
+                    .or_insert_with(|| self.restore_session(id)),
+            ),
+        };
+        // A turn publishes its transcript, receipt and final event in that
+        // order. Reading between them would replay an already saved answer.
+        let _publication = session.publication.lock().await;
+        let rows = history()?;
         let omit = params.get("omit_messages") == Some(&Value::Bool(true));
-        Ok(self.snapshot(id, &session, rows, omit))
+        let input = input.map(String::as_str);
+        let row = self.recorded(id, input)?;
+        session.subscribe(conn.id, &conn.outbox);
+        let mut snapshot = self.snapshot(id, &session, rows, omit, input);
+        if let Some(row) = row {
+            snapshot["submission"] = self.resume_receipt(&session, row, omit);
+        }
+        Ok(snapshot)
+    }
+
+    fn resume_receipt(&self, session: &LiveSession, row: Row, omit: bool) -> Value {
+        let mut receipt = self.receipt(&row);
+        receipt["input_id"] = row.input_id.into();
+        if !omit && row.error.as_deref() == Some(admissions::UNSAVED_REPLY) {
+            // Only the same admission's retained completion can supply a
+            // missing reply. The transcript does not contain it.
+            if let Some(reply) = session.unsaved_reply(&row.admission_id) {
+                receipt["unsaved_reply"] = reply;
+            }
+        }
+        receipt
     }
 
     fn canonical_submit(
@@ -385,7 +414,7 @@ impl Chat {
             "authority_epoch": AUTHORITY_EPOCH,
             "execution_generation": row.generation,
         });
-        // Why a prompt the gateway settled at start-up was not run.
+        // A failed admission or a completed turn whose reply was not saved.
         if let Some(error) = &row.error {
             receipt["error"] = json!(error);
         }
@@ -394,9 +423,17 @@ impl Chat {
 
     /// A session's snapshot, as upstream's `session.create` and `session.resume` answer: its saved
     /// user and assistant `rows`, or only their count when `omit` is set.
-    fn snapshot(&self, id: &str, session: &LiveSession, rows: Vec<Value>, omit: bool) -> Value {
+    fn snapshot(
+        &self,
+        id: &str,
+        session: &LiveSession,
+        rows: Vec<Value>,
+        omit: bool,
+        input_id: Option<&str>,
+    ) -> Value {
         // One look at the session, so `running`, the generation and `pending` agree.
-        let ((running, last_sequence, generation), pending) = session.status(id);
+        let ((running, last_sequence, generation), pending) =
+            session.resume_status(id, input_id.filter(|_| !omit));
         let mut info = self.session_info();
         info["desktop_protocol"] = CANONICAL_PROTOCOL.into();
         info["profile_name"] = PROFILE.into();
@@ -420,5 +457,38 @@ impl Chat {
             snapshot["messages_omitted"] = true.into();
         }
         snapshot
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn canonical_profile_refusal_eviction_and_missing_history() {
+        let other: Map<String, Value> = serde_json::from_value(json!({"profile": "work"})).unwrap();
+        assert!(refuse_profile(&other).is_some());
+
+        let dir = tempfile::tempdir().unwrap();
+        let chat = Chat::new(hermes_config::load_config(dir.path().to_str()).unwrap());
+        let (outbox, _rx) = mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, true);
+        for i in 0..=CREATE_RECORDS {
+            let mut params = Map::new();
+            params.insert(
+                "request_id".into(),
+                json!(format!("req-id-00000000000000-{i}")),
+            );
+            assert!(chat.canonical_create(&params, &conn).is_ok());
+        }
+        let mut bad = Map::new();
+        bad.insert("session_id".into(), json!(""));
+        assert!(chat.canonical_resume(&bad, &conn).await.is_err());
+        bad.insert("session_id".into(), json!(123));
+        assert_eq!(
+            chat.canonical_resume(&bad, &conn).await.unwrap_err().0,
+            REFUSED
+        );
     }
 }

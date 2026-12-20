@@ -3,7 +3,7 @@
 //! Implements the `PlatformAdapter` trait for WhatsApp using the Cloud API.
 //! Sends messages via `POST /v1/messages` and receives via webhook.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use regex::Regex;
@@ -13,9 +13,21 @@ use tokio::sync::Notify;
 use tracing::{debug, info};
 
 use hermes_core::errors::GatewayError;
+use hermes_core::sync::MutexExt;
 use hermes_core::traits::{ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
+
+mod context_trust;
+mod status_callbacks;
+pub use context_trust::{
+    VerifiedWhatsAppMessage, WhatsAppContextKind, WhatsAppContextTrust, WhatsAppQuotedContext,
+    WhatsAppUntrustedReason,
+};
+pub use status_callbacks::{
+    RejectedStatusCallback, WhatsAppDeliveryStatus, WhatsAppStatusBatch, WhatsAppStatusCallback,
+    WhatsAppStatusRejectionReason,
+};
 
 const DEFAULT_WHATSAPP_API_BASE: &str = "https://graph.facebook.com/v18.0";
 const MAX_WHATSAPP_MESSAGE_LENGTH: usize = 4096;
@@ -111,6 +123,7 @@ pub struct WhatsAppAdapter {
     config: WhatsAppConfig,
     client: Client,
     stop_signal: Arc<Notify>,
+    status_tracker: Mutex<status_callbacks::WhatsAppStatusTracker>,
 }
 
 impl WhatsAppAdapter {
@@ -125,6 +138,9 @@ impl WhatsAppAdapter {
             config,
             client,
             stop_signal: Arc::new(Notify::new()),
+            status_tracker: Mutex::new(status_callbacks::WhatsAppStatusTracker::with_capacity(
+                status_callbacks::DEFAULT_MAX_TRACKED_STATUS_MESSAGES,
+            )),
         })
     }
 
@@ -363,67 +379,86 @@ impl WhatsAppAdapter {
     /// messages (other types are recorded with an empty `text` field).
     pub fn parse_webhook_event(body: &serde_json::Value) -> Vec<IncomingWhatsAppMessage> {
         let mut messages = Vec::new();
-
-        let entries = match body.get("entry").and_then(|v| v.as_array()) {
-            Some(arr) => arr,
-            None => return messages,
-        };
-
-        for entry in entries {
-            let changes = match entry.get("changes").and_then(|v| v.as_array()) {
-                Some(arr) => arr,
-                None => continue,
-            };
-            for change in changes {
-                let value = match change.get("value") {
-                    Some(v) => v,
-                    None => continue,
-                };
-                let msgs = match value.get("messages").and_then(|v| v.as_array()) {
-                    Some(arr) => arr,
-                    None => continue,
-                };
-                for msg in msgs {
-                    let from = msg
-                        .get("from")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let message_id = msg
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let message_type = msg
-                        .get("type")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("text")
-                        .to_string();
-                    let timestamp = msg
-                        .get("timestamp")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-
-                    let text = msg
-                        .get("text")
-                        .and_then(|t| t.get("body"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-
-                    messages.push(IncomingWhatsAppMessage {
-                        from,
-                        message_id,
-                        text,
-                        message_type,
-                        timestamp,
-                    });
-                }
-            }
+        for msg in webhook_message_values(body) {
+            messages.push(parse_raw_webhook_message(msg));
         }
-
         messages
+    }
+
+    /// Parse incoming WhatsApp Cloud messages and evaluate trust for any
+    /// quoted, forwarded, or channel context against configured allowlists.
+    pub fn parse_webhook_messages(&self, body: &serde_json::Value) -> Vec<VerifiedWhatsAppMessage> {
+        let mut messages = Vec::new();
+        for msg in webhook_message_values(body) {
+            let message = parse_raw_webhook_message(msg);
+            let quoted_context = self.extract_quoted_context(msg);
+            let effective_text = match &quoted_context {
+                Some(context) => context_trust::format_annotated_text(&message.text, context),
+                None => message.text.clone(),
+            };
+            messages.push(VerifiedWhatsAppMessage {
+                message,
+                quoted_context,
+                effective_text,
+            });
+        }
+        messages
+    }
+
+    /// Validate WhatsApp Cloud `statuses[]` delivery callbacks statelessly.
+    pub fn parse_status_callbacks(body: &serde_json::Value) -> WhatsAppStatusBatch {
+        status_callbacks::validate_status_batch(body, None, None)
+    }
+
+    /// Validate and ingest WhatsApp Cloud `statuses[]` delivery callbacks
+    /// against this adapter's `phone_number_id` and delivery lifecycle state.
+    ///
+    /// Contradictory or malformed callbacks are dropped, logged, and counted
+    /// without mutating recorded delivery state.
+    pub fn ingest_status_callbacks(&self, body: &serde_json::Value) -> WhatsAppStatusBatch {
+        let mut tracker = self.status_tracker.lock_or_recover();
+        status_callbacks::validate_status_batch(
+            body,
+            self.config.phone_number_id.as_deref(),
+            Some(&mut tracker),
+        )
+    }
+
+    /// Return the latest accepted delivery status recorded for `message_id`.
+    pub fn recorded_delivery_status(&self, message_id: &str) -> Option<WhatsAppStatusCallback> {
+        self.status_tracker.lock_or_recover().recorded(message_id)
+    }
+
+    /// Total number of contradictory or malformed status callbacks rejected by
+    /// this adapter instance.
+    pub fn rejected_status_callback_count(&self) -> u64 {
+        self.status_tracker.lock_or_recover().rejected_count()
+    }
+
+    /// Extract quoted, forwarded, or channel context from an inbound WhatsApp
+    /// message payload and classify its trust against `allow_from` and
+    /// `group_allow_from`.
+    pub fn extract_quoted_context(
+        &self,
+        data: &serde_json::Value,
+    ) -> Option<WhatsAppQuotedContext> {
+        context_trust::extract_quoted_context(&self.config, data)
+    }
+
+    /// Format a prompt-safe quoted/channel context block for an inbound
+    /// WhatsApp message, explicitly tagging unverified/untrusted context.
+    pub fn format_inbound_context(&self, data: &serde_json::Value) -> Option<String> {
+        self.extract_quoted_context(data)
+            .map(|context| context.format_tag())
+    }
+
+    /// Annotate inbound message text with trusted or explicitly fenced
+    /// unverified quoted/channel context when present.
+    pub fn annotate_inbound_text(&self, text: &str, data: &serde_json::Value) -> String {
+        match self.extract_quoted_context(data) {
+            Some(context) => context_trust::format_annotated_text(text, &context),
+            None => text.to_string(),
+        }
     }
 
     /// Mark a message as read via the WhatsApp Cloud API.
@@ -533,6 +568,68 @@ impl WhatsAppAdapter {
             )));
         }
         Ok(())
+    }
+}
+
+fn non_empty_str(value: Option<&serde_json::Value>) -> Option<String> {
+    value
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn webhook_message_values(body: &serde_json::Value) -> Vec<&serde_json::Value> {
+    let mut messages = Vec::new();
+    let Some(entries) = body.get("entry").and_then(|v| v.as_array()) else {
+        return messages;
+    };
+    for entry in entries {
+        let Some(changes) = entry.get("changes").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for change in changes {
+            let Some(msgs) = change
+                .get("value")
+                .and_then(|v| v.get("messages"))
+                .and_then(|v| v.as_array())
+            else {
+                continue;
+            };
+            messages.extend(msgs.iter());
+        }
+    }
+    messages
+}
+
+fn parse_raw_webhook_message(msg: &serde_json::Value) -> IncomingWhatsAppMessage {
+    IncomingWhatsAppMessage {
+        from: msg
+            .get("from")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        message_id: msg
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        text: msg
+            .get("text")
+            .and_then(|t| t.get("body"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        message_type: msg
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("text")
+            .to_string(),
+        timestamp: msg
+            .get("timestamp")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
     }
 }
 
@@ -655,7 +752,7 @@ impl PlatformAdapter for WhatsAppAdapter {
         let part = reqwest::multipart::Part::bytes(file_bytes)
             .file_name(file_name.to_string())
             .mime_str(mime)
-            .map_err(|e| GatewayError::SendFailed(format!("MIME error: {e}")))?;
+            .expect("static MIME type is valid");
         let form = reqwest::multipart::Form::new()
             .text("messaging_product", "whatsapp")
             .part("file", part);
@@ -850,6 +947,7 @@ fn contains_normalized_whatsapp_id(list: &[String], candidate: &str) -> bool {
 #[cfg(test)]
 mod tests {
     mod cloud_contract;
+    mod trust_contract;
 
     use super::*;
     use wiremock::matchers::{body_json, header, method, path};
@@ -1090,5 +1188,169 @@ mod tests {
             .await
             .expect("send native image");
         server.verify().await;
+    }
+
+    #[test]
+    fn whatsapp_policy_mention_format_and_recipient_edge_cases() {
+        // default_whatsapp_open_policy via serde default
+        let deserialized: WhatsAppConfig =
+            serde_json::from_value(serde_json::json!({ "token": "tok" })).expect("cfg");
+        assert_eq!(deserialized.dm_policy, "open");
+        assert_eq!(deserialized.group_policy, "open");
+
+        assert_eq!(WhatsAppAdapter::format_message(""), "");
+        assert!(WhatsAppAdapter::split_message_chunks("", 10).is_empty());
+
+        let open_adapter = WhatsAppAdapter::new(deserialized).expect("open adapter");
+        assert!(open_adapter.should_process_message(&serde_json::json!({
+            "senderId": "15551234567",
+            "isGroup": false,
+            "body": "hi"
+        })));
+        assert!(open_adapter.should_process_message(&serde_json::json!({
+            "chatId": "123@g.us",
+            "isGroup": true,
+            "body": "hi"
+        })));
+
+        let mut mention_cfg = config();
+        mention_cfg.group_policy = "open".into();
+        mention_cfg.require_mention = true;
+        let mention_adapter = WhatsAppAdapter::new(mention_cfg).expect("mention adapter");
+        assert!(mention_adapter.should_process_message(&serde_json::json!({
+            "chatId": "123@g.us",
+            "body": "/status"
+        })));
+        assert!(mention_adapter.should_process_message(&serde_json::json!({
+            "chatId": "123@g.us",
+            "body": "hey",
+            "mentionedIds": ["bot@s.whatsapp.net"],
+            "botIds": ["bot@s.whatsapp.net"]
+        })));
+        assert!(mention_adapter.should_process_message(&serde_json::json!({
+            "chatId": "123@g.us",
+            "body": "hey",
+            "quoted_participant": "bot@s.whatsapp.net",
+            "bot_ids": "bot@s.whatsapp.net"
+        })));
+        assert!(!mention_adapter.should_process_message(&serde_json::json!({
+            "chatId": "123@g.us",
+            "body": "hey",
+            "botIds": ["bot@s.whatsapp.net"]
+        })));
+
+        assert_eq!(string_array(Some(&serde_json::json!("one"))), vec!["one"]);
+        assert!(string_array(None).is_empty());
+        assert_eq!(normalize_cloud_recipient("   "), "");
+        assert_eq!(normalize_cloud_recipient("abc@lid"), "abc");
+        assert_eq!(
+            normalize_cloud_recipient("user@example.com"),
+            "user@example.com"
+        );
+        assert_eq!(normalize_cloud_recipient("---"), "---");
+        assert_eq!(normalize_cloud_recipient("not-a-phone"), "not-a-phone");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_transport_and_send_file_error_branches() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // send_file without phone_number_id
+        let no_phone = WhatsAppAdapter::new(WhatsAppConfig {
+            phone_number_id: None,
+            ..config()
+        })
+        .expect("no_phone");
+        assert!(no_phone
+            .send_file("15551234567", "/x.txt", None)
+            .await
+            .is_err());
+
+        // send_file missing file
+        let server = MockServer::start().await;
+        let adapter = WhatsAppAdapter::new(WhatsAppConfig {
+            api_base_url: Some(server.uri()),
+            ..config()
+        })
+        .expect("adapter");
+        assert!(adapter
+            .send_file("15551234567", "/nonexistent/wa.txt", None)
+            .await
+            .is_err());
+
+        // send_file invalid JSON on upload
+        Mock::given(method("POST"))
+            .and(path("/phone-1/media"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        let tmp = tempfile::Builder::new()
+            .suffix(".txt")
+            .tempfile()
+            .expect("tmp");
+        std::fs::write(tmp.path(), b"hello").expect("write");
+        assert!(adapter
+            .send_file("15551234567", tmp.path().to_str().unwrap(), None)
+            .await
+            .is_err());
+
+        // transport errors: mark_as_read, send_reaction, send_file upload (closed port)
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let closed_adapter = WhatsAppAdapter::new(WhatsAppConfig {
+            api_base_url: Some(format!("http://{closed_addr}")),
+            ..config()
+        })
+        .expect("closed");
+        assert!(closed_adapter.mark_as_read("m1").await.is_err());
+        assert!(closed_adapter
+            .send_reaction("1555", "m1", "👍")
+            .await
+            .is_err());
+        assert!(closed_adapter
+            .send_file("15551234567", tmp.path().to_str().unwrap(), None)
+            .await
+            .is_err());
+
+        // transport error on send_file step 2 (/messages)
+        let drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let drop_addr = drop_listener.local_addr().unwrap();
+        let mut srv = tokio::spawn(async move {
+            let accept_timeout = std::time::Duration::from_secs(5);
+            let (mut s1, _) = tokio::time::timeout(accept_timeout, drop_listener.accept())
+                .await
+                .expect("accept upload timed out")
+                .expect("accept upload");
+            let mut buf = [0u8; 4096];
+            let _ = s1.read(&mut buf).await;
+            let body = r#"{"id":"m1"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = s1.write_all(resp.as_bytes()).await;
+            drop(s1);
+            let (s2, _) = tokio::time::timeout(accept_timeout, drop_listener.accept())
+                .await
+                .expect("accept send timed out")
+                .expect("accept send");
+            drop(s2);
+        });
+        let drop_adapter = WhatsAppAdapter::new(WhatsAppConfig {
+            api_base_url: Some(format!("http://{drop_addr}")),
+            ..config()
+        })
+        .expect("drop");
+        assert!(drop_adapter
+            .send_file("15551234567", tmp.path().to_str().unwrap(), None)
+            .await
+            .is_err());
+        let res = tokio::time::timeout(std::time::Duration::from_secs(5), &mut srv).await;
+        srv.abort();
+        res.expect("drop server task timed out")
+            .expect("drop server task failed");
     }
 }

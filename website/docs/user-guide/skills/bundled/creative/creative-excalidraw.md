@@ -14,7 +14,7 @@ Hand-drawn Excalidraw JSON diagrams (arch, flow, seq).
 
 | | |
 |---|---|
-| Source | Bundled (installed by default) |
+| Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/excalidraw` |
 | Version | `1.0.0` |
 | Author | Hermes Agent |
@@ -25,8 +25,10 @@ Hand-drawn Excalidraw JSON diagrams (arch, flow, seq).
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
+
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 # Excalidraw Diagram Skill
 
@@ -63,13 +65,13 @@ Save to any path, e.g. `~/diagrams/my_diagram.excalidraw`.
 
 ### Uploading for a Shareable Link
 
-Run the upload script (located in this skill's `scripts/` directory) via terminal:
+To share the diagram on excalidraw.com, run the following command from the directory containing this `SKILL.md`. The script needs the Python `cryptography` package.
 
 ```bash
-python skills/diagramming/excalidraw/scripts/upload.py ~/diagrams/my_diagram.excalidraw
+python scripts/upload.py ~/diagrams/my_diagram.excalidraw
 ```
 
-This uploads to excalidraw.com (no account needed) and prints a shareable URL. Requires the `cryptography` pip package (`pip install cryptography`).
+The script prints a shareable URL. Anyone with the URL can open the diagram.
 
 ---
 

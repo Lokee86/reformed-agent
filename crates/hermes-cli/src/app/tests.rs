@@ -92,7 +92,7 @@ mod tests {
         register_test_tool_in_toolset(tools, name, "test");
     }
 
-    fn build_minimal_test_app() -> App {
+    pub(super) fn build_minimal_test_app() -> App {
         build_minimal_test_app_with_state_root(hermes_home_dir())
     }
 
@@ -635,7 +635,10 @@ mod tests {
         app.current_model = rejected_model.clone();
         let unavailable = AgentError::LlmApi("Requested model does not exist".into());
 
-        let (target, notice) = app.model_auto_remediation_target(&unavailable).await.unwrap();
+        let (target, notice) = app
+            .model_auto_remediation_target(&unavailable)
+            .await
+            .unwrap();
         assert_eq!(target, replacement_model);
         assert!(notice.contains(&rejected_model));
         assert!(notice.contains(&replacement_model));
@@ -645,9 +648,16 @@ mod tests {
             .await
             .is_none());
 
-        for current in [replacement_model.as_str(), ":fixture", "unknown-fixture:retired"] {
+        for current in [
+            replacement_model.as_str(),
+            ":fixture",
+            "unknown-fixture:retired",
+        ] {
             app.current_model = current.to_string();
-            assert!(app.model_auto_remediation_target(&unavailable).await.is_none());
+            assert!(app
+                .model_auto_remediation_target(&unavailable)
+                .await
+                .is_none());
         }
     }
 
@@ -714,7 +724,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        app.try_switch_model(&format!("{PROVIDER}:{RETIRED}")).unwrap();
+        app.try_switch_model(&format!("{PROVIDER}:{RETIRED}"))
+            .unwrap();
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
         app.set_stream_handle(Some(StreamHandle::from(tx)));
         let expected = format!("{PROVIDER}:{replacement}");
@@ -734,7 +745,10 @@ mod tests {
             .filter(|request| request.url.path() == "/v1/chat/completions")
             .map(|request| request.body_json().unwrap())
             .collect();
-        let models: Vec<_> = completions.iter().map(|payload| payload["model"].as_str()).collect();
+        let models: Vec<_> = completions
+            .iter()
+            .map(|payload| payload["model"].as_str())
+            .collect();
         assert_eq!(models, [Some(RETIRED), Some(replacement)]);
         for payload in &completions {
             let user_turns: Vec<_> = payload["messages"]
@@ -751,9 +765,10 @@ mod tests {
             let crate::tui::Event::StreamChunk(chunk) = event else {
                 return false;
             };
-            chunk.delta.and_then(|delta| delta.extra).is_some_and(|extra| {
-                extra["ui_event"] == "lifecycle" && extra["message"] == notice
-            })
+            chunk
+                .delta
+                .and_then(|delta| delta.extra)
+                .is_some_and(|extra| extra["ui_event"] == "lifecycle" && extra["message"] == notice)
         }));
     }
 
@@ -826,6 +841,14 @@ mod tests {
             assert!(events.try_recv().is_err());
             assert_eq!(app.current_model, model);
         }
+
+        app.current_model = "qwen-cli:fixture".into();
+        app.refresh_runtime_provider_credentials_if_needed(false)
+            .await;
+        let warning = runtime_auth_notice(&mut events);
+        assert!(warning.contains("Qwen OAuth refresh skipped"));
+        assert!(warning.contains("Qwen CLI credentials not found"));
+        assert!(std::env::var_os("HERMES_QWEN_OAUTH_API_KEY").is_none());
 
         app.current_model = "openai:fixture".into();
         assert!(!app.force_auth_refresh_after_error().await);
@@ -968,6 +991,7 @@ mod tests {
         server.verify().await;
     }
 
+    #[cfg(unix)]
     fn restrict_auth_fixture_to_loopback() {
         for proxy in ["HTTP_PROXY", "HTTPS_PROXY"] {
             std::env::set_var(proxy, "http://127.0.0.1:1");
@@ -980,7 +1004,9 @@ mod tests {
         let token_field = format!("refresh_token={token}");
         move |request: &wiremock::Request| {
             let mut fields = request.body.split(|byte| *byte == b'&');
-            fields.clone().any(|field| field == b"grant_type=refresh_token")
+            fields
+                .clone()
+                .any(|field| field == b"grant_type=refresh_token")
                 && fields.any(|field| field == token_field.as_bytes())
         }
     }
@@ -1126,8 +1152,35 @@ mod tests {
             assert_eq!(std::env::var(name).unwrap(), REFRESHED);
         }
         assert!(events.try_recv().is_err());
+        for name in credential_names {
+            std::env::remove_var(name);
+        }
+        let verified = app.verify_runtime_auth(false).await.unwrap();
+        assert!(verified.contains("state: updated"), "{verified}");
+        for name in credential_names {
+            assert_eq!(std::env::var(name).unwrap(), REFRESHED);
+        }
+        assert!(
+            runtime_auth_notice(&mut events).contains("Gemini OAuth"),
+            "expected Gemini OAuth notice after credential restore"
+        );
         assert_eq!(server.received_requests().await.unwrap().len(), 3);
         server.verify().await;
+    }
+
+    #[cfg(unix)]
+    fn nous_fixture_jwt(subject: &str, lifetime: i64) -> String {
+        use base64::{engine::general_purpose, Engine as _};
+
+        let claims = json!({
+            "sub": subject,
+            "exp": jiff::Timestamp::now().as_second() + lifetime,
+            "scope": "inference:invoke",
+        });
+        format!(
+            "e30.{}.fixture",
+            general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+        )
     }
 
     #[cfg(unix)]
@@ -1147,18 +1200,7 @@ mod tests {
         let server = MockServer::start().await;
         let origin = server.uri();
         let inference_url = format!("{origin}/inference/v1");
-        let fixture_jwt = |subject| {
-            let claims = json!({
-                "sub": subject,
-                "exp": jiff::Timestamp::now().as_second() + 3600,
-                "scope": "inference:invoke",
-            });
-            format!(
-                "e30.{}.fixture",
-                general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
-            )
-        };
-        let refreshed = fixture_jwt("refreshed");
+        let refreshed = nous_fixture_jwt("refreshed", 3600);
         let legacy = home.join("nous-fixture.json");
         std::fs::write(
             &legacy,
@@ -1168,7 +1210,7 @@ mod tests {
                 "client_id": "fixture-client",
                 "scope": "inference:invoke",
                 "token_type": "Bearer",
-                "access_token": fixture_jwt("original"),
+                "access_token": nous_fixture_jwt("original", 3600),
                 "refresh_token": "fixture-renewal",
                 "obtained_at": hermes_core::time::now_rfc3339(),
             })
@@ -1363,6 +1405,24 @@ mod tests {
                 );
             }
         }
+        let err_client = reqwest::Client::builder().user_agent("\n").build();
+        assert!(err_client.is_err());
+        app.emit_contextlattice_connectivity_status_with_client(
+            "http://127.0.0.1:8075",
+            "http://127.0.0.1:8075/status",
+            err_client,
+        )
+        .await;
+        let init_err = next_event();
+        assert_eq!(init_err["ui_event"], "lifecycle");
+        assert!(
+            init_err["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("contextlattice client init failed: "),
+            "{init_err}"
+        );
+        assert!(events.try_recv().is_err());
         assert!(events.try_recv().is_err());
 
         std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "off");
@@ -1465,7 +1525,9 @@ mod tests {
         app.persist_current_composer_draft("alpha draft").unwrap();
 
         assert!(link.is_symlink(), "the drafts link was replaced");
-        assert!(std::fs::read_to_string(&real).unwrap().contains("alpha draft"));
+        assert!(std::fs::read_to_string(&real)
+            .unwrap()
+            .contains("alpha draft"));
     }
 
     #[test]
@@ -1638,6 +1700,7 @@ mod tests {
 
     #[test]
     fn app_new_session_invokes_session_lifecycle_hooks() {
+        let _lock = env_test_lock();
         let mut app = build_minimal_test_app();
         let seen = Arc::new(StdMutex::new(Vec::new()));
         attach_lifecycle_recorder(&mut app, seen.clone());
@@ -1662,6 +1725,7 @@ mod tests {
 
     #[test]
     fn app_reset_session_invokes_session_lifecycle_hooks() {
+        let _lock = env_test_lock();
         let mut app = build_minimal_test_app();
         let seen = Arc::new(StdMutex::new(Vec::new()));
         attach_lifecycle_recorder(&mut app, seen.clone());
@@ -1753,14 +1817,15 @@ mod tests {
         let theme = crate::skin_engine::resolve_theme("reformation");
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30))
             .expect("create test terminal");
-        let key = crate::tui::draw_slash_command_frame(&mut app, &mut state, command, |app, state| {
-            terminal
-                .draw(|frame| crate::tui::render(frame, app, state, &theme))
-                .expect("draw charge frame");
-            Ok(())
-        })
-        .expect("prepare charge frame")
-        .expect("generated billing key");
+        let key =
+            crate::tui::draw_slash_command_frame(&mut app, &mut state, command, |app, state| {
+                terminal
+                    .draw(|frame| crate::tui::render(frame, app, state, &theme))
+                    .expect("draw charge frame");
+                Ok(())
+            })
+            .expect("prepare charge frame")
+            .expect("generated billing key");
         let screen: String = terminal
             .backend()
             .buffer()
@@ -2144,70 +2209,10 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    include!("tests/provider_sign_in.rs");
     include!("tests/composer_draft_recovery.rs");
     include!("tests/quorum_contract.rs");
     include!("tests/session_runtime.rs");
     include!("tests/tool_scope.rs");
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn attempt_interactive_nous_login_saves_device_code_tokens() {
-        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        use base64::Engine as _;
-
-        let _guard = test_env_lock::lock_async().await;
-        let _env = EnvSnapshot::capture(&[
-            "HERMES_PORTAL_BASE_URL",
-            "HERMES_AUTH_FILE",
-            "HERMES_AUTO_NOUS_REAUTH",
-            "PATH",
-        ]);
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let auth_path = tmp.path().join("auth.json");
-        let header = serde_json::json!({ "alg": "none", "typ": "JWT" });
-        let claims = serde_json::json!({
-            "exp": jiff::Timestamp::now().as_second() + 900,
-            "scope": "inference:invoke",
-        });
-        let jwt = format!(
-            "{}.{}.sig",
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).expect("header")),
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims"))
-        );
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/api/oauth/device/code"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "device_code": "dc-app",
-                "user_code": "UC-APP",
-                "verification_uri": "https://portal.nousresearch.com/verify",
-                "expires_in": 60,
-                "interval": 1,
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/api/oauth/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": jwt,
-                "refresh_token": "rt-app",
-                "token_type": "Bearer",
-                "scope": "inference:invoke",
-                "expires_in": 900,
-            })))
-            .mount(&server)
-            .await;
-        std::env::set_var("HERMES_PORTAL_BASE_URL", server.uri());
-        std::env::set_var("HERMES_AUTH_FILE", &auth_path);
-        std::env::remove_var("HERMES_AUTO_NOUS_REAUTH");
-        // Keep `xdg-open`/`open` from spawning a browser under `xvfb-run` or macOS CI whilst
-        // `test_env_lock` is held.
-        std::env::set_var("PATH", tmp.path());
-
-        let mut app = build_minimal_test_app();
-        assert!(app.attempt_interactive_nous_login("expired").await);
-        assert!(crate::auth::read_provider_auth_state("nous")
-            .expect("read auth store")
-            .is_some());
-    }
 }

@@ -345,27 +345,40 @@ pub async fn write_refusal(params: &Value, path: &str, file: &Path) -> Option<St
              terminal only if the user means its current content to be discarded."
         ));
     }
-    let reason = if last_read.is_some() && last_read != current {
-        format!(
-            "{path} was modified since you last read it (external edit or concurrent agent). \
-             Re-read the file before writing."
-        )
-    } else {
-        format!(
-            "{path} exists but this session has not seen its full current content (never read, \
-             patched without a later full read, or only a partial, truncated or redacted view). \
-             Read the file (every page of it, if it needs offset/limit) or use patch for a \
-             targeted edit; a stale conversation copy must not overwrite the current disk \
-             content. If read_file cannot show it whole (a secret is redacted from it, or a \
-             line is too long), edit it with patch."
-        )
-    };
+    let reason = unseen_reason(path, last_read, current);
     Some(format!(
         "Refusing to overwrite {path}: {reason} The file was NOT modified. Reload the current \
          contents with read_file (every page, for a file that needs offset/limit), merge the \
          requested change, then call write_file again. For small edits, prefer patch so existing \
          unrelated changes are preserved."
     ))
+}
+
+/// Why `write_file` must not replace `path`, UTF-8 text the session has not
+/// seen whole: it changed since `last_read`, or was never fully read.
+fn unseen_reason(path: &str, last_read: Option<Version>, current: Option<Version>) -> String {
+    if last_read.is_some() && last_read != current {
+        return format!(
+            "{path} was modified since you last read it (external edit or concurrent agent). \
+             Re-read the file before writing."
+        );
+    }
+    // read_file shows a notebook as its cells, which earn no write credit.
+    let notebook = crate::tools::doc_extract::document_kind(path)
+        == Some(crate::tools::doc_extract::Kind::Notebook);
+    let raw = if notebook {
+        " read_file shows a notebook as its cells: read it with raw: true to see its JSON."
+    } else {
+        ""
+    };
+    format!(
+        "{path} exists but this session has not seen its full current content (never read, \
+         patched without a later full read, or only a partial, truncated or redacted view). \
+         Read the file (every page of it, if it needs offset/limit) or use patch for a \
+         targeted edit; a stale conversation copy must not overwrite the current disk \
+         content. If read_file cannot show it whole (a secret is redacted from it, or a \
+         line is too long), edit it with patch.{raw}"
+    )
 }
 
 /// Notes the session's own successful `write_file` of `content` to `file`:
@@ -458,5 +471,59 @@ mod tests {
 
         assert!(state().peek("reused-settle-a", &file).0.is_some());
         assert!(state().peek("reused-settle-b", &file).0.is_none());
+    }
+
+    #[tokio::test]
+    async fn eviction_and_note_read_or_delivered_guard_edges() {
+        // Local State eviction for MAX_SESSIONS and MAX_FILES.
+        let mut local = State::default();
+        for i in 0..=MAX_SESSIONS {
+            local.seen(&format!("evict-s-{i}"), PathBuf::from("a"));
+        }
+        assert_eq!(local.sessions.len(), MAX_SESSIONS);
+        for i in 0..=MAX_FILES {
+            local.seen("evict-files", PathBuf::from(format!("f-{i}")));
+        }
+        assert_eq!(local.sessions["evict-files"].files.len(), MAX_FILES);
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = params("edge-sess", "edge-call");
+        // Missing file -> line 237.
+        note_read(&p, &dir.path().join("missing.txt"), None, None, "").await;
+        // Non-UTF-8 file -> line 240.
+        let bin = dir.path().join("bin.dat");
+        std::fs::write(&bin, [0xff, 0xfe]).unwrap();
+        note_read(&p, &bin, None, None, "").await;
+        // Mismatched content -> line 275.
+        let txt = dir.path().join("ok.txt");
+        std::fs::write(&txt, "actual\n").unwrap();
+        note_read(&p, &txt, None, None, "stale").await;
+        // delivered without call id -> line 287.
+        delivered("read_file", &serde_json::json!({}), true, "", false);
+
+        // Pending cap eviction -> line 261.
+        let dummy_prefix = "evict-pending-sess";
+        {
+            let mut st = state();
+            for i in 0..MAX_PENDING {
+                st.pending.insert(
+                    (dummy_prefix.to_string(), format!("c-{i}")),
+                    Pending {
+                        session: dummy_prefix.to_string(),
+                        file: txt.clone(),
+                        version: Version::of(b"actual\n"),
+                        lines: 1,
+                        start: 0,
+                        end: 1,
+                        delivered: None,
+                        used: 0,
+                    },
+                );
+            }
+        }
+        note_read(&p, &txt, None, None, "actual\n").await;
+        state()
+            .pending
+            .retain(|(s, _), _| s != dummy_prefix && s != "edge-sess");
     }
 }

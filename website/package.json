@@ -21,7 +21,6 @@
   "dependencies": {
     "@docusaurus/core": "3.10.1",
     "@docusaurus/plugin-content-docs": "3.10.1",
-    "@docusaurus/plugin-content-pages": "3.10.1",
     "@docusaurus/plugin-debug": "3.10.1",
     "@docusaurus/plugin-sitemap": "3.10.1",
     "@docusaurus/theme-classic": "3.10.1",
@@ -29,7 +28,6 @@
     "@docusaurus/theme-mermaid": "3.10.1",
     "@easyops-cn/docusaurus-search-local": "^0.55.1",
     "@mdx-js/react": "^3.0.0",
-    "clsx": "^2.0.0",
     "prism-react-renderer": "^2.3.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
@@ -41,6 +39,7 @@
     "typescript": "~5.6.2"
   },
   "overrides": {
+    "css-what": "8.1.0",
     "webpack-bundle-analyzer": {
       "sirv": "3.0.2"
     },

@@ -10,10 +10,8 @@ fn resolve_model_for_gateway(default_model: &str, ctx: &GatewayRuntimeContext) -
     }
 
     if let Some(provider) = &ctx.provider {
-        if default_model.contains(':') {
-            if let Some((_, model_part)) = default_model.split_once(':') {
-                return format!("{}:{}", provider, model_part);
-            }
+        if let Some((_, model_part)) = default_model.split_once(':') {
+            return format!("{}:{}", provider, model_part);
         }
         return format!("{}:{}", provider, default_model);
     }
@@ -179,6 +177,26 @@ fn gateway_turn_tool_overrides(
     overrides
 }
 
+fn insert_service_tier_extra_body(
+    extra_body: &mut Option<serde_json::Value>,
+    service_tier: String,
+) {
+    let mut extra = match extra_body.take() {
+        Some(serde_json::Value::Object(map)) => map,
+        Some(other) => {
+            let mut map = serde_json::Map::new();
+            map.insert("extra_body".to_string(), other);
+            map
+        }
+        None => serde_json::Map::new(),
+    };
+    extra.insert(
+        "service_tier".to_string(),
+        serde_json::Value::String(service_tier),
+    );
+    *extra_body = Some(serde_json::Value::Object(extra));
+}
+
 fn build_agent_for_gateway_context(
     config: &hermes_config::GatewayConfig,
     ctx: &GatewayRuntimeContext,
@@ -200,26 +218,11 @@ fn build_agent_for_gateway_context(
     if !ctx.platform.trim().is_empty() {
         agent_config.platform = Some(ctx.platform.clone());
     }
-    if let Some(provider) = ctx.provider.clone() {
-        if !provider.trim().is_empty() {
-            agent_config.provider = Some(provider);
-        }
+    if let Some(provider) = ctx.provider.clone().filter(|p| !p.trim().is_empty()) {
+        agent_config.provider = Some(provider);
     }
     if let Some(service_tier) = ctx.service_tier.clone() {
-        let mut extra = match agent_config.extra_body.take() {
-            Some(serde_json::Value::Object(map)) => map,
-            Some(other) => {
-                let mut map = serde_json::Map::new();
-                map.insert("extra_body".to_string(), other);
-                map
-            }
-            None => serde_json::Map::new(),
-        };
-        extra.insert(
-            "service_tier".to_string(),
-            serde_json::Value::String(service_tier),
-        );
-        agent_config.extra_body = Some(serde_json::Value::Object(extra));
+        insert_service_tier_extra_body(&mut agent_config.extra_body, service_tier);
     }
     if !ctx.session_key.trim().is_empty() {
         agent_config.session_id = Some(ctx.session_key.clone());
@@ -777,20 +780,22 @@ where
 }
 
 #[cfg(feature = "gateway-email")]
+fn parse_email_identity_list(value: &str) -> Vec<String> {
+    value
+        .replace('\n', ",")
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(feature = "gateway-email")]
 fn env_email_identity_vec(key: &str) -> Vec<String> {
     std::env::var(key)
         .ok()
-        .into_iter()
-        .flat_map(|value| {
-            value
-                .replace('\n', ",")
-                .split(',')
-                .map(str::trim)
-                .filter(|part| !part.is_empty())
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .collect()
+        .map(|value| parse_email_identity_list(&value))
+        .unwrap_or_default()
 }
 
 fn env_truthy_from_lookup<F>(lookup: &mut F, key: &str) -> bool
@@ -829,12 +834,11 @@ where
             _ => None,
         };
     }
-    if let Some(raw) = extra_string(platform_cfg, "dm_policy")
+    if let Some(behavior) = extra_string(platform_cfg, "dm_policy")
         .or_else(|| lookup(&platform_dm_policy_env_key(platform)))
+        .and_then(|raw| dm_policy_unauthorized_behavior(&raw))
     {
-        if let Some(behavior) = dm_policy_unauthorized_behavior(&raw) {
-            return Some(behavior);
-        }
+        return Some(behavior);
     }
     (platform_cfg.unauthorized_dm_behavior == UnauthorizedDmBehavior::Pair)
         .then_some(UnauthorizedDmBehavior::Pair)
@@ -1339,17 +1343,15 @@ fn missing_gateway_adapter_feature(platform: &str) -> Option<&'static str> {
         "dingtalk" if !cfg!(feature = "gateway-dingtalk") => Some("gateway-dingtalk"),
         "feishu" if !cfg!(feature = "gateway-feishu") => Some("gateway-feishu"),
         "wecom" if !cfg!(feature = "gateway-wecom") => Some("gateway-wecom"),
-        "wecom_callback" if !cfg!(feature = "gateway-wecom-callback") => {
-            Some("gateway-wecom-callback")
-        }
+        #[cfg(not(feature = "gateway-wecom-callback"))]
+        "wecom_callback" => Some("gateway-wecom-callback"),
         "weixin" if !cfg!(feature = "gateway-weixin") => Some("gateway-weixin"),
         "qqbot" | "qq" if !cfg!(feature = "gateway-qqbot") => Some("gateway-qqbot"),
         "bluebubbles" if !cfg!(feature = "gateway-bluebubbles") => Some("gateway-bluebubbles"),
         "email" if !cfg!(feature = "gateway-email") => Some("gateway-email"),
         "sms" if !cfg!(feature = "gateway-sms") => Some("gateway-sms"),
-        "homeassistant" if !cfg!(feature = "gateway-homeassistant") => {
-            Some("gateway-homeassistant")
-        }
+        #[cfg(not(feature = "gateway-homeassistant"))]
+        "homeassistant" => Some("gateway-homeassistant"),
         "ntfy" if !cfg!(feature = "gateway-ntfy") => Some("gateway-ntfy"),
         "api_server" if !cfg!(feature = "gateway-api-server") => Some("gateway-api-server"),
         "webhook" if !cfg!(feature = "gateway-webhook") => Some("gateway-webhook"),
@@ -1357,6 +1359,69 @@ fn missing_gateway_adapter_feature(platform: &str) -> Option<&'static str> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "gateway_access_coverage_gen.rs"]
 mod coverage_gen_main_gateway_access;
+
+#[cfg(test)]
+mod gateway_access_cov_tests {
+    use super::*;
+
+    #[test]
+    fn service_tier_extra_string_email_and_dm_manager_cover_branches() {
+        let mut none_body = None;
+        insert_service_tier_extra_body(&mut none_body, "flex".into());
+        assert_eq!(none_body.unwrap()["service_tier"], "flex");
+
+        let mut obj_body = Some(serde_json::json!({"a": 1}));
+        insert_service_tier_extra_body(&mut obj_body, "priority".into());
+        assert_eq!(obj_body.unwrap()["service_tier"], "priority");
+
+        let mut scalar_body = Some(serde_json::json!("raw"));
+        insert_service_tier_extra_body(&mut scalar_body, "auto".into());
+        assert_eq!(scalar_body.unwrap()["extra_body"], "raw");
+
+        let mut pcfg = PlatformConfig {
+            enabled: true,
+            admin_users: vec!["admin1".into()],
+            ..Default::default()
+        };
+        pcfg.extra
+            .insert("ignored_bool".into(), serde_json::json!(true));
+        assert!(extra_string_set(&pcfg, "ignored_bool").is_empty());
+
+        #[cfg(feature = "gateway-email")]
+        assert_eq!(
+            parse_email_identity_list("a@example.com\nb@example.com, "),
+            vec!["a@example.com".to_string(), "b@example.com".to_string()]
+        );
+
+        pcfg.extra
+            .insert("allowed_users".into(), serde_json::json!(["u_extra"]));
+        pcfg.extra
+            .insert("allow_all_users".into(), serde_json::json!(true));
+        let mut cfg = hermes_config::GatewayConfig::default();
+        cfg.platforms.insert("telegram".into(), pcfg);
+        let env = std::collections::HashMap::from([
+            ("GATEWAY_ALLOW_ALL_USERS", "1"),
+            ("TELEGRAM_ALLOW_ALL_USERS", "true"),
+            ("TELEGRAM_GROUP_ALLOWED_USERS", "grp_user,-100123"),
+            ("TELEGRAM_GROUP_ALLOWED_CHATS", "-100456"),
+        ]);
+        let dm =
+            build_gateway_dm_manager_with_lookup(&cfg, |k| env.get(k).map(|v| (*v).to_string()));
+        assert!(dm.is_authorized_for_platform("telegram", "anyone"));
+
+        let ctx = GatewayRuntimeContext {
+            platform: "telegram".into(),
+            session_key: "sk-1".into(),
+            user_id: "u1".into(),
+            personality: Some("coder".into()),
+            provider: Some("openai".into()),
+            service_tier: Some("flex".into()),
+            ..Default::default()
+        };
+        let tools = Arc::new(hermes_agent::agent_loop::ToolRegistry::new());
+        let _agent = build_agent_for_gateway_context(&cfg, &ctx, tools);
+    }
+}

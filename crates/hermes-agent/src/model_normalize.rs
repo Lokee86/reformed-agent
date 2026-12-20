@@ -313,6 +313,28 @@ mod tests {
         assert_eq!(detect_vendor("minimax-m2.7"), Some("minimax"));
         assert_eq!(detect_vendor("glm-4.5"), Some("z-ai"));
         assert_eq!(detect_vendor("kimi-k2.5"), Some("moonshotai"));
+        assert_eq!(detect_vendor("qwen-2.5"), Some("qwen"));
+        assert_eq!(detect_vendor("gemini-2.5-pro"), Some("google"));
+        assert_eq!(detect_vendor("deepseek-chat"), Some("deepseek"));
+        assert_eq!(detect_vendor("/unknown-model"), None);
+    }
+
+    #[test]
+    fn normalize_handles_blank_unknown_vendors_and_non_numeric_suffixes() {
+        assert_eq!(normalize_model_for_provider("   ", "openai"), "");
+        assert_eq!(
+            normalize_model_for_provider("anthropic/claude-3", "openai"),
+            "anthropic/claude-3"
+        );
+        assert_eq!(
+            normalize_model_for_provider("acme/model-1", "copilot"),
+            "acme/model-1"
+        );
+        assert_eq!(
+            normalize_model_for_provider("claude-3-5-sonnet-latest", "copilot"),
+            "claude-3-5-sonnet-latest"
+        );
+        assert_eq!(normalize_for_deepseek("deepseek-vision"), "deepseek-chat");
     }
 
     #[test]

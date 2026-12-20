@@ -3,10 +3,7 @@ use std::path::PathBuf;
 use super::*;
 
 fn parse(text: &str) -> Py {
-    match py::loads(text) {
-        Ok(value) => value,
-        Err(_) => panic!("invalid test json: {text}"),
-    }
+    py::loads(text).expect("invalid test json")
 }
 
 fn write_file(dir: &std::path::Path, name: &str, contents: &str) -> PathBuf {
@@ -16,17 +13,13 @@ fn write_file(dir: &std::path::Path, name: &str, contents: &str) -> PathBuf {
 }
 
 fn load_prior_err(root: &std::path::Path, output: &std::path::Path) -> String {
-    match Prior::load(root, "HEAD", output) {
-        Ok(_) => panic!("expected an error"),
-        Err(error) => error,
-    }
+    Prior::load(root, "HEAD", output)
+        .err()
+        .expect("expected an error")
 }
 
 fn load_prior_ok(root: &std::path::Path, output: &std::path::Path) -> Prior {
-    match Prior::load(root, "HEAD", output) {
-        Ok(prior) => prior,
-        Err(error) => panic!("unexpected error: {error}"),
-    }
+    Prior::load(root, "HEAD", output).expect("unexpected error")
 }
 
 #[test]
@@ -270,12 +263,10 @@ fn prior_load_inside_root_falls_back_to_worktree_when_git_has_no_file() {
         "queue_cov_gen_unique.json",
         r#"{"commits": [{"sha": "w1"}]}"#,
     );
-    // git may be unavailable in the test environment; only assert on success.
-    if let Ok(prior) = Prior::load(root.path(), "HEAD", &output) {
-        assert_eq!(prior.source, "worktree");
-        assert_eq!(prior.first_sha, "w1");
-        assert!(prior.by_sha.contains_key("w1"));
-    }
+    let prior = load_prior_ok(root.path(), &output);
+    assert_eq!(prior.source, "worktree");
+    assert_eq!(prior.first_sha, "w1");
+    assert!(prior.by_sha.contains_key("w1"));
 }
 
 #[test]
@@ -384,11 +375,8 @@ fn overrides_invalid_subject_pattern_reports_error() {
         r#"{"subject_patterns": [{"pattern": "(", "disposition": "ported"}]}"#,
     );
     let overrides = Overrides::load(&path);
-    match overrides.subject("anything") {
-        Ok(_) => panic!("expected invalid pattern error"),
-        Err(error) => assert!(
-            error.starts_with("invalid override pattern: "),
-            "unexpected error: {error}"
-        ),
-    }
+    let error = overrides
+        .subject("anything")
+        .expect_err("expected invalid pattern error");
+    assert!(error.starts_with("invalid override pattern: "));
 }

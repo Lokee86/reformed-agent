@@ -42,6 +42,12 @@ pub struct ProcessRegistryHandler {
     notification_receipts: Arc<Mutex<HashMap<String, ProcessNotificationReceipt>>>,
 }
 
+fn lock_map<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, ToolError> {
+    mutex
+        .lock()
+        .map_err(|e| ToolError::ExecutionFailed(e.to_string()))
+}
+
 fn unix_ts() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -192,18 +198,12 @@ impl ToolHandler for ProcessRegistryHandler {
                         .unwrap_or(now),
                     updated_at: now,
                 };
-                self.entries
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
-                    .insert(name.clone(), entry);
+                lock_map(&self.entries)?.insert(name.clone(), entry);
                 Ok(json!({"status":"registered","name":name,"pid":pid}).to_string())
             }
             "update" => {
                 let name = parse_name(&params)?;
-                let mut entries = self
-                    .entries
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+                let mut entries = lock_map(&self.entries)?;
                 let Some(existing) = entries.get_mut(&name) else {
                     return Ok(json!({"status":"not_found","name":name}).to_string());
                 };
@@ -231,10 +231,7 @@ impl ToolHandler for ProcessRegistryHandler {
             }
             "get" | "poll" => {
                 let name = parse_name(&params)?;
-                let entries = self
-                    .entries
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+                let entries = lock_map(&self.entries)?;
                 match entries.get(&name) {
                     Some(entry) => {
                         Ok(json!({"status":"ok","entry": serialize_entry(entry)}).to_string())
@@ -244,24 +241,14 @@ impl ToolHandler for ProcessRegistryHandler {
             }
             "deregister" | "remove" => {
                 let name = parse_name(&params)?;
-                let removed = self
-                    .entries
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
-                    .remove(&name)
-                    .is_some();
+                let removed = lock_map(&self.entries)?.remove(&name).is_some();
                 Ok(
                     json!({"status": if removed {"removed"} else {"not_found"}, "name": name})
                         .to_string(),
                 )
             }
             "clear" => {
-                let removed = self
-                    .entries
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
-                    .drain()
-                    .count();
+                let removed = lock_map(&self.entries)?.drain().count();
                 Ok(json!({"status":"cleared","removed": removed}).to_string())
             }
             "notify" | "record_event" => {
@@ -280,10 +267,7 @@ impl ToolHandler for ProcessRegistryHandler {
                 }
                 let dedup_key = notification_event_dedup_key(&params);
                 let now = unix_ts();
-                let mut receipts = self
-                    .notification_receipts
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+                let mut receipts = lock_map(&self.notification_receipts)?;
                 let emit = !receipts.contains_key(&dedup_key);
                 let receipt = receipts.entry(dedup_key.clone()).or_insert_with(|| {
                     ProcessNotificationReceipt {
@@ -312,10 +296,7 @@ impl ToolHandler for ProcessRegistryHandler {
                 .to_string())
             }
             "list_events" => {
-                let receipts = self
-                    .notification_receipts
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+                let receipts = lock_map(&self.notification_receipts)?;
                 let ordered: BTreeMap<String, Value> = receipts
                     .iter()
                     .map(|(k, v)| (k.clone(), serialize_notification_receipt(v)))
@@ -323,19 +304,11 @@ impl ToolHandler for ProcessRegistryHandler {
                 Ok(json!({"status":"ok","events": ordered, "count": ordered.len()}).to_string())
             }
             "clear_events" => {
-                let removed = self
-                    .notification_receipts
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
-                    .drain()
-                    .count();
+                let removed = lock_map(&self.notification_receipts)?.drain().count();
                 Ok(json!({"status":"cleared","removed": removed}).to_string())
             }
             _ => {
-                let entries = self
-                    .entries
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+                let entries = lock_map(&self.entries)?;
                 let ordered: BTreeMap<String, Value> = entries
                     .iter()
                     .map(|(k, v)| (k.clone(), serialize_entry(v)))
@@ -606,5 +579,29 @@ mod tests {
             .await
             .expect_err("expected invalid pid");
         assert!(err.to_string().contains("positive pid"));
+    }
+
+    #[test]
+    fn helpers_cover_blank_strings_overflow_dedup_and_poisoned_mutex() {
+        assert_eq!(normalize_opt_string(Some(&json!("   "))), None);
+        let key = notification_event_dedup_key(&json!({
+            "type": "watch_disabled",
+            "session_id": "s1",
+            "command": "tail",
+            "message": "limit reached",
+            "suppressed": 4,
+        }));
+        assert!(key.contains("watch_disabled"));
+        assert!(key.contains("limit reached"));
+
+        let poisoned = Mutex::new(());
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = poisoned.lock().unwrap();
+            panic!("poison");
+        }));
+        assert!(matches!(
+            lock_map(&poisoned),
+            Err(ToolError::ExecutionFailed(_))
+        ));
     }
 }

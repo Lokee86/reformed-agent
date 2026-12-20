@@ -10,6 +10,9 @@ fn enter_bridge_fixture(test: &str) -> bool {
     command
         .current_dir(working_dir.path())
         .env_clear()
+        // Windows otherwise falls back to the system directory in the child.
+        .env("TMP", working_dir.path())
+        .env("TEMP", working_dir.path())
         .env(CHILD, test)
         .args(["--exact", test]);
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {

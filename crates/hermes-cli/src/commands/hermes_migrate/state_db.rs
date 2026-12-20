@@ -279,3 +279,65 @@ pub(super) fn read(
         .map_err(unreadable)?;
     Ok(usize::try_from(orphans).unwrap_or_default())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_readonly_rejects_nonempty_journal_and_encodes_uri_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.db");
+        fs::write(&db, b"").unwrap();
+        fs::write(dir.path().join("state.db-journal"), b"pending").unwrap();
+        let err = open(&db).unwrap_err();
+        assert!(err.contains("state.db-journal"), "{err}");
+
+        assert!(failure(&rusqlite::Error::InvalidQuery).ends_with("database"));
+        assert!(failure(&rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(1),
+            None
+        ))
+        .contains('('));
+
+        #[cfg(unix)]
+        let uri = immutable_uri(Path::new("/tmp/my db#1/state.db")).unwrap();
+        #[cfg(windows)]
+        let uri = immutable_uri(Path::new(r"C:\tmp\my db#1\state.db")).unwrap();
+        assert!(uri.contains("%20") && uri.contains("%23"), "{uri}");
+        #[cfg(windows)]
+        assert!(immutable_uri(Path::new(r"\\server\share\state.db"))
+            .unwrap_err()
+            .contains("local drive"));
+        assert_eq!(value(ValueRef::Blob(b"x")).unwrap_err(), "a binary value");
+    }
+
+    #[test]
+    fn read_covers_system_prompt_variants_and_non_text_session_id() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE system_prompts (hash TEXT PRIMARY KEY, prompt TEXT);
+             CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL, system_prompt_hash TEXT);
+             CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, timestamp REAL);
+             INSERT INTO system_prompts VALUES ('h1', 'be helpful');
+             INSERT INTO sessions VALUES ('s1', 1700000000.0, 'h1');
+             INSERT INTO messages VALUES ('s1', 'user', 'hi', 1700000001.0);",
+        )
+        .unwrap();
+        let mut importer = SessionImporter::new(None);
+        assert_eq!(read(&conn, &mut importer).unwrap(), 0);
+        assert_eq!(importer.summary.sessions, 1);
+
+        let conn2 = Connection::open_in_memory().unwrap();
+        conn2
+            .execute_batch(
+                "CREATE TABLE sessions (id, started_at REAL);
+                 CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, timestamp REAL);
+                 INSERT INTO sessions VALUES (123, 1700000000.0);",
+            )
+            .unwrap();
+        let mut importer2 = SessionImporter::new(None);
+        let err = read(&conn2, &mut importer2).unwrap_err();
+        assert!(err.to_string().contains("invalid session ID"), "{err}");
+    }
+}

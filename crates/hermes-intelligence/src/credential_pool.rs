@@ -4,6 +4,7 @@
 //! random, and least-used selection strategies.  Tracks rate limit
 //! exhaustion and automatic recovery.
 
+use hermes_core::sync::MutexExt;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -417,20 +418,20 @@ impl PoolManager {
 
     /// Register a pool for a provider.
     pub fn register(&self, pool: CredentialPool) {
-        let mut pools = self.pools.lock().unwrap();
+        let mut pools = self.pools.lock_or_recover();
         pools.insert(pool.provider.clone(), pool);
     }
 
     /// Get the next key for a provider (round-robin/strategy-based).
     pub fn get_next_key(&self, provider: &str) -> Option<String> {
-        let mut pools = self.pools.lock().unwrap();
+        let mut pools = self.pools.lock_or_recover();
         let pool = pools.get_mut(provider)?;
         pool.select().map(|e| e.access_token.clone())
     }
 
     /// Mark a key as exhausted (rate limited).
     pub fn mark_key_exhausted(&self, provider: &str, status_code: Option<u16>) -> Option<String> {
-        let mut pools = self.pools.lock().unwrap();
+        let mut pools = self.pools.lock_or_recover();
         let pool = pools.get_mut(provider)?;
         pool.mark_exhausted_and_rotate(status_code, None, None, None)
             .map(|e| e.access_token.clone())
@@ -438,7 +439,7 @@ impl PoolManager {
 
     /// Mark a key as recovered.
     pub fn mark_key_recovered(&self, provider: &str, key_id: &str) {
-        let mut pools = self.pools.lock().unwrap();
+        let mut pools = self.pools.lock_or_recover();
         if let Some(pool) = pools.get_mut(provider) {
             pool.mark_key_recovered(key_id);
         }
@@ -446,7 +447,7 @@ impl PoolManager {
 
     /// List all providers with pools.
     pub fn list_providers(&self) -> Vec<String> {
-        let pools = self.pools.lock().unwrap();
+        let pools = self.pools.lock_or_recover();
         pools.keys().cloned().collect()
     }
 }
@@ -688,5 +689,32 @@ mod tests {
             Some("first-provider")
         );
         assert!(manager.get_next_key("second-provider").is_none());
+    }
+
+    #[test]
+    fn round_robin_and_exhaustion_handle_missing_or_unset_current_id() {
+        let mut pool = CredentialPool::new(
+            "openai",
+            vec![
+                make_cred("openai", "a", "k1"),
+                make_cred("openai", "b", "k2"),
+            ],
+            PoolStrategy::RoundRobin,
+        );
+        assert_eq!(
+            pool.mark_exhausted_and_rotate(None, None, None, None)
+                .unwrap()
+                .id,
+            "a"
+        );
+        pool.current_id = Some("missing".to_string());
+        assert_eq!(pool.select().unwrap().id, "a");
+        pool.current_id = Some("missing".to_string());
+        assert_eq!(
+            pool.mark_exhausted_and_rotate(Some(429), None, None, None)
+                .unwrap()
+                .id,
+            "a"
+        );
     }
 }

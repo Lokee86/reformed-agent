@@ -52,6 +52,34 @@ fn follow_links(path: &Path, remaining_links: usize) -> Result<PathBuf, String> 
     Ok(resolved)
 }
 
+pub(crate) fn ensure_parent(path: &Path) -> Result<(), String> {
+    let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))
+}
+
+pub(crate) fn py_list(value: Option<&Py>) -> Option<&[Py]> {
+    match value {
+        Some(Py::List(items)) => Some(items.as_slice()),
+        _ => None,
+    }
+}
+
+pub(crate) fn py_into_dict(value: Py) -> Option<Vec<(String, Py)>> {
+    match value {
+        Py::Dict(fields) => Some(fields),
+        _ => None,
+    }
+}
+
+pub(crate) fn py_int_val(value: Option<&Py>) -> i128 {
+    match value {
+        Some(Py::Int(n)) => *n,
+        _ => 0,
+    }
+}
+
 pub(crate) fn write_report(path: &Path, contents: String) -> Result<(), String> {
     let contents = if cfg!(windows) {
         contents.replace('\n', "\r\n")
@@ -71,9 +99,7 @@ pub(crate) fn write_reports(
     let out_json = resolve_argument(&py::join(root, out_json))?;
     let out_md = resolve_argument(&py::join(root, out_md))?;
     for path in [&out_json, &out_md] {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(path)?;
     }
     write_report(&out_json, json)?;
     write_report(&out_md, markdown)?;
@@ -92,9 +118,7 @@ pub(crate) fn write_coverage_reports(
     let out_json = resolve_argument(&py::join(root, out_json))?;
     let out_md = resolve_argument(&py::join(root, out_md))?;
     for (path, contents) in [(&out_json, json), (&out_md, markdown)] {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(path)?;
         write_report(path, contents)?;
     }
     println!("Wrote {}", py::path_str(&out_json));
@@ -113,6 +137,13 @@ mod tests {
             resolve_argument(Path::new("")).unwrap(),
             resolve_argument(&cwd).unwrap()
         );
+        assert_eq!(ensure_parent(Path::new("bare.json")), Ok(()));
+        assert_eq!(py_list(Some(&Py::List(vec![]))).map(<[Py]>::len), Some(0));
+        assert_eq!(py_list(None), None);
+        assert!(py_into_dict(Py::dict::<&str>([])).is_some());
+        assert_eq!(py_into_dict(Py::Null), None);
+        assert_eq!(py_int_val(Some(&Py::Int(3))), 3);
+        assert_eq!(py_int_val(None), 0);
     }
 
     #[cfg(unix)]

@@ -243,19 +243,16 @@ impl Domain {
     /// The committed report keeps what changes only when coverage does. Evidence counts and
     /// samples move whenever a matching file is added, so neither committed report keeps them.
     fn json(&self) -> String {
-        let summary = Py::dict([
-            ("id", self.id.as_str().into()),
-            ("classification", self.classification().into()),
-            ("mapped", (!self.evidence.is_empty()).into()),
+        let fields = [
+            ("id", Py::from(self.id.as_str())),
+            ("classification", Py::from(self.classification())),
+            ("mapped", Py::from(!self.evidence.is_empty())),
             ("upstream_scope", self.scope.clone()),
-        ]);
-        let Py::Dict(fields) = summary else {
-            unreachable!("constructed above")
-        };
+        ];
         indent_object(
             fields
                 .into_iter()
-                .map(|(key, value)| (key, py::dumps(&value, Some(2), true)))
+                .map(|(key, value)| (key.to_owned(), py::dumps(&value, Some(2), true)))
                 .collect(),
         )
     }
@@ -704,9 +701,7 @@ fn generate(root: &Path) -> Result<(String, String, bool), String> {
     let report = evaluate(root, &domains, &manifests, &inputs)?;
     let pass = report.get("audit_gate").and_then(|gate| gate.get("pass")) == Some(&Py::Bool(true));
     let markdown = render_markdown(&report, &manifests, &domains);
-    let Py::Dict(fields) = report else {
-        unreachable!("generated report")
-    };
+    let fields = crate::report_io::py_into_dict(report).expect("generated report");
     let mut fields = fields
         .into_iter()
         .map(|(key, value)| (key, py::dumps(&value, Some(2), true)))
@@ -817,6 +812,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "coverage_audit_coverage_gen.rs"]
 mod coverage_gen;

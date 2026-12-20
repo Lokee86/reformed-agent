@@ -111,12 +111,7 @@ pub fn run(args: AdapterMatrixArgs) -> Result<i32, String> {
     )
     .expect("writing to a String cannot fail");
 
-    write_reports(
-        &root,
-        &args.out_json,
-        &args.out_md,
-        py::dumps(&report, Some(2), true) + "\n",
-        markdown,
-    )?;
+    let json = py::dumps(&report, Some(2), true) + "\n";
+    write_reports(&root, &args.out_json, &args.out_md, json, markdown)?;
     Ok(0)
 }

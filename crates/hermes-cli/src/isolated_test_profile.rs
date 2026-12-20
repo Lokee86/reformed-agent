@@ -1,10 +1,37 @@
 use std::{
     env,
-    io::Write,
-    process::{Command, Stdio},
+    io::{self, Read, Write},
+    process::{Child, Command, ExitStatus, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 const CHILD_TEST: &str = "HERMES_ISOLATED_COMMAND_TEST";
+const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn spawn_pipe_reader(
+    mut reader: impl Read + Send + 'static,
+) -> thread::JoinHandle<io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf).map(|_| buf)
+    })
+}
+
+fn wait_child_with_timeout(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().expect("poll isolated test child") {
+            return Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 
 /// Runs the named test in a child with a disposable profile.
 /// Returns true in that child so it can execute the command assertions.
@@ -13,6 +40,10 @@ pub(crate) fn enter(test: &str) -> bool {
 }
 
 pub(crate) fn enter_with_input(test: &str, input: &[u8]) -> bool {
+    enter_with_input_and_timeout(test, input, CHILD_TIMEOUT)
+}
+
+fn enter_with_input_and_timeout(test: &str, input: &[u8], timeout: Duration) -> bool {
     if env::var(CHILD_TEST).is_ok_and(|child| child == test) {
         return true;
     }
@@ -45,7 +76,15 @@ pub(crate) fn enter_with_input(test: &str, input: &[u8]) -> bool {
         .env(CHILD_TEST, test)
         .args(["--exact", test, "--color", "never"]);
     #[cfg(windows)]
-    for key in ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"] {
+    for key in [
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "SystemDrive",
+        "ProgramData",
+        "ALLUSERSPROFILE",
+    ] {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
         }
@@ -53,7 +92,7 @@ pub(crate) fn enter_with_input(test: &str, input: &[u8]) -> bool {
     // Preserve LLVM_PROFILE_FILE as an intentional coverage-collection
     // inheritance exception so instrumented runs still record child profiles.
     if let Some(profile) = env::var_os("LLVM_PROFILE_FILE") {
-        command.env("LLVM_PROFILE_FILE", profile);
+        command.env("LLVM_PROFILE_FILE", resolve_llvm_profile_file(profile));
     }
     let mut child = command
         .stdin(Stdio::piped())
@@ -61,26 +100,50 @@ pub(crate) fn enter_with_input(test: &str, input: &[u8]) -> bool {
         .stderr(Stdio::piped())
         .spawn()
         .expect("run command test in isolated profile");
+    let stdout_reader = spawn_pipe_reader(child.stdout.take().expect("isolated test stdout"));
+    let stderr_reader = spawn_pipe_reader(child.stderr.take().expect("isolated test stderr"));
     child
         .stdin
         .take()
         .expect("isolated test stdin")
         .write_all(input)
         .expect("write isolated prompt answers");
-    let result = child.wait_with_output().expect("read isolated test output");
-    let output = String::from_utf8_lossy(&result.stdout);
+    let status = wait_child_with_timeout(&mut child, timeout);
+    let stdout_bytes = stdout_reader
+        .join()
+        .expect("join isolated stdout reader")
+        .expect("read isolated stdout");
+    let stderr_bytes = stderr_reader
+        .join()
+        .expect("join isolated stderr reader")
+        .expect("read isolated stderr");
+    let output = String::from_utf8_lossy(&stdout_bytes);
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
+    let Some(status) = status else {
+        panic!(
+            "isolated command test `{test}` timed out after {}ms\nstdout: {output}\nstderr: {stderr}",
+            timeout.as_millis(),
+        );
+    };
     assert!(
-        result.status.success() && output.contains(&format!("test {test} ... ok")),
-        "isolated command test exited {}\nstdout: {output}\nstderr: {}",
-        result.status,
-        String::from_utf8_lossy(&result.stderr),
+        status.success() && output.contains(&format!("test {test} ... ok")),
+        "isolated command test exited {status}\nstdout: {output}\nstderr: {stderr}",
     );
     false
 }
 
+fn resolve_llvm_profile_file(profile: std::ffi::OsString) -> std::ffi::OsString {
+    if profile.to_str().is_some_and(|s| s.starts_with("%t")) {
+        return profile;
+    }
+    std::path::absolute(&profile)
+        .map(std::path::PathBuf::into_os_string)
+        .unwrap_or(profile)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{enter_with_input, CHILD_TEST};
+    use super::{enter_with_input, enter_with_input_and_timeout, CHILD_TEST};
     use std::{env, io::Read, path::PathBuf};
 
     #[test]
@@ -220,5 +283,46 @@ mod tests {
             home_a, home_b,
             "parallel isolated children must receive distinct HERMES_HOME directories"
         );
+    }
+
+    fn sleep_for_timeout_child(duration: std::time::Duration) {
+        std::thread::sleep(duration);
+    }
+
+    #[test]
+    fn timed_out_isolated_child_is_killed_with_diagnostics() {
+        const TEST: &str =
+            "isolated_test_profile::tests::timed_out_isolated_child_is_killed_with_diagnostics";
+        let is_child = env::var(CHILD_TEST).is_ok_and(|child| child == TEST);
+        let delay = if is_child { 30 } else { 0 };
+        sleep_for_timeout_child(std::time::Duration::from_secs(delay));
+
+        let err = std::panic::catch_unwind(|| {
+            enter_with_input_and_timeout(TEST, b"", std::time::Duration::from_millis(250));
+        })
+        .expect_err("sleeping isolated child should time out");
+        let message = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| err.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains("timed out")
+                && message.contains("stdout:")
+                && message.contains("stderr:"),
+            "unexpected timeout panic message: {message}"
+        );
+    }
+
+    #[test]
+    fn resolve_llvm_profile_file_preserves_tmpdir_pattern_and_resolves_relative() {
+        assert_eq!(
+            super::resolve_llvm_profile_file(std::ffi::OsString::from("%t/%p.profraw")),
+            std::ffi::OsString::from("%t/%p.profraw")
+        );
+        let resolved =
+            super::resolve_llvm_profile_file(std::ffi::OsString::from("rel/cov-%p.profraw"));
+        assert!(std::path::Path::new(&resolved).is_absolute());
+        assert!(resolved.to_string_lossy().ends_with("cov-%p.profraw"));
     }
 }

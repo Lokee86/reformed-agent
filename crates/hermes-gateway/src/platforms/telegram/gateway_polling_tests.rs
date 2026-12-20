@@ -461,4 +461,5 @@ async fn gateway_polling_batches_updates_and_pauses_after_repeated_failures() {
     .expect("polling should pause at the reconnect threshold and resume after restart");
     assert!(adapter.is_running());
     server.verify().await;
+    adapter.sleep_backoff().await;
 }

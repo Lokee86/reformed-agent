@@ -3,11 +3,12 @@ use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn config_error<T>(result: Result<T, AgentError>) -> String {
-    match result {
-        Err(AgentError::Config(message)) => message,
-        Err(other) => panic!("expected a configuration error, got {other:?}"),
-        Ok(_) => panic!("expected a configuration error, got success"),
-    }
+    let err = result.err().expect("expected a configuration error");
+    assert!(matches!(err, AgentError::Config(_)), "{err:?}");
+    err.to_string()
+        .strip_prefix("Configuration error: ")
+        .expect("config error prefix")
+        .to_string()
 }
 
 struct OfflineDns;
@@ -122,7 +123,10 @@ async fn tap_search_keeps_unique_paths_and_honours_the_result_limit() {
         "fixture/secondary::".into(),
     ];
     let expected: [(String, String); 4] = [
-        ("report-brief".into(), "fixture/primary/skills/report-brief".into()),
+        (
+            "report-brief".into(),
+            "fixture/primary/skills/report-brief".into(),
+        ),
         ("report-a".into(), "fixture/primary/skills/report-a".into()),
         ("REPORT".into(), "fixture/primary/skills/REPORT".into()),
         ("Report".into(), "fixture/secondary/reports/Report".into()),
@@ -187,11 +191,21 @@ fn repository_skill_selection_returns_sorted_unique_fuzzy_suggestions() {
     ]);
 
     assert_eq!(
-        config_error(select_repository_skill(&tree, "fixture/catalog", "North", None)),
+        config_error(select_repository_skill(
+            &tree,
+            "fixture/catalog",
+            "North",
+            None
+        )),
         "Skill 'North' not found in repo fixture/catalog. Suggestions: north-a, north-z"
     );
     assert_eq!(
-        config_error(select_repository_skill(&tree, "fixture/catalog", "east", None)),
+        config_error(select_repository_skill(
+            &tree,
+            "fixture/catalog",
+            "east",
+            None
+        )),
         "Skill 'east' not found in repo fixture/catalog. Suggestions: none"
     );
 }
@@ -261,19 +275,25 @@ async fn github_skill_download_filters_the_tree_and_uses_the_contents_fallback()
     };
     let manifest = "---\nname: field-notes\n---\nSummarise the workshop.\n";
     Mock::given(method("GET"))
-        .and(path("/fixture/skills/release/weekly/skills/field-notes/SKILL.md"))
+        .and(path(
+            "/fixture/skills/release/weekly/skills/field-notes/SKILL.md",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_string(manifest))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/fixture/skills/release/weekly/skills/field-notes/guide/Weekly%20notes.md"))
+        .and(path(
+            "/fixture/skills/release/weekly/skills/field-notes/guide/Weekly%20notes.md",
+        ))
         .respond_with(ResponseTemplate::new(404))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/repos/fixture/skills/contents/skills/field-notes/guide/Weekly%20notes.md"))
+        .and(path(
+            "/repos/fixture/skills/contents/skills/field-notes/guide/Weekly%20notes.md",
+        ))
         .and(query_param("ref", "release/weekly"))
         .and(header("accept", "application/vnd.github.v3.raw"))
         .respond_with(ResponseTemplate::new(200).set_body_string("Meeting notes"))
@@ -291,7 +311,10 @@ async fn github_skill_download_filters_the_tree_and_uses_the_contents_fallback()
     assert_eq!(files.len(), 2);
     assert_eq!(
         files[0],
-        ("SKILL.md".to_owned(), Bytes::from_static(manifest.as_bytes()))
+        (
+            "SKILL.md".to_owned(),
+            Bytes::from_static(manifest.as_bytes())
+        )
     );
     assert_eq!(
         files[1],
@@ -302,7 +325,9 @@ async fn github_skill_download_filters_the_tree_and_uses_the_contents_fallback()
     );
 
     Mock::given(method("GET"))
-        .and(path("/fixture/skills/release/weekly/skills/field-notes/README.md"))
+        .and(path(
+            "/fixture/skills/release/weekly/skills/field-notes/README.md",
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_string("Workshop notes"))
         .expect(1)
         .mount(&server)
@@ -317,13 +342,17 @@ async fn github_skill_download_filters_the_tree_and_uses_the_contents_fallback()
     assert!(missing_manifest.contains("missing SKILL.md"));
 
     Mock::given(method("GET"))
-        .and(path("/fixture/skills/release/weekly/skills/field-notes/guide/unpublished.md"))
+        .and(path(
+            "/fixture/skills/release/weekly/skills/field-notes/guide/unpublished.md",
+        ))
         .respond_with(ResponseTemplate::new(404))
         .expect(1)
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/repos/fixture/skills/contents/skills/field-notes/guide/unpublished.md"))
+        .and(path(
+            "/repos/fixture/skills/contents/skills/field-notes/guide/unpublished.md",
+        ))
         .respond_with(ResponseTemplate::new(404).set_body_string("unpublished notes"))
         .expect(1)
         .mount(&server)
@@ -390,7 +419,11 @@ async fn skill_registry_converts_an_agent_manifest_and_reports_bad_responses() {
     assert!(markdown.ends_with("## Instructions\nList the birds sighted.\n"));
 
     for (slug, response, expected) in [
-        ("missing", ResponseTemplate::new(404), "LobeHub lookup failed"),
+        (
+            "missing",
+            ResponseTemplate::new(404),
+            "LobeHub lookup failed",
+        ),
         (
             "malformed",
             ResponseTemplate::new(200).set_body_string("invalid JSON"),
@@ -414,9 +447,10 @@ async fn skill_registry_downloads_pinned_and_latest_archives_and_retries_throttl
     assert!(server.address().ip().is_loopback());
     Mock::given(method("GET"))
         .and(path("/skills/estuary"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(
-            serde_json::json!({"latestVersion": {"version": " 2.0.0 "}}),
-        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"latestVersion": {"version": " 2.0.0 "}})),
+        )
         .expect(2)
         .mount(&server)
         .await;
@@ -450,7 +484,10 @@ async fn skill_registry_downloads_pinned_and_latest_archives_and_retries_throttl
         .await
         .expect("loopback registry download terminates")
         .unwrap();
-        assert_eq!(bundle, vec![("SKILL.md".to_owned(), Bytes::from_static(b"abc"))]);
+        assert_eq!(
+            bundle,
+            vec![("SKILL.md".to_owned(), Bytes::from_static(b"abc"))]
+        );
     }
 }
 
@@ -476,7 +513,9 @@ async fn skill_registry_reports_missing_versions_and_failed_downloads() {
     let missing = fetch_clawhub_skill_files(&client, &registry, "estuary", Some(" ")).await;
     assert!(config_error(missing).contains("No ClawHub version available for 'estuary'"));
     let failed = fetch_clawhub_skill_files(&client, &registry, "estuary", Some("1.0.0")).await;
-    assert!(config_error(failed).contains("503 Service Unavailable): archive temporarily unavailable"));
+    assert!(
+        config_error(failed).contains("503 Service Unavailable): archive temporarily unavailable")
+    );
 }
 
 fn stored_zip(entries: &[(&[u8], &[u8], u32)]) -> Vec<u8> {
@@ -569,8 +608,7 @@ fn zip_rejects_a_corrupt_local_entry_header() {
 
     let message = config_error(extract_clawhub_archive(&archive));
     assert!(
-        message.starts_with("Failed to read ClawHub zip entry: ")
-            || message.starts_with("Failed to parse ClawHub zip payload: "),
+        message.starts_with("Failed to read ClawHub zip entry: "),
         "{message}"
     );
 }
@@ -671,4 +709,135 @@ fn incomplete_magic_and_unrecognized_data_are_not_archives() {
             "Unsupported ClawHub archive format (expected zip or tar.gz)."
         );
     }
+}
+
+#[tokio::test]
+async fn tap_resolution_covers_branch_tree_zip_names_and_clawhub_retries() {
+    let server = MockServer::start().await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // branch_and_tree_with_base success
+    Mock::given(method("GET"))
+        .and(path("/repos/org/ok"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"default_branch": "main"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/org/ok/git/trees/main"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "tree": [{"path": "skills/demo/SKILL.md", "type": "blob"}]
+        })))
+        .mount(&server)
+        .await;
+    let (branch, tree) = branch_and_tree_with_base(&client, &server.uri(), "org/ok")
+        .await
+        .unwrap();
+    assert_eq!(branch, "main");
+    assert_eq!(tree.len(), 1);
+
+    // fetch_github_skill_entries API fallback connection error
+    let raw_server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&raw_server)
+        .await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_base = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let source = ResolvedSkillSource {
+        repo: "org/ok".into(),
+        branch: "main".into(),
+        skill_dir: "skills/demo".into(),
+    };
+    let dl_err = config_error(
+        fetch_github_skill_entries(
+            &client,
+            &source,
+            async { Ok(tree.clone()) },
+            &raw_server.uri(),
+            &closed_base,
+            github_request,
+        )
+        .await,
+    );
+    assert!(
+        dl_err.starts_with("GitHub file download failed: "),
+        "{dl_err}"
+    );
+
+    // zip non-UTF8 filename (decoded as CP437 by zip 9), empty filename, traversal, and decode error
+    let non_utf8_zip = stored_zip(&[(b"\xff\xfe", b"abc", 0x3524_41c2)]);
+    assert_eq!(
+        extract_clawhub_archive(&non_utf8_zip).unwrap(),
+        vec![("\u{00a0}\u{25a0}".to_owned(), Bytes::from_static(b"abc"))]
+    );
+    let empty_name_zip = stored_zip(&[(b"", b"abc", 0x3524_41c2)]);
+    assert_eq!(
+        config_error(extract_clawhub_archive(&empty_name_zip)),
+        "Empty path in skill bundle."
+    );
+    let traversal_zip = stored_zip(&[(b"pkg/../../evil.sh", b"abc", 0x3524_41c2)]);
+    assert!(config_error(extract_clawhub_archive(&traversal_zip)).contains("Unsafe path"));
+    let invalid_name_err = config_error(decode_zip_entry_name(Err(
+        zip::result::ZipError::InvalidArchive(std::borrow::Cow::Borrowed("invalid UTF-8")),
+    )));
+    assert!(
+        invalid_name_err.starts_with("Invalid ClawHub zip entry name: "),
+        "{invalid_name_err}"
+    );
+
+    // ClawHub detail non-2xx + 429 retry exhaustion
+    Mock::given(method("GET"))
+        .and(path("/skills/missing"))
+        .respond_with(ResponseTemplate::new(404).set_body_string("not found"))
+        .mount(&server)
+        .await;
+    assert!(
+        config_error(fetch_clawhub_skill_files(&client, &server.uri(), "missing", None).await)
+            .starts_with("ClawHub detail lookup failed for 'missing'")
+    );
+
+    Mock::given(method("GET"))
+        .and(path("/skills/throttled"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"latestVersion": {"version": "1.0.0"}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/download"))
+        .and(query_param("slug", "throttled"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    assert!(config_error(
+        fetch_clawhub_skill_files_with_retry_delay(&client, &server.uri(), "throttled", None, 1)
+            .await
+    )
+    .contains("failed after retries: rate limited (429)"));
+
+    // Truncated download body triggers resp.bytes().await error mapping
+    let truncated_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let truncated_base = format!("http://{}", truncated_listener.local_addr().unwrap());
+    let server_task = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for response in [
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 37\r\nConnection: close\r\n\r\n{\"latestVersion\":{\"version\":\"1.0.0\"}}",
+            "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nabc",
+        ] {
+            let (mut stream, _) = truncated_listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf).await;
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    assert!(
+        config_error(fetch_clawhub_skill_files(&client, &truncated_base, "truncated", None).await)
+            .starts_with("Invalid ClawHub download payload: ")
+    );
+    server_task.await.unwrap();
 }

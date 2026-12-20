@@ -72,8 +72,12 @@ fn apply_route_autotune_env_overrides(cli: &Cli) -> Vec<String> {
     applied
 }
 
+#[cfg(any(not(windows), test))]
 fn read_gateway_pid(path: &Path) -> Option<u32> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    parse_gateway_pid(&std::fs::read_to_string(path).ok()?)
+}
+
+fn parse_gateway_pid(raw: &str) -> Option<u32> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -106,13 +110,14 @@ fn gateway_still_stopping(home: &Path) -> Option<String> {
     })
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn gateway_still_stopping(_home: &Path) -> Option<String> {
     None
 }
 
 /// Removes a stale pid file. `gateway.lock` stays: its `flock`, not its presence, says whether
 /// an owner runs, and unlinking a live owner's lock would let a second owner claim the home.
+#[cfg(any(not(windows), test))]
 fn cleanup_stale_gateway_metadata(pid_path: &Path) {
     let _ = std::fs::remove_file(pid_path);
 }
@@ -146,11 +151,7 @@ fn gateway_pid_commandline(pid: u32) -> Option<String> {
         return None;
     }
     let cmdline = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if cmdline.is_empty() {
-        None
-    } else {
-        Some(cmdline)
-    }
+    (!cmdline.is_empty()).then_some(cmdline)
 }
 
 #[cfg(unix)]
@@ -164,7 +165,17 @@ fn gateway_pid_is_alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn gateway_record_is_live(cli: &Cli, pid: u32) -> std::io::Result<bool> {
+    Ok(hermes_desktop_gateway::local::running_pid(&hermes_state_root(cli))? == Some(pid))
+}
+
+#[cfg(not(windows))]
+fn gateway_record_is_live(_cli: &Cli, pid: u32) -> std::io::Result<bool> {
+    Ok(gateway_pid_is_alive(pid))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn gateway_pid_is_alive(_pid: u32) -> bool {
     false
 }
@@ -204,7 +215,7 @@ fn lock_writable(home: &Path) -> bool {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn gateway_pid_owns_home(_home: &Path, pid: u32) -> bool {
     gateway_pid_is_alive(pid)
 }
@@ -219,7 +230,7 @@ fn gateway_pid_terminate(pid: u32) -> std::io::Result<()> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn gateway_pid_terminate(_pid: u32) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -374,63 +385,45 @@ fn uninstall_gateway_service(dry_run: bool) -> Result<(), AgentError> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn try_start_gateway_service() -> Result<bool, AgentError> {
-    #[cfg(target_os = "macos")]
-    {
-        let Some(plist_path) = gateway_launchd_plist_path() else {
-            return Ok(false);
-        };
-        if !plist_path.exists() {
-            return Ok(false);
-        }
-        launchctl_bootstrap(&plist_path)?;
-        return Ok(true);
+    let Some(plist_path) = gateway_launchd_plist_path() else {
+        return Ok(false);
+    };
+    if !plist_path.exists() {
+        return Ok(false);
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(false)
-    }
+    launchctl_bootstrap(&plist_path)?;
+    Ok(true)
 }
 
+#[cfg(target_os = "macos")]
 fn try_stop_gateway_service() -> Result<bool, AgentError> {
-    #[cfg(target_os = "macos")]
-    {
-        let Some((plist_path, _)) = installed_gateway_launchd_service() else {
-            return Ok(false);
-        };
-        if !plist_path.exists() {
-            return Ok(false);
-        }
-        let target = launchd_target();
-        let status = std::process::Command::new("launchctl")
-            .args(["bootout", &target])
-            .arg(plist_path)
-            .status()
-            .map_err(|e| AgentError::Io(format!("launchctl bootout: {e}")))?;
-        return Ok(status.success());
+    let Some((plist_path, _)) = installed_gateway_launchd_service() else {
+        return Ok(false);
+    };
+    if !plist_path.exists() {
+        return Ok(false);
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(false)
-    }
+    let target = launchd_target();
+    let status = std::process::Command::new("launchctl")
+        .args(["bootout", &target])
+        .arg(plist_path)
+        .status()
+        .map_err(|e| AgentError::Io(format!("launchctl bootout: {e}")))?;
+    Ok(status.success())
 }
 
+#[cfg(target_os = "macos")]
 fn try_restart_gateway_service() -> Result<bool, AgentError> {
-    #[cfg(target_os = "macos")]
-    {
-        let Some(plist_path) = gateway_launchd_plist_path() else {
-            return Ok(false);
-        };
-        if !plist_path.exists() {
-            return Ok(false);
-        }
-        launchctl_bootstrap(&plist_path)?;
-        return Ok(true);
+    let Some(plist_path) = gateway_launchd_plist_path() else {
+        return Ok(false);
+    };
+    if !plist_path.exists() {
+        return Ok(false);
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(false)
-    }
+    launchctl_bootstrap(&plist_path)?;
+    Ok(true)
 }
 
 fn gateway_service_status() -> Result<Option<String>, AgentError> {
@@ -446,7 +439,11 @@ fn gateway_service_status() -> Result<Option<String>, AgentError> {
             .args(["print", &format!("{}/{label}", launchd_target())])
             .output()
             .map_err(|e| AgentError::Io(format!("launchctl print: {e}")))?;
-        let state = if out.status.success() { "running" } else { "stopped" };
+        let state = if out.status.success() {
+            "running"
+        } else {
+            "stopped"
+        };
         Ok(Some(format!(
             "Gateway service: installed (launchd label {label}, {state})"
         )))
@@ -519,3 +516,7 @@ fn migrate_legacy_gateway_services(dry_run: bool, yes: bool) -> Result<(), Agent
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "gateway_service_cov_tests.rs"]
+mod gateway_service_cov_tests;

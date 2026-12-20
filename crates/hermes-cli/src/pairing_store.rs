@@ -265,4 +265,17 @@ mod tests {
         assert_eq!(s.len(), 64);
         assert!(s.chars().all(|c| c.is_ascii_hexdigit()));
     }
+
+    #[test]
+    fn test_save_rejects_uncreatable_parent_and_parentless_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("file");
+        std::fs::write(&blocker, "x").unwrap();
+        let err = PairingStore::new(blocker.join("devices.json"))
+            .save(&[])
+            .unwrap_err();
+        assert!(err.contains("Failed to create dir"), "{err}");
+
+        assert!(PairingStore::new(PathBuf::from("/")).save(&[]).is_err());
+    }
 }

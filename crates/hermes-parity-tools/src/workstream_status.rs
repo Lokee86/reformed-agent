@@ -81,11 +81,8 @@ fn skill_counts(root: &Path, upstream: &str) -> Result<(usize, usize), String> {
     let mut upstream_paths = BTreeSet::new();
     let mut local_paths = Vec::new();
     for prefix in ["skills", "optional-skills"] {
-        let paths = git_text(
-            root,
-            &["ls-tree", "-r", "--name-only", upstream, "--", prefix],
-            false,
-        )?;
+        let ls_args = ["ls-tree", "-r", "--name-only", upstream, "--", prefix];
+        let paths = git_text(root, &ls_args, false)?;
         upstream_paths.extend(
             crate::git::python_lines(&paths)
                 .map(py::strip)
@@ -371,11 +368,9 @@ pub fn run(args: WorkstreamStatusArgs) -> Result<i32, String> {
         )?;
     }
     let upstream_sha = git_text(&root, &["rev-parse", upstream], false)?;
-    let upstream_sha = if upstream_sha.is_empty() {
-        "unknown"
-    } else {
-        &upstream_sha
-    };
+    let upstream_sha = Some(upstream_sha.as_str())
+        .filter(|sha| !sha.is_empty())
+        .unwrap_or("unknown");
     let head = git_text(&root, &["rev-parse", "HEAD"], true)?;
     let statuses = build_workstreams(&root, upstream)?;
     let mut states = BTreeMap::<_, usize>::new();
@@ -403,16 +398,23 @@ pub fn run(args: WorkstreamStatusArgs) -> Result<i32, String> {
             Py::List(statuses.iter().map(Workstream::report).collect()),
         ),
     ]);
-    write_reports(
-        &root,
-        &args.out_json,
-        &args.out_md,
-        py::dumps(&report, Some(2), true) + "\n",
-        render_markdown(&head, upstream, upstream_sha, &statuses),
-    )?;
+    let json = py::dumps(&report, Some(2), true) + "\n";
+    let md = render_markdown(&head, upstream, upstream_sha, &statuses);
+    write_reports(&root, &args.out_json, &args.out_md, json, md)?;
     Ok(0)
 }
 
 #[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn skill_counts_handles_missing_local_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(skill_counts(dir.path(), "HEAD").unwrap(), (0, 0));
+    }
+}
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "workstream_status_coverage_gen.rs"]
 mod coverage_gen;

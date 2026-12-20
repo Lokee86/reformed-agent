@@ -11,7 +11,7 @@
 //! holds its own.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use hermes_tools::gateway_approval::{self, SessionGeneration};
@@ -20,6 +20,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
 use super::canonical::Admission;
+use super::defaults::{SessionDefaults, TurnModelConfig};
 use super::{Outbox, Outgoing};
 use crate::attach::StagedImage;
 
@@ -76,10 +77,8 @@ impl Budget {
         };
         idle.sort_by_key(|(touched, _)| *touched);
         for (_, session) in idle {
-            if let Ok(mut hub) = session.hub.try_lock() {
-                if !hub.busy {
-                    hub.clear_log(self);
-                }
+            if let Some(mut hub) = session.hub.try_lock().ok().filter(|h| !h.busy) {
+                hub.clear_log(self);
             }
             if reserve(&self.log, size, PROCESS_LOG_BYTES) {
                 return true;
@@ -106,11 +105,15 @@ fn release(counter: &AtomicUsize, bytes: usize) {
 pub(super) struct Queued {
     /// The connection that sent it.
     pub(super) owner: u64,
+    /// Whether the prompting connection may read/pin workspace project instructions.
+    pub(super) allow_workspace_instructions: bool,
     pub(super) text: String,
     pub(super) images: Vec<StagedImage>,
     pub(super) admission: Option<Box<Admission>>,
     /// Its admission's row in the store (the canonical admission's id, else its own).
     pub(super) receipt: String,
+    /// Immutable model and reasoning-effort snapshot captured at prompt admission.
+    pub(super) turn_config: Box<TurnModelConfig>,
 }
 
 impl Queued {
@@ -190,8 +193,12 @@ struct Hub {
     admitted: u64,
     /// Turns started (the canonical wire's execution generation).
     generation: u64,
-    /// The running turn's admission, on the canonical wire.
     current: Option<Box<Admission>>,
+    /// The same reply used to save a partial turn on failure. Update it with
+    /// the event sequence so a resume never duplicates or misses a delta.
+    streamed: String,
+    /// The wire uses UTF-16 units for offsets.
+    units: usize,
     /// Wakes the running turn to stop it (`session.interrupt`): set when a prompt is taken for
     /// a turn, cleared as the turn ends, so a stop reaches only the turn running when it is
     /// sent.
@@ -202,29 +209,36 @@ struct Hub {
 
 pub(crate) struct LiveSession {
     hub: Mutex<Hub>,
+    /// A resume sees the state before a turn is saved or after its final event.
+    /// Never held whilst waiting for a model, a tool or a client.
+    pub(super) publication: tokio::sync::Mutex<()>,
     budget: Arc<Budget>,
     /// Images staged by `image.attach_bytes` for the next prompt.
     images: Mutex<Vec<StagedImage>>,
-    /// The model `config.set model` chose for this session's turns (`provider:model` when it
-    /// named a provider); the gateway's model when unset.
-    model: Mutex<Option<String>>,
+    /// Durable defaults (`model`, `reasoning_effort`, `settings_revision`) applied to future
+    /// prompt admissions (`applies_from: "next_admission"`).
+    defaults: Mutex<SessionDefaults>,
     /// The scope its turns' command approvals are bound to (`hermes_tools::gateway_approval`),
     /// retired when it drops.
     approvals: SessionGeneration,
     /// The key its pending request and grant are kept under: its own, so no other session, nor
     /// a later one for the same stored session, can use them. Cleared when it drops.
     approval_key: String,
+    /// Whether this session may read/pin workspace project instructions (local `host_read` only).
+    allow_workspace_instructions: AtomicBool,
 }
 
 impl LiveSession {
     pub(super) fn new(budget: Arc<Budget>) -> Arc<Self> {
         let session = Arc::new(Self {
             hub: Mutex::default(),
+            publication: tokio::sync::Mutex::default(),
             budget: Arc::clone(&budget),
             images: Mutex::default(),
-            model: Mutex::default(),
+            defaults: Mutex::default(),
             approvals: SessionGeneration::default(),
             approval_key: format!("desktop:{}", uuid::Uuid::new_v4().simple()),
+            allow_workspace_instructions: AtomicBool::new(false),
         });
         budget
             .sessions
@@ -240,28 +254,84 @@ impl LiveSession {
         self.hub.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Current session defaults snapshot.
+    pub(super) fn defaults(&self) -> SessionDefaults {
+        self.defaults
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Replaces the in-memory session defaults (used on restore/recovery).
+    pub(super) fn set_defaults(&self, defaults: SessionDefaults) {
+        *self.defaults.lock().unwrap_or_else(|e| e.into_inner()) = defaults;
+    }
+
+    /// Captures an immutable [`TurnModelConfig`] from the current session defaults.
+    pub(super) fn turn_model_config(&self) -> TurnModelConfig {
+        self.defaults().snapshot()
+    }
+
+    /// Atomically updates session defaults under the session hub lock so no prompt admission
+    /// can interleave between validation, SQLite commit and in-memory update.
+    pub(super) fn update_defaults<T, E>(
+        &self,
+        commit: impl FnOnce(&SessionDefaults) -> Result<(SessionDefaults, T), E>,
+    ) -> Result<(SessionDefaults, T), E> {
+        let _hub = self.hub();
+        let current = self.defaults();
+        let (committed, extra) = commit(&current)?;
+        self.set_defaults(committed.clone());
+        Ok((committed, extra))
+    }
+
     /// The model chosen for this session's turns, if one was.
     pub(super) fn model(&self) -> Option<String> {
-        // A whole value is swapped in, so a poisoned lock is still whole.
-        self.model.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.defaults().model
     }
 
     /// Chooses the model for this session's next turns.
     pub(super) fn set_model(&self, model: Option<String>) {
-        *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model;
+        self.defaults
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .model = model;
+    }
+
+    pub(super) fn allows_workspace_instructions(&self) -> bool {
+        self.allow_workspace_instructions.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_allow_workspace_instructions(&self, allow: bool) {
+        self.allow_workspace_instructions
+            .store(allow, Ordering::Release);
     }
 
     /// Chooses `model` once `record` has stored it for the prompts waiting, under the lock
     /// [`Self::admit`] records a prompt under, so a prompt is recorded on the model its
-    /// session has then. Lock order: the hub, then the model. A choice `record` refuses is not made.
+    /// session has then. Lock order: the hub, then defaults. A choice `record` refuses is not made.
     pub(super) fn choose_model(
         &self,
         model: String,
-        record: impl FnOnce(&str) -> Result<(), String>,
+        record: impl FnOnce(&str) -> Result<Option<u64>, String>,
     ) -> Result<(), String> {
-        let _hub = self.hub();
-        record(&model)?;
-        self.set_model(Some(model));
+        let mut hub = self.hub();
+        let new_rev = record(&model)?;
+        {
+            let mut defaults = self.defaults.lock().unwrap_or_else(|e| e.into_inner());
+            defaults.model = Some(model.clone());
+            defaults.reasoning_effort = None;
+            if let Some(rev) = new_rev {
+                defaults.settings_revision = rev;
+            }
+        }
+        for queued in &mut hub.queue {
+            queued.turn_config.model = Some(model.clone());
+            queued.turn_config.reasoning_effort = None;
+            if let Some(rev) = new_rev {
+                queued.turn_config.settings_revision = rev;
+            }
+        }
         Ok(())
     }
 
@@ -325,6 +395,14 @@ impl LiveSession {
             None => (None, None),
         };
         let mut hub = self.hub();
+        if params["type"] == "message.delta" {
+            if let Some(text) = params["payload"]["text"].as_str() {
+                let offset = hub.units;
+                hub.units += text.encode_utf16().count();
+                hub.streamed.push_str(text);
+                params["payload"]["offset"] = offset.into();
+            }
+        }
         hub.seq += 1;
         let seq = hub.seq;
         params["seq"] = seq.into();
@@ -361,9 +439,7 @@ impl LiveSession {
         hub.log.push_back((seq, Arc::clone(text)));
         hub.log_bytes += size;
         while hub.log.len() > LOG_EVENTS || hub.log_bytes > LOG_BYTES {
-            let Some((old, text)) = hub.log.pop_front() else {
-                break;
-            };
+            let (old, text) = hub.log.pop_front().expect("log is non-empty");
             hub.log_bytes -= text.len();
             release(&budget.log, text.len());
             hub.evicted_through = hub.evicted_through.max(old);
@@ -373,7 +449,20 @@ impl LiveSession {
     /// The admissions waiting in `pending` (upstream's snapshot and `session.info` field): the
     /// running turn's when `running` is asked for, then each queued one in order.
     pub(super) fn pending(&self, session_id: &str, running: bool) -> Vec<Value> {
-        self.hub().pending(session_id, running)
+        self.hub().pending(session_id, running, None)
+    }
+
+    /// A failed transcript write may leave one copy in the bounded event
+    /// log. Read newest first and parse outside the hub lock.
+    pub(super) fn unsaved_reply(&self, admission: &str) -> Option<Value> {
+        let log = self.hub().log.clone();
+        log.into_iter().rev().find_map(|(_, text)| {
+            let mut event: Value = serde_json::from_str(&text).ok()?;
+            (event["type"] == "message.complete"
+                && event["admission_id"] == admission
+                && event["payload"]["status"] == "complete")
+                .then(|| event["payload"]["text"].take())
+        })
     }
 
     /// The logged events after `last_seen`.
@@ -408,9 +497,21 @@ impl LiveSession {
 
     /// [`Self::state`] and the running and queued admissions, taken together.
     pub(super) fn status(&self, session_id: &str) -> ((bool, u64, u64), Vec<Value>) {
+        self.resume_status(session_id, None)
+    }
+
+    pub(super) fn streamed_text(&self) -> String {
+        self.hub().streamed.clone()
+    }
+
+    pub(super) fn resume_status(
+        &self,
+        session_id: &str,
+        input_id: Option<&str>,
+    ) -> ((bool, u64, u64), Vec<Value>) {
         let hub = self.hub();
         let running = hub.busy && !hub.between_turns;
-        let pending = hub.pending(session_id, running);
+        let pending = hub.pending(session_id, running, input_id);
         ((running, hub.seq, hub.generation), pending)
     }
 
@@ -424,22 +525,23 @@ impl LiveSession {
         slot: impl FnOnce() -> Option<OwnedSemaphorePermit>,
         mut prompt: Queued,
         record: impl FnOnce(&Queued, u64, Option<u64>) -> Result<(), String>,
-    ) -> Result<Admitted, (Refused, Queued)> {
+    ) -> Result<Admitted, Box<(Refused, Queued)>> {
         let mut hub = self.hub();
+        *prompt.turn_config = self.turn_model_config();
         let sequence = hub.admitted + 1;
         if let Some(admission) = prompt.admission.as_mut() {
             admission.sequence = sequence;
         }
         if !hub.busy {
             let Some(slot) = slot() else {
-                return Err((Refused::NoSlot, prompt));
+                return Err(Box::new((Refused::NoSlot, prompt)));
             };
             let generation = hub.generation + 1;
             if let Some(admission) = prompt.admission.as_mut() {
                 admission.generation = generation;
             }
             if let Err(error) = record(&prompt, sequence, Some(generation)) {
-                return Err((Refused::Store(error), prompt));
+                return Err(Box::new((Refused::Store(error), prompt)));
             }
             hub.busy = true;
             hub.admitted = sequence;
@@ -458,11 +560,11 @@ impl LiveSession {
             || hub.queue_bytes + bytes > QUEUE_BYTES
             || !reserve(&self.budget.queue, bytes, PROCESS_QUEUE_BYTES)
         {
-            return Err((Refused::QueueFull, prompt));
+            return Err(Box::new((Refused::QueueFull, prompt)));
         }
         if let Err(error) = record(&prompt, sequence, None) {
             release(&self.budget.queue, bytes);
-            return Err((Refused::Store(error), prompt));
+            return Err(Box::new((Refused::Store(error), prompt)));
         }
         hub.queue_bytes += bytes;
         hub.queue.push_back(prompt);
@@ -475,7 +577,7 @@ impl LiveSession {
     /// empty queue leaves the session idle.
     pub(super) fn next(&self, slot: &mut Option<OwnedSemaphorePermit>) -> Next {
         let mut hub = self.hub();
-        hub.current = None;
+        hub.clear_current();
         hub.stop = None;
         hub.between_turns = false;
         if hub.queue.is_empty() {
@@ -486,9 +588,7 @@ impl LiveSession {
             hub.between_turns = true;
             return Next::Wait;
         };
-        let Some(mut prompt) = hub.queue.pop_front() else {
-            unreachable!("the queue was not empty");
-        };
+        let mut prompt = hub.queue.pop_front().expect("the queue was not empty");
         hub.queue_bytes -= prompt.size();
         release(&self.budget.queue, prompt.size());
         hub.generation += 1;
@@ -554,7 +654,7 @@ impl LiveSession {
     /// before the runner starts the next prompt says no turn runs.
     pub(super) fn end_turn(&self) {
         let mut hub = self.hub();
-        hub.current = None;
+        hub.clear_current();
         hub.stop = None;
         hub.between_turns = hub.busy;
     }
@@ -580,7 +680,7 @@ impl LiveSession {
         let mut hub = self.hub();
         hub.busy = false;
         hub.between_turns = false;
-        hub.current = None;
+        hub.clear_current();
         hub.stop = None;
         hub.queue.clear();
         release(&self.budget.queue, hub.queue_bytes);
@@ -603,11 +703,29 @@ impl Hub {
         self.evicted_through = self.seq;
     }
 
-    /// See [`LiveSession::pending`].
-    fn pending(&self, session_id: &str, running: bool) -> Vec<Value> {
+    fn clear_current(&mut self) {
+        self.current = None;
+        self.streamed = String::new();
+        self.units = 0;
+    }
+
+    /// See [`LiveSession::pending`]. Include the visible prefix only on a
+    /// matching resume, never in unrelated snapshots or every session.info.
+    fn pending(&self, session_id: &str, running: bool, input_id: Option<&str>) -> Vec<Value> {
         let unknown = self.unknown.iter().map(|a| a.row(session_id, "unknown"));
         let current = self.current.iter().filter(|_| running && self.busy);
-        let started = current.map(|admission| admission.row(session_id, "started"));
+        let started = current.map(|admission| {
+            let mut row = admission.row(session_id, "started");
+            if input_id.is_some() && input_id == admission.input_id.as_deref() {
+                // Match the native desktop's MAX_MESSAGE_BYTES.
+                let end = self.streamed.floor_char_boundary(512 * 1024);
+                row["streamed_text"] = self.streamed[..end].into();
+                if end < self.streamed.len() {
+                    row["streamed_truncated"] = true.into();
+                }
+            }
+            row
+        });
         let queued = self
             .queue
             .iter()
@@ -794,10 +912,12 @@ mod tests {
     fn prompt(text: &str) -> Queued {
         Queued {
             owner: 0,
+            allow_workspace_instructions: false,
             text: text.into(),
             images: Vec::new(),
             admission: None,
             receipt: String::new(),
+            turn_config: Box::default(),
         }
     }
 
@@ -822,7 +942,7 @@ mod tests {
             ));
         }
         assert!(matches!(
-            live.admit(|| None, prompt("over"), ok),
+            live.admit(|| None, prompt("over"), ok).map_err(|b| *b),
             Err((Refused::QueueFull, _))
         ));
         assert!(matches!(live.next(&mut None), Next::Wait));
@@ -833,10 +953,11 @@ mod tests {
         );
         let freed = Arc::new(tokio::sync::Semaphore::new(1));
         let mut slot = Arc::clone(&freed).try_acquire_owned().ok();
-        let Next::Run(first, _) = live.next(&mut slot) else {
-            panic!("a slot was given");
-        };
-        assert_eq!((first.text.as_str(), live.state().2), ("q0", 2));
+        assert!(matches!(
+            live.next(&mut slot),
+            Next::Run(ref first, _) if first.text == "q0"
+        ));
+        assert_eq!(live.state().2, 2);
         assert!(live.state().0, "the next turn runs once it has a slot");
         loop {
             let mut slot = Arc::clone(&freed).try_acquire_owned().ok();
@@ -852,7 +973,7 @@ mod tests {
     fn an_idle_session_without_a_free_slot_refuses_and_stays_idle() {
         let live = session();
         assert!(matches!(
-            live.admit(|| None, prompt("a"), ok),
+            live.admit(|| None, prompt("a"), ok).map_err(|b| *b),
             Err((Refused::NoSlot, _))
         ));
         assert_eq!(live.state(), (false, 0, 0));
@@ -941,5 +1062,138 @@ mod tests {
         let mut slot = Arc::clone(&slots).try_acquire_owned().ok();
         assert!(matches!(live.next(&mut slot), Next::Run(..)));
         assert!(live.state().0, "the next turn runs");
+    }
+
+    #[test]
+    fn only_a_completed_reply_for_the_requested_admission_can_be_recovered() {
+        let live = session();
+        let publish = |kind: &str, id: &str, status: &str, text: &str| {
+            live.publish(
+                json!({"type": kind, "admission_id": id, "payload": {"status": status, "text": text}}),
+                None,
+            );
+        };
+        publish("message.complete", "a", "complete", "first");
+        publish("message.complete", "b", "complete", "second");
+        publish("message.complete", "a", "failed", "failure");
+        publish("message.delta", "a", "complete", "fragment");
+        assert_eq!(live.unsaved_reply("a"), Some(json!("first")));
+        assert_eq!(live.unsaved_reply("b"), Some(json!("second")));
+        assert_eq!(live.unsaved_reply("missing"), None);
+        for _ in 0..LOG_EVENTS {
+            live.publish(json!({"type":"session.info"}), None);
+        }
+        assert_eq!(live.unsaved_reply("a"), None);
+    }
+
+    fn session_with_two_submissions() -> (Arc<LiveSession>, Arc<tokio::sync::Semaphore>) {
+        let chat = crate::chat::Chat::new(hermes_config::GatewayConfig::default());
+        let live = session();
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let slot = || Arc::clone(&slots).try_acquire_owned().ok();
+        live.publish(json!({"type": "message.complete"}), None);
+        for id in ["first", "next"] {
+            let mut queued = prompt(id);
+            queued.admission = Some(Box::new(Admission::new(
+                &chat,
+                id.into(),
+                Some(id.into()),
+                id.into(),
+            )));
+            assert!(live.admit(slot, queued, ok).is_ok());
+        }
+        (live, slots)
+    }
+
+    #[test]
+    fn a_resume_keeps_only_its_own_stream_even_after_event_eviction() {
+        let (live, slots) = session_with_two_submissions();
+        let delta = |text: &str| {
+            live.publish(
+                json!({"type":"message.delta","payload":{"text":text}}),
+                None,
+            );
+        };
+        delta("💡");
+        for _ in 0..LOG_EVENTS {
+            delta("a");
+        }
+        let replay = live.events_since(1);
+        assert!(replay.truncated);
+        assert_eq!(replay.events[0]["payload"]["offset"], 2);
+        let ((_, seq, _), pending) = live.resume_status("s", Some("first"));
+        assert_eq!(seq, replay.latest_seq);
+        assert_eq!(
+            pending[0]["streamed_text"],
+            format!("💡{}", "a".repeat(LOG_EVENTS))
+        );
+        assert!(pending[1].get("streamed_text").is_none());
+        assert!(live.pending("s", true)[0].get("streamed_text").is_none());
+        assert!(live.resume_status("s", Some("next")).1[0]
+            .get("streamed_text")
+            .is_none());
+        delta(&"a".repeat(512 * 1024 - LOG_EVENTS - 5));
+        delta("💡");
+        let (_, pending) = live.resume_status("s", Some("first"));
+        assert_eq!(
+            pending[0]["streamed_text"].as_str().unwrap().len(),
+            512 * 1024 - 1
+        );
+        assert_eq!(pending[0]["streamed_truncated"], true);
+        live.end_turn();
+        live.publish(json!({"type": "message.complete"}), None);
+        let mut slot = slots.try_acquire_owned().ok();
+        assert!(matches!(live.next(&mut slot), Next::Run(..)));
+        let (_, pending) = live.resume_status("s", Some("next"));
+        assert_eq!(pending[0]["admission_id"], "next");
+        assert_eq!(pending[0]["streamed_text"], "");
+        delta("new");
+        assert_eq!(
+            live.events_since(live.state().1 - 1).events[0]["payload"]["offset"],
+            0
+        );
+        live.abandon();
+        assert!(live.streamed_text().is_empty());
+    }
+
+    #[test]
+    fn record_model_switch_updates_queued_prompt_settings_revision() {
+        let live = session();
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let _ = live.admit(
+            || Arc::clone(&slots).try_acquire_owned().ok(),
+            prompt("running"),
+            ok,
+        );
+        let _ = live.admit(|| None, prompt("queued"), ok);
+        live.choose_model("openai:gpt-5.4".into(), |_| Ok(Some(7)))
+            .unwrap();
+        live.end_turn();
+        let mut slot = Arc::clone(&slots).try_acquire_owned().ok();
+        assert!(matches!(
+            live.next(&mut slot),
+            Next::Run(queued, _)
+                if queued.turn_config.model.as_deref() == Some("openai:gpt-5.4")
+                    && queued.turn_config.settings_revision == 7
+        ));
+    }
+
+    #[test]
+    fn reclaim_clears_multiple_idle_sessions_until_enough_bytes_are_free() {
+        let budget = Arc::new(Budget::default());
+        let first = LiveSession::new(Arc::clone(&budget));
+        let second = LiveSession::new(Arc::clone(&budget));
+        let third = LiveSession::new(Arc::clone(&budget));
+        first.publish(json!({"a": 1}), None);
+        second.publish(json!({"b": 2}), None);
+        let held = budget.log.load(Ordering::Acquire);
+        budget
+            .log
+            .fetch_add(PROCESS_LOG_BYTES - held, Ordering::AcqRel);
+        // Bigger than either single idle log, so reclaim must clear both.
+        let big = "x".repeat(40);
+        third.publish(json!({"c": big}), None);
+        assert!(first.events_since(0).truncated);
+        assert!(second.events_since(0).truncated);
     }
 }

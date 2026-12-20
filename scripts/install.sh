@@ -339,6 +339,42 @@ verify_release_asset() {
   echo "Verified ${asset} against SHA256SUMS."
 }
 
+is_linux_armhf() {
+  case "${HERMES_ARM_ABI:-}" in
+    hf|hard|eabihf) return 0 ;;
+    sf|soft|eabi) return 1 ;;
+    "") ;;
+    *)
+      echo "Unsupported HERMES_ARM_ABI: ${HERMES_ARM_ABI} (expected hf or sf)." >&2
+      return 1
+      ;;
+  esac
+
+  if command -v dpkg >/dev/null 2>&1; then
+    case "$(dpkg --print-architecture 2>/dev/null || true)" in
+      armhf) return 0 ;;
+      armel) return 1 ;;
+    esac
+  fi
+
+  if [[ -e /lib/ld-linux-armhf.so.3 \
+     || -e /lib/arm-linux-gnueabihf/ld-linux-armhf.so.3 \
+     || -e /lib/ld-musl-armhf.so.1 ]]; then
+    return 0
+  fi
+
+  if command -v readelf >/dev/null 2>&1; then
+    local elf_hdr
+    elf_hdr="$(readelf -h /proc/self/exe 2>/dev/null || true)"
+    case "${elf_hdr}" in
+      *"hard-float ABI"*) return 0 ;;
+      *"soft-float ABI"*) return 1 ;;
+    esac
+  fi
+
+  return 1
+}
+
 detect_target() {
   local os arch
   os="$(uname -s)"
@@ -353,8 +389,27 @@ detect_target() {
   case "$arch" in
     x86_64|amd64) arch="x86_64" ;;
     arm64|aarch64) arch="aarch64" ;;
+    # Linux only, where these have only a static musl archive.
+    armv7l|armv7) arch="armv7-musl" ;;
+    i686|i386) arch="i686-musl" ;;
+    riscv64) arch="riscv64-musl" ;;
     *) echo "Unsupported arch: $arch" >&2; exit 1 ;;
   esac
+  if [[ "$os" == "macos" && "$arch" == *-musl ]]; then
+    echo "Unsupported arch on macOS: $(uname -m)" >&2
+    exit 1
+  fi
+  # A 64-bit Raspberry Pi kernel can run a 32-bit user space.
+  if [[ "$os" == "linux" && "$arch" == "aarch64" ]]; then
+    if [[ "$(getconf LONG_BIT 2>/dev/null || true)" == 32 ]] ||
+       [[ "$(dpkg --print-architecture 2>/dev/null || true)" =~ ^arm(hf|el)$ ]]; then
+      arch="armv7-musl"
+    fi
+  fi
+  if [[ "$os" == "linux" && "$arch" == "armv7-musl" ]] && ! is_linux_armhf; then
+    echo "Unsupported arch: the Armv7 archive requires a hard-float (armhf/eabihf) Linux ABI. Build from source with Cargo." >&2
+    exit 1
+  fi
 
   echo "${os}-${arch}"
 }

@@ -379,7 +379,7 @@ impl TeamsPipelineStore {
         subscription_id: &str,
         payload: Value,
     ) -> TeamsPipelineResult<Value> {
-        self.upsert_record("subscriptions", subscription_id, payload)
+        self.upsert_record(StoreBucket::Subscriptions, subscription_id, payload)
     }
 
     pub fn delete_subscription(&self, subscription_id: &str) -> TeamsPipelineResult<bool> {
@@ -449,7 +449,7 @@ impl TeamsPipelineStore {
     }
 
     pub fn upsert_job(&self, job_id: &str, payload: Value) -> TeamsPipelineResult<Value> {
-        self.upsert_record("jobs", job_id, payload)
+        self.upsert_record(StoreBucket::Jobs, job_id, payload)
     }
 
     pub fn get_job(&self, job_id: &str) -> TeamsPipelineResult<Option<Value>> {
@@ -461,7 +461,7 @@ impl TeamsPipelineStore {
     }
 
     pub fn upsert_sink_record(&self, sink_key: &str, payload: Value) -> TeamsPipelineResult<Value> {
-        self.upsert_record("sink_records", sink_key, payload)
+        self.upsert_record(StoreBucket::SinkRecords, sink_key, payload)
     }
 
     pub fn get_sink_record(&self, sink_key: &str) -> TeamsPipelineResult<Option<Value>> {
@@ -474,18 +474,18 @@ impl TeamsPipelineStore {
             .map_err(|_| TeamsPipelineError::Store("teams pipeline store lock poisoned".into()))
     }
 
-    fn upsert_record(&self, bucket: &str, key: &str, payload: Value) -> TeamsPipelineResult<Value> {
+    fn upsert_record(
+        &self,
+        bucket: StoreBucket,
+        key: &str,
+        payload: Value,
+    ) -> TeamsPipelineResult<Value> {
         let stored = {
             let mut state = self.lock_state()?;
-            let records = match bucket {
-                "subscriptions" => &mut state.subscriptions,
-                "jobs" => &mut state.jobs,
-                "sink_records" => &mut state.sink_records,
-                _ => {
-                    return Err(TeamsPipelineError::Store(format!(
-                        "unknown store bucket: {bucket}"
-                    )))
-                }
+            let (records, id_field) = match bucket {
+                StoreBucket::Subscriptions => (&mut state.subscriptions, "subscription_id"),
+                StoreBucket::Jobs => (&mut state.jobs, "job_id"),
+                StoreBucket::SinkRecords => (&mut state.sink_records, "sink_key"),
             };
             let now = utc_now_iso();
             let existing = records
@@ -499,12 +499,6 @@ impl TeamsPipelineStore {
                     merged.insert(field.clone(), value.clone());
                 }
             }
-            let id_field = match bucket {
-                "subscriptions" => "subscription_id",
-                "jobs" => "job_id",
-                "sink_records" => "sink_key",
-                _ => "id",
-            };
             merged.insert(id_field.into(), Value::String(key.to_string()));
             if !merged.contains_key("created_at") {
                 let created = existing
@@ -530,3 +524,8 @@ impl TeamsPipelineStore {
     }
 }
 
+enum StoreBucket {
+    Subscriptions,
+    Jobs,
+    SinkRecords,
+}

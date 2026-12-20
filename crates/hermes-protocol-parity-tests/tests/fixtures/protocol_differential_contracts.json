@@ -37,9 +37,22 @@
     {
       "id": "mcp-initialize-capabilities",
       "kind": "mcp_initialize",
-      "input": {},
+      "input": { "protocolVersion": "2024-11-05" },
       "expected": {
         "protocolVersion": "2024-11-05",
+        "capabilities": {
+          "tools": { "listChanged": true },
+          "resources": {},
+          "prompts": {}
+        }
+      }
+    },
+    {
+      "id": "mcp-initialize-missing-version-offers-newest",
+      "kind": "mcp_initialize",
+      "input": {},
+      "expected": {
+        "protocolVersion": "2025-11-25",
         "capabilities": {
           "tools": { "listChanged": true },
           "resources": {},

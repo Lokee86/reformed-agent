@@ -65,10 +65,10 @@ fn command_output(action: &str) -> Value {
 }
 
 fn assert_invalid_params<T: std::fmt::Debug>(result: Result<T, ToolError>, expected: &str) {
-    match result {
-        Err(ToolError::InvalidParams(message)) => assert_eq!(message, expected),
-        other => panic!("expected InvalidParams({expected:?}), got {other:?}"),
-    }
+    assert!(
+        matches!(&result, Err(ToolError::InvalidParams(message)) if message == expected),
+        "expected InvalidParams({expected:?}), got {result:?}"
+    );
 }
 
 #[tokio::test]

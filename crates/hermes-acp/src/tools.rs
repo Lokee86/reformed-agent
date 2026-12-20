@@ -108,14 +108,13 @@ pub fn tool_title(tool_name: &str, arguments: Option<&Value>) -> String {
                 .unwrap_or_else(|| format!("process {action}"))
         }
         "delegate_task" => {
-            if let Some(tasks) = value.get("tasks").and_then(Value::as_array) {
-                if !tasks.is_empty() {
-                    return format!(
-                        "delegate batch ({} task{})",
-                        tasks.len(),
-                        if tasks.len() == 1 { "" } else { "s" }
-                    );
-                }
+            let tasks = value
+                .get("tasks")
+                .and_then(Value::as_array)
+                .filter(|tasks| !tasks.is_empty());
+            if let Some(tasks) = tasks {
+                let suffix = if tasks.len() == 1 { "" } else { "s" };
+                return format!("delegate batch ({} task{suffix})", tasks.len());
             }
             value_string(value, "goal")
                 .map(|goal| format!("delegate: {}", truncate_chars(&goal, 60)))
@@ -1477,6 +1476,6 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 
 include!("tools/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "tools_coverage_gen.rs"]
 mod coverage_gen;

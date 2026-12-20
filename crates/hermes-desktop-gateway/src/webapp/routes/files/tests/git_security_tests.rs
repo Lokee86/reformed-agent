@@ -273,6 +273,44 @@ fn git_pathspecs_and_numstat_filter_sensitive_and_refused_paths() {
 }
 
 #[test]
+fn git_pathspecs_and_numstat_filter_sensitive_key_extensions() {
+    let t = tree();
+    let refused = std::slice::from_ref(&t.hermes);
+    let specs = git_pathspecs(&t.root, refused);
+    for ext in ["pem", "key", "p12", "pfx", "kdbx", "ppk", "jks", "pkcs12"] {
+        for pat in [
+            format!(":(top,exclude,icase,glob)**/*.{ext}"),
+            format!(":(top,exclude,icase,glob)**/*.{ext}/**"),
+        ] {
+            assert!(
+                specs.iter().any(|s| s.as_os_str() == OsStr::new(&pat)),
+                "{pat} missing"
+            );
+        }
+    }
+    for blocked in ["server.pem", "TLS.KEY", "sub/vault.kdbx", "cert.p12."] {
+        assert!(
+            hidden_repo_path_with(&t.root, blocked, refused, false),
+            "{blocked}"
+        );
+    }
+    for allowed in ["keyboard.md", "monkey.txt", "primary_key.sql"] {
+        assert!(
+            !hidden_repo_path_with(&t.root, allowed, refused, false),
+            "{allowed}"
+        );
+    }
+    assert_eq!(
+        numstat_counts(
+            "5\t0\tserver.pem\x004\t1\tTLS.KEY\x002\t0\tbundle.pfx\x003\t1\tprimary_key.sql\x00",
+            &t.root,
+            refused,
+        ),
+        (3, 1)
+    );
+}
+
+#[test]
 fn swapping_dot_git_after_open_repo_cannot_redirect_status_or_rev_parse() {
     let t = tree();
     let repo = t.root.join("proj");

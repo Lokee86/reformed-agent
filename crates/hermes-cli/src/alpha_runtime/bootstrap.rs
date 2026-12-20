@@ -96,16 +96,14 @@ pub fn ensure_alpha_runtime_bootstrap(force: bool) -> Result<Vec<PathBuf>, Agent
 
     let runtime_path = loop_runtime_path();
     if force || !runtime_path.exists() {
-        write_json_file(
-            &runtime_path,
-            &LoopRuntimeState {
-                updated_at: now_rfc3339(),
-                loops: vec![],
-                queue_pending: 0,
-                queue_replayable: 0,
-                orphaned_events: 0,
-            },
-        )?;
+        let state = LoopRuntimeState {
+            updated_at: now_rfc3339(),
+            loops: vec![],
+            queue_pending: 0,
+            queue_replayable: 0,
+            orphaned_events: 0,
+        };
+        write_json_file(&runtime_path, &state)?;
         written.push(runtime_path);
     }
 
@@ -135,15 +133,13 @@ pub fn ensure_alpha_runtime_bootstrap(force: bool) -> Result<Vec<PathBuf>, Agent
 
     let dag_path = objective_dag_path();
     if force || !dag_path.exists() {
-        write_json_file(
-            &dag_path,
-            &ObjectiveDag {
-                updated_at: now_rfc3339(),
-                objective_id: "none".to_string(),
-                nodes: vec![],
-                auto_resume_checkpoint: "none".to_string(),
-            },
-        )?;
+        let dag = ObjectiveDag {
+            updated_at: now_rfc3339(),
+            objective_id: "none".to_string(),
+            nodes: vec![],
+            auto_resume_checkpoint: "none".to_string(),
+        };
+        write_json_file(&dag_path, &dag)?;
         written.push(dag_path);
     }
 
@@ -167,4 +163,3 @@ pub fn ensure_alpha_runtime_bootstrap(force: bool) -> Result<Vec<PathBuf>, Agent
 
     Ok(written)
 }
-

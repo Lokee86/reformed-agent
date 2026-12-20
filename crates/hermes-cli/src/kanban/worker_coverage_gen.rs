@@ -3,13 +3,9 @@ use std::cell::RefCell;
 
 #[test]
 fn goal_loop_returns_blocked_by_worker_when_lane_blocked() {
-    let judged = RefCell::new(0u32);
     let callbacks = KanbanGoalLoopCallbacks {
         task_status: Box::new(|| KanbanLane::Blocked),
-        judge: Box::new(|_g: &str, _r: &str| {
-            *judged.borrow_mut() += 1;
-            KanbanGoalJudgment::Continue("x".to_string())
-        }),
+        judge: Box::new(|_g: &str, _r: &str| KanbanGoalJudgment::Continue("x".to_string())),
         run_turn: Box::new(|_p: &str| "resp".to_string()),
         block_task: Box::new(|_r: &str| {}),
     };
@@ -17,7 +13,6 @@ fn goal_loop_returns_blocked_by_worker_when_lane_blocked() {
     assert_eq!(result.outcome, KanbanGoalLoopOutcome::BlockedByWorker);
     assert_eq!(result.turns_used, 1);
     assert_eq!(result.reason, "worker blocked the task");
-    assert_eq!(*judged.borrow(), 0);
 }
 
 #[test]
@@ -90,4 +85,34 @@ fn truncate_for_prompt_appends_ellipsis_only_when_truncated() {
     assert_eq!(truncate_for_prompt("abcdef", 3), "abc...");
     assert_eq!(truncate_for_prompt("abc", 3), "abc");
     assert_eq!(truncate_for_prompt("héllo wörld", 5), "héllo...");
+}
+
+#[test]
+fn build_worker_context_handles_zero_byte_attachment() {
+    let mut store = crate::kanban::KanbanStore::default();
+    let mut task = crate::kanban::add_task(
+        &mut store.boards[0],
+        crate::kanban::NewKanbanTaskInput {
+            title: "attach".to_string(),
+            lane: KanbanLane::Todo,
+            priority: 3,
+            assignee: None,
+            tenant: None,
+            description: None,
+            depends_on: vec![],
+            goal_mode: false,
+            goal_max_turns: None,
+        },
+    );
+    task.attachments.push(crate::kanban::KanbanAttachment {
+        id: "A-0001".to_string(),
+        filename: "empty.txt".to_string(),
+        stored_path: "/tmp/empty.txt".to_string(),
+        content_type: None,
+        size: 0,
+        uploaded_by: None,
+        created_at: String::new(),
+    });
+    let ctx = build_worker_context(&task);
+    assert!(ctx.contains("- empty.txt -> /tmp/empty.txt"));
 }

@@ -9,10 +9,11 @@
 //!   5. Exchange code for access_token
 //!   6. Persist token to ~/.hermes/lumio.json and configure provider
 
+use hermes_core::sync::MutexExt;
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use hermes_core::AgentError;
@@ -59,10 +60,9 @@ pub struct LumioToken {
 /// Persist Lumio token to ~/.hermes/lumio.json.
 pub fn save_token(token: &str, username: &str) -> Result<(), AgentError> {
     let path = token_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("Failed to create dir: {e}")))?;
-    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AgentError::Io(format!("Failed to create dir: {e}")))?;
     let data = LumioToken {
         token: token.to_string(),
         username: username.to_string(),
@@ -119,21 +119,134 @@ pub struct LoginResult {
 /// 3. Waits for the callback with the authorization code
 /// 4. Exchanges the code for an access token
 /// 5. Fetches user info
+fn login_error(message: impl Into<String>) -> LoginResult {
+    LoginResult {
+        success: false,
+        token: None,
+        username: None,
+        error: Some(message.into()),
+    }
+}
+
+fn handle_callback_stream(
+    stream: &mut std::net::TcpStream,
+    state_clone: &str,
+    port: u16,
+    base_url: &str,
+    tx: &Arc<Mutex<Option<oneshot::Sender<LoginResult>>>>,
+) -> bool {
+    let mut buf = [0u8; 4096];
+    let n = match stream.read(&mut buf) {
+        Ok(n) => n,
+        Err(_) => return false,
+    };
+    let request = String::from_utf8_lossy(&buf[..n]);
+
+    // Parse the GET request line
+    let first_line = request.lines().next().unwrap_or("");
+    if !first_line.starts_with("GET /callback") {
+        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\n\r\n");
+        return false;
+    }
+
+    // Extract query string
+    let path = first_line.split_whitespace().nth(1).unwrap_or("/callback");
+    let query_str = path.split('?').nth(1).unwrap_or("");
+    let params = parse_query(query_str);
+
+    // CSRF check
+    let returned_state = params.get("state").cloned().unwrap_or_default();
+    if returned_state != state_clone {
+        let html = error_page("State validation failed, please retry");
+        let _ = write_http_response(stream, 400, &html);
+        if let Some(sender) = tx.lock_or_recover().take() {
+            let _ = sender.send(login_error("State mismatch (CSRF)"));
+        }
+        return true;
+    }
+
+    // Check for error
+    if let Some(error) = params.get("error") {
+        let message = match error.as_str() {
+            "access_denied" => "Authorization was denied",
+            "server_error" | "temporarily_unavailable" => {
+                "The authorization service is unavailable, please retry"
+            }
+            _ => "Authorization failed, please retry",
+        };
+        let html = error_page(message);
+        let _ = write_http_response(stream, 200, &html);
+        if let Some(sender) = tx.lock_or_recover().take() {
+            let _ = sender.send(login_error(message));
+        }
+        return true;
+    }
+
+    // Got authorization code
+    let code = match params.get("code") {
+        Some(c) if !c.is_empty() => c.clone(),
+        _ => {
+            let html = error_page("No authorization code received");
+            let _ = write_http_response(stream, 400, &html);
+            if let Some(sender) = tx.lock_or_recover().take() {
+                let _ = sender.send(login_error("No authorization code"));
+            }
+            return true;
+        }
+    };
+
+    // Exchange code for token (blocking HTTP call)
+    let redirect = format!("http://localhost:{port}/callback");
+    match exchange_code_blocking(base_url, &code, &redirect) {
+        Ok((token, username)) => {
+            let html = success_page(&username);
+            let _ = write_http_response(stream, 200, &html);
+            if let Some(sender) = tx.lock_or_recover().take() {
+                let _ = sender.send(LoginResult {
+                    success: true,
+                    token: Some(token),
+                    username: Some(username),
+                    error: None,
+                });
+            }
+        }
+        Err(e) => {
+            let html = error_page(&format!("Token exchange failed: {e}"));
+            let _ = write_http_response(stream, 200, &html);
+            if let Some(sender) = tx.lock_or_recover().take() {
+                let _ = sender.send(login_error(format!("Token exchange failed: {e}")));
+            }
+        }
+    }
+    true
+}
+
+async fn wait_for_login_result(
+    rx: oneshot::Receiver<LoginResult>,
+    handle: tokio::task::JoinHandle<()>,
+    timeout: std::time::Duration,
+) -> LoginResult {
+    match tokio::time::timeout(timeout, rx).await {
+        Ok(Ok(result)) => result,
+        _ => {
+            handle.abort();
+            login_error("Authorization timed out")
+        }
+    }
+}
+
 pub async fn login(open_browser: bool) -> LoginResult {
+    login_with_options(open_browser, "127.0.0.1:0", LOGIN_TIMEOUT_SECONDS).await
+}
+
+async fn login_with_options(open_browser: bool, bind_addr: &str, timeout_secs: u64) -> LoginResult {
     let state = format!("{:032x}", rand_u128());
     let base_url = lumio_base_url();
 
     // Bind to a random port
-    let listener = match TcpListener::bind("127.0.0.1:0") {
+    let listener = match TcpListener::bind(bind_addr) {
         Ok(l) => l,
-        Err(e) => {
-            return LoginResult {
-                success: false,
-                token: None,
-                username: None,
-                error: Some(format!("Failed to bind local server: {e}")),
-            };
-        }
+        Err(e) => return login_error(format!("Failed to bind local server: {e}")),
     };
     let port = listener.local_addr().unwrap().port();
     let redirect_uri = format!("http://localhost:{port}/callback");
@@ -167,18 +280,12 @@ pub async fn login(open_browser: bool) -> LoginResult {
             .set_nonblocking(false)
             .expect("set_nonblocking failed");
         // Accept one connection with timeout
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(LOGIN_TIMEOUT_SECONDS);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
 
         loop {
-            if std::time::Instant::now() > deadline {
-                if let Some(sender) = tx.lock().unwrap().take() {
-                    let _ = sender.send(LoginResult {
-                        success: false,
-                        token: None,
-                        username: None,
-                        error: Some("Authorization timed out (5 minutes)".into()),
-                    });
+            if std::time::Instant::now() >= deadline {
+                if let Some(sender) = tx.lock_or_recover().take() {
+                    let _ = sender.send(login_error("Authorization timed out (5 minutes)"));
                 }
                 return;
             }
@@ -189,118 +296,12 @@ pub async fn login(open_browser: bool) -> LoginResult {
                 .expect("set_nonblocking failed");
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    // Read the HTTP request
-                    let mut buf = [0u8; 4096];
                     stream
                         .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                         .ok();
-                    let n = match stream.read(&mut buf) {
-                        Ok(n) => n,
-                        Err(_) => continue,
-                    };
-                    let request = String::from_utf8_lossy(&buf[..n]);
-
-                    // Parse the GET request line
-                    let first_line = request.lines().next().unwrap_or("");
-                    if !first_line.starts_with("GET /callback") {
-                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\n\r\n");
-                        continue;
-                    }
-
-                    // Extract query string
-                    let path = first_line.split_whitespace().nth(1).unwrap_or("/callback");
-                    let query_str = path.split('?').nth(1).unwrap_or("");
-                    let params = parse_query(query_str);
-
-                    // CSRF check
-                    let returned_state = params.get("state").cloned().unwrap_or_default();
-                    if returned_state != state_clone {
-                        let html = error_page("State validation failed, please retry");
-                        let _ = write_http_response(&mut stream, 400, &html);
-                        if let Some(sender) = tx.lock().unwrap().take() {
-                            let _ = sender.send(LoginResult {
-                                success: false,
-                                token: None,
-                                username: None,
-                                error: Some("State mismatch (CSRF)".into()),
-                            });
-                        }
+                    if handle_callback_stream(&mut stream, &state_clone, port, &base_url, &tx) {
                         return;
                     }
-
-                    // Check for error
-                    if let Some(error) = params.get("error") {
-                        let message = match error.as_str() {
-                            "access_denied" => "Authorization was denied",
-                            "server_error" | "temporarily_unavailable" => {
-                                "The authorization service is unavailable, please retry"
-                            }
-                            _ => "Authorization failed, please retry",
-                        };
-                        let html = error_page(message);
-                        let _ = write_http_response(&mut stream, 200, &html);
-                        if let Some(sender) = tx.lock().unwrap().take() {
-                            let _ = sender.send(LoginResult {
-                                success: false,
-                                token: None,
-                                username: None,
-                                error: Some(message.into()),
-                            });
-                        }
-                        return;
-                    }
-
-                    // Got authorization code
-                    let code = match params.get("code") {
-                        Some(c) if !c.is_empty() => c.clone(),
-                        _ => {
-                            let html = error_page("No authorization code received");
-                            let _ = write_http_response(&mut stream, 400, &html);
-                            if let Some(sender) = tx.lock().unwrap().take() {
-                                let _ = sender.send(LoginResult {
-                                    success: false,
-                                    token: None,
-                                    username: None,
-                                    error: Some("No authorization code".into()),
-                                });
-                            }
-                            return;
-                        }
-                    };
-
-                    // Exchange code for token (blocking HTTP call)
-                    let redirect = format!("http://localhost:{port}/callback");
-                    match exchange_code_blocking(&base_url, &code, &redirect) {
-                        Ok((token, username)) => {
-                            let html = success_page(&username);
-                            let _ = write_http_response(&mut stream, 200, &html);
-                            if let Some(sender) = tx.lock().unwrap().take() {
-                                let _ = sender.send(LoginResult {
-                                    success: true,
-                                    token: Some(token),
-                                    username: Some(username),
-                                    error: None,
-                                });
-                            }
-                        }
-                        Err(e) => {
-                            let html = error_page(&format!("Token exchange failed: {e}"));
-                            let _ = write_http_response(&mut stream, 200, &html);
-                            if let Some(sender) = tx.lock().unwrap().take() {
-                                let _ = sender.send(LoginResult {
-                                    success: false,
-                                    token: None,
-                                    username: None,
-                                    error: Some(format!("Token exchange failed: {e}")),
-                                });
-                            }
-                        }
-                    }
-                    return;
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    continue;
                 }
                 Err(_) => {
                     std::thread::sleep(std::time::Duration::from_millis(200));
@@ -310,24 +311,7 @@ pub async fn login(open_browser: bool) -> LoginResult {
         }
     });
 
-    // Wait for result
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(LOGIN_TIMEOUT_SECONDS + 5),
-        rx,
-    )
-    .await
-    {
-        Ok(Ok(result)) => result,
-        _ => {
-            handle.abort();
-            LoginResult {
-                success: false,
-                token: None,
-                username: None,
-                error: Some("Authorization timed out".into()),
-            }
-        }
-    }
+    wait_for_login_result(rx, handle, std::time::Duration::from_secs(timeout_secs + 5)).await
 }
 
 /// Full Lumio setup flow: login → save token → configure provider.
@@ -692,8 +676,109 @@ mod tests {
         // Very unlikely to be equal
         assert_ne!(a, b);
     }
+
+    #[test]
+    fn login_listener_reports_its_own_deadline() {
+        let _lock = crate::test_env_lock::lock();
+        let _env = crate::test_env_lock::EnvGuard::capture(&["HERMES_NO_BROWSER"]);
+        std::env::set_var("HERMES_NO_BROWSER", "1");
+
+        // The blocking listener cannot be aborted once it starts. Bound
+        // shutdown too, before asserting that the listener sent its error.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let result = runtime.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                login_with_options(true, "127.0.0.1:0", 0),
+            )
+            .await
+        });
+        runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+        let timed_out = result.expect("login_with_options should time out immediately");
+        assert!(!timed_out.success);
+        assert_eq!(
+            timed_out.error.as_deref(),
+            Some("Authorization timed out (5 minutes)")
+        );
+    }
+
+    #[tokio::test]
+    async fn login_error_paths_and_callback_branches() {
+        let _lock = crate::test_env_lock::lock_async().await;
+        let bind_err = login_with_options(false, "256.256.256.256:0", 1).await;
+        assert!(!bind_err.success);
+        assert!(bind_err.error.unwrap().contains("Failed to bind"));
+
+        let (_tx_hold, rx) = oneshot::channel::<LoginResult>();
+        let handle = tokio::spawn(std::future::pending());
+        let waited = wait_for_login_result(rx, handle, std::time::Duration::ZERO).await;
+        assert_eq!(waited.error.as_deref(), Some("Authorization timed out"));
+
+        let pair = |payload: Option<&[u8]>| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = std::net::TcpStream::connect(addr).unwrap();
+            let (server, _) = listener.accept().unwrap();
+            if let Some(bytes) = payload {
+                client.write_all(bytes).unwrap();
+            } else {
+                server.set_nonblocking(true).unwrap();
+            }
+            (client, server)
+        };
+
+        let (tx, _rx) = oneshot::channel();
+        let tx = Arc::new(Mutex::new(Some(tx)));
+        let (_c, mut s) = pair(None);
+        assert!(!handle_callback_stream(
+            &mut s,
+            "st",
+            1,
+            "http://127.0.0.1:1",
+            &tx
+        ));
+
+        let (_c, mut s) = pair(Some(b"GET /other HTTP/1.1\r\n\r\n"));
+        assert!(!handle_callback_stream(
+            &mut s,
+            "st",
+            1,
+            "http://127.0.0.1:1",
+            &tx
+        ));
+
+        let (tx_csrf, rx_csrf) = oneshot::channel();
+        let tx_csrf = Arc::new(Mutex::new(Some(tx_csrf)));
+        let (_c, mut s) = pair(Some(b"GET /callback?state=wrong HTTP/1.1\r\n\r\n"));
+        assert!(handle_callback_stream(
+            &mut s,
+            "st",
+            1,
+            "http://127.0.0.1:1",
+            &tx_csrf
+        ));
+        assert_eq!(
+            rx_csrf.await.unwrap().error.as_deref(),
+            Some("State mismatch (CSRF)")
+        );
+
+        let (tx_err, rx_err) = oneshot::channel();
+        let tx_err = Arc::new(Mutex::new(Some(tx_err)));
+        let (_c, mut s) = pair(Some(b"GET /callback?state=st&error=weird HTTP/1.1\r\n\r\n"));
+        assert!(handle_callback_stream(
+            &mut s,
+            "st",
+            1,
+            "http://127.0.0.1:1",
+            &tx_err
+        ));
+        assert_eq!(
+            rx_err.await.unwrap().error.as_deref(),
+            Some("Authorization failed, please retry")
+        );
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "lumio_coverage_gen.rs"]
 mod coverage_gen_lumio;

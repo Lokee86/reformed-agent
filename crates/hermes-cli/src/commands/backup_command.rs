@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use super::{emit_command_output, AgentError, App, CommandResult};
 use put_back::restore;
 
-const USAGE: &str = "Usage:\n  /backup snapshot [list|create [label]|restore <id|number>|prune [N]]\n  /backup export [profile] [-o <file>]\n  /backup import <file> [--name <profile>]";
+const USAGE: &str = "Usage:\n  /backup snapshot [list|create [label]|restore <id|number>|prune [N]]\n  /backup storage [--json]\n  /backup status [--json]\n  /backup export [profile] [-o <file>]\n  /backup import <file> [--name <profile>]";
 const PRUNE_USAGE: &str =
     "Usage: /backup snapshot prune [N], where N is how many snapshots to keep";
 const SNAPSHOTS: &str = "state-snapshots";
@@ -110,7 +110,7 @@ struct Manifest {
     failed: Vec<String>,
 }
 
-pub(super) fn handle_backup_command(
+pub(super) async fn handle_backup_command(
     app: &mut App,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
@@ -121,11 +121,17 @@ pub(super) fn handle_backup_command(
     let rest = args.get(1..).unwrap_or_default();
     let text = match sub.as_str() {
         "snapshot" => snapshot(&hermes_config::hermes_home(), rest),
+        "storage" | "status" => storage::handle(hermes_config::hermes_home(), rest).await,
         "export" | "import" => profile_argv(&sub, rest).map_or_else(|| USAGE.into(), run_profile),
         _ => USAGE.into(),
     };
     emit_command_output(app, text);
     Ok(CommandResult::Handled)
+}
+
+/// Handle `reformed storage [--json]`, formatting local disk usage for the active home.
+pub fn handle_cli_storage(json: bool) -> String {
+    storage::render_for_home(&hermes_config::hermes_home(), json)
 }
 
 fn snapshot(home: &Path, args: &[&str]) -> String {
@@ -263,7 +269,7 @@ fn create(home: &Path, label: &str) -> io::Result<String> {
     if files.is_empty() {
         let _ = fs::remove_dir_all(&staging);
         return Ok(match failed.as_slice() {
-            [] => "No state files found to snapshot.".into(),
+            [] => hermes_config::i18n::t("cli.commands.snapshot.nothing_to_snapshot", &[]),
             _ => format!(
                 "Snapshot aborted: no files captured; these files could not be copied: {}",
                 failed.join(", ")
@@ -540,5 +546,6 @@ mod put_back;
 mod restore_tests;
 #[cfg(test)]
 mod state_tests;
+mod storage;
 #[cfg(test)]
 mod tests;

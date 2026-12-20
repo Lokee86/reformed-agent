@@ -478,9 +478,7 @@ fn parse_aws_event_stream_headers(raw: &[u8]) -> Result<HashMap<String, String>,
     let mut headers = HashMap::new();
     let mut offset = 0;
     while offset < raw.len() {
-        let name_len = *raw.get(offset).ok_or_else(|| {
-            AgentError::LlmApi("Malformed Bedrock event stream header name".to_string())
-        })? as usize;
+        let name_len = raw[offset] as usize;
         offset += 1;
         if name_len == 0 || offset + name_len > raw.len() {
             return Err(AgentError::LlmApi(
@@ -730,6 +728,6 @@ fn parse_openai_like_response(json: &Value, fallback_model: &str) -> Option<LlmR
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "response_parsing_coverage_gen.rs"]
 mod coverage_gen;

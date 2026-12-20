@@ -26,6 +26,7 @@ struct CachedCatalog {
     models: Option<Vec<Value>>,
 }
 
+#[derive(Debug, PartialEq)]
 pub(super) enum EffortSupport {
     Unknown,
     Unsupported,
@@ -229,5 +230,52 @@ pub(super) fn reconcile_effort(effort: &str, levels: &[String]) -> Option<String
         Some("medium".to_string())
     } else {
         Some((*first).to_string())
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn effort_support_and_legacy_reconcile_edge_cases() {
+        assert_eq!(
+            effort_support(Some(&[json!({"id": "m", "capabilities": {}})]), "m"),
+            EffortSupport::Unsupported
+        );
+        assert_eq!(
+            effort_support(
+                Some(&[json!({"id": "m", "capabilities": {"supports": 123}})]),
+                "m"
+            ),
+            EffortSupport::Unknown
+        );
+        assert_eq!(
+            effort_support(Some(&[json!({"id": "m", "capabilities": 123})]), "m"),
+            EffortSupport::Unknown
+        );
+        assert_eq!(
+            advertised_levels(Some(&json!("not-array"))),
+            EffortSupport::Unknown
+        );
+        assert_eq!(
+            legacy_support("o3-mini"),
+            EffortSupport::Supported(vec!["low".into(), "medium".into(), "high".into()])
+        );
+        assert_eq!(
+            legacy_support("gpt-6-astra"),
+            EffortSupport::Supported(vec![
+                "low".into(),
+                "medium".into(),
+                "high".into(),
+                "xhigh".into(),
+                "max".into(),
+            ])
+        );
+        assert_eq!(
+            reconcile_effort("custom-level", &["low".into(), "medium".into()]),
+            Some("medium".into())
+        );
     }
 }

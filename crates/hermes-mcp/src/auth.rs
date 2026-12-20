@@ -5,10 +5,27 @@
 //! - **OAuthConfig**: OAuth2 client credentials flow implementation
 //! - **BearerTokenAuth**: Simple bearer token authentication
 
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 use tracing::{debug, info};
 
+use crate::http_security::{
+    build_pinned_resource_client_builder, is_loopback_host, prepare_public_resource_client,
+    read_bounded_body, remaining_timeout, system_lookup_host, validate_configured_http_url,
+    BodyReadError, ResourceFetchConfig, OAUTH_CONNECT_TIMEOUT, OAUTH_TOKEN_MAX_BYTES,
+    OAUTH_TOTAL_TIMEOUT,
+};
 use crate::McpError;
+
+const OAUTH_FETCH_CONFIG: ResourceFetchConfig = ResourceFetchConfig {
+    connect_timeout: OAUTH_CONNECT_TIMEOUT,
+    total_timeout: OAUTH_TOTAL_TIMEOUT,
+    max_bytes: OAUTH_TOKEN_MAX_BYTES,
+};
 
 // ---------------------------------------------------------------------------
 // McpAuthProvider trait
@@ -131,7 +148,8 @@ impl OAuthConfig {
         self
     }
 
-    /// Exchange client credentials for an access token.
+    /// Exchange client credentials for an access token against a trusted
+    /// administrator-configured `token_url` (not untrusted remote input).
     ///
     /// Performs the OAuth2 client credentials grant:
     /// ```text
@@ -143,48 +161,112 @@ impl OAuthConfig {
     /// &client_secret=...
     /// &scope=...
     /// ```
+    #[cfg(test)]
     async fn fetch_token(&self, client: &reqwest::Client) -> Result<String, McpError> {
-        info!("Fetching OAuth2 access token from {}", self.token_url);
+        self.fetch_token_with_limits(client, OAUTH_TOTAL_TIMEOUT, OAUTH_TOKEN_MAX_BYTES)
+            .await
+    }
 
+    fn build_token_form_params(&self) -> Vec<(&'static str, String)> {
         let mut params = vec![
             ("grant_type", "client_credentials".to_string()),
             ("client_id", self.client_id.clone()),
             ("client_secret", self.client_secret.clone()),
         ];
-
         if !self.scopes.is_empty() {
             params.push(("scope", self.scopes.join(" ")));
         }
-
         if let Some(ref audience) = self.audience {
             params.push(("audience", audience.clone()));
         }
+        params
+    }
 
-        let response = client
-            .post(&self.token_url)
-            .form(&params)
-            .send()
+    pub(crate) async fn fetch_token_with_limits(
+        &self,
+        client: &reqwest::Client,
+        total_timeout: Duration,
+        max_bytes: usize,
+    ) -> Result<String, McpError> {
+        let url = validate_configured_http_url(&self.token_url, "OAuth token endpoint")?;
+        info!("Fetching OAuth2 access token from {}", url);
+        let params = self.build_token_form_params();
+        let deadline = Instant::now() + total_timeout;
+        ensure_auth_deadline(deadline)?;
+        let mut response = tokio::time::timeout_at(deadline, client.post(url).form(&params).send())
             .await
+            .map_err(|_| McpError::Auth("Token request timed out".to_string()))?
             .map_err(|e| McpError::Auth(format!("Token request failed: {}", e)))?;
+        ensure_auth_deadline(deadline)?;
 
         let status = response.status();
-        if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "unknown error".to_string());
+        if status.is_redirection() {
             return Err(McpError::Auth(format!(
-                "Token endpoint returned {}: {}",
-                status, body
+                "OAuth token endpoint redirect rejected ({status})"
+            )));
+        }
+        if !status.is_success() {
+            return Err(McpError::Auth(format!(
+                "Token endpoint returned {}",
+                status
             )));
         }
 
-        let token_response: OAuthTokenResponse = response
-            .json()
+        let body = read_bounded_body(&mut response, max_bytes, deadline)
             .await
-            .map_err(|e| McpError::Auth(format!("Failed to parse token response: {}", e)))?;
+            .map_err(map_token_body_err)?;
+
+        let token_response: OAuthTokenResponse = serde_json::from_slice(&body)
+            .map_err(|_| McpError::Auth("Failed to parse token response".to_string()))?;
+        if token_response.access_token.trim().is_empty() {
+            return Err(McpError::Auth(
+                "Token response contained empty access_token".to_string(),
+            ));
+        }
 
         Ok(token_response.access_token)
+    }
+}
+
+pub(crate) async fn prepare_oauth_token_client_with<F, Fut>(
+    raw_token_url: &str,
+    deadline: Instant,
+    resolver: F,
+) -> Result<(reqwest::Url, reqwest::Client), McpError>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: Future<Output = std::io::Result<Vec<SocketAddr>>>,
+{
+    let url = validate_configured_http_url(raw_token_url, "OAuth token endpoint")?;
+    if url.host_str().is_some_and(is_loopback_host) {
+        let loopback_addrs = [
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0),
+        ];
+        let client = build_pinned_resource_client_builder(
+            Some(("localhost", &loopback_addrs)),
+            OAUTH_CONNECT_TIMEOUT,
+        )
+        .build()
+        .expect("HTTP client builds as Client::new() does");
+        return Ok((url, client));
+    }
+    prepare_public_resource_client(raw_token_url, OAUTH_FETCH_CONFIG, deadline, resolver).await
+}
+
+fn ensure_auth_deadline(deadline: Instant) -> Result<(), McpError> {
+    remaining_timeout(deadline)
+        .map(|_| ())
+        .map_err(|_| McpError::Auth("Token request timed out".to_string()))
+}
+
+fn map_token_body_err(err: BodyReadError) -> McpError {
+    match err {
+        BodyReadError::TooLarge { limit, .. } => {
+            McpError::Auth(format!("Token response exceeded {limit} byte limit"))
+        }
+        BodyReadError::Timeout => McpError::Auth("Token response timed out".to_string()),
+        BodyReadError::Transport(_) => McpError::Auth("Failed to read token response".to_string()),
     }
 }
 
@@ -215,13 +297,22 @@ fn default_token_type() -> String {
 impl McpAuthProvider for OAuthConfig {
     async fn get_token(&self) -> Result<String, McpError> {
         debug!("Getting OAuth token via client credentials flow");
-        self.fetch_token(&reqwest::Client::new()).await
+        let deadline = Instant::now() + OAUTH_TOTAL_TIMEOUT;
+        let (_url, client) =
+            prepare_oauth_token_client_with(&self.token_url, deadline, system_lookup_host).await?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        self.fetch_token_with_limits(&client, remaining, OAUTH_TOKEN_MAX_BYTES)
+            .await
     }
 
     fn provider_type(&self) -> &str {
         "oauth2"
     }
 }
+
+#[cfg(test)]
+#[path = "auth_security_tests.rs"]
+mod security_tests;
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -313,7 +404,11 @@ mod tests {
         use tokio::net::TcpListener;
         use tokio::time::{timeout, Duration};
 
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .unwrap();
         let endpoint = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let token_url = format!("http://{}/token", endpoint.local_addr().unwrap());
         let config = configure(OAuthConfig::new(
@@ -369,18 +464,18 @@ mod tests {
             (
                 "403 Forbidden",
                 "fixture denial",
-                "Token endpoint returned 403 Forbidden: fixture denial",
+                "Token endpoint returned 403 Forbidden",
             ),
             (
                 "200 OK",
                 r#"{"expires_in":3600}"#,
-                "Failed to parse token response:",
+                "Failed to parse token response",
             ),
         ] {
             let (result, form) = exchange_with_fixture(status, body, |config| config).await;
             let error = result.expect_err("expected a token exchange error");
             assert!(
-                matches!(&error, McpError::Auth(message) if message.starts_with(expected)),
+                matches!(&error, McpError::Auth(message) if message == expected && !message.contains("fixture denial")),
                 "{error}"
             );
             assert!(!form.contains("scope=") && !form.contains("audience="));
@@ -388,9 +483,6 @@ mod tests {
 
         let config = OAuthConfig::new("fixture-client", "fixture-secret", "about:blank", "invalid");
         let error = config.get_token().await.expect_err("invalid endpoint URL");
-        assert!(
-            matches!(&error, McpError::Auth(message) if message.starts_with("Token request failed:")),
-            "{error}"
-        );
+        assert!(matches!(&error, McpError::Config(_)), "{error}");
     }
 }

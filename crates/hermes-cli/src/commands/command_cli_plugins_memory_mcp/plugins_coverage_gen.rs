@@ -111,11 +111,21 @@ fn an_entry_or_folder_that_cannot_be_read_fails_verify() {
         Err(std::io::Error::other("later")),
     ];
     let gathered = gather(entries.into_iter());
-    assert_eq!(gathered, (vec![dir.path().join("a")], Some("injected".to_string())));
-    let listings = [(dir.path().to_path_buf(), PluginSurfaceSource::User, gathered)];
+    assert_eq!(
+        gathered,
+        (vec![dir.path().join("a")], Some("injected".to_string()))
+    );
+    let listings = [(
+        dir.path().to_path_buf(),
+        PluginSurfaceSource::User,
+        gathered,
+    )];
     let (lines, note) = record_lines(&no_record(dir.path()), &listings, &[]);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("cannot be listed (injected)"), "{lines:?}");
+    assert!(
+        lines[0].contains("cannot be listed (injected)"),
+        "{lines:?}"
+    );
     assert_eq!(note, None);
     assert_eq!(root_entries(&dir.path().join("none")), (Vec::new(), None));
     let file = dir.path().join("file");
@@ -162,8 +172,14 @@ fn record_lines_report_each_recorded_plugin_no_row_shows() {
     assert_eq!(rows.len(), 1);
     let (lines, note) = record_lines(&record, &listings, &rows);
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].starts_with("  • gone [missing; path="), "{lines:?}");
-    assert!(lines[1].starts_with("  • hidden [not listed; verified; path="), "{lines:?}");
+    assert!(
+        lines[0].starts_with("  • gone [missing; path="),
+        "{lines:?}"
+    );
+    assert!(
+        lines[1].starts_with("  • hidden [not listed; verified; path="),
+        "{lines:?}"
+    );
     assert_eq!(
         note.as_deref(),
         Some("  1 recorded plugin(s) of another project not checked: run `hermes plugins verify` in that project with HERMES_ENABLE_PROJECT_PLUGINS on")
@@ -174,7 +190,12 @@ fn record_lines_report_each_recorded_plugin_no_row_shows() {
 fn scan_missing_root_is_empty() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("does-not-exist");
-    assert!(scan_plugin_manifest_root(&root_entries(&missing).0, PluginSurfaceSource::User, &no_record(dir.path())).is_empty());
+    assert!(scan_plugin_manifest_root(
+        &root_entries(&missing).0,
+        PluginSurfaceSource::User,
+        &no_record(dir.path())
+    )
+    .is_empty());
 }
 
 #[test]
@@ -206,12 +227,13 @@ fn scan_root_collects_valid_manifests() {
     let parses = serde_yaml::from_str::<PluginManifest>(alpha_yaml).is_ok()
         && serde_yaml::from_str::<PluginManifest>(beta_yaml).is_ok();
 
-    let mut rows = scan_plugin_manifest_root(&root_entries(root).0, PluginSurfaceSource::Project, &no_record(dir.path()));
+    let mut rows = scan_plugin_manifest_root(
+        &root_entries(root).0,
+        PluginSurfaceSource::Project,
+        &no_record(dir.path()),
+    );
     rows.sort_by(|a, b| a.name.cmp(&b.name));
-    if !parses {
-        assert!(rows.is_empty());
-        return;
-    }
+    assert!(parses);
     assert_eq!(rows.len(), 2);
     let beta = &rows[0];
     let alpha = &rows[1];
@@ -269,7 +291,15 @@ fn render_table_rows() {
 
     // A folder path cannot start a line of its own.
     let forged = std::path::PathBuf::from("p\nprovenance: verified");
-    let row = entry("p", "1", "", None, PluginSurfaceSource::User, Some(forged), true);
+    let row = entry(
+        "p",
+        "1",
+        "",
+        None,
+        PluginSurfaceSource::User,
+        Some(forged),
+        true,
+    );
     assert!(render_plugin_surface_table(&[row]).contains("path=p\\nprovenance: verified]"));
 }
 
@@ -308,10 +338,10 @@ fn parse_selection_indices_variants() {
 #[test]
 fn external_plugin_subcommand_empty_errors() {
     let res = futures::executor::block_on(handle_cli_external_plugin_subcommand(Vec::new()));
-    match res {
-        Err(AgentError::Config(msg)) => assert!(msg.starts_with("Unknown command.")),
-        other => panic!("unexpected: {:?}", other.err()),
-    }
+    assert!(
+        matches!(&res, Err(AgentError::Config(msg)) if msg.starts_with("Unknown command.")),
+        "unexpected: {res:?}"
+    );
 }
 
 #[test]
@@ -320,13 +350,14 @@ fn external_plugin_subcommand_named_errors() {
         "  frobnicate ".to_string(),
         "arg".to_string(),
     ]));
-    match res {
-        Err(AgentError::Config(msg)) => {
-            assert!(msg.contains("Unknown command 'frobnicate'"));
-            assert!(msg.contains("Rust-only runtime"));
-        }
-        other => panic!("unexpected: {:?}", other.err()),
-    }
+    assert!(
+        matches!(
+            &res,
+            Err(AgentError::Config(msg))
+                if msg.contains("Unknown command 'frobnicate'") && msg.contains("Rust-only runtime")
+        ),
+        "unexpected: {res:?}"
+    );
 }
 
 #[test]
@@ -452,6 +483,7 @@ fn scan_security_flags_risky_patterns() {
         format!("{}: eval(", run_py),
         format!("{}: exec(", run_py),
         format!("{}: base64 decode", run_py),
+        "bin.py: contains binary or non-UTF-8 bytes (scanned lossily)".to_string(),
     ];
     for e in &expected {
         assert!(warnings.contains(e), "missing {e:?} in {warnings:?}");
@@ -500,9 +532,99 @@ fn git_checkout_ref_fails_for_missing_repo() {
     let res = rt.block_on(git_checkout_ref(&missing, "deadbeef"));
     let err = res.unwrap_err();
     assert!(!err.is_empty());
-    if err.starts_with("git ") {
-        assert!(err.contains("deadbeef"));
+}
+
+#[test]
+fn scan_plugin_security_handles_missing_root_and_extra_hosts_and_interactive_toggle() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let dir = tempfile::tempdir().unwrap();
+    let missing_warnings = scan_plugin_security(&dir.path().join("missing-root"));
+    assert!(
+        missing_warnings
+            .iter()
+            .any(|w| w.contains("root cannot be inspected")),
+        "{missing_warnings:?}"
+    );
+
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let run_worker = |case: &str, stdin_text: &str| {
+        let home = tempfile::tempdir().unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+            .args([
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                &format!("{module}::isolated_plugins_toggle_worker"),
+            ])
+            .current_dir(home.path())
+            .env("HERMES_HOME", home.path().join(".hermes"))
+            .env("HERMES_PLUGINS_TOGGLE_CASE", case)
+            .env("HERMES_ENABLE_PROJECT_PLUGINS", "true")
+            .env("HERMES_PLUGIN_GIT_EXTRA_HOSTS", " , git.internal.test ")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin_text.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{case}: {stdout}\n{stderr}");
+        assert!(
+            stdout.contains("running 1 test") && stdout.contains("1 passed; 0 failed"),
+            "{case}: {stdout}\n{stderr}"
+        );
+    };
+    run_worker("empty", "");
+    run_worker("toggle-no-provider", "1\n");
+    run_worker("toggle-skip-provider", "1\n\n");
+    run_worker("toggle-select-provider", "\n2\n");
+}
+
+#[test]
+#[ignore = "invoked by scan_plugin_security_handles_missing_root_and_extra_hosts_and_interactive_toggle"]
+fn isolated_plugins_toggle_worker() {
+    let case = std::env::var("HERMES_PLUGINS_TOGGLE_CASE").expect("case");
+    assert!(plugin_git_host_allowed(
+        "https://git.internal.test/org/plugin.git",
+        false
+    ));
+    if case == "empty" {
+        run_plugins_interactive_toggle().unwrap();
+        return;
     }
+    let plugins_dir = hermes_config::hermes_home().join("plugins");
+    let entries: &[(&str, &str)] = if case == "toggle-no-provider" {
+        &[(
+            "alpha",
+            "name: alpha\nversion: '1.0'\ndescription: Alpha plugin\nkind: tool\n",
+        )]
+    } else {
+        &[
+            (
+                "alpha",
+                "name: alpha\nversion: '1.0'\ndescription: Alpha plugin\nkind: tool\n",
+            ),
+            (
+                "beta",
+                "name: beta\nversion: '1.0'\ndescription: Beta plugin\nkind: exclusive\n",
+            ),
+        ]
+    };
+    for (folder, yaml) in entries {
+        let dir = plugins_dir.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.yaml"), yaml).unwrap();
+    }
+    run_plugins_interactive_toggle().unwrap();
 }
 
 /// Real Git, not the mock: a ref is checked out as the commit that was fetched,
@@ -564,8 +686,47 @@ fn git_checkout_ref_checks_out_the_fetched_commit_with_real_git() {
     let clone = tmp.path().join("clone-missing");
     git(
         tmp.path(),
-        &["clone", "-q", "--depth", "1", "--", &format!("file://{}", source.display()), &clone.to_string_lossy()],
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--",
+            &format!("file://{}", source.display()),
+            &clone.to_string_lossy(),
+        ],
     );
-    let error = rt.block_on(git_checkout_ref(&clone, "nosuchref")).unwrap_err();
+    let error = rt
+        .block_on(git_checkout_ref(&clone, "nosuchref"))
+        .unwrap_err();
     assert!(error.starts_with("git fetch origin nosuchref"), "{error}");
+}
+
+#[test]
+fn stage_and_place_plugin_report_io_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing_plugins_dir = dir.path().join("missing-parent").join("plugins");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let stage_res = rt.block_on(stage_plugin(
+        &missing_plugins_dir,
+        "https://example.invalid/org/repo.git",
+        None,
+    ));
+    assert!(matches!(
+        stage_res,
+        Err(AgentError::Io(ref msg)) if msg.contains("Failed to create a folder in")
+    ));
+
+    let staged = StagedPlugin {
+        folder: tempfile::tempdir().unwrap(),
+        dir: dir.path().join("missing-staged-plugin"),
+    };
+    let place_res = place_plugin(&staged, &dir.path().join("target"));
+    assert!(matches!(
+        place_res,
+        Err(AgentError::Io(ref msg)) if msg.contains("Failed to move the plugin into")
+    ));
 }

@@ -133,6 +133,21 @@ fn metadata_keeps_workspace_edges_and_marks_dev_ones() {
 }
 
 #[test]
+fn a_patched_registry_dependency_has_no_declared_path() {
+    // cargo metadata --no-deps retains the registry declaration even when
+    // [patch.crates-io] redirects resolution to a maintained local checkout.
+    let json = r#"{"packages":[
+        {"name":"a","manifest_path":"/w/a/Cargo.toml","dependencies":[
+            {"name":"patched","kind":null,"source":"registry+https://example.invalid/index"},
+            {"name":"b","kind":null,"path":"/w/b"}]},
+        {"name":"b","manifest_path":"/w/b/Cargo.toml","dependencies":[]}]}"#;
+    let graph = parse_graph(json).unwrap();
+    assert_eq!(graph.edges.len(), 1);
+    assert_eq!(graph.edges[0].to, "b");
+    assert!(graph.outside.is_empty());
+}
+
+#[test]
 fn a_path_dependency_outside_the_workspace_is_a_problem() {
     let json = r#"{"packages":[
         {"name":"a","manifest_path":"/w/a/Cargo.toml","dependencies":[

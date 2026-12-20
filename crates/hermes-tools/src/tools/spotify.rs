@@ -313,10 +313,8 @@ async fn handle_playback(backend: &dyn SpotifyBackend, params: Value) -> Result<
             let mut body = Map::new();
             if let Some(context_uri) = optional_string(&params, "context_uri") {
                 let context_type = infer_context_type(&context_uri);
-                body.insert(
-                    "context_uri".into(),
-                    Value::String(normalize_spotify_uri(&context_uri, context_type)?),
-                );
+                let normalized = normalize_spotify_uri(&context_uri, context_type)?;
+                body.insert("context_uri".into(), Value::String(normalized));
             }
             if params.get("uris").is_some() {
                 let uris = normalize_spotify_uris(as_list(params.get("uris")), Some("track"))?;
@@ -520,10 +518,8 @@ async fn handle_queue(backend: &dyn SpotifyBackend, params: Value) -> Result<Val
                 .await
         }
         "add" => {
-            let uri = normalize_spotify_uri(
-                &required_string(&params, "uri", "Spotify URI/url/id is required.")?,
-                None,
-            )?;
+            let raw_uri = required_string(&params, "uri", "Spotify URI/url/id is required.")?;
+            let uri = normalize_spotify_uri(&raw_uri, None)?;
             let result = backend
                 .call(
                     SpotifyApiRequest::new(SpotifyHttpMethod::Post, "/me/player/queue")
@@ -648,10 +644,8 @@ async fn handle_playlists(backend: &dyn SpotifyBackend, params: Value) -> Result
                 Value::Array(uris.into_iter().map(Value::String).collect()),
             );
             if params.get("position").is_some() {
-                body.insert(
-                    "position".into(),
-                    Value::Number(Number::from(required_i64(&params, "position")?)),
-                );
+                let position = required_i64(&params, "position")?;
+                body.insert("position".into(), Value::Number(Number::from(position)));
             }
             backend
                 .call(
@@ -787,10 +781,8 @@ async fn handle_library(backend: &dyn SpotifyBackend, params: Value) -> Result<V
                 .await
         }
         "save" => {
-            let uris = normalize_spotify_uris(
-                as_list(params.get("uris").or_else(|| params.get("items"))),
-                Some(item_type),
-            )?;
+            let raw_uris = as_list(params.get("uris").or_else(|| params.get("items")));
+            let uris = normalize_spotify_uris(raw_uris, Some(item_type))?;
             backend
                 .call(
                     SpotifyApiRequest::new(SpotifyHttpMethod::Put, "/me/library")
@@ -1389,8 +1381,85 @@ mod tests {
             "https://evil.example/open.spotify.com/track/abc123"
         );
     }
+
+    #[tokio::test]
+    async fn handlers_reject_invalid_ids_and_uris() {
+        struct UnusedBackend;
+        #[async_trait]
+        impl SpotifyBackend for UnusedBackend {
+            async fn call(&self, _request: SpotifyApiRequest) -> Result<Value, ToolError> {
+                Ok(json!({}))
+            }
+        }
+        let backend: Arc<dyn SpotifyBackend> = Arc::new(UnusedBackend);
+        let cases = [
+            (
+                SpotifyTool::Playback,
+                json!({"action": "play", "context_uri": "spotify:track:123/album/"}),
+            ),
+            (SpotifyTool::Devices, json!({"action": "transfer"})),
+            (SpotifyTool::Queue, json!({"action": "add"})),
+            (
+                SpotifyTool::Playlists,
+                json!({"action": "get", "playlist_id": "spotify:track:abc"}),
+            ),
+            (
+                SpotifyTool::Playlists,
+                json!({"action": "add_items", "playlist_id": "spotify:track:abc", "uris": ["spotify:track:1"]}),
+            ),
+            (
+                SpotifyTool::Playlists,
+                json!({"action": "add_items", "playlist_id": "pl1", "uris": ["spotify:track:1"], "position": "bad"}),
+            ),
+            (
+                SpotifyTool::Playlists,
+                json!({"action": "remove_items", "playlist_id": "spotify:track:abc", "uris": ["spotify:track:1"]}),
+            ),
+            (
+                SpotifyTool::Playlists,
+                json!({"action": "update_details", "playlist_id": "spotify:track:abc"}),
+            ),
+            (
+                SpotifyTool::Albums,
+                json!({"action": "get", "album_id": "spotify:track:abc"}),
+            ),
+            (
+                SpotifyTool::Library,
+                json!({"action": "save", "uris": ["spotify:album:abc"]}),
+            ),
+        ];
+        for (tool, params) in cases {
+            let err = SpotifyHandler::new(tool, backend.clone())
+                .execute(params.clone())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, ToolError::InvalidParams(_)),
+                "{params}: {err:?}"
+            );
+        }
+        // Also cover valid context_uri and position branches (both present and omitted).
+        assert!(SpotifyHandler::new(SpotifyTool::Playback, backend.clone())
+            .execute(json!({"action": "play", "context_uri": "spotify:album:123"}))
+            .await
+            .is_ok());
+        assert!(SpotifyHandler::new(SpotifyTool::Playback, backend.clone())
+            .execute(json!({"action": "play"}))
+            .await
+            .is_ok());
+        assert!(SpotifyHandler::new(SpotifyTool::Playlists, backend.clone())
+            .execute(json!({"action": "add_items", "playlist_id": "pl1", "uris": ["spotify:track:1"], "position": 0}))
+            .await
+            .is_ok());
+        assert!(SpotifyHandler::new(SpotifyTool::Playlists, backend)
+            .execute(
+                json!({"action": "add_items", "playlist_id": "pl1", "uris": ["spotify:track:1"]})
+            )
+            .await
+            .is_ok());
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "spotify_coverage_gen.rs"]
 mod coverage_gen;

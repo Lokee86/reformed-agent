@@ -32,6 +32,8 @@ fn delegation_and_visual_titles_truncate_by_character_count() {
     );
     let args = json!({"tasks": [], "goal": " \n "});
     assert_eq!(tool_title("delegate_task", Some(&args)), "delegate task");
+    let args = json!({"goal": "solo"});
+    assert_eq!(tool_title("delegate_task", Some(&args)), "delegate: solo");
 
     for (tool, key, prefix) in [
         ("browser_vision", "question", "browser vision"),

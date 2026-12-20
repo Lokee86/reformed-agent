@@ -172,12 +172,12 @@ mod tests {
     #[test]
     fn session_reset_policy_default() {
         let policy = SessionResetPolicy::default();
-        match policy {
-            SessionResetPolicy::Idle { timeout_minutes } => {
-                assert_eq!(timeout_minutes, 30);
+        assert_eq!(
+            policy,
+            SessionResetPolicy::Idle {
+                timeout_minutes: 30
             }
-            _ => panic!("expected Idle default"),
-        }
+        );
     }
 
     #[test]
@@ -194,10 +194,7 @@ mod tests {
         assert_eq!(back.max_context_messages, Some(100));
         assert!(back.compression_enabled);
 
-        match back.reset_policy {
-            SessionResetPolicy::Daily { at_hour } => assert_eq!(at_hour, 3),
-            _ => panic!("expected Daily policy"),
-        }
+        assert_eq!(back.reset_policy, SessionResetPolicy::Daily { at_hour: 3 });
     }
 
     #[test]
@@ -238,12 +235,14 @@ mod tests {
             },
         };
         let validated = policy.validate();
-        match validated {
-            SessionResetPolicy::Both { daily, idle } => {
-                assert_eq!(daily.at_hour, 0); // clamped from 99
-                assert_eq!(idle.timeout_minutes, 60);
+        assert_eq!(
+            validated,
+            SessionResetPolicy::Both {
+                daily: DailyReset { at_hour: 0 },
+                idle: IdleReset {
+                    timeout_minutes: 60
+                },
             }
-            _ => panic!("expected Both"),
-        }
+        );
     }
 }

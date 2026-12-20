@@ -28,33 +28,27 @@ impl MockServer {
                 let Ok(stream) = stream else { continue };
                 let mut reader = BufReader::new(stream);
                 let mut request_line = String::new();
-                if reader.read_line(&mut request_line).is_err() {
-                    continue;
-                }
+                let _ = reader.read_line(&mut request_line);
                 let mut parts = request_line.split_whitespace();
                 let method = parts.next().unwrap_or("").to_string();
                 let path = parts.next().unwrap_or("").to_string();
                 let mut content_length = 0usize;
                 loop {
                     let mut line = String::new();
-                    match reader.read_line(&mut line) {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {}
-                    }
+                    let read = reader.read_line(&mut line).unwrap_or(0);
                     let trimmed = line.trim_end();
-                    if trimmed.is_empty() {
+                    if read == 0 || trimmed.is_empty() {
                         break;
                     }
-                    if let Some((k, v)) = trimmed.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
-                            content_length = v.trim().parse().unwrap_or(0);
-                        }
+                    if let Some(v) = trimmed
+                        .strip_prefix("Content-Length:")
+                        .or_else(|| trimmed.strip_prefix("content-length:"))
+                    {
+                        content_length = v.trim().parse().unwrap_or(0);
                     }
                 }
                 let mut body = vec![0u8; content_length];
-                if reader.read_exact(&mut body).is_err() {
-                    continue;
-                }
+                let _ = reader.read_exact(&mut body);
                 let body = String::from_utf8_lossy(&body).to_string();
                 let (status, resp_body) = handler(&method, &path);
                 reqs.lock()
@@ -83,14 +77,14 @@ impl MockServer {
     }
 
     fn wait_for(&self, n: usize) -> Vec<Req> {
-        for _ in 0..60 {
-            let r = self.reqs();
-            if r.len() >= n {
-                return r;
-            }
+        let mut r = self.reqs();
+        let mut tries = 0;
+        while r.len() < n && tries < 60 {
             std::thread::sleep(Duration::from_millis(50));
+            r = self.reqs();
+            tries += 1;
         }
-        self.reqs()
+        r
     }
 }
 

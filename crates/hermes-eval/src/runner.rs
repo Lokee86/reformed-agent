@@ -5,7 +5,7 @@
 //! to a [`TaskRollout`]; verification uses the adapter's [`crate::verifier::Verifier`].
 
 use std::sync::Arc;
-use std::time::Instant;
+use tokio::time::Instant;
 
 use async_trait::async_trait;
 use futures::stream::{self, StreamExt};
@@ -30,7 +30,7 @@ pub struct RunnerConfig {
     pub task_filter: Option<String>,
     /// Seed for any randomised subsampling.
     pub seed: u64,
-    /// Whether to continue on per-task error (true) or fail the whole run (false).
+    /// When false, return on the first observed failure and drop in-flight task futures.
     pub continue_on_error: bool,
 }
 
@@ -93,38 +93,34 @@ impl Runner {
         let seed = self.config.seed;
         let continue_on_error = self.config.continue_on_error;
 
-        let mut indexed_results: Vec<(usize, TaskResult)> =
-            stream::iter(tasks.into_iter().enumerate())
-                .map(|(idx, task)| {
-                    let adapter = adapter.clone();
-                    let rollout = rollout.clone();
-                    async move {
-                        let tr = run_one_task(adapter, rollout, task).await;
-                        (idx, tr)
-                    }
-                })
-                .buffer_unordered(concurrency)
-                .collect()
-                .await;
+        let mut indexed_results = Vec::with_capacity(tasks.len());
+        let mut pending = stream::iter(tasks.into_iter().enumerate())
+            .map(|(idx, task)| {
+                let adapter = adapter.clone();
+                let rollout = rollout.clone();
+                async move { (idx, run_one_task(adapter, rollout, task).await) }
+            })
+            .buffer_unordered(concurrency);
 
+        while let Some((idx, result)) = pending.next().await {
+            // Returning drops the other in-flight futures before admitting any more work.
+            if !continue_on_error
+                && matches!(
+                    result.status,
+                    TaskStatus::Error | TaskStatus::Failed | TaskStatus::Timeout
+                )
+            {
+                return Err(EvalError::TaskExecution(format!(
+                    "task {} status {:?}: {:?}",
+                    result.task_id, result.status, result.error
+                )));
+            }
+            indexed_results.push((idx, result));
+        }
         indexed_results.sort_by_key(|(i, _)| *i);
         let task_results: Vec<TaskResult> = indexed_results.into_iter().map(|(_, tr)| tr).collect();
 
-        if !continue_on_error {
-            if let Some(bad) = task_results.iter().find(|t| {
-                matches!(
-                    t.status,
-                    TaskStatus::Error | TaskStatus::Failed | TaskStatus::Timeout
-                )
-            }) {
-                return Err(EvalError::TaskExecution(format!(
-                    "task {} status {:?}: {:?}",
-                    bad.task_id, bad.status, bad.error
-                )));
-            }
-        }
-
-        let metrics = aggregate_metrics(&task_results);
+        let metrics = aggregate_metrics(&task_results)?;
         let finished_at = jiff::Timestamp::now();
 
         Ok(RunRecord {
@@ -147,83 +143,65 @@ where
     R: TaskRollout + Send + Sync + ?Sized,
 {
     let start = Instant::now();
-
-    match tokio::time::timeout(task.timeout, rollout.execute(&task)).await {
-        Err(_) => TaskResult {
-            task_id: task.task_id.clone(),
-            category: task.category.clone(),
-            status: TaskStatus::Timeout,
-            outcome: VerificationOutcome::fail("rollout timed out"),
-            agent_turns: 0,
-            duration: start.elapsed(),
-            tokens_input: 0,
-            tokens_output: 0,
-            cost_usd: 0.0,
-            error: Some(format!("timeout after {:?}", task.timeout)),
-        },
-        Ok(Err(e)) => TaskResult {
-            task_id: task.task_id.clone(),
-            category: task.category.clone(),
-            status: TaskStatus::Error,
-            outcome: VerificationOutcome::fail(e.to_string()),
-            agent_turns: 0,
-            duration: start.elapsed(),
-            tokens_input: 0,
-            tokens_output: 0,
-            cost_usd: 0.0,
-            error: Some(e.to_string()),
-        },
-        Ok(Ok(state)) => {
-            let verifier = adapter.verifier();
-            match verifier.verify(&task, &state).await {
-                Err(e) => TaskResult {
-                    task_id: task.task_id.clone(),
-                    category: task.category.clone(),
-                    status: TaskStatus::Error,
-                    outcome: VerificationOutcome::fail(e.to_string()),
-                    agent_turns: 0,
-                    duration: start.elapsed(),
-                    tokens_input: 0,
-                    tokens_output: 0,
-                    cost_usd: 0.0,
-                    error: Some(e.to_string()),
-                },
-                Ok(mut outcome) => match adapter.post_process(&task, outcome.clone()).await {
-                    Err(e) => TaskResult {
-                        task_id: task.task_id.clone(),
-                        category: task.category.clone(),
-                        status: TaskStatus::Error,
-                        outcome,
-                        agent_turns: 0,
-                        duration: start.elapsed(),
-                        tokens_input: 0,
-                        tokens_output: 0,
-                        cost_usd: 0.0,
-                        error: Some(e.to_string()),
-                    },
-                    Ok(o) => {
-                        outcome = o;
-                        let status = if outcome.passed {
-                            TaskStatus::Passed
-                        } else {
-                            TaskStatus::Failed
-                        };
-                        TaskResult {
-                            task_id: task.task_id.clone(),
-                            category: task.category.clone(),
-                            status,
-                            outcome,
-                            agent_turns: 1,
-                            duration: start.elapsed(),
-                            tokens_input: 0,
-                            tokens_output: 0,
-                            cost_usd: 0.0,
-                            error: None,
-                        }
-                    }
-                },
-            }
+    let mut phase = "rollout";
+    let mut turns = None;
+    let mut tokens = None;
+    let mut cost = None;
+    let mut verified = None;
+    let execution = async {
+        let state = rollout.execute(&task).await?;
+        // Both compact and full AgentLoopRollout states use these fields.
+        turns = state
+            .get("total_turns")
+            .and_then(|v| u32::try_from(v.as_u64()?).ok());
+        if let Some(usage) = state.get("usage") {
+            tokens = usage["prompt_tokens"]
+                .as_u64()
+                .zip(usage["completion_tokens"].as_u64());
+            cost = usage["estimated_cost"].as_f64().filter(|n| *n >= 0.0);
         }
+        phase = "verification";
+        let outcome = adapter.verifier().verify(&task, &state).await?;
+        verified = Some(outcome.clone());
+        phase = "post-processing";
+        adapter.post_process(&task, outcome).await
+    };
+    let (status, outcome, error) = match tokio::time::timeout(task.timeout, execution).await {
+        Err(_) => (
+            TaskStatus::Timeout,
+            VerificationOutcome::fail(format!("{phase} timed out")),
+            Some(format!("timeout after {:?}", task.timeout)),
+        ),
+        Ok(Err(err)) => (
+            TaskStatus::Error,
+            verified.unwrap_or_else(|| VerificationOutcome::fail(err.to_string())),
+            Some(err.to_string()),
+        ),
+        Ok(Ok(outcome)) => (
+            if outcome.passed {
+                TaskStatus::Passed
+            } else {
+                TaskStatus::Failed
+            },
+            outcome,
+            None,
+        ),
+    };
+    let (tokens_input, tokens_output) = tokens.unwrap_or_default();
+    TaskResult {
+        task_id: task.task_id,
+        category: task.category,
+        status,
+        outcome,
+        agent_turns: turns.unwrap_or_default(),
+        turns_reported: turns.is_some(),
+        duration: start.elapsed(),
+        tokens_input,
+        tokens_output,
+        tokens_reported: tokens.is_some(),
+        cost_usd: cost.unwrap_or_default(),
+        cost_reported: cost.is_some(),
+        error,
     }
 }
 
@@ -251,7 +229,7 @@ fn apply_task_filters(tasks: &mut Vec<TaskSpec>, max_tasks: Option<u32>, filter:
     }
 }
 
-fn aggregate_metrics(tasks: &[TaskResult]) -> AggregateMetrics {
+fn aggregate_metrics(tasks: &[TaskResult]) -> EvalResult<AggregateMetrics> {
     let total = tasks.len() as u32;
     let mut passed = 0u32;
     let mut failed = 0u32;
@@ -264,10 +242,20 @@ fn aggregate_metrics(tasks: &[TaskResult]) -> AggregateMetrics {
     let mut total_cost = 0.0f64;
 
     for t in tasks {
-        total_duration += t.duration;
-        total_tokens_in += t.tokens_input;
-        total_tokens_out += t.tokens_output;
+        let overflow = |field| EvalError::TaskExecution(format!("aggregate {field} overflow"));
+        total_duration = total_duration
+            .checked_add(t.duration)
+            .ok_or_else(|| overflow("duration"))?;
+        total_tokens_in = total_tokens_in
+            .checked_add(t.tokens_input)
+            .ok_or_else(|| overflow("input tokens"))?;
+        total_tokens_out = total_tokens_out
+            .checked_add(t.tokens_output)
+            .ok_or_else(|| overflow("output tokens"))?;
         total_cost += t.cost_usd;
+        if !total_cost.is_finite() {
+            return Err(overflow("cost"));
+        }
         match t.status {
             TaskStatus::Passed => passed += 1,
             TaskStatus::Failed => failed += 1,
@@ -283,7 +271,7 @@ fn aggregate_metrics(tasks: &[TaskResult]) -> AggregateMetrics {
         0.0
     };
 
-    AggregateMetrics {
+    Ok(AggregateMetrics {
         total,
         passed,
         failed,
@@ -295,7 +283,9 @@ fn aggregate_metrics(tasks: &[TaskResult]) -> AggregateMetrics {
         total_tokens_input: total_tokens_in,
         total_tokens_output: total_tokens_out,
         total_cost_usd: total_cost,
-    }
+        tasks_with_tokens: tasks.iter().filter(|t| t.tokens_reported).count() as u32,
+        tasks_with_cost: tasks.iter().filter(|t| t.cost_reported).count() as u32,
+    })
 }
 
 fn num_cpus_fallback() -> u32 {
@@ -304,6 +294,6 @@ fn num_cpus_fallback() -> u32 {
         .unwrap_or(4)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "runner_coverage_gen.rs"]
 mod coverage_gen;

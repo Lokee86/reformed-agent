@@ -9,11 +9,12 @@ fn cli_for(dir: &Path) -> Cli {
 }
 
 fn config_err(r: Result<(), AgentError>) -> String {
-    match r {
-        Err(AgentError::Config(m)) => m,
-        Err(other) => panic!("expected config error, got {}", other),
-        Ok(()) => panic!("expected config error, got Ok"),
-    }
+    let err = r.expect_err("expected config error");
+    assert!(
+        matches!(err, AgentError::Config(_)),
+        "expected config error, got {err}"
+    );
+    err.to_string()
 }
 
 fn s(v: &str) -> Option<String> {
@@ -466,12 +467,43 @@ async fn profile_use_paths() {
         read_active_profile_name(&pdir(tmp.path())).as_deref(),
         Some("work")
     );
-    let Ok(disk) = load_user_config_file(&tmp.path().join("config.yaml")) else {
-        panic!("config.yaml should load");
-    };
+    let disk =
+        load_user_config_file(&tmp.path().join("config.yaml")).expect("config.yaml should load");
     assert_eq!(disk.personality.as_deref(), Some("pirate"));
     assert_eq!(disk.model.as_deref(), Some("anthropic:claude-x"));
     assert_eq!(disk.max_turns, 7);
+
+    // Non-mapping profile YAML exercises the `None` branch of `value.as_mapping()` (line 1702).
+    write_profile(tmp.path(), "seqonly", "- item\n");
+    profile(
+        tmp.path(),
+        "use",
+        ProfileArgs {
+            name: s("seqonly"),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // Show and list without aliases exercise lines 1490 and 1552.
+    profile(tmp.path(), "show", ProfileArgs::default())
+        .await
+        .unwrap();
+    profile(tmp.path(), "list", ProfileArgs::default())
+        .await
+        .unwrap();
+}
+
+#[test]
+fn status_with_empty_profiles_and_debug_log_without_newline_boundary() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(pdir(tmp.path())).unwrap();
+    run_status(cli_for(tmp.path())).unwrap();
+
+    let log_path = tmp.path().join("single-line.log");
+    std::fs::write(&log_path, "x".repeat(200)).unwrap();
+    let snap = capture_debug_log_snapshot(&log_path, 5, 50);
+    assert!(!snap.tail_text.is_empty());
 }
 
 include!("status_debug_profile_part2_coverage_gen.rs");
