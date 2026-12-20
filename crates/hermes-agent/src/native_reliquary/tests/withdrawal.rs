@@ -215,20 +215,25 @@ fn interrupt_retry(
             target: target.clone(),
         },
     };
-    let mut checked = false;
+    let mut checks = 0;
     let error = commands::controls(profile, owner)
         .command(&owner.instance, owner.rel, request, None, |target| {
-            if checked {
+            checks += 1;
+            if checks == 2 {
                 return Err(ProductError::new(
                     ProductErrorKind::Unavailable,
                     "source offline",
                 ));
             }
-            checked = true;
             commands::check_retry_source(profile, owner, target)
         })
         .unwrap_err();
+    assert_eq!(
+        checks, 2,
+        "retry must recheck the source after saving its intent"
+    );
     assert_eq!(error.kind(), ProductErrorKind::Unavailable);
+    assert!(error.to_string().contains("source offline"), "{error}");
 }
 
 #[test]

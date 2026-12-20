@@ -63,17 +63,36 @@ async fn native_reliquary_settlement_failure_preserves_pending_handoff() {
     let id = turn.state.lock().unwrap().results["recall"].clone();
     ACTIVE
         .scope(Some(turn.clone()), async {
-            let request = project(&[message], &schemas(vec![]), 32_000).await.unwrap();
+            let messages = [message];
+            let tools = schemas(vec![]);
+            let request = project(&messages, &tools, 32_000).await.unwrap();
             db.execute_batch(
-                "CREATE TRIGGER refuse_ack BEFORE UPDATE OF received ON reliquary_model_receipts
-             BEGIN SELECT RAISE(ABORT, 'fixture storage failure'); END;",
+                "CREATE TABLE attempted_ack(id TEXT);
+                 CREATE TRIGGER refuse_ack BEFORE UPDATE OF received ON reliquary_model_receipts
+                 BEGIN
+                     INSERT INTO attempted_ack VALUES (NEW.operation_id);
+                     SELECT RAISE(FAIL, 'fixture storage failure');
+                 END;",
             )
             .unwrap();
             request.receipt.unwrap().settle(true).await;
+            let attempted: String = db
+                .query_row("SELECT id FROM attempted_ack", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(attempted, id);
             assert_eq!(
                 turn.history.status(&id).unwrap(),
                 MemoryDeliveryStatus::Pending
             );
+            assert!(turn.history.recoverable().unwrap().is_empty());
+
+            db.execute_batch("DROP TRIGGER refuse_ack").unwrap();
+            let retry = project(&messages, &tools, 32_000).await.unwrap();
+            retry.receipt.unwrap().settle(true).await;
+            assert!(matches!(
+                turn.history.status(&id).unwrap(),
+                MemoryDeliveryStatus::Confirmed(_)
+            ));
             assert!(turn.history.recoverable().unwrap().is_empty());
         })
         .await;
