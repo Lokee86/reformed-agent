@@ -17,39 +17,18 @@ async fn handle_connection(
     use tokio::io::AsyncWriteExt;
 
     let (mut reader, mut writer) = stream.into_split();
-    let raw = read_http_request(&mut reader).await?;
-    if raw.is_empty() {
-        return Ok(());
-    }
-
-    let Some(header_end) = find_bytes(&raw, b"\r\n\r\n") else {
-        write_json(
-            &mut writer,
-            HTTP_BAD_REQUEST,
-            &api_error("Invalid HTTP request", "invalid_request_error", 400),
-        )
-        .await?;
+    let Some(req) =
+        read_or_reject_request(&mut reader, &mut writer, DEFAULT_HTTP_READ_LIMITS).await?
+    else {
         return Ok(());
     };
 
-    let header_text = String::from_utf8_lossy(&raw[..header_end]);
-    let body_bytes = &raw[(header_end + 4).min(raw.len())..];
-    let first_line = header_text.lines().next().unwrap_or("");
-    let parts: Vec<&str> = first_line.split_whitespace().collect();
-    let method = parts.first().copied().unwrap_or("GET");
-    let raw_path = parts.get(1).copied().unwrap_or("/");
+    let method = req.method.as_str();
+    let raw_path = req.raw_path.as_str();
+    let header_text = req.header_text;
+    let body_bytes = req.body.as_slice();
     let (path, query) = split_path_query(raw_path);
-
-    // Extract Authorization header
-    let auth_header = header_text
-        .lines()
-        .find(|l| l.to_lowercase().starts_with("authorization:"))
-        .map(|l| {
-            l.split_once(':')
-                .map_or("", |(_, value)| value)
-                .trim()
-                .to_string()
-        });
+    let auth_header = req.headers.single("authorization");
     let chronos_fire_route = method == "POST" && path == "/api/cron/fire";
 
     if let Some(expected) = runtime
@@ -57,14 +36,7 @@ async fn handle_connection(
         .as_deref()
         .filter(|_| !chronos_fire_route)
     {
-        let valid = auth_header
-            .as_deref()
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(|t| {
-                crate::platforms::webhook_auth::constant_time_eq(t.as_bytes(), expected.as_bytes())
-            })
-            .unwrap_or(false);
-        if !valid {
+        if !is_valid_bearer_auth(auth_header, expected) {
             write_json(
                 &mut writer,
                 HTTP_UNAUTHORIZED,
@@ -228,12 +200,9 @@ async fn handle_connection(
             writer.write_all(resp.as_bytes()).await?;
         }
         ("POST", "/api/cron/fire") => {
-            let (status, body) = api_cron_fire_response(
-                runtime.cron_scheduler.clone(),
-                auth_header.as_deref(),
-                body_bytes,
-            )
-            .await;
+            let (status, body) =
+                api_cron_fire_response(runtime.cron_scheduler.clone(), auth_header, body_bytes)
+                    .await;
             let resp = json_http_response(status, &body)?;
             writer.write_all(resp.as_bytes()).await?;
         }
@@ -390,6 +359,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+#[cfg(test)]
 fn parse_content_length(headers: &str) -> usize {
     headers
         .lines()
@@ -404,38 +374,11 @@ fn parse_content_length(headers: &str) -> usize {
         .unwrap_or(0)
 }
 
-async fn read_http_request(
-    reader: &mut tokio::net::tcp::OwnedReadHalf,
-) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
-    use tokio::io::AsyncReadExt;
+include!("http_request.rs");
 
-    let mut buf = Vec::with_capacity(16 * 1024);
-    let mut chunk = [0_u8; 8192];
-    let mut expected_total: Option<usize> = None;
+#[cfg(test)]
+#[path = "http_runtime_tests.rs"]
+mod http_runtime_tests;
 
-    loop {
-        let n = reader.read(&mut chunk).await?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > 2 * 1024 * 1024 {
-            break;
-        }
-
-        if expected_total.is_none() {
-            if let Some(header_end) = find_bytes(&buf, b"\r\n\r\n") {
-                let header_text = String::from_utf8_lossy(&buf[..header_end]);
-                let body_len = parse_content_length(&header_text);
-                expected_total = Some(header_end + 4 + body_len);
-            }
-        }
-        if let Some(total) = expected_total {
-            if buf.len() >= total {
-                break;
-            }
-        }
-    }
-
-    Ok(buf)
-}
+#[cfg(test)]
+use http_runtime_tests::read_http_request;

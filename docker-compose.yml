@@ -11,6 +11,9 @@
 # Security notes:
 #   - Dashboard binds to 127.0.0.1 by default.
 #   - To expose API server beyond localhost, set API_SERVER_KEY and API_SERVER_HOST.
+#   - Without API_SERVER_KEY, the API server on Linux answers only clients running
+#     as HERMES_UID. Host tools running as another user, root and health checks
+#     get 403 Forbidden: set API_SERVER_KEY and send it as a Bearer token.
 #
 services:
   gateway:

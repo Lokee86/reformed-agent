@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::store::{blocking, not_found, webapp_only, write_private, Served, StoreLock};
-use crate::webapp::api::{served_profile, ApiError, ApiResult, Ctx};
+use crate::webapp::api::{served_profile, ApiError, Ctx};
 
 /// Each handler that touches a file gets `served` from the route, not from the request.
 pub fn router(served: &Served) -> Router {
@@ -245,7 +245,7 @@ pub(crate) fn write_preferences(
     Ok(json!({"exists": true, "revision": revision, "values": values, "generation": generation}))
 }
 
-async fn get_ui_preferences(served: Served, ctx: Ctx) -> ApiResult {
+async fn get_ui_preferences(served: Served, ctx: Ctx) -> Result<Json<Value>, ApiError> {
     webapp_only(&ctx)?;
     let path = served.install_root().join(PREFERENCES_FILE);
     blocking(move || Ok(read_preferences(&path)?.to_json()))
@@ -265,7 +265,7 @@ async fn patch_ui_preferences(
     served: Served,
     ctx: Ctx,
     Json(body): Json<PreferencesPatch>,
-) -> ApiResult {
+) -> Result<Json<Value>, ApiError> {
     webapp_only(&ctx)?;
     let path = served.install_root().join(PREFERENCES_FILE);
     let changes: Map<String, Value> = body
@@ -330,7 +330,7 @@ pub(crate) fn list_plugins(root: &Path, raw: &str) -> Result<Value, ApiError> {
     Ok(json!({"entries": entries.into_iter().map(|(_, row)| row).collect::<Vec<_>>()}))
 }
 
-async fn desktop_plugins_root(served: Served, ctx: Ctx) -> ApiResult {
+async fn desktop_plugins_root(served: Served, ctx: Ctx) -> Result<Json<Value>, ApiError> {
     webapp_only(&ctx)?;
     let root = served.install_root();
     blocking(move || Ok(json!({"root": plugins_root(&root)?.to_string_lossy()})))
@@ -342,7 +342,7 @@ async fn desktop_plugins_list(
     served: Served,
     ctx: Ctx,
     Query(q): Query<HashMap<String, String>>,
-) -> ApiResult {
+) -> Result<Json<Value>, ApiError> {
     webapp_only(&ctx)?;
     let Some(path) = q.get("path").cloned() else {
         return Err(ApiError(
@@ -360,7 +360,7 @@ async fn desktop_plugins_list(
 
 /// Upstream's status for a machine with the runtime off and nothing installed: the pane then
 /// offers nothing to load.
-async fn local_models_status(_ctx: Ctx) -> ApiResult {
+async fn local_models_status(_ctx: Ctx) -> Result<Json<Value>, ApiError> {
     Ok(Json(json!({
         "enabled": false,
         "tag": null,
@@ -379,7 +379,7 @@ async fn local_models_status(_ctx: Ctx) -> ApiResult {
     })))
 }
 
-async fn local_models_jobs(_ctx: Ctx) -> ApiResult {
+async fn local_models_jobs(_ctx: Ctx) -> Result<Json<Value>, ApiError> {
     Ok(Json(json!({"jobs": []})))
 }
 
@@ -393,7 +393,10 @@ struct OwnerBackfill {
 
 /// Upstream stamps sessions saved before rows carried an owning profile. This build's sessions
 /// table has no owner column, so no row is unowned and the stamp count is 0.
-async fn owner_backfill(ctx: Ctx, body: Option<Json<OwnerBackfill>>) -> ApiResult {
+async fn owner_backfill(
+    ctx: Ctx,
+    body: Option<Json<OwnerBackfill>>,
+) -> Result<Json<Value>, ApiError> {
     let body = body.map(|Json(b)| b).unwrap_or_default();
     served_profile(&ctx.api, body.profile.as_deref())?;
     Ok(Json(
@@ -463,7 +466,7 @@ async fn default_cwd(
     served: Served,
     ctx: Ctx,
     Query(q): Query<HashMap<String, String>>,
-) -> ApiResult {
+) -> Result<Json<Value>, ApiError> {
     served_profile(&ctx.api, q.get("profile").map(String::as_str))?;
     let home = served.home().to_path_buf();
     blocking(move || {

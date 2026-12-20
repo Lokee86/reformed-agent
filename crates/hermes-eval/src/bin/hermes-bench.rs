@@ -15,8 +15,8 @@ use hermes_core::SkillProvider;
 #[cfg(feature = "agent-loop")]
 use hermes_eval::AgentLoopRollout;
 use hermes_eval::{
-    ConfiguredBenchmarkAdapter, EvalError, EvalResult, JsonReporter, Reporter, Runner,
-    RunnerConfig, SmokeRollout,
+    ConfiguredBenchmarkAdapter, EvalError, JsonReporter, Reporter, Runner, RunnerConfig,
+    SmokeRollout,
 };
 #[cfg(feature = "agent-loop")]
 use hermes_skills::{FileSkillStore, SkillManager};
@@ -94,7 +94,7 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
-async fn run() -> EvalResult<()> {
+async fn run() -> Result<(), EvalError> {
     let args = Args::parse();
     let config_dir = use_config_dir_as_home(args.config_dir.as_deref());
     // Before anything reads or writes the home; a no-op after --config-dir.
@@ -158,7 +158,7 @@ async fn run() -> EvalResult<()> {
     Ok(())
 }
 
-fn load_gateway_config(config_dir: Option<&Path>) -> EvalResult<GatewayConfig> {
+fn load_gateway_config(config_dir: Option<&Path>) -> Result<GatewayConfig, EvalError> {
     let config_dir_owned = config_dir.map(|p| p.to_string_lossy().to_string());
     load_config(config_dir_owned.as_deref()).map_err(|e| EvalError::Other(e.to_string()))
 }
@@ -203,7 +203,7 @@ async fn run_agent_rollout(
     config: &GatewayConfig,
     model: &str,
     full_state: bool,
-) -> EvalResult<hermes_eval::RunRecord> {
+) -> Result<hermes_eval::RunRecord, EvalError> {
     let tool_registry = Arc::new(ToolRegistry::new());
     let terminal_backend = hermes_cli::terminal_backend::build_terminal_backend(config);
     let skill_store = Arc::new(FileSkillStore::new(bench_skills_dir()));

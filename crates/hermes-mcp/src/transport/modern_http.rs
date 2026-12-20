@@ -91,7 +91,7 @@ impl ModernHttp {
         let limit = self.max_message_bytes;
 
         let mut reply = if status == StatusCode::OK && is_sse {
-            read_scoped_stream(&mut response, id, limit, self.timeout).await?
+            read_scoped_stream(&mut response, id, limit).await?
         } else if status == StatusCode::OK && is_json {
             let bytes = read_bounded_body(&mut response, limit).await?;
             serde_json::from_slice(&bytes).map_err(|_| invalid_result())?
@@ -213,6 +213,12 @@ async fn read_bounded_body(
     response: &mut reqwest::Response,
     limit: usize,
 ) -> Result<Vec<u8>, McpError> {
+    if let Some(len) = response.content_length().filter(|&n| n > limit as u64) {
+        return Err(McpError::Protocol {
+            code: -32600,
+            message: format!("MCP message exceeds limit: {len} bytes > {limit} bytes"),
+        });
+    }
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| invalid_result())? {
         enforce_message_size(bytes.len().saturating_add(chunk.len()), limit)?;
@@ -221,40 +227,53 @@ async fn read_bounded_body(
     Ok(bytes)
 }
 
+fn inspect_sse_event(raw: &[u8], id: &Value, limit: usize) -> Result<Option<Value>, McpError> {
+    enforce_message_size(raw.len(), limit)?;
+    let text = std::str::from_utf8(raw).map_err(|_| invalid_result())?;
+    let Some((_, data)) = sse_event_fields(text) else {
+        return Ok(None);
+    };
+    let message: Value = serde_json::from_str(&data).map_err(|_| invalid_result())?;
+    if response_matches(&message, id) {
+        return Ok(Some(message));
+    }
+    if message.get("id").is_some() && message.get("method").is_some() {
+        return Err(invalid_result());
+    }
+    Ok(None)
+}
+
+/// Reads SSE events until the reply to `id`. The request's own timeout
+/// bounds the whole stream, so this bounds only bytes: each event to
+/// `limit` and the stream to 4 times `limit`.
 async fn read_scoped_stream(
     response: &mut reqwest::Response,
     id: &Value,
     limit: usize,
-    timeout: Duration,
 ) -> Result<Value, McpError> {
+    let stream_limit = limit.saturating_mul(4);
+    let mut total_bytes: usize = 0;
     let mut bytes = Vec::new();
     let mut events = SseResponseFinder::default();
     loop {
-        let chunk = tokio::time::timeout(timeout, response.chunk())
+        let chunk = response
+            .chunk()
             .await
             .map_err(|_| invalid_result())?
-            .map_err(|_| invalid_result())?
             .ok_or_else(invalid_result)?;
-        let remaining = limit.saturating_sub(bytes.len());
-        bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        total_bytes = total_bytes.saturating_add(chunk.len());
+        enforce_message_size(total_bytes, stream_limit)?;
+        bytes.extend_from_slice(&chunk);
+        let mut consumed = 0;
         while let Some(event) = events.next_event(&bytes) {
-            let text = std::str::from_utf8(&bytes[event]).map_err(|_| invalid_result())?;
-            if let Some((_, data)) = sse_event_fields(text) {
-                let message: Value = serde_json::from_str(&data).map_err(|_| invalid_result())?;
-                if response_matches(&message, id) {
-                    return Ok(message);
-                }
-                if message.get("id").is_some() && message.get("method").is_some() {
-                    return Err(invalid_result());
-                }
+            consumed = event.end;
+            if let Some(reply) = inspect_sse_event(&bytes[event], id, limit)? {
+                return Ok(reply);
             }
         }
-        enforce_message_size(
-            bytes
-                .len()
-                .saturating_add(chunk.len().saturating_sub(remaining)),
-            limit,
-        )?;
+        bytes.drain(..consumed);
+        events.consume(consumed);
+        enforce_message_size(bytes.len(), limit)?;
     }
 }
 
@@ -361,3 +380,7 @@ mod tests {
         stub.await.unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "modern_http_stream_tests.rs"]
+mod stream_tests;

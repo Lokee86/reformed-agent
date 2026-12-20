@@ -63,7 +63,7 @@ fn restore_var(key: &str, value: Option<std::ffi::OsString>) {
 }
 
 /// Runs `body` with `HOME` set to a fresh folder and neither home variable set.
-fn with_clean_home(body: impl FnOnce(&Path)) {
+pub(super) fn with_clean_home(body: impl FnOnce(&Path)) {
     let _guard = crate::managed_gateway::test_lock::lock();
     let saved: Vec<(&str, Option<std::ffi::OsString>)> = [
         "HOME",
@@ -115,7 +115,7 @@ fn an_unconfigured_default_needs_a_choice_until_a_profile_is_selected() {
 }
 
 /// Every path under `root`, without following links.
-fn tree(root: &Path) -> Vec<PathBuf> {
+pub(super) fn tree(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {

@@ -1,0 +1,40 @@
+# Reformed Agent
+
+> Reformed Agent is a local-first autonomous agent runtime written in Rust that runs on Linux, macOS and Windows without Python or Node.js. It provides a terminal UI, a local-first messaging gateway, bidirectional Model Context Protocol (MCP) and Agent Client Protocol (ACP) support, in-process document extraction (PDF, XLSX, DOCX and OpenDocument), dangerous command approval gates, automatic credential redaction, encrypted local token storage, offline audit ledger verification and scheduled automation suited to Australian accounting, tax and advisory practices.
+
+Reformed Agent is released under the MIT licence, and its `reformed` CLI is a single native executable. Prebuilt releases cover Linux, macOS and Windows with SHA-256 checksums, cosign signatures and build provenance attestations.
+
+Key verified capabilities:
+
+- Local inference: 13 built-in local and self-hosted OpenAI-compatible provider presets (`ollama-local`, `llama-cpp`, `vllm`, `mlx`, `apple-ane`, `sglang`, `tgi`, `lmstudio`, `lmdeploy`, `localai`, `koboldcpp`, `text-generation-webui` and `tabbyapi`) that run over loopback without a cloud API key.
+- Gateway and protocols: foreground or service gateway supporting 17 built-in chat platforms, webhooks, an OpenAI-compatible local API server and local desktop loopback IPC; bidirectional MCP (`reformed mcp`, `reformed mcp serve`, `mcp_tool_mode: gateway`) and ACP (`reformed acp`).
+- In-process document extraction: `read_file` parses PDF, DOCX, DOCM, XLSX, XLSM, PPTX, ODT, ODS, ODP, EPUB and Jupyter notebooks directly from bytes with bounded limits (50 MiB file cap, 5,000 rows and 256 columns per spreadsheet sheet, 64 MiB text budget and a 30-second wait for PDF parsing). A PDF worker may continue after the caller times out.
+- Security and governance: always-on hardline command blocklist, manual dangerous command approval gates, optional fail-closed external tool guard (`security.tool_guard`), runtime tool policy engine (`enforce`, `audit`, `simulate`, `off`), automatic secret-value redaction and tool-call refusal, AES-256-GCM sealed token storage (`auth/tokens.json` with Windows Credential Manager or owner-only `tokens.key`), offline SHA-256 decision ledger verification (`reformed audit verify-ledger`), scheduled automation (`reformed cron`) and verified SQLite-backed state snapshots (`/backup snapshot`) plus archive backups (`reformed backup`).
+- Terminal backends: 4 compiled backends (`local`, `docker`, `ssh` and `singularity`).
+
+## Documentation
+
+- [Reformed Agent Documentation](https://yungsnat.github.io/reformed-agent/): Overview, installation summary, core features and quick links.
+- [Quickstart](https://yungsnat.github.io/reformed-agent/getting-started/quickstart): First conversation, provider selection, configuration file layout and troubleshooting.
+- [Installation](https://yungsnat.github.io/reformed-agent/getting-started/installation): Prebuilt installers, Homebrew, `.deb` and `.rpm` packages, container images and Cargo source builds.
+- [Installer scripts](https://yungsnat.github.io/reformed-agent/getting-started/install-scripts): Download `install.sh` and `install.ps1` with matching SHA-256 checksums and cosign release verification steps.
+- [Updating & Uninstalling](https://yungsnat.github.io/reformed-agent/getting-started/updating): In-place verified binary updates via `reformed update --apply` and profile removal.
+- [Windows Guide](https://yungsnat.github.io/reformed-agent/user-guide/windows-native): Native Windows PowerShell and WSL2 installation, profile handling and troubleshooting.
+
+## Local-First Practice Guides
+
+- [Local-First Workflows for Australian Accounting Practices](https://yungsnat.github.io/reformed-agent/guides/local-first-accounting-workflows): Deploying Reformed Agent on practice hardware with loopback inference, in-process PDF, XLSX and DOCX workpaper extraction for BAS and `2026-27` tax preparation, approval gates, credential redaction, offline audit verification and state snapshots.
+
+## Reference
+
+- [CLI Commands Reference](https://yungsnat.github.io/reformed-agent/reference/cli-commands): Every `reformed` subcommand and global flag.
+- [Bundled Skills Catalog](https://yungsnat.github.io/reformed-agent/reference/skills-catalog): Bundled repository skills synced with `reformed skills sync`.
+- [Optional Skills Catalog](https://yungsnat.github.io/reformed-agent/reference/optional-skills-catalog): Optional skills installed on demand with `reformed skills install`.
+
+## Optional
+
+- [Source Repository](https://github.com/yungSNAT/reformed-agent): Rust workspace source, releases, footprint benchmarks and parity reports.
+- [Local/Self-Host Backends](https://github.com/yungSNAT/reformed-agent/blob/main/docs/local-backends.md): Provider IDs, loopback environment overrides and backend profiles.
+- [MCP Runtime](https://github.com/yungSNAT/reformed-agent/blob/main/docs/mcp.md): Client configuration, stdio and Streamable HTTP transports, gateway tool mode and `reformed mcp serve`.
+- [Network Egress Isolation](https://github.com/yungSNAT/reformed-agent/blob/main/docs/security/network-egress-isolation.md): Internal Docker networks and allowlisted HTTP egress proxy configuration.
+- [Session Lifecycle](https://github.com/yungSNAT/reformed-agent/blob/main/docs/session-lifecycle.md): SQLite session persistence, ACP lifecycle methods and gateway conversation lanes.

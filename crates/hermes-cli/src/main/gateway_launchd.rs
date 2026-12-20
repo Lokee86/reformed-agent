@@ -1,8 +1,7 @@
 // The gateway service's launchd labels and plist paths (macOS).
 
-/// The launchd label this binary installs, then the one releases before the rename installed.
 #[cfg(any(target_os = "macos", test))]
-const GATEWAY_LAUNCHD_LABELS: [&str; 2] = ["com.reformed_agent.gateway", "com.hermes_agent_ultra.gateway"];
+use hermes_cli::gateway_launchd::GATEWAY_LAUNCHD_LABELS;
 
 #[cfg(target_os = "macos")]
 fn gateway_launchd_label() -> &'static str {

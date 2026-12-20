@@ -22,7 +22,7 @@ struct Measured(std::sync::atomic::AtomicUsize);
 
 #[async_trait]
 impl TaskRollout for Measured {
-    async fn execute(&self, task: &TaskSpec) -> EvalResult<Value> {
+    async fn execute(&self, task: &TaskSpec) -> Result<Value, EvalError> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match task.task_id.as_str() {
             "wait" => return std::future::pending().await,
@@ -128,7 +128,7 @@ struct FixtureRollout;
 
 #[async_trait]
 impl TaskRollout for FixtureRollout {
-    async fn execute(&self, task: &TaskSpec) -> EvalResult<Value> {
+    async fn execute(&self, task: &TaskSpec) -> Result<Value, EvalError> {
         match task.task_id.as_str() {
             "timeout" => std::future::pending().await,
             "rollout-error" => Err(EvalError::TaskExecution("fixture rollout error".into())),
@@ -141,7 +141,11 @@ struct FixtureVerifier;
 
 #[async_trait]
 impl Verifier for FixtureVerifier {
-    async fn verify(&self, task: &TaskSpec, state: &Value) -> EvalResult<VerificationOutcome> {
+    async fn verify(
+        &self,
+        task: &TaskSpec,
+        state: &Value,
+    ) -> Result<VerificationOutcome, EvalError> {
         assert!(!matches!(
             task.task_id.as_str(),
             "timeout" | "rollout-error"
@@ -180,7 +184,7 @@ impl BenchmarkAdapter for FixtureAdapter {
         }
     }
 
-    async fn load_tasks(&self) -> EvalResult<Vec<TaskSpec>> {
+    async fn load_tasks(&self) -> Result<Vec<TaskSpec>, EvalError> {
         Ok(self.ids.iter().map(|id| fixture_task(id, None)).collect())
     }
 
@@ -192,7 +196,7 @@ impl BenchmarkAdapter for FixtureAdapter {
         &self,
         task: &TaskSpec,
         outcome: VerificationOutcome,
-    ) -> EvalResult<VerificationOutcome> {
+    ) -> Result<VerificationOutcome, EvalError> {
         assert!(outcome.passed);
         match task.task_id.as_str() {
             "verification-error" => panic!("post-processing ran after a verification error"),

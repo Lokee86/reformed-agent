@@ -10,6 +10,30 @@ use crate::McpError;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_COUNT: usize = 64;
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+const MAX_SCHEMA_DEPTH: usize = 64;
+
+const SCHEMA_OR_ARRAY_KEYS: &[&str] = &[
+    "additionalItems",
+    "additionalProperties",
+    "contains",
+    "contentSchema",
+    "else",
+    "if",
+    "items",
+    "not",
+    "propertyNames",
+    "then",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+];
+const SCHEMA_ARRAY_KEYS: &[&str] = &["allOf", "anyOf", "oneOf", "prefixItems"];
+const SCHEMA_MAP_KEYS: &[&str] = &[
+    "$defs",
+    "definitions",
+    "dependencies",
+    "dependentSchemas",
+    "patternProperties",
+];
 
 #[derive(Clone, Copy)]
 enum Primitive {
@@ -30,7 +54,7 @@ impl ParameterHeader {
             return Err("tool inputSchema must be a JSON Schema object");
         }
         let mut headers = Vec::new();
-        collect_annotations(schema, &mut Vec::new(), true, &mut headers)?;
+        collect_annotations(schema, &mut Vec::new(), true, &mut headers, 0)?;
         let unique: HashSet<_> = headers.iter().map(|header| &header.name).collect();
         if unique.len() != headers.len() {
             return Err("duplicate x-mcp-header name");
@@ -63,96 +87,126 @@ impl ParameterHeader {
     }
 }
 
+fn parse_primitive(schema: &serde_json::Map<String, Value>) -> Result<Primitive, &'static str> {
+    match schema.get("type").and_then(Value::as_str) {
+        Some("string") => Ok(Primitive::String),
+        Some("integer") => Ok(Primitive::Integer),
+        Some("boolean") => Ok(Primitive::Boolean),
+        _ => Err("x-mcp-header property must be a string, integer or boolean"),
+    }
+}
+
+fn annotation_header_name(annotation: &Value) -> Result<HeaderName, &'static str> {
+    let suffix = annotation
+        .as_str()
+        .filter(|suffix| !suffix.is_empty())
+        .ok_or("x-mcp-header must be a nonempty name")?;
+    HeaderName::from_bytes(format!("mcp-param-{suffix}").as_bytes())
+        .map_err(|_| "x-mcp-header name is invalid")
+}
+
+fn record_annotation(
+    schema: &serde_json::Map<String, Value>,
+    path: &[String],
+    reachable: bool,
+    headers: &mut Vec<ParameterHeader>,
+) -> Result<(), &'static str> {
+    let Some(annotation) = schema.get("x-mcp-header") else {
+        return Ok(());
+    };
+    if !reachable || path.is_empty() || schema.contains_key("$ref") {
+        return Err("x-mcp-header must be on a statically reachable property");
+    }
+    let name = annotation_header_name(annotation)?;
+    let primitive = parse_primitive(schema)?;
+    if headers.len() == MAX_HEADER_COUNT {
+        return Err("tool schema mirrors too many MCP headers");
+    }
+    headers.push(ParameterHeader {
+        name,
+        property_path: path.to_vec(),
+        primitive,
+    });
+    Ok(())
+}
+
+fn collect_children<'a>(
+    children: impl IntoIterator<Item = &'a Value>,
+    path: &mut Vec<String>,
+    headers: &mut Vec<ParameterHeader>,
+    depth: usize,
+) -> Result<(), &'static str> {
+    for child in children {
+        collect_annotations(child, path, false, headers, depth)?;
+    }
+    Ok(())
+}
+
+fn collect_schema_or_array_keys(
+    schema: &serde_json::Map<String, Value>,
+    path: &mut Vec<String>,
+    headers: &mut Vec<ParameterHeader>,
+    next_depth: usize,
+) -> Result<(), &'static str> {
+    // Dialect keywords whose values are themselves schemas (or arrays of schemas).
+    // Instance examples and defaults can freely use the name "x-mcp-header".
+    for key in SCHEMA_OR_ARRAY_KEYS {
+        let Some(value) = schema.get(*key) else {
+            continue;
+        };
+        if let Some(children) = value.as_array() {
+            collect_children(children, path, headers, next_depth)?;
+        } else {
+            collect_annotations(value, path, false, headers, next_depth)?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_schema_collection_keys(
+    schema: &serde_json::Map<String, Value>,
+    path: &mut Vec<String>,
+    headers: &mut Vec<ParameterHeader>,
+    next_depth: usize,
+) -> Result<(), &'static str> {
+    for key in SCHEMA_ARRAY_KEYS {
+        if let Some(children) = schema.get(*key).and_then(Value::as_array) {
+            collect_children(children, path, headers, next_depth)?;
+        }
+    }
+    for key in SCHEMA_MAP_KEYS {
+        if let Some(children) = schema.get(*key).and_then(Value::as_object) {
+            collect_children(children.values(), path, headers, next_depth)?;
+        }
+    }
+    Ok(())
+}
+
 fn collect_annotations(
     schema: &Value,
     path: &mut Vec<String>,
     reachable: bool,
     headers: &mut Vec<ParameterHeader>,
+    depth: usize,
 ) -> Result<(), &'static str> {
+    if depth > MAX_SCHEMA_DEPTH {
+        return Err("tool schema exceeds maximum nesting depth");
+    }
     let Some(schema) = schema.as_object() else {
         return Ok(());
     };
-    if let Some(annotation) = schema.get("x-mcp-header") {
-        if !reachable || path.is_empty() || schema.contains_key("$ref") {
-            return Err("x-mcp-header must be on a statically reachable property");
-        }
-        let suffix = annotation
-            .as_str()
-            .filter(|suffix| !suffix.is_empty())
-            .ok_or("x-mcp-header must be a nonempty name")?;
-        let name = HeaderName::from_bytes(format!("mcp-param-{suffix}").as_bytes())
-            .map_err(|_| "x-mcp-header name is invalid")?;
-        let primitive = match schema.get("type").and_then(Value::as_str) {
-            Some("string") => Primitive::String,
-            Some("integer") => Primitive::Integer,
-            Some("boolean") => Primitive::Boolean,
-            _ => return Err("x-mcp-header property must be a string, integer or boolean"),
-        };
-        if headers.len() == MAX_HEADER_COUNT {
-            return Err("tool schema mirrors too many MCP headers");
-        }
-        headers.push(ParameterHeader {
-            name,
-            property_path: path.clone(),
-            primitive,
-        });
-    }
+    record_annotation(schema, path, reachable, headers)?;
 
+    let next_depth = depth + 1;
     if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
         for (property, child) in properties {
             path.push(property.clone());
-            collect_annotations(child, path, reachable, headers)?;
+            collect_annotations(child, path, reachable, headers, next_depth)?;
             path.pop();
         }
     }
-
-    // This list covers dialect keywords whose values are themselves schemas.
-    // Instance examples and defaults can freely use the name "x-mcp-header".
-    for key in [
-        "additionalItems",
-        "additionalProperties",
-        "contains",
-        "contentSchema",
-        "else",
-        "if",
-        "items",
-        "not",
-        "propertyNames",
-        "then",
-        "unevaluatedItems",
-        "unevaluatedProperties",
-    ] {
-        match schema.get(key) {
-            Some(Value::Array(children)) => {
-                for child in children {
-                    collect_annotations(child, path, false, headers)?;
-                }
-            }
-            Some(child) => collect_annotations(child, path, false, headers)?,
-            None => {}
-        }
-    }
-    for key in ["allOf", "anyOf", "oneOf", "prefixItems"] {
-        if let Some(children) = schema.get(key).and_then(Value::as_array) {
-            for child in children {
-                collect_annotations(child, path, false, headers)?;
-            }
-        }
-    }
-    for key in [
-        "$defs",
-        "definitions",
-        "dependencies",
-        "dependentSchemas",
-        "patternProperties",
-    ] {
-        if let Some(children) = schema.get(key).and_then(Value::as_object) {
-            for child in children.values() {
-                collect_annotations(child, path, false, headers)?;
-            }
-        }
-    }
-    Ok(())
+    collect_schema_or_array_keys(schema, path, headers, next_depth)?;
+    collect_schema_collection_keys(schema, path, headers, next_depth)
 }
 
 fn encode_value(value: &str) -> Result<HeaderValue, McpError> {
@@ -395,3 +449,7 @@ mod tests {
         assert!(!protocol_owned_header(&HeaderName::from_static("x-custom")));
     }
 }
+
+#[cfg(test)]
+#[path = "http_request_headers_depth_tests.rs"]
+mod depth_tests;

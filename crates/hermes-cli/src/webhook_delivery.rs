@@ -84,12 +84,114 @@ pub async fn deliver_cron_completion_to_webhooks(
     Ok(())
 }
 
-/// Default HTTP client for gateway cron webhook sidecar.
-pub fn webhook_http_client() -> Result<reqwest::Client, AgentError> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(45))
+pub const WEBHOOK_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const WEBHOOK_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+pub const WEBHOOK_TEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const WEBHOOK_TEST_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+pub const MAX_WEBHOOK_TEST_RESPONSE_BYTES: usize = 64 * 1024;
+
+fn build_no_redirect_client_from_builder(
+    builder: reqwest::ClientBuilder,
+    connect_timeout: Duration,
+    request_timeout: Duration,
+    no_proxy: bool,
+) -> Result<reqwest::Client, AgentError> {
+    let mut builder = builder
+        .connect_timeout(connect_timeout)
+        .timeout(request_timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false);
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    builder
         .build()
         .map_err(|e| AgentError::Io(format!("webhook HTTP client: {e}")))
+}
+
+/// Default HTTP client for gateway cron webhook sidecar.
+pub fn webhook_http_client() -> Result<reqwest::Client, AgentError> {
+    build_no_redirect_client_from_builder(
+        reqwest::Client::builder(),
+        WEBHOOK_CONNECT_TIMEOUT,
+        WEBHOOK_REQUEST_TIMEOUT,
+        false,
+    )
+}
+
+/// HTTP client for `reformed webhook test`: refuses redirects, sets explicit
+/// connect/request timeouts, and bypasses system proxies for loopback targets.
+pub fn webhook_test_http_client(target_url: &str) -> Result<reqwest::Client, AgentError> {
+    build_no_redirect_client_from_builder(
+        reqwest::Client::builder(),
+        WEBHOOK_TEST_CONNECT_TIMEOUT,
+        WEBHOOK_TEST_REQUEST_TIMEOUT,
+        hermes_gateway::adapter::is_loopback_probe_url(target_url),
+    )
+}
+
+/// Send a signed webhook test POST without following HTTP redirects.
+pub async fn send_signed_webhook_test(
+    target_url: &str,
+    signature: &str,
+    body: String,
+) -> Result<(reqwest::StatusCode, String), AgentError> {
+    let client = webhook_test_http_client(target_url)?;
+    send_signed_webhook_test_with_client(&client, target_url, signature, body).await
+}
+
+async fn read_bounded_webhook_test_response(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, AgentError> {
+    if resp
+        .content_length()
+        .is_some_and(|len| len > max_bytes as u64)
+    {
+        return Err(AgentError::Io(format!(
+            "webhook test response exceeded maximum size of {max_bytes} bytes"
+        )));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| AgentError::Io(format!("webhook test response read: {}", e.without_url())))?
+    {
+        if chunk.len() > max_bytes.saturating_sub(buf.len()) {
+            return Err(AgentError::Io(format!(
+                "webhook test response exceeded maximum size of {max_bytes} bytes"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+async fn send_signed_webhook_test_with_client(
+    client: &reqwest::Client,
+    target_url: &str,
+    signature: &str,
+    body: String,
+) -> Result<(reqwest::StatusCode, String), AgentError> {
+    let resp = client
+        .post(target_url)
+        .header("Content-Type", "application/json")
+        .header("X-Hub-Signature-256", signature)
+        .header("X-GitHub-Event", "test")
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| AgentError::Io(format!("webhook test send: {}", e.without_url())))?;
+    let status = resp.status();
+    if status.is_redirection() {
+        return Err(AgentError::Io(format!(
+            "webhook test refused redirect ({status}) from {}",
+            resp.url().origin().ascii_serialization()
+        )));
+    }
+    let text = read_bounded_webhook_test_response(resp, MAX_WEBHOOK_TEST_RESPONSE_BYTES).await?;
+    Ok((status, text))
 }
 
 #[cfg(test)]
@@ -173,3 +275,7 @@ mod tests {
         server.verify().await;
     }
 }
+
+#[cfg(test)]
+#[path = "webhook_delivery_tests.rs"]
+mod redirect_tests;

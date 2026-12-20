@@ -29,7 +29,7 @@ use super::config::{
 };
 use super::error::{
     is_unsupported_parameter_error, is_unsupported_temperature_error, should_fallback,
-    AuxiliaryError, AuxiliaryResult,
+    AuxiliaryError,
 };
 use super::task::AuxiliaryTask;
 
@@ -190,7 +190,10 @@ impl AuxiliaryClient {
     /// Execute one auxiliary call, walking the resolved chain on retryable
     /// errors. The first error that is *not* a payment / connection failure
     /// short-circuits the chain and is returned to the caller.
-    pub async fn call(&self, request: AuxiliaryRequest) -> AuxiliaryResult<AuxiliaryResponse> {
+    pub async fn call(
+        &self,
+        request: AuxiliaryRequest,
+    ) -> Result<AuxiliaryResponse, AuxiliaryError> {
         if request.messages.is_empty() {
             return Err(AuxiliaryError::InvalidRequest(
                 "messages must not be empty".into(),

@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use serde_json::json;
 
 use crate::adapter::{BenchmarkAdapter, BenchmarkMetadata, TaskSpec};
-use crate::error::EvalResult;
+use crate::error::EvalError;
 use crate::runner::TaskRollout;
 use crate::verifier::{VerificationOutcome, Verifier};
 
@@ -59,7 +59,7 @@ impl BenchmarkAdapter for TbliteSmokeAdapter {
         }
     }
 
-    async fn load_tasks(&self) -> EvalResult<Vec<TaskSpec>> {
+    async fn load_tasks(&self) -> Result<Vec<TaskSpec>, EvalError> {
         Ok(tblite_smoke_tasks())
     }
 
@@ -78,7 +78,7 @@ impl Verifier for SmokePassVerifier {
         &self,
         task: &TaskSpec,
         agent_final_state: &serde_json::Value,
-    ) -> EvalResult<VerificationOutcome> {
+    ) -> Result<VerificationOutcome, EvalError> {
         Ok(VerificationOutcome {
             score: 1.0,
             passed: true,
@@ -94,7 +94,7 @@ pub struct SmokeRollout;
 
 #[async_trait]
 impl TaskRollout for SmokeRollout {
-    async fn execute(&self, task: &TaskSpec) -> EvalResult<serde_json::Value> {
+    async fn execute(&self, task: &TaskSpec) -> Result<serde_json::Value, EvalError> {
         Ok(json!({
             "smoke": true,
             "task_id": task.task_id,

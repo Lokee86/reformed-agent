@@ -4,6 +4,7 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+use subtle::ConstantTimeEq;
 
 use super::{Audience, DashboardIdTokenClaims, DashboardOidcConfig};
 
@@ -101,6 +102,30 @@ pub(super) fn audience_matches_client(aud: &Audience, client_id: &str) -> bool {
     }
 }
 
+fn validate_authorized_party(
+    claims: &DashboardIdTokenClaims,
+    client_id: &str,
+) -> Result<(), String> {
+    match claims.azp.as_deref() {
+        Some(azp) if azp != client_id => Err("OIDC token authorized party mismatch".to_string()),
+        None if matches!(&claims.aud, Audience::Many(auds) if auds.len() > 1) => {
+            Err("OIDC token authorized party required".to_string())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_nonce(actual: Option<&str>, expected_nonce: Option<&str>) -> Result<(), String> {
+    let Some(expected) = expected_nonce else {
+        return Ok(());
+    };
+    let matches = actual.is_some_and(|got| bool::from(got.as_bytes().ct_eq(expected.as_bytes())));
+    if !matches {
+        return Err("OIDC token nonce mismatch".to_string());
+    }
+    Ok(())
+}
+
 fn validate_claims(
     claims: &DashboardIdTokenClaims,
     config: &DashboardOidcConfig,
@@ -113,27 +138,14 @@ fn validate_claims(
     if !audience_matches_client(&claims.aud, &config.client_id) {
         return Err("OIDC token contains untrusted audience".to_string());
     }
-    match claims.azp.as_deref() {
-        Some(azp) if azp != config.client_id => {
-            return Err("OIDC token authorized party mismatch".to_string());
-        }
-        None if matches!(&claims.aud, Audience::Many(auds) if auds.len() > 1) => {
-            return Err("OIDC token authorized party required".to_string());
-        }
-        _ => {}
-    }
+    validate_authorized_party(claims, &config.client_id)?;
     let Some(iat) = claims.iat else {
         return Err("OIDC token is missing issued-at claim".to_string());
     };
     if iat > now_secs.saturating_add(CLOCK_SKEW_LEEWAY_SECONDS) {
         return Err("OIDC token issued in the future".to_string());
     }
-    if let Some(expected) = expected_nonce {
-        if claims.nonce.as_deref() != Some(expected) {
-            return Err("OIDC token nonce mismatch".to_string());
-        }
-    }
-    Ok(())
+    validate_nonce(claims.nonce.as_deref(), expected_nonce)
 }
 
 pub fn verify_id_token_with_jwks(

@@ -9,7 +9,7 @@ use std::time::Duration;
 use hermes_core::AgentError;
 use thiserror::Error;
 
-/// Result alias used throughout the auxiliary subsystem.
+/// Kept for downstream callers. Functions spell out `Result` for mutation testing.
 pub type AuxiliaryResult<T> = std::result::Result<T, AuxiliaryError>;
 
 /// Top-level errors returned by [`crate::auxiliary::AuxiliaryClient`].

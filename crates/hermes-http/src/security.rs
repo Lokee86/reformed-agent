@@ -2,8 +2,8 @@
 //!
 //! Environment:
 //! - `HERMES_HTTP_API_KEY` — if set, require `Authorization: Bearer <key>` for all routes except `/health`, and `/metrics` unless `HERMES_HTTP_METRICS_REQUIRE_AUTH=1`.
-//! - `HERMES_HTTP_ALLOWED_IPS` — comma-separated client IPs (e.g. `127.0.0.1,::1`). When non-empty, only these IPs may access routes other than `/health` (metrics follow the same rule unless exempt below).
-//! - `HERMES_HTTP_RATE_LIMIT_PER_MINUTE` — max requests per client IP per rolling 60s window (0 = disabled).
+//! - `HERMES_HTTP_ALLOWED_IPS` — comma-separated client IPs (e.g. `127.0.0.1,::1`). When set, only these IPs may access routes other than `/health` (metrics follow the same rule unless exempt below). Entries are single addresses: CIDR ranges and zone ids are unsupported, and each invalid entry is ignored with a warning. A value with no valid IP denies every client. An IPv4-mapped address (`::ffff:127.0.0.1`) and its IPv4 form match each other.
+//! - `HERMES_HTTP_RATE_LIMIT_PER_MINUTE` — max requests per client per rolling 60s window (0 = disabled). A client is the TCP peer's IPv4 address or IPv6 /64; forwarded headers are ignored, so all clients behind a reverse proxy share one budget. When 16,384 clients are tracked, further new clients are admitted untracked until entries expire.
 //! - `HERMES_HTTP_METRICS_REQUIRE_AUTH` — set to `1` to protect `/metrics` with the same Bearer rules.
 //!
 //! Policy admin routes (`/v1/policy/*`):
@@ -14,7 +14,7 @@
 //! - `HERMES_HTTP_POLICY_EXPORT_REQUIRE_ADMIN=1` — require `X-Hermes-Policy-Admin` on `GET /v1/policy/export` (requires admin secret env to be set).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,7 +34,7 @@ pub struct HttpSecurity {
     pub api_key: Option<Arc<str>>,
     pub metrics_require_auth: bool,
     pub rate_limit_per_minute: u32,
-    /// When `Some` and non-empty, client IP must be in this set (not applied to `/health`).
+    /// When `Some`, client IP must be in this set (not applied to `/health`); empty denies all.
     pub allowed_ips: Option<Vec<IpAddr>>,
     pub dashboard_auth: DashboardAuthConfig,
 }
@@ -110,7 +110,7 @@ impl PolicyGuardConfig {
         let Some(ref key) = self.admin_key else {
             return Ok(());
         };
-        if header_policy_admin(headers) != Some(key.as_ref()) {
+        if !policy_admin_matches(headers, key.as_ref()) {
             return Err("missing or invalid X-Hermes-Policy-Admin");
         }
         Ok(())
@@ -124,12 +124,16 @@ impl PolicyGuardConfig {
         let Some(ref key) = self.admin_key else {
             return Err("HERMES_HTTP_POLICY_EXPORT_REQUIRE_ADMIN is set but HERMES_POLICY_ADMIN_TOKEN (or HERMES_HTTP_POLICY_ADMIN_KEY) is empty");
         };
-        let got = header_policy_admin(headers);
-        if got != Some(key.as_ref()) {
+        if !policy_admin_matches(headers, key.as_ref()) {
             return Err("missing or invalid X-Hermes-Policy-Admin");
         }
         Ok(())
     }
+}
+
+fn policy_admin_matches(headers: &HeaderMap, expected: &str) -> bool {
+    header_policy_admin(headers)
+        .is_some_and(|got| bool::from(got.as_bytes().ct_eq(expected.as_bytes())))
 }
 
 fn header_policy_admin(headers: &HeaderMap) -> Option<&str> {
@@ -168,13 +172,34 @@ impl HttpSecurity {
     }
 }
 
-fn parse_allowed_ips_from_env() -> Option<Vec<IpAddr>> {
-    let raw = std::env::var("HERMES_HTTP_ALLOWED_IPS").ok()?;
-    let ips = parse_allowed_ips(&raw);
+fn parse_allowed_ips_env_value(raw: Option<&str>) -> Option<Vec<IpAddr>> {
+    let raw = raw?;
+    if raw.trim().is_empty() {
+        return None;
+    }
+    for (entry, position) in raw.split(',').map(str::trim).zip(1..) {
+        if !entry.is_empty() && entry.parse::<IpAddr>().is_err() {
+            tracing::warn!(
+                position,
+                "HERMES_HTTP_ALLOWED_IPS entry is not a single IP; ignored"
+            );
+        }
+    }
+    let ips = parse_allowed_ips(raw);
     if ips.is_empty() {
-        None
-    } else {
-        Some(ips)
+        tracing::warn!("HERMES_HTTP_ALLOWED_IPS has no valid IPs; failing closed");
+    }
+    Some(ips)
+}
+
+fn parse_allowed_ips_from_env() -> Option<Vec<IpAddr>> {
+    let raw = std::env::var_os("HERMES_HTTP_ALLOWED_IPS")?;
+    match raw.to_str() {
+        Some(value) => parse_allowed_ips_env_value(Some(value)),
+        None => {
+            tracing::warn!("HERMES_HTTP_ALLOWED_IPS is not Unicode; failing closed");
+            Some(Vec::new())
+        }
     }
 }
 
@@ -185,61 +210,140 @@ pub fn parse_allowed_ips(raw: &str) -> Vec<IpAddr> {
         .collect()
 }
 
+const MAX_TRACKED_KEYS: usize = 16_384;
+const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
+
 #[derive(Clone)]
 pub struct RateLimiter {
-    inner: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
+    inner: Arc<Mutex<LimiterState>>,
     per_minute: u32,
+    max_keys: usize,
+}
+
+#[derive(Default)]
+struct LimiterState {
+    buckets: HashMap<String, Vec<Instant>>,
+    /// No bucket can empty before this instant, even if a tracked client returns.
+    next_expiry: Option<Instant>,
+    /// New clients admitted untracked since the last full-table warning.
+    untracked: u64,
+    last_full_warning: Option<Instant>,
+}
+
+impl LimiterState {
+    /// Count an untracked admission and warn at most once per window, with counts only.
+    fn note_untracked(&mut self, now: Instant, cap: usize) {
+        self.untracked += 1;
+        if self
+            .last_full_warning
+            .is_some_and(|t| now.saturating_duration_since(t) < RATE_LIMIT_WINDOW)
+        {
+            return;
+        }
+        let (tracked, untracked) = (self.buckets.len(), self.untracked);
+        tracing::warn!(
+            tracked,
+            cap,
+            untracked,
+            "rate limiter full; new clients untracked"
+        );
+        self.last_full_warning = Some(now);
+        self.untracked = 0;
+    }
 }
 
 impl RateLimiter {
     pub fn new(per_minute: u32) -> Self {
+        Self::with_max_keys(per_minute, MAX_TRACKED_KEYS)
+    }
+
+    /// Create a rate limiter with an explicit tracked-key cap.
+    pub fn with_max_keys(per_minute: u32, max_keys: usize) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(HashMap::new())),
+            inner: Arc::new(Mutex::new(LimiterState::default())),
             per_minute,
+            max_keys,
         }
     }
 
     pub async fn allow(&self, key: String) -> bool {
+        self.allow_with_clock(key, Instant::now).await
+    }
+
+    #[cfg(test)]
+    async fn allow_at(&self, key: String, now: Instant) -> bool {
+        self.allow_with_clock(key, || now).await
+    }
+
+    async fn allow_with_clock(&self, key: String, clock: impl FnOnce() -> Instant) -> bool {
         if self.per_minute == 0 {
             return true;
         }
         let mut g = self.inner.lock().await;
-        let now = Instant::now();
-        let window = Duration::from_secs(60);
-        let v = g.entry(key).or_default();
-        v.retain(|t| now.duration_since(*t) < window);
-        if v.len() as u32 >= self.per_minute {
-            return false;
+        let now = clock();
+        if let Some(v) = g.buckets.get_mut(&key) {
+            v.retain(|t| now.saturating_duration_since(*t) < RATE_LIMIT_WINDOW);
+            if v.len() as u32 >= self.per_minute {
+                return false;
+            }
+            v.push(now);
+            return true;
         }
-        v.push(now);
+        if g.buckets.len() >= self.max_keys {
+            if g.next_expiry.is_none_or(|expiry| now >= expiry) {
+                prune_expired_buckets(&mut g.buckets, now);
+                g.next_expiry = g
+                    .buckets
+                    .values()
+                    .filter_map(|v| v.last())
+                    .min()
+                    .map(|last| *last + RATE_LIMIT_WINDOW);
+            }
+            if g.buckets.len() >= self.max_keys {
+                // Throttling, not authorisation: a full table must not lock new clients out.
+                g.note_untracked(now, self.max_keys);
+                return true;
+            }
+        }
+        g.buckets.insert(key, vec![now]);
         true
     }
 }
 
-fn client_key(req: &Request<Body>) -> String {
-    req.extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.to_string())
-        .unwrap_or_else(|| "unknown".to_string())
+fn prune_expired_buckets(buckets: &mut HashMap<String, Vec<Instant>>, now: Instant) {
+    buckets.retain(|_, timestamps| {
+        timestamps.retain(|t| now.saturating_duration_since(*t) < RATE_LIMIT_WINDOW);
+        !timestamps.is_empty()
+    });
 }
 
+/// Rate-limit key: the IPv4 address, or the IPv6 /64 so one host cannot rotate addresses.
+fn client_key(req: &Request<Body>) -> String {
+    match client_ip(req) {
+        Some(IpAddr::V6(ip)) => format!(
+            "{}/64",
+            Ipv6Addr::from_bits(ip.to_bits() & (u128::MAX << 64))
+        ),
+        Some(ip) => ip.to_string(),
+        None => "unknown".to_string(),
+    }
+}
+
+/// Socket peer address, with IPv4-mapped IPv6 converted to IPv4.
 fn client_ip(req: &Request<Body>) -> Option<IpAddr> {
     req.extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip())
+        .map(|c| c.0.ip().to_canonical())
 }
 
 fn ip_allowed(security: &HttpSecurity, req: &Request<Body>) -> bool {
     let Some(ref allow) = security.allowed_ips else {
         return true;
     };
-    if allow.is_empty() {
-        return true;
-    }
     let Some(ip) = client_ip(req) else {
         return false;
     };
-    allow.contains(&ip)
+    allow.iter().any(|entry| entry.to_canonical() == ip)
 }
 
 pub async fn request_guard(
@@ -436,3 +540,7 @@ mod tests {
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "security_coverage_gen.rs"]
 mod coverage_gen;
+
+#[cfg(test)]
+#[path = "security_tests.rs"]
+mod security_tests;

@@ -74,6 +74,22 @@ impl AgentLoop {
             .iter()
             .find(|tc| tc.id == result.tool_call_id)
             .map(|tc| {
+                // History stores the text and tool name, but no is_error bit.
+                // Keep an unlabelled failure distinguishable from a skill body.
+                if result.is_error
+                    && is_complete_skill_view(
+                        &tc.id,
+                        &tc.function.name,
+                        &tc.function.arguments,
+                        &result.content,
+                    )
+                {
+                    return Self::named_tool_result_message(
+                        &result.tool_call_id,
+                        &tc.function.name,
+                        format!("Error: {}", result.content),
+                    );
+                }
                 Self::named_tool_result_message(
                     &result.tool_call_id,
                     &tc.function.name,

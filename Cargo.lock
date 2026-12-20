@@ -3102,6 +3102,7 @@ dependencies = [
  "libc",
  "matrix-sdk-crypto",
  "md5",
+ "nix 0.31.3",
  "rand 0.10.4",
  "regex",
  "reqwest 0.13.5",

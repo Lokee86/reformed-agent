@@ -304,10 +304,15 @@ pub fn prune_tool_results(
                 return None;
             }
             let call_id = m.tool_call_id.as_deref().unwrap_or("");
-            let (name, args) = calls
-                .get(call_id)
-                .copied()
-                .unwrap_or((m.name.as_deref().unwrap_or("tool"), ""));
+            let call = calls.get(call_id).copied();
+            // Only a known call's arguments can show the result is the skill
+            // itself rather than a `file_path` read.
+            if call.is_some_and(|(name, args)| {
+                crate::agent_loop::is_complete_skill_view(call_id, name, args, body)
+            }) {
+                return None;
+            }
+            let (name, args) = call.unwrap_or((m.name.as_deref().unwrap_or("tool"), ""));
             let chars = body.chars().count();
             let paging = if chars > PAGED_RESULT_CHARS {
                 "; read it in parts with offset and limit"

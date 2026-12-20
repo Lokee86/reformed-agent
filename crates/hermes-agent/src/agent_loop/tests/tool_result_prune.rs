@@ -1,6 +1,9 @@
+/// Records each prompt and answers "done", after first asking for
+/// `first_calls` when set.
 #[derive(Default)]
 struct PromptRecorder {
     seen: Mutex<Vec<Vec<Message>>>,
+    first_calls: Mutex<Option<Vec<hermes_core::ToolCall>>>,
 }
 
 #[async_trait::async_trait]
@@ -15,8 +18,13 @@ impl LlmProvider for PromptRecorder {
         _extra_body: Option<&serde_json::Value>,
     ) -> Result<hermes_core::LlmResponse, AgentError> {
         self.seen.lock().expect("seen lock").push(messages.to_vec());
+        let mut message = Message::assistant("done");
+        if let Some(calls) = self.first_calls.lock().expect("calls lock").take() {
+            message = Message::assistant("");
+            message.tool_calls = Some(calls);
+        }
         Ok(hermes_core::LlmResponse {
-            message: Message::assistant("done"),
+            message,
             usage: None,
             model: "dummy".into(),
             finish_reason: Some("stop".into()),

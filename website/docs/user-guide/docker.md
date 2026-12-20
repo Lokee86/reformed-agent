@@ -44,6 +44,8 @@ docker run -d \
 
 Port 8642 exposes the gateway's [OpenAI-compatible API server](./features/api-server.md) and health endpoint. It's optional if you only use chat platforms (Telegram, Discord, etc.), but required if you want the dashboard or external tools to reach the gateway.
 
+Without `API_SERVER_KEY`, the API server on Linux answers only clients running as the same user as the gateway ([details](./features/api-server.md#without-api_server_key)). With `--network host`, that means host tools must run as `HERMES_UID` (the local image's default is 10000; the release image always runs as 10000 unless you pass `--user`). Anything else, including `/health` checks from another user or root, gets `403 Forbidden`. To reach the gateway from another user, set `API_SERVER_KEY` and send it as `Authorization: Bearer <key>`. A container health check or `docker exec ... curl` runs as the image's user (root for the locally built image), so it must send the key too, for example `curl -fsS -H "Authorization: Bearer $API_SERVER_KEY" http://127.0.0.1:8642/health`.
+
 Note: the API server is gated on `API_SERVER_ENABLED=true`. To expose it beyond `127.0.0.1` inside the container, also set `API_SERVER_HOST=0.0.0.0` and an `API_SERVER_KEY` (minimum 8 characters — generate one with `openssl rand -hex 32`). Example:
 
 ```sh

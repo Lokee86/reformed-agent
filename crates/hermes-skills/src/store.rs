@@ -1,10 +1,9 @@
 //! Local skill storage: the `SkillStore` trait and `FileSkillStore` implementation.
 
 use std::collections::HashSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 use tokio::fs;
 use tracing::{debug, instrument};
 
@@ -18,7 +17,17 @@ use crate::admission::{
 use crate::guard::SkillGuard;
 use crate::skill::SkillError;
 
-pub const MAX_SKILL_NAME_LENGTH: usize = 128;
+mod frontmatter;
+#[cfg(test)]
+mod security_tests;
+
+pub use frontmatter::MAX_SKILL_NAME_LENGTH;
+use frontmatter::{
+    contained_skill_file, parse_skill_file, read_skill_file_bounded, render_skill_file,
+    run_blocking_io, validate_new_segment, validate_segment, write_skill_file_no_follow,
+    SkillFrontmatter,
+};
+pub(crate) use frontmatter::{read_regular_file_bounded_no_follow, MAX_SKILL_META_BYTES};
 
 // ---------------------------------------------------------------------------
 // SkillStore trait
@@ -38,22 +47,6 @@ pub trait SkillStore: Send + Sync {
 
     /// Delete a skill by name. Succeeds even if the skill didn't exist.
     async fn delete(&self, name: &str) -> Result<(), SkillError>;
-}
-
-// ---------------------------------------------------------------------------
-// YAML frontmatter
-// ---------------------------------------------------------------------------
-
-/// The frontmatter we write into / parse from `SKILL.md`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-struct SkillFrontmatter {
-    name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    category: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    version: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -118,13 +111,11 @@ impl FileSkillStore {
                     .await
                     .map(Some);
             }
-            let Some(real) = Self::contained_skill_file(&dir, &root).await? else {
+            let Some(real) = contained_skill_file(&dir, &root).await? else {
                 continue;
             };
-            let raw = fs::read_to_string(&real)
-                .await
-                .map_err(|e| SkillError::Io(e.to_string()))?;
-            let (fm, content) = Self::parse_skill_file(&raw)?;
+            let raw = read_skill_file_bounded(&real).await?;
+            let (fm, content) = parse_skill_file(&raw)?;
             let skill = Skill {
                 name: fm.name,
                 content,
@@ -168,7 +159,7 @@ impl FileSkillStore {
         })?;
         let raw = std::str::from_utf8(raw_bytes)
             .map_err(|e| SkillError::Io(format!("SKILL.md is not valid UTF-8: {e}")))?;
-        let (fm, content) = Self::parse_skill_file(raw)?;
+        let (fm, content) = parse_skill_file(raw)?;
         let requested_id = canonicalize_skill_id(requested_name)
             .map_err(|e| SkillError::GuardViolation(e.to_string()))?;
         let frontmatter_id = canonicalize_skill_id(&fm.name)
@@ -230,86 +221,15 @@ impl FileSkillStore {
             .unwrap_or_else(|| PathBuf::from(".hermes/skills"))
     }
 
-    /// Validate a skill path segment (`name` / `category`) to prevent path traversal.
-    fn validate_segment(value: &str, field: &str, new_folder: bool) -> Result<String, SkillError> {
-        let trimmed = value.trim();
-        if trimmed.is_empty() {
-            return Err(SkillError::GuardViolation(format!(
-                "Invalid skill {field}: value must be non-empty"
-            )));
-        }
-        if trimmed.len() > MAX_SKILL_NAME_LENGTH {
-            return Err(SkillError::GuardViolation(format!(
-                "Invalid skill {field}: value exceeds {MAX_SKILL_NAME_LENGTH} chars"
-            )));
-        }
-
-        let path = Path::new(trimmed);
-        let mut comps = path.components();
-        let segment = match (comps.next(), comps.next()) {
-            (Some(Component::Normal(seg)), None) => seg.to_string_lossy().to_string(),
-            _ => {
-                return Err(SkillError::GuardViolation(format!(
-                    "Invalid skill {field}: path traversal or separators are not allowed"
-                )))
-            }
-        };
-
-        if segment.starts_with('.') {
-            return Err(SkillError::GuardViolation(format!(
-                "Invalid skill {field}: hidden path segments are not allowed"
-            )));
-        }
-        if segment.starts_with('-') {
-            return Err(SkillError::GuardViolation(format!(
-                "Invalid skill {field}: leading '-' is not allowed"
-            )));
-        }
-        if !segment
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
-        {
-            return Err(SkillError::GuardViolation(format!(
-                "Invalid skill {field}: use lowercase letters, digits, '-', '_' or '.'"
-            )));
-        }
-        // Windows drops trailing dots. Elsewhere, retain exact lookup of old folders.
-        if (new_folder || cfg!(windows)) && segment.ends_with('.') {
-            return Err(SkillError::GuardViolation(format!(
-                "Invalid skill {field}: trailing '.' is not allowed"
-            )));
-        }
-        Ok(segment)
-    }
-
-    /// Validate a segment for a new skill folder. Beyond `validate_segment`, it
-    /// refuses names Windows opens as a device. Lookups keep `validate_segment`,
-    /// so a skill saved under such a name before this check still loads and
-    /// deletes.
-    fn validate_new_segment(value: &str, field: &str) -> Result<String, SkillError> {
-        let segment = Self::validate_segment(value, field, true)?;
-        let base = segment.split('.').next().unwrap_or_default();
-        if matches!(base, "con" | "prn" | "aux" | "nul")
-            || (base.len() == 4
-                && (base.starts_with("com") || base.starts_with("lpt"))
-                && base.as_bytes()[3].is_ascii_digit())
-        {
-            return Err(SkillError::GuardViolation(format!(
-                "Invalid skill {field}: {base} is a reserved Windows device name"
-            )));
-        }
-        Ok(segment)
-    }
-
     fn is_hidden_name(name: &str) -> bool {
         name.starts_with('.')
     }
 
     /// Compute the directory path for a given skill name and optional category.
     fn skill_dir(&self, name: &str, category: Option<&str>) -> Result<PathBuf, SkillError> {
-        let safe_name = Self::validate_new_segment(name, "name")?;
+        let safe_name = validate_new_segment(name, "name")?;
         let safe_category = category
-            .map(|c| Self::validate_new_segment(c, "category"))
+            .map(|c| validate_new_segment(c, "category"))
             .transpose()?;
         Ok(match safe_category {
             Some(cat) => self.skills_dir.join(cat).join(safe_name),
@@ -365,48 +285,13 @@ impl FileSkillStore {
         }
         Ok(())
     }
-
-    /// Write a `SKILL.md` file with frontmatter + content.
-    fn render_skill_file(fm: &SkillFrontmatter, content: &str) -> String {
-        let yaml = serde_yaml::to_string(fm).unwrap_or_default();
-        // serde_yaml adds a leading "---\n" we need to strip the first line
-        // and add our own delimiters.
-        let yaml_body = yaml.trim_start_matches("---\n").trim_end();
-        format!("---\n{}\n---\n{}", yaml_body, content)
-    }
-
-    /// Parse a `SKILL.md` file, extracting frontmatter and body.
-    fn parse_skill_file(raw: &str) -> Result<(SkillFrontmatter, String), SkillError> {
-        // We expect the file to start with "---\n" and end the frontmatter
-        // with another "---\n".
-        if !raw.starts_with("---") {
-            return Err(SkillError::Parse(
-                "Skill file must start with YAML frontmatter".to_string(),
-            ));
-        }
-
-        let rest = &raw[3..]; // skip first "---"
-                              // Find the closing "---"
-        let end = rest
-            .find("\n---")
-            .ok_or_else(|| SkillError::Parse("Missing closing --- in frontmatter".to_string()))?;
-
-        let yaml_str = &rest[..end];
-        let body_start = end + 4; // skip "\n---"
-        let body = rest[body_start..].trim_start_matches('\n').to_string();
-
-        let fm: SkillFrontmatter =
-            serde_yaml::from_str(yaml_str).map_err(|e| SkillError::Parse(e.to_string()))?;
-
-        Ok((fm, body))
-    }
 }
 
 #[async_trait]
 impl SkillStore for FileSkillStore {
     #[instrument(skip(self, skill), fields(name = %skill.name))]
     async fn save(&self, skill: &Skill) -> Result<(), SkillError> {
-        let safe_name = Self::validate_new_segment(&skill.name, "name")?;
+        let safe_name = validate_new_segment(&skill.name, "name")?;
         let root = self.canonical_root().await?;
         let _mutation_lock = crate::proposals::acquire_skill_mutation_lock(&root, &safe_name)
             .map_err(|e| SkillError::Io(e.to_string()))?;
@@ -425,13 +310,15 @@ impl SkillStore for FileSkillStore {
             version: Some(crate::version::compute_version(&skill.content)),
         };
 
-        let content = Self::render_skill_file(&fm, &skill.content);
+        let content = render_skill_file(&fm, &skill.content);
         let path = dir.join("SKILL.md");
 
         debug!("Writing skill file: {}", path.display());
-        fs::write(&path, content)
-            .await
-            .map_err(|e| SkillError::Io(e.to_string()))?;
+        let bytes = content.into_bytes();
+        run_blocking_io("skill write worker failed", move || {
+            write_skill_file_no_follow(&path, &bytes)
+        })
+        .await?;
 
         Ok(())
     }
@@ -471,7 +358,7 @@ impl FileSkillStore {
         F: Fn(PathBuf) -> Fut,
         Fut: std::future::Future<Output = std::io::Result<PathBuf>>,
     {
-        let safe_name = Self::validate_segment(name, "name", false)?;
+        let safe_name = validate_segment(name, "name", false)?;
         let root = self.canonical_root().await?;
         let _mutation_lock = crate::proposals::acquire_skill_mutation_lock(&root, &safe_name)
             .map_err(|e| SkillError::Io(e.to_string()))?;
@@ -500,38 +387,11 @@ impl FileSkillStore {
         // Idempotent: deleting a non-existent skill is fine.
         Ok(())
     }
-    /// The real path of `dir/SKILL.md` when it resolves inside its boundary:
-    /// the link target when the skill folder `dir` is itself a symlink or
-    /// junction (std reports a junction as a symlink), otherwise the
-    /// canonical skills root. `None` when it escapes.
-    async fn contained_skill_file(dir: &Path, root: &Path) -> Result<Option<PathBuf>, SkillError> {
-        let is_link = fs::symlink_metadata(dir)
-            .await
-            .map_err(|e| SkillError::Io(e.to_string()))?
-            .file_type()
-            .is_symlink();
-        let boundary = if is_link {
-            fs::canonicalize(dir)
-                .await
-                .map_err(|e| SkillError::Io(e.to_string()))?
-        } else {
-            root.to_path_buf()
-        };
-        let real = fs::canonicalize(dir.join("SKILL.md"))
-            .await
-            .map_err(|e| SkillError::Io(e.to_string()))?;
-        if !real.starts_with(&boundary) {
-            let dir_display = dir.display();
-            tracing::warn!("Skipping skill file outside its boundary: {dir_display}");
-            return Ok(None);
-        }
-        Ok(Some(real))
-    }
 
     /// Build a list of candidate directories where a skill named `name`
     /// might live (root + any category subdirectory).
     async fn candidate_dirs(&self, name: &str) -> Result<Vec<PathBuf>, SkillError> {
-        let safe_name = Self::validate_segment(name, "name", false)?;
+        let safe_name = validate_segment(name, "name", false)?;
         let root = self.canonical_root().await?;
         let mut dirs = vec![self.skills_dir.join(&safe_name)];
 
@@ -643,14 +503,11 @@ impl FileSkillStore {
 
                 let skill_file = path.join("SKILL.md");
                 if fs::try_exists(&skill_file).await.unwrap_or(false) {
-                    let Some(real) = Self::contained_skill_file(&path, &root).await? else {
+                    let Some(real) = contained_skill_file(&path, &root).await? else {
                         continue;
                     };
-                    let raw = fs::read_to_string(&real)
-                        .await
-                        .map_err(|e| SkillError::Io(e.to_string()))?;
-
-                    match Self::parse_skill_file(&raw) {
+                    let read = read_skill_file_bounded(&real).await;
+                    match read.and_then(|raw| parse_skill_file(&raw)) {
                         Ok((fm, _)) => {
                             // Derive category from the parent path relative to skills
                             // root; a linked skill outside the root takes it from the
@@ -679,7 +536,7 @@ impl FileSkillStore {
                             });
                         }
                         Err(e) => {
-                            tracing::warn!("Failed to parse {}: {}", skill_file.display(), e);
+                            tracing::warn!("Skipping {}: {}", skill_file.display(), e);
                         }
                     }
                 } else if in_root {
@@ -712,9 +569,9 @@ mod tests {
             version: Some("0.1.0".to_string()),
         };
         let content = "# My Skill\nDo the thing.";
-        let rendered = FileSkillStore::render_skill_file(&fm, content);
+        let rendered = render_skill_file(&fm, content);
 
-        let (parsed_fm, parsed_body) = FileSkillStore::parse_skill_file(&rendered).unwrap();
+        let (parsed_fm, parsed_body) = parse_skill_file(&rendered).expect("parse frontmatter");
         assert_eq!(parsed_fm.name, "my-skill");
         assert_eq!(parsed_fm.category, Some("general".to_string()));
         assert_eq!(parsed_fm.description, Some("A test skill".to_string()));
@@ -820,7 +677,7 @@ mod tests {
             store.load("garden-plan").await,
             Err(SkillError::Io(_))
         ));
-        assert!(matches!(store.list().await, Err(SkillError::Io(_))));
+        assert!(store.list().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -906,7 +763,7 @@ mod tests {
             (overlong.as_str(), "value exceeds"),
             ("skill.", "trailing '.' is not allowed"),
         ] {
-            let result = FileSkillStore::validate_segment(name, "name", true);
+            let result = validate_segment(name, "name", true);
             assert!(
                 matches!(result, Err(SkillError::GuardViolation(message)) if message.contains(expected)),
                 "expected {expected:?} for {name:?}"
@@ -1015,7 +872,7 @@ mod tests {
             description: None,
             version: Some("0.1.0".to_string()),
         };
-        let hidden_content = FileSkillStore::render_skill_file(&fm, "# Secret");
+        let hidden_content = render_skill_file(&fm, "# Secret");
         fs::write(hidden_skill_dir.join("SKILL.md"), hidden_content)
             .await
             .unwrap();
@@ -1047,7 +904,7 @@ mod tests {
         };
         fs::write(
             real_skill_dir.join("SKILL.md"),
-            FileSkillStore::render_skill_file(&fm, "# Linked Skill\nBody"),
+            render_skill_file(&fm, "# Linked Skill\nBody"),
         )
         .await
         .unwrap();
@@ -1090,7 +947,7 @@ mod tests {
         };
         fs::write(
             dir.join("SKILL.md"),
-            FileSkillStore::render_skill_file(&fm, "# Linked\nBody"),
+            render_skill_file(&fm, "# Linked\nBody"),
         )
         .await
         .unwrap();
@@ -1274,7 +1131,7 @@ mod tests {
             store.load("bad-encoding").await,
             Err(SkillError::Io(_))
         ));
-        assert!(matches!(store.list().await, Err(SkillError::Io(_))));
+        assert!(store.list().await.unwrap().is_empty());
         assert_eq!(fs::read(&path).await.unwrap(), bytes);
     }
 

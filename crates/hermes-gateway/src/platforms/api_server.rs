@@ -5,7 +5,7 @@
 //! interact with the Hermes Agent gateway.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +26,12 @@ use hermes_tools::{ToolRegistry, ToolsetManager};
 
 use crate::adapter::BasePlatformAdapter;
 
+mod peer_owner;
+
+use peer_owner::validate_bind_auth_token;
+#[cfg(test)]
+use peer_owner::{is_network_accessible, is_network_accessible_with_lookup};
+
 // ---------------------------------------------------------------------------
 // Configuration
 // ---------------------------------------------------------------------------
@@ -45,94 +51,6 @@ fn default_host() -> String {
 }
 fn default_port() -> u16 {
     8090
-}
-
-fn ip_is_network_accessible(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => !v4.is_loopback(),
-        IpAddr::V6(v6) => {
-            if v6.is_loopback() {
-                return false;
-            }
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return !mapped.is_loopback();
-            }
-            true
-        }
-    }
-}
-
-fn is_network_accessible_with_lookup<F>(host: &str, lookup: F) -> bool
-where
-    F: Fn(&str) -> std::io::Result<Vec<IpAddr>>,
-{
-    let trimmed = host.trim();
-    let candidate = trimmed
-        .strip_prefix('[')
-        .and_then(|v| v.strip_suffix(']'))
-        .unwrap_or(trimmed);
-    if candidate.is_empty() {
-        return true;
-    }
-
-    if let Ok(ip) = candidate.parse::<IpAddr>() {
-        return ip_is_network_accessible(ip);
-    }
-
-    match lookup(candidate) {
-        Ok(ips) => {
-            if ips.is_empty() {
-                return true;
-            }
-            ips.into_iter().any(ip_is_network_accessible)
-        }
-        Err(_) => true,
-    }
-}
-
-fn is_network_accessible(host: &str) -> bool {
-    is_network_accessible_with_lookup(host, |candidate| {
-        (candidate, 0_u16)
-            .to_socket_addrs()
-            .map(|iter| iter.map(|addr| addr.ip()).collect())
-    })
-}
-
-const MIN_NETWORK_AUTH_TOKEN_LEN: usize = 32;
-const MAX_NETWORK_AUTH_TOKEN_LEN: usize = 512;
-
-fn validate_bind_auth_token(host: &str, auth_token: Option<&str>) -> Result<(), String> {
-    let raw = auth_token.unwrap_or_default();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return if is_network_accessible(host) {
-            Err(format!(
-                "Refusing to bind API server to '{host}' without auth token. Set api_server.auth_token (or API_SERVER_KEY) or bind to loopback."
-            ))
-        } else {
-            Ok(())
-        };
-    }
-    if trimmed
-        .bytes()
-        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-    {
-        return Err(
-            "API server auth token must not contain control characters or embedded whitespace."
-                .to_string(),
-        );
-    }
-    if trimmed.len() > MAX_NETWORK_AUTH_TOKEN_LEN {
-        return Err(format!(
-            "API server auth token exceeds maximum length of {MAX_NETWORK_AUTH_TOKEN_LEN} bytes."
-        ));
-    }
-    if is_network_accessible(host) && trimmed.len() < MIN_NETWORK_AUTH_TOKEN_LEN {
-        return Err(format!(
-            "Refusing to bind API server to '{host}' with an auth token shorter than {MIN_NETWORK_AUTH_TOKEN_LEN} bytes."
-        ));
-    }
-    Ok(())
 }
 
 impl Default for ApiServerConfig {
@@ -800,6 +718,45 @@ fn log_connection_result(
     }
 }
 
+async fn serve_accepted_connection_with<F, Fut>(
+    mut stream: tokio::net::TcpStream,
+    peer: SocketAddr,
+    runtime: ApiServerRuntime,
+    verify_peer: F,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    F: FnOnce(SocketAddr, SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = Result<(), peer_owner::PeerOwnerError>>,
+{
+    if peer_owner::requires_loopback_peer_check(runtime.auth_token.as_deref()) {
+        let local_addr = stream.local_addr()?;
+        let peer_check = match peer_owner::check_loopback_addresses(local_addr, peer) {
+            Ok(()) => verify_peer(local_addr, peer).await,
+            Err(err) => Err(err),
+        };
+        if let Err(err) = peer_check {
+            warn!(peer = %peer, error = %err, "Refusing unauthenticated API peer");
+            peer_owner::write_peer_forbidden(&mut stream).await;
+            return Ok(());
+        }
+    }
+    handle_connection(stream, peer, runtime).await
+}
+
+async fn serve_accepted_connection(
+    stream: tokio::net::TcpStream,
+    peer: SocketAddr,
+    runtime: ApiServerRuntime,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    serve_accepted_connection_with(
+        stream,
+        peer,
+        runtime,
+        peer_owner::verify_loopback_peer_owner,
+    )
+    .await
+}
+
 fn handle_api_accept_result(
     accept: std::io::Result<(tokio::net::TcpStream, SocketAddr)>,
     runtime: &ApiServerRuntime,
@@ -808,7 +765,8 @@ fn handle_api_accept_result(
         Ok((stream, peer)) => {
             let runtime = runtime.clone();
             tokio::spawn(async move {
-                log_connection_result(peer, handle_connection(stream, peer, runtime).await);
+                let res = serve_accepted_connection(stream, peer, runtime).await;
+                log_connection_result(peer, res);
             });
         }
         Err(e) => {
@@ -1335,6 +1293,10 @@ fn map_cron_fire_result(
 include!("api_server/http_runtime.rs");
 include!("api_server/http_runtime_handlers.rs");
 
+#[cfg(test)]
+mod peer_owner_refusal_tests;
+#[cfg(test)]
+mod peer_owner_tests;
 #[cfg(test)]
 mod tests;
 

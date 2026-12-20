@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::adapter::{BenchmarkAdapter, TaskSpec};
-use crate::error::{EvalError, EvalResult};
+use crate::error::EvalError;
 use crate::result::{AggregateMetrics, RunRecord, TaskResult, TaskStatus};
 use crate::verifier::VerificationOutcome;
 
@@ -50,7 +50,7 @@ impl Default for RunnerConfig {
 /// Drives a single task: produce an agent final state blob for verification.
 #[async_trait]
 pub trait TaskRollout: Send + Sync {
-    async fn execute(&self, task: &TaskSpec) -> EvalResult<serde_json::Value>;
+    async fn execute(&self, task: &TaskSpec) -> Result<serde_json::Value, EvalError>;
 }
 
 /// Benchmark runner.
@@ -66,7 +66,7 @@ impl Runner {
     /// Run all (filtered) tasks: rollout → verify → optional post-process, then aggregate.
     ///
     /// `adapter` and `rollout` are wrapped in [`Arc`] to allow concurrent task execution.
-    pub async fn run<A, R>(&self, adapter: Arc<A>, rollout: Arc<R>) -> EvalResult<RunRecord>
+    pub async fn run<A, R>(&self, adapter: Arc<A>, rollout: Arc<R>) -> Result<RunRecord, EvalError>
     where
         A: BenchmarkAdapter + Send + Sync + 'static,
         R: TaskRollout + Send + Sync + 'static,
@@ -229,7 +229,7 @@ fn apply_task_filters(tasks: &mut Vec<TaskSpec>, max_tasks: Option<u32>, filter:
     }
 }
 
-fn aggregate_metrics(tasks: &[TaskResult]) -> EvalResult<AggregateMetrics> {
+fn aggregate_metrics(tasks: &[TaskResult]) -> Result<AggregateMetrics, EvalError> {
     let total = tasks.len() as u32;
     let mut passed = 0u32;
     let mut failed = 0u32;

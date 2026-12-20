@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::skill::SkillError;
+use crate::store::{read_regular_file_bounded_no_follow, MAX_SKILL_META_BYTES};
+
+#[cfg(test)]
+mod security_tests;
 
 pub const STATE_ACTIVE: &str = "active";
 pub const STATE_STALE: &str = "stale";
@@ -131,12 +135,41 @@ fn acquire_usage_lock_with_timeout(
     }
 }
 
-pub fn load_usage(skills_dir: &Path) -> BTreeMap<String, SkillUsageRecord> {
+fn missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// The usage sidecar's real path, `None` when it is missing: `.usage.json`,
+/// or the target of a link that stays inside the skills folder. A link that
+/// leaves the folder, or dangles, is an error.
+fn usage_target(skills_dir: &Path) -> Result<Option<PathBuf>, SkillError> {
     let path = usage_file(skills_dir);
-    let Ok(raw) = fs::read_to_string(path) else {
-        return BTreeMap::new();
+    if missing(&path) {
+        return Ok(None);
+    }
+    let real = fs::canonicalize(&path)?;
+    if !real.starts_with(fs::canonicalize(skills_dir)?) {
+        return Err(SkillError::GuardViolation(format!(
+            "usage sidecar links outside the skills folder: {}",
+            path.display()
+        )));
+    }
+    Ok(Some(real))
+}
+
+/// Only a missing sidecar reads as empty. One that exists but cannot be read
+/// or parsed is an error, so an update cannot overwrite its records.
+fn read_usage(skills_dir: &Path) -> Result<BTreeMap<String, SkillUsageRecord>, SkillError> {
+    let Some(path) = usage_target(skills_dir)? else {
+        return Ok(BTreeMap::new());
     };
-    serde_json::from_str::<BTreeMap<String, SkillUsageRecord>>(&raw).unwrap_or_default()
+    let raw = read_regular_file_bounded_no_follow(&path, MAX_SKILL_META_BYTES)?;
+    serde_json::from_str(&raw)
+        .map_err(|e| SkillError::Parse(format!("Failed to parse usage sidecar: {e}")))
+}
+
+pub fn load_usage(skills_dir: &Path) -> BTreeMap<String, SkillUsageRecord> {
+    read_usage(skills_dir).unwrap_or_default()
 }
 
 pub fn save_usage(
@@ -144,9 +177,24 @@ pub fn save_usage(
     usage: &BTreeMap<String, SkillUsageRecord>,
 ) -> Result<(), SkillError> {
     fs::create_dir_all(skills_dir)?;
+    let body = encode_usage(usage)?;
+    write_usage(skills_dir, &body)
+}
+
+fn encode_usage(usage: &BTreeMap<String, SkillUsageRecord>) -> Result<String, SkillError> {
     let body = serde_json::to_string_pretty(usage)
         .map_err(|e| SkillError::Parse(format!("Failed to encode usage sidecar: {e}")))?;
-    hermes_config::atomic_write_bytes(&usage_file(skills_dir), body.as_bytes())
+    if body.len() > MAX_SKILL_META_BYTES {
+        return Err(SkillError::GuardViolation(
+            "Usage sidecar exceeds the 1 MiB read limit".into(),
+        ));
+    }
+    Ok(body)
+}
+
+fn write_usage(skills_dir: &Path, body: &str) -> Result<(), SkillError> {
+    let path = usage_target(skills_dir)?.unwrap_or_else(|| usage_file(skills_dir));
+    hermes_config::atomic_write_bytes_no_follow(&path, body.as_bytes(), None)
         .map_err(|e| SkillError::Io(e.to_string()))
 }
 
@@ -159,7 +207,7 @@ where
         return Ok(());
     }
     let _lock = acquire_usage_lock(skills_dir)?;
-    let mut usage = load_usage(skills_dir);
+    let mut usage = read_usage(skills_dir)?;
     let rec = usage.entry(name.to_string()).or_default();
     f(rec);
     save_usage(skills_dir, &usage)
@@ -203,14 +251,31 @@ pub fn set_state(skills_dir: &Path, skill_name: &str, state: &str) -> Result<(),
     if !matches!(state, STATE_ACTIVE | STATE_STALE | STATE_ARCHIVED) {
         return Ok(());
     }
-    mutate_usage(skills_dir, skill_name, |rec| {
-        rec.state = state.to_string();
-        rec.archived_at = if state == STATE_ARCHIVED {
-            Some(now_iso())
-        } else {
-            None
-        };
-    })
+    mutate_usage(skills_dir, skill_name, |rec| update_state(rec, state))
+}
+
+fn update_state(rec: &mut SkillUsageRecord, state: &str) {
+    rec.state = state.to_string();
+    rec.archived_at = (state == STATE_ARCHIVED).then(now_iso);
+}
+
+fn move_skill(
+    skills_dir: &Path,
+    name: &str,
+    src: &Path,
+    dest: &Path,
+    state: &str,
+) -> Result<(), SkillError> {
+    let _lock = acquire_usage_lock(skills_dir)?;
+    let mut usage = read_usage(skills_dir)?;
+    update_state(usage.entry(name.to_string()).or_default(), state);
+    let body = encode_usage(&usage)?;
+    fs::rename(src, dest)?;
+    if let Err(err) = write_usage(skills_dir, &body) {
+        fs::rename(dest, src)?;
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub fn set_pinned(skills_dir: &Path, skill_name: &str, pinned: bool) -> Result<(), SkillError> {
@@ -225,13 +290,13 @@ pub fn forget(skills_dir: &Path, skill_name: &str) -> Result<(), SkillError> {
         return Ok(());
     }
     let _lock = acquire_usage_lock(skills_dir)?;
-    let mut usage = load_usage(skills_dir);
+    let mut usage = read_usage(skills_dir)?;
     usage.remove(name);
     save_usage(skills_dir, &usage)
 }
 
 pub(crate) fn read_skill_name_from_file(path: &Path, fallback: &str) -> String {
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Ok(raw) = read_regular_file_bounded_no_follow(path, MAX_SKILL_META_BYTES) else {
         return fallback.to_string();
     };
     let trimmed = raw.trim_start();
@@ -262,18 +327,25 @@ pub(crate) fn read_skill_name_from_dir(skill_dir: &Path) -> String {
     read_skill_name_from_file(&skill_dir.join("SKILL.md"), fallback)
 }
 
-fn bundled_skill_names(skills_dir: &Path) -> BTreeSet<String> {
+/// A protection manifest's text, empty when it is missing. `None` when it
+/// exists but cannot be read, which protects every skill.
+fn read_manifest(path: &Path) -> Option<String> {
+    if missing(path) {
+        return Some(String::new());
+    }
+    read_regular_file_bounded_no_follow(path, MAX_SKILL_META_BYTES).ok()
+}
+
+fn bundled_skill_names(skills_dir: &Path) -> Option<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    let Ok(raw) = fs::read_to_string(skills_dir.join(".bundled_manifest")) else {
-        return names;
-    };
+    let raw = read_manifest(&skills_dir.join(".bundled_manifest"))?;
     for line in raw.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let name = line.split_once(':').map(|(name, _)| name).unwrap_or(line);
         if !name.trim().is_empty() {
             names.insert(name.trim().to_string());
         }
     }
-    names
+    Some(names)
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,13 +377,14 @@ struct HubInstalledEntry {
     _rest: BTreeMap<String, Value>,
 }
 
-fn hub_installed_names(skills_dir: &Path) -> BTreeSet<String> {
+fn hub_installed_names(skills_dir: &Path) -> Option<BTreeSet<String>> {
     let mut names = BTreeSet::new();
-    let Ok(raw) = fs::read_to_string(skills_dir.join(".hub").join("lock.json")) else {
-        return names;
-    };
+    if missing(skills_dir) {
+        return Some(names);
+    }
+    let raw = read_manifest(&hermes_config::join_confined(skills_dir, ".hub/lock.json")?)?;
     let Ok(lock) = serde_json::from_str::<HubLock>(&raw) else {
-        return names;
+        return Some(names);
     };
     let entries: Vec<(Option<String>, HubInstalledEntry)> = match lock.installed {
         HubInstalledCollection::Vec(entries) => {
@@ -330,17 +403,40 @@ fn hub_installed_names(skills_dir: &Path) -> BTreeSet<String> {
             names.insert(entry.name.trim().to_string());
         }
         if !entry.install_path.trim().is_empty() {
-            let path = Path::new(entry.install_path.trim());
-            if let Some(base) = path.file_name().and_then(|v| v.to_str()) {
+            let install_path = entry.install_path.trim();
+            let Some(skill_dir) = hub_skill_dir(skills_dir, install_path) else {
+                continue;
+            };
+            if let Some(alias) = Path::new(install_path).file_name().and_then(|v| v.to_str()) {
+                names.insert(alias.to_string());
+            }
+            if let Some(base) = skill_dir.file_name().and_then(|v| v.to_str()) {
                 names.insert(base.to_string());
             }
-            let skill_dir = skills_dir.join(path);
             if skill_dir.join("SKILL.md").exists() {
                 names.insert(read_skill_name_from_dir(&skill_dir));
             }
         }
     }
-    names
+    Some(names)
+}
+
+fn hub_skill_dir(skills_dir: &Path, install_path: &str) -> Option<PathBuf> {
+    if let Some(path) = hermes_config::join_confined(skills_dir, install_path) {
+        return Some(path);
+    }
+    // A linked install is supported only when its resolved directory stays under the root.
+    let relative = Path::new(install_path);
+    if !relative
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let root = fs::canonicalize(skills_dir).ok()?;
+    let real = fs::canonicalize(root.join(relative)).ok()?;
+    let target = real.strip_prefix(&root).ok()?.to_str()?;
+    hermes_config::join_confined(&root, target)
 }
 
 pub fn is_protected_skill(skills_dir: &Path, skill_name: &str) -> bool {
@@ -348,7 +444,9 @@ pub fn is_protected_skill(skills_dir: &Path, skill_name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
-    bundled_skill_names(skills_dir).contains(name) || hub_installed_names(skills_dir).contains(name)
+    let names_it = |names: BTreeSet<String>| names.contains(name);
+    bundled_skill_names(skills_dir).is_none_or(names_it)
+        || hub_installed_names(skills_dir).is_none_or(names_it)
 }
 
 pub fn is_agent_created(skills_dir: &Path, skill_name: &str) -> bool {
@@ -453,8 +551,7 @@ pub fn archive_skill(skills_dir: &Path, skill_name: &str) -> Result<(bool, Strin
             jiff::Timestamp::now().strftime("%Y%m%d%H%M%S")
         ));
     }
-    fs::rename(&src, &dest)?;
-    set_state(skills_dir, name, STATE_ARCHIVED)?;
+    move_skill(skills_dir, name, &src, &dest, STATE_ARCHIVED)?;
     Ok((true, format!("Skill '{name}' archived.")))
 }
 
@@ -502,8 +599,7 @@ pub fn restore_skill(skills_dir: &Path, skill_name: &str) -> Result<(bool, Strin
         return Ok((false, format!("Archived skill '{name}' not found.")));
     };
     let dest = skills_dir.join(name);
-    fs::rename(&src, &dest)?;
-    set_state(skills_dir, name, STATE_ACTIVE)?;
+    move_skill(skills_dir, name, &src, &dest, STATE_ACTIVE)?;
     Ok((true, format!("Skill '{name}' restored.")))
 }
 
@@ -523,25 +619,6 @@ mod tests {
         )
         .unwrap();
         dir
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn save_usage_through_a_symlink_keeps_the_link() {
-        let dir = tempdir().unwrap();
-        let skills = dir.path().join("skills");
-        fs::create_dir_all(&skills).unwrap();
-        let real = dir.path().join("dotfiles").join("usage.json");
-        fs::create_dir_all(real.parent().unwrap()).unwrap();
-        let link = usage_file(&skills);
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let mut data = BTreeMap::new();
-        data.insert("skill-a".to_string(), SkillUsageRecord::default());
-
-        save_usage(&skills, &data).unwrap();
-
-        assert!(link.is_symlink(), "the usage link was replaced");
-        assert!(fs::read_to_string(&real).unwrap().contains("skill-a"));
     }
 
     #[test]
@@ -688,27 +765,6 @@ mod tests {
         assert!(!archive_skill(skills, "catalogue-notes").unwrap().0);
         assert!(skill.join("SKILL.md").is_file());
         assert!(!skills.join(".archive").exists());
-    }
-
-    #[test]
-    fn skill_name_uses_the_directory_when_frontmatter_cannot_name_it() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("SKILL.md");
-        let fallback = "garden-notes";
-        assert_eq!(read_skill_name_from_file(&path, fallback), fallback);
-
-        for raw in [
-            "# Garden notes\n",
-            "---\nname: garden\n",
-            "---\nname: [\n---\n",
-            "---\nname: '  '\n---\n",
-        ] {
-            fs::write(&path, raw).unwrap();
-            assert_eq!(read_skill_name_from_file(&path, fallback), fallback);
-        }
-
-        fs::write(&path, "  ---\nname: '  garden-log  '\n---\n").unwrap();
-        assert_eq!(read_skill_name_from_file(&path, fallback), "garden-log");
     }
 
     #[test]

@@ -71,11 +71,12 @@ const HOME_VARS: [&str; 3] = [
 ];
 
 /// What a binary prints when [`needs_profile_choice`] stops it; it names the
-/// earlier home when that folder exists.
+/// earlier home and any other home beside the default.
 pub fn profile_choice_message() -> String {
     format!(
-        "Choose a profile before starting Reformed Agent. Set HERMES_HOME to your existing profile directory or run reformed setup to create the default profile.{}",
-        earlier_home_hint()
+        "Choose a profile before starting Reformed Agent. Set HERMES_HOME to your existing profile directory or run reformed setup to create the default profile.{}{}",
+        earlier_home_hint(),
+        other_homes_hint()
     )
 }
 
@@ -94,6 +95,80 @@ pub fn needs_profile_choice() -> bool {
     ]
     .iter()
     .any(|file| home.join(file).is_file())
+}
+
+/// Lets a server start without a profile choice when the default home is the
+/// only one the user could mean. Each condition fails closed:
+/// - `HOME` or `USERPROFILE` names the user's home, which [`other_homes`]
+///   lists and finds no other home in;
+/// - no home variable names a home;
+/// - nothing, not even a dangling link, is at `upstream_home`: upstream's own
+///   home where its platform keeps it;
+/// - the default home is absent, or a folder (not a link) in which no data
+///   marker exists, a dangling link counting as one.
+///
+/// The default is then put in `HERMES_HOME` for this process and its children,
+/// as [`select_home_at_start`] does for an adopted home. Opens no other home
+/// and creates nothing.
+pub fn select_sole_default_home(upstream_home: &Path) -> bool {
+    let own = user_home_dir().join(DEFAULT_HOME_DIR);
+    let sole = other_homes().is_some_and(|others| others.is_empty())
+        && explicit_home().is_none()
+        && absent(upstream_home)
+        && (absent(&own)
+            || (own.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+                && HOME_DATA_MARKERS
+                    .iter()
+                    .all(|marker| absent(&own.join(marker)))));
+    if sole {
+        std::env::set_var("HERMES_HOME", own);
+    }
+    sole
+}
+
+/// Nothing is at `path`, not even a dangling link; any other error is doubt.
+fn absent(path: &Path) -> bool {
+    matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Folders and links in the user's home that may hold another profile:
+/// upstream's `.hermes`, the earlier home and any `.hermes*` or
+/// `.reformed-agent*` entry but the default home itself, sorted. `None` when no
+/// home variable names the folder or it cannot be listed.
+fn other_homes() -> Option<Vec<String>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(env_home_dir()?).ok()? {
+        let entry = entry.ok()?;
+        let kind = entry.file_type().ok()?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if (kind.is_dir() || kind.is_symlink())
+            && (lower.starts_with(UPSTREAM_HOME_DIR)
+                || (lower.starts_with(DEFAULT_HOME_DIR) && name != DEFAULT_HOME_DIR))
+        {
+            found.push(name);
+        }
+    }
+    found.sort();
+    Some(found)
+}
+
+/// ` Folders that may hold a profile in <home>: ...` naming [`other_homes`] but
+/// the earlier home, which [`earlier_home_hint`] names; empty when there are none.
+fn other_homes_hint() -> String {
+    let others: Vec<String> = other_homes()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|name| name != EARLIER_HOME_DIR)
+        .collect();
+    if others.is_empty() {
+        return String::new();
+    }
+    format!(
+        " Folders that may hold a profile in {}: {}.",
+        user_home_dir().display(),
+        others.join(", ")
+    )
 }
 
 /// A one-line notice for stderr when this fork's own home does not exist yet
@@ -410,3 +485,7 @@ pub fn auth_json_override() -> Option<PathBuf> {
 #[cfg(test)]
 #[path = "paths_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "paths_sole_home_tests.rs"]
+mod sole_home_tests;

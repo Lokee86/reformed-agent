@@ -21,20 +21,6 @@ fn stats(
     .expect("build stats record")
 }
 
-fn entry(key: &str) -> RouteHealthEntry {
-    RouteHealthEntry {
-        key: key.to_string(),
-        health_score: 0.5,
-        tier: "watch".to_string(),
-        reasons: Vec::new(),
-        stats: stats(5, 1, 0.9, 1000.0, 0),
-    }
-}
-
-fn entries(n: usize) -> Vec<RouteHealthEntry> {
-    (0..n).map(|i| entry(&format!("route-{i}"))).collect()
-}
-
 fn approx(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
@@ -90,19 +76,19 @@ fn route_health_tier_low_success_is_critical() {
     let s = stats(10, 1, 0.4, 1000.0, 0);
     let (tier, reasons, _) = route_health_tier(&s, 0.9);
     assert_eq!(tier, "critical");
-    assert!(reasons.contains(&"low_success_rate".to_string()));
+    assert!(reasons.contains(&"low_success_rate"));
 }
 
 #[test]
 fn route_health_tier_watch_reasons() {
     let s = stats(10, 1, 0.9, 4000.0, 3);
     let (_, reasons, _) = route_health_tier(&s, 0.5);
-    assert!(reasons.contains(&"failure_streak_watch".to_string()));
-    assert!(reasons.contains(&"latency_watch".to_string()));
+    assert!(reasons.contains(&"failure_streak_watch"));
+    assert!(reasons.contains(&"latency_watch"));
 
     let s2 = stats(10, 1, 0.9, 6000.0, 0);
     let (_, reasons2, _) = route_health_tier(&s2, 0.5);
-    assert_eq!(reasons2, vec!["high_latency".to_string()]);
+    assert_eq!(reasons2, ["high_latency"]);
 }
 
 #[test]
@@ -184,8 +170,14 @@ fn autotune_plan_degraded_single_route() {
     let cli = test_cli();
     let learning = std::path::PathBuf::from("/tmp/learn.json");
     let report = std::path::PathBuf::from("/tmp/report.json");
-    let summary = serde_json::json!({"degraded": 1, "average_score": 0.8});
-    let plan = build_route_autotune_plan(&cli, &learning, &report, &entries(1), &summary);
+    let summary = RouteHealthSummary {
+        entries: 1,
+        overall: "degraded",
+        average_score: 0.8,
+        degraded: 1,
+        ..Default::default()
+    };
+    let plan = build_route_autotune_plan(&cli, &learning, &report, &summary);
     assert_eq!(plan.confidence, "low");
     assert_eq!(
         plan.reasons,
@@ -209,8 +201,15 @@ fn autotune_plan_degraded_single_route() {
 fn autotune_plan_watch_medium_confidence() {
     let cli = test_cli();
     let p = std::path::PathBuf::from("/tmp/x.json");
-    let summary = serde_json::json!({"watch": 1, "healthy": 4, "average_score": 0.6});
-    let plan = build_route_autotune_plan(&cli, &p, &p, &entries(5), &summary);
+    let summary = RouteHealthSummary {
+        entries: 5,
+        overall: "watch",
+        average_score: 0.6,
+        healthy: 4,
+        watch: 1,
+        ..Default::default()
+    };
+    let plan = build_route_autotune_plan(&cli, &p, &p, &summary);
     assert_eq!(plan.confidence, "medium");
     assert_eq!(plan.reasons, vec!["watch_routes_detected".to_string()]);
     let o = &plan.overrides;
@@ -225,8 +224,15 @@ fn autotune_plan_watch_medium_confidence() {
 fn autotune_plan_watch_ratio_high_bias() {
     let cli = test_cli();
     let p = std::path::PathBuf::from("/tmp/x.json");
-    let summary = serde_json::json!({"watch": 1, "healthy": 1, "average_score": 0.6});
-    let plan = build_route_autotune_plan(&cli, &p, &p, &entries(2), &summary);
+    let summary = RouteHealthSummary {
+        entries: 2,
+        overall: "watch",
+        average_score: 0.6,
+        healthy: 1,
+        watch: 1,
+        ..Default::default()
+    };
+    let plan = build_route_autotune_plan(&cli, &p, &p, &summary);
     assert_eq!(
         plan.overrides["HERMES_SMART_ROUTING_LEARNING_CHEAP_BIAS"],
         "0.110"
@@ -237,8 +243,14 @@ fn autotune_plan_watch_ratio_high_bias() {
 fn autotune_plan_healthy_high_confidence() {
     let cli = test_cli();
     let p = std::path::PathBuf::from("/tmp/x.json");
-    let summary = serde_json::json!({"healthy": 12, "average_score": 0.8});
-    let plan = build_route_autotune_plan(&cli, &p, &p, &entries(12), &summary);
+    let summary = RouteHealthSummary {
+        entries: 12,
+        overall: "healthy",
+        average_score: 0.8,
+        healthy: 12,
+        ..Default::default()
+    };
+    let plan = build_route_autotune_plan(&cli, &p, &p, &summary);
     assert_eq!(plan.confidence, "high");
     assert_eq!(
         plan.reasons,
@@ -252,15 +264,18 @@ fn autotune_plan_healthy_high_confidence() {
     assert_eq!(o["HERMES_SMART_ROUTING_LEARNING_SWITCH_MARGIN"], "0.030");
     assert_eq!(o["HERMES_SMART_ROUTING_LEARNING_ALPHA"], "0.200");
     assert_eq!(o["HERMES_SMART_ROUTING_LEARNING_HALF_LIFE_SECS"], "86400");
-    assert_eq!(plan.summary, summary);
+    assert_eq!(plan.summary, serde_json::json!(summary));
 }
 
 #[test]
 fn autotune_plan_no_routes() {
     let cli = test_cli();
     let p = std::path::PathBuf::from("/tmp/x.json");
-    let summary = serde_json::json!({});
-    let plan = build_route_autotune_plan(&cli, &p, &p, &[], &summary);
+    let summary = RouteHealthSummary {
+        overall: "unknown",
+        ..Default::default()
+    };
+    let plan = build_route_autotune_plan(&cli, &p, &p, &summary);
     assert_eq!(plan.confidence, "low");
     assert_eq!(
         plan.reasons,

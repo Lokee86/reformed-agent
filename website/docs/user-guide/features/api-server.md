@@ -337,7 +337,7 @@ The default bind address (`127.0.0.1`) is for local-only use. Browser access is 
 | `API_SERVER_ENABLED` | `false` | Enable the API server |
 | `API_SERVER_PORT` | `8642` | HTTP server port |
 | `API_SERVER_HOST` | `127.0.0.1` | Bind address (localhost only by default) |
-| `API_SERVER_KEY` | _(none)_ | Bearer token for auth |
+| `API_SERVER_KEY` | _(none)_ | Bearer token for auth. Without it, Linux serves only clients running as the gateway's user ([see below](#without-api_server_key)) |
 | `API_SERVER_CORS_ORIGINS` | _(none)_ | Comma-separated allowed browser origins |
 | `API_SERVER_MODEL_NAME` | _(profile name)_ | Model name on `/v1/models`. Defaults to profile name, or `hermes-agent` for default profile. |
 
@@ -347,6 +347,16 @@ The default bind address (`127.0.0.1`) is for local-only use. Browser access is 
 # Not yet supported — use environment variables.
 # config.yaml support coming in a future release.
 ```
+
+### Without API_SERVER_KEY
+
+Without `API_SERVER_KEY` the server binds only to loopback. On Linux it also checks which user owns each connecting socket and serves only connections from the user the gateway runs as. It answers `403 Forbidden`, with a message naming `API_SERVER_KEY`, to:
+
+- clients running as any other user, including root, monitoring agents and container health checks;
+- every client when the server cannot read `/proc/net/tcp` (for example under systemd `ProcSubset=pid`);
+- every client when the gateway runs as the kernel overflow user (`nobody`, normally UID 65534).
+
+`/health` is checked the same way. To let other users or health checks connect, set `API_SERVER_KEY` and send it as `Authorization: Bearer <key>`; the user check is then skipped. The check compares user IDs only, so a process with the same user ID that shares the network namespace (for example a sidecar container) is still served. Other operating systems are unchanged.
 
 ## Security Headers
 

@@ -313,7 +313,7 @@ fn parallel_extract_response(url: &str, documents: Vec<Value>) -> Result<String,
 /// Priority:
 /// 1. Explicit `HERMES_WEB_SEARCH_BACKEND` override, then legacy `HERMES_WEB_BACKEND`
 ///    - `exa`, `tavily`, `parallel`, `firecrawl`, `xai`, `searxng`, `brave-free`, `ddgs`, `fallback`
-///    - `keenable` is supported only in `HERMES_WEB_SEARCH_BACKEND`.
+///    - `keenable` and `perplexity` are supported only in `HERMES_WEB_SEARCH_BACKEND`.
 /// 2. Exa (`EXA_API_KEY`)
 /// 3. Tavily (`TAVILY_API_KEY`, optional `TAVILY_BASE_URL`)
 /// 4. Parallel REST (`PARALLEL_API_KEY`)
@@ -345,6 +345,9 @@ pub fn search_backend_from_env_or_fallback() -> Box<dyn WebSearchBackend> {
         "ddgs" => DuckDuckGoSearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
+        "perplexity" => PerplexitySearchBackend::from_env()
+            .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
+            .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
         "keenable" => KeenableSearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
@@ -355,6 +358,7 @@ pub fn search_backend_from_env_or_fallback() -> Box<dyn WebSearchBackend> {
 fn search_backend_choice_from_env() -> &'static str {
     let explicit_choice = match env_optional_nonempty("HERMES_WEB_SEARCH_BACKEND") {
         Some(choice) if choice.eq_ignore_ascii_case("keenable") => Some("keenable"),
+        Some(choice) if choice.eq_ignore_ascii_case("perplexity") => Some("perplexity"),
         Some(choice) => normalize_search_backend_choice(&choice),
         None => env_optional_nonempty("HERMES_WEB_BACKEND")
             .as_deref()

@@ -72,7 +72,7 @@ use tokio::sync::Semaphore;
 
 use super::startup::default_cwd_for;
 use super::store::{blocking, Served};
-use crate::webapp::api::{served_profile, ApiError, ApiResult, Ctx};
+use crate::webapp::api::{served_profile, ApiError, Ctx};
 
 mod fs;
 mod fs_mime;
@@ -194,7 +194,7 @@ async fn fs_list(
     ctx: Ctx,
     ext: Extensions,
     Query(q): Query<HashMap<String, String>>,
-) -> ApiResult {
+) -> Result<Json<Value>, ApiError> {
     let (roots, home) = admit(&served, &ctx, &ext, &q)?;
     let raw = path_param(&q)?;
     blocking(move || {
@@ -372,7 +372,7 @@ async fn git_status(
     ctx: Ctx,
     ext: Extensions,
     Query(q): Query<HashMap<String, String>>,
-) -> ApiResult {
+) -> Result<Json<Value>, ApiError> {
     let (roots, home) = admit(&served, &ctx, &ext, &q)?;
     let raw = path_param(&q)?;
     let _permit = GIT_SEMAPHORE.acquire().await.ok();
@@ -395,7 +395,7 @@ async fn rev_parse(
     ctx: Ctx,
     ext: Extensions,
     Query(q): Query<HashMap<String, String>>,
-) -> ApiResult {
+) -> Result<Json<Value>, ApiError> {
     let (roots, home) = admit(&served, &ctx, &ext, &q)?;
     let raw = path_param(&q)?;
     let wanted = q

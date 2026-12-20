@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::adapter::{BenchmarkAdapter, BenchmarkMetadata, TaskSpec};
-use crate::error::{EvalError, EvalResult};
+use crate::error::EvalError;
 use crate::verifier::{VerificationOutcome, Verifier};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,7 +54,7 @@ pub struct ConfiguredBenchmarkAdapter {
 }
 
 impl ConfiguredBenchmarkAdapter {
-    pub fn from_path(path: impl AsRef<Path>) -> EvalResult<Self> {
+    pub fn from_path(path: impl AsRef<Path>) -> Result<Self, EvalError> {
         let path = path.as_ref();
         let content = fs::read_to_string(path)
             .map_err(|e| EvalError::DatasetLoad(format!("{}: {}", path.display(), e)))?;
@@ -91,7 +91,7 @@ impl BenchmarkAdapter for ConfiguredBenchmarkAdapter {
         self.spec.benchmark.clone()
     }
 
-    async fn load_tasks(&self) -> EvalResult<Vec<TaskSpec>> {
+    async fn load_tasks(&self) -> Result<Vec<TaskSpec>, EvalError> {
         let mut out = Vec::with_capacity(self.spec.tasks.len());
         for task in &self.spec.tasks {
             let timeout = Duration::from_secs(task.timeout_secs.unwrap_or(300).max(1));
@@ -128,7 +128,7 @@ impl Verifier for ConfiguredVerifier {
         &self,
         task: &TaskSpec,
         agent_final_state: &serde_json::Value,
-    ) -> EvalResult<VerificationOutcome> {
+    ) -> Result<VerificationOutcome, EvalError> {
         let text = extract_agent_text(agent_final_state);
         let heur = heuristic_verify(task, &text)?;
 
@@ -185,7 +185,7 @@ fn extract_agent_text(agent_state: &Value) -> String {
     agent_state.to_string()
 }
 
-fn heuristic_verify(task: &TaskSpec, output_text: &str) -> EvalResult<VerificationOutcome> {
+fn heuristic_verify(task: &TaskSpec, output_text: &str) -> Result<VerificationOutcome, EvalError> {
     let mut failures = Vec::new();
     let text = output_text;
 
@@ -274,7 +274,7 @@ async fn llm_judge(
     task: &TaskSpec,
     output_text: &str,
     judge_prompt: &str,
-) -> EvalResult<VerificationOutcome> {
+) -> Result<VerificationOutcome, EvalError> {
     let api_key = std::env::var("HERMES_EVAL_JUDGE_API_KEY")
         .or_else(|_| std::env::var("OPENAI_API_KEY"))
         .map_err(|_| {
@@ -338,7 +338,7 @@ async fn llm_judge(
     Ok(judged)
 }
 
-fn parse_judge_json(content: &str) -> EvalResult<VerificationOutcome> {
+fn parse_judge_json(content: &str) -> Result<VerificationOutcome, EvalError> {
     let parsed: Value = serde_json::from_str(content).map_err(|e| {
         EvalError::Verification(format!(
             "judge content is not valid JSON: {} ({})",

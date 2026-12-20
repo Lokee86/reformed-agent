@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-use crate::error::EvalResult;
+use crate::error::EvalError;
 use crate::verifier::{VerificationOutcome, Verifier};
 
 /// Static metadata for a benchmark.
@@ -46,7 +46,7 @@ pub trait BenchmarkAdapter: Send + Sync {
     fn metadata(&self) -> BenchmarkMetadata;
 
     /// Load / discover all tasks for this benchmark.
-    async fn load_tasks(&self) -> EvalResult<Vec<TaskSpec>>;
+    async fn load_tasks(&self) -> Result<Vec<TaskSpec>, EvalError>;
 
     /// Build the verifier that will judge each task's outcome.
     ///
@@ -60,7 +60,7 @@ pub trait BenchmarkAdapter: Send + Sync {
         &self,
         _task: &TaskSpec,
         outcome: VerificationOutcome,
-    ) -> EvalResult<VerificationOutcome> {
+    ) -> Result<VerificationOutcome, EvalError> {
         Ok(outcome)
     }
 }

@@ -406,6 +406,9 @@ mod generic_redirect_tests;
 mod codex_redirect_tests;
 
 #[cfg(test)]
+mod forwarding_tests;
+
+#[cfg(test)]
 mod coverage_extra {
     use super::*;
 

@@ -634,9 +634,10 @@ async fn rebuild_panic_recovery_and_autosave_skip_paths() {
     app.autosave_compressed_continuation_snapshot(&compressed);
 
     // Also block sessions.db with a directory so run_agent skips DB autosave and continues.
-    let db_path = tmp.path().join("sessions.db");
-    let _ = std::fs::remove_file(&db_path);
-    std::fs::create_dir_all(&db_path).unwrap();
+    // A live SQLite connection keeps the existing file open on Windows.
+    app.state_root = tmp.path().join("blocked-autosave");
+    let db_dir = app.state_root.join("sessions.db");
+    tokio::fs::create_dir_all(db_dir).await.unwrap();
 
     let server = MockServer::start().await;
     Mock::given(method("POST"))

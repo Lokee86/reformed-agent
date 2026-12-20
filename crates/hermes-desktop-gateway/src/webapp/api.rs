@@ -4,10 +4,10 @@
 //!
 //! A group is one file `src/webapp/routes/<group>.rs` with `pub fn router(&Served) -> Router` and
 //! handlers such as `async fn get_config(ctx: Ctx, Query(q): Query<HashMap<String, String>>) ->
-//! ApiResult`, plus one [`Group`] in [`GROUPS`] naming its [`Audience`]: `Browser` when the
-//! Webapp calls it, `NativeOnly` when a browser credential must not reach it. Groups add no auth
-//! layer of their own, set no fallback and never see a credential: [`Ctx`] exists only for a
-//! request the guard admitted.
+//! Result<Json<Value>, ApiError>`, plus one [`Group`] in [`GROUPS`] naming its [`Audience`]:
+//! `Browser` when the Webapp calls it, `NativeOnly` when a browser credential must not reach it.
+//! Groups add no auth layer of their own, set no fallback and never see a credential: [`Ctx`]
+//! exists only for a request the guard admitted.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::routes::store::Served;
 use crate::Chat;
@@ -74,7 +74,8 @@ impl IntoResponse for ApiError {
     }
 }
 
-pub type ApiResult<T = Value> = Result<Json<T>, ApiError>;
+/// Kept for downstream callers. Handlers spell out `Result` for mutation testing.
+pub type ApiResult<T = serde_json::Value> = Result<Json<T>, ApiError>;
 
 /// Which admitted callers a group's routes serve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

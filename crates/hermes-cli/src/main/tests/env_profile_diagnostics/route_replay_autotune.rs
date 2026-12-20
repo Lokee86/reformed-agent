@@ -1,4 +1,83 @@
 #[test]
+fn route_health_filters_sorts_and_summarises_the_same_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("routes.json");
+    let (entries, summary) = load_route_health(&path).unwrap();
+    assert!(entries.is_empty());
+    assert_eq!(summary.overall, "unknown");
+    assert_eq!(summary.average_score, 0.0);
+
+    let mut state = RouteLearningStateRecord::default();
+    state.entries.insert("unused".into(), Default::default());
+    for (key, rate, latency, failures, tier) in [
+        ("b", 1.0, 0.0, 0, "healthy"),
+        ("a", 1.0, 0.0, 0, "healthy"),
+        ("c", 0.6, 2500.0, 0, "watch"),
+        ("d", 0.6, 10000.0, 3, "degraded"),
+        ("e", 0.3, 10000.0, 5, "critical"),
+    ] {
+        state.entries.insert(
+            key.into(),
+            RouteLearningStatsRecord {
+                samples: 20,
+                success_rate: rate,
+                avg_latency_ms: latency,
+                consecutive_failures: failures,
+                updated_at_unix_ms: 0,
+            },
+        );
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let (entries, summary) = load_route_health(&path).unwrap();
+        assert_eq!(summary.overall, tier);
+        assert_eq!(summary.entries, state.entries.len() - 1);
+        assert_eq!(entries.last().unwrap().tier, tier);
+        if tier == "critical" {
+            let keys: Vec<_> = entries.iter().map(|e| e.key.as_str()).collect();
+            assert_eq!(keys, ["a", "b", "c", "d", "e"]);
+            let average = entries.iter().map(|e| e.health_score).sum::<f64>() / 5.0;
+            assert_eq!(
+                serde_json::json!(summary),
+                serde_json::json!({
+                    "entries": 5, "overall": "critical", "average_score": average,
+                    "healthy": 2, "watch": 1, "degraded": 1, "critical": 1,
+                })
+            );
+        }
+    }
+    std::fs::write(&path, "{").unwrap();
+    assert!(matches!(
+        load_route_health(&path),
+        Err(AgentError::Config(_))
+    ));
+}
+
+#[test]
+fn route_health_orders_tied_scores_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("routes.json");
+    let mut state = RouteLearningStateRecord::default();
+    for key in ["k9", "k8", "k7", "k6", "k5", "k4", "k3", "k2", "k1", "k0"] {
+        state.entries.insert(
+            key.into(),
+            RouteLearningStatsRecord {
+                samples: 20,
+                success_rate: 1.0,
+                avg_latency_ms: 0.0,
+                consecutive_failures: 0,
+                updated_at_unix_ms: 0,
+            },
+        );
+    }
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let (entries, _) = load_route_health(&path).unwrap();
+    let keys: Vec<_> = entries.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9"]
+    );
+}
+
+#[test]
 fn route_health_tier_marks_failure_streak_critical() {
     let stats = RouteLearningStatsRecord {
         samples: 8,
@@ -9,7 +88,7 @@ fn route_health_tier_marks_failure_streak_critical() {
     };
     let (tier, reasons, score) = route_health_tier(&stats, route_learning_score(&stats));
     assert_eq!(tier, "critical");
-    assert!(reasons.iter().any(|r| r == "failure_streak_critical"));
+    assert!(reasons.contains(&"failure_streak_critical"));
     assert!(score >= 0.0);
 }
 
@@ -134,33 +213,17 @@ fn build_route_autotune_plan_raises_bias_for_critical_health() {
         cfg.to_str().expect("utf8 path"),
         "status",
     ]);
-    let entry = RouteHealthEntry {
-        key: "openai:gpt-4o".to_string(),
-        health_score: 0.2,
-        tier: "critical".to_string(),
-        reasons: vec!["failure_streak_critical".to_string()],
-        stats: RouteLearningStatsRecord {
-            samples: 9,
-            success_rate: 0.4,
-            avg_latency_ms: 5200.0,
-            consecutive_failures: 7,
-            updated_at_unix_ms: jiff::Timestamp::now().as_millisecond(),
-        },
+    let summary = RouteHealthSummary {
+        entries: 1,
+        overall: "critical",
+        average_score: 0.2,
+        critical: 1,
+        ..Default::default()
     };
-    let summary = serde_json::json!({
-        "entries": 1,
-        "overall": "critical",
-        "average_score": 0.2,
-        "healthy": 0,
-        "watch": 0,
-        "degraded": 0,
-        "critical": 1
-    });
     let plan = build_route_autotune_plan(
         &cli,
         Path::new("/tmp/route-learning.json"),
         Path::new("/tmp/route-health.json"),
-        &[entry],
         &summary,
     );
     let cheap_bias = plan

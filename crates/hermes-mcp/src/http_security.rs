@@ -78,11 +78,15 @@ pub(crate) fn authority_has_userinfo(raw: &str, url: &Url) -> bool {
 }
 
 pub(crate) fn is_loopback_host(host: &str) -> bool {
-    host == "localhost"
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+    if host == "localhost" {
+        return true;
+    }
+    if let Some(bracketed) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return bracketed
+            .parse::<Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    }
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Validates a trusted administrator-configured HTTP endpoint (transport or OAuth;
@@ -107,11 +111,13 @@ pub(crate) fn validate_configured_http_url(raw: &str, context: &str) -> Result<U
 /// Dual HTTP client for administrator-configured endpoints (`HttpTransport`,
 /// `HttpSseTransport`, `ModernHttp`, and `OAuthConfig`).
 ///
-/// Both clients disable automatic redirects (`Policy::none()`). Validated
-/// loopback `http://` targets use `loopback`, which disables environment
-/// proxies (preventing `HTTP_PROXY` from intercepting loopback bearer tokens or
-/// OAuth client secrets) and pins `"localhost"` to loopback (`127.0.0.1`, `::1`).
-/// Configured `https://` targets use `https`, preserving HTTPS proxy support.
+/// Both clients disable automatic redirects (`Policy::none()`) and Referer
+/// headers (`.referer(false)`). All `http://` targets and loopback `https://`
+/// targets (`localhost`, `127/8`, `[::1]`) use `loopback`, which disables
+/// environment proxies (preventing `HTTP_PROXY`/`HTTPS_PROXY` from
+/// intercepting loopback bearer tokens or OAuth client secrets) and pins
+/// `"localhost"` to loopback (`127.0.0.1`, `::1`).
+/// Non-loopback `https://` targets use `https`, preserving HTTPS proxy support.
 #[derive(Clone)]
 pub(crate) struct ConfiguredHttpClient {
     https: Client,
@@ -122,6 +128,7 @@ impl ConfiguredHttpClient {
     pub(crate) fn new(connect_timeout: Duration) -> Self {
         let https = Client::builder()
             .redirect(Policy::none())
+            .referer(false)
             .connect_timeout(connect_timeout)
             .build()
             .expect("HTTP client builds as Client::new() does");
@@ -131,6 +138,7 @@ impl ConfiguredHttpClient {
         ];
         let loopback = Client::builder()
             .redirect(Policy::none())
+            .referer(false)
             .no_proxy()
             .resolve_to_addrs("localhost", &loopback_addrs)
             .connect_timeout(connect_timeout)
@@ -140,7 +148,7 @@ impl ConfiguredHttpClient {
     }
 
     pub(crate) fn for_url(&self, url: &Url) -> &Client {
-        if url.scheme() == "http" {
+        if url.scheme() == "http" || url.host_str().is_some_and(is_loopback_host) {
             &self.loopback
         } else {
             &self.https
@@ -456,3 +464,7 @@ pub(crate) async fn read_bounded_body(
         bytes.extend_from_slice(&chunk);
     }
 }
+
+#[cfg(test)]
+#[path = "http_security_loopback_tests.rs"]
+mod loopback_tests;

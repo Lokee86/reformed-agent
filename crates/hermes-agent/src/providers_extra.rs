@@ -17,7 +17,10 @@ use serde_json::Value;
 use hermes_core::{AgentError, LlmProvider, LlmResponse, Message, StreamChunk, ToolSchema};
 
 use crate::api_bridge::CodexProvider;
-use crate::provider::{is_openai_dynamic_model_alias, GenericProvider, HttpTransportPolicy};
+use crate::provider::{
+    forward_chat, is_openai_dynamic_model_alias, provider_options, GenericProvider,
+    HttpTransportPolicy,
+};
 use crate::provider_profiles;
 
 fn openrouter_compatible_extra_body(extra_body: Option<&Value>) -> Option<Value> {
@@ -69,66 +72,10 @@ impl QwenProvider {
         }
     }
 
-    pub fn with_model(self, model: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_model(model),
-        }
-    }
-
-    pub fn with_base_url(self, url: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_base_url(url),
-        }
-    }
-
-    pub fn with_optional_request_timeout_seconds(self, seconds: Option<f64>) -> Self {
-        Self {
-            inner: self.inner.with_optional_request_timeout_seconds(seconds),
-        }
-    }
-
-    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
-        Ok(Self {
-            inner: self.inner.with_transport_policy(policy)?,
-        })
-    }
+    provider_options!();
 }
 
-#[async_trait]
-impl LlmProvider for QwenProvider {
-    async fn chat_completion(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> Result<LlmResponse, AgentError> {
-        self.inner
-            .chat_completion(messages, tools, max_tokens, temperature, model, extra_body)
-            .await
-    }
-
-    fn chat_completion_stream(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-        self.inner.chat_completion_stream(
-            messages,
-            tools,
-            max_tokens,
-            temperature,
-            model,
-            extra_body,
-        )
-    }
-}
+forward_chat!(QwenProvider);
 
 // ---------------------------------------------------------------------------
 // KimiProvider — Moonshot AI (月之暗面)
@@ -155,66 +102,10 @@ impl KimiProvider {
         }
     }
 
-    pub fn with_model(self, model: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_model(model),
-        }
-    }
-
-    pub fn with_base_url(self, url: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_base_url(url),
-        }
-    }
-
-    pub fn with_optional_request_timeout_seconds(self, seconds: Option<f64>) -> Self {
-        Self {
-            inner: self.inner.with_optional_request_timeout_seconds(seconds),
-        }
-    }
-
-    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
-        Ok(Self {
-            inner: self.inner.with_transport_policy(policy)?,
-        })
-    }
+    provider_options!();
 }
 
-#[async_trait]
-impl LlmProvider for KimiProvider {
-    async fn chat_completion(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> Result<LlmResponse, AgentError> {
-        self.inner
-            .chat_completion(messages, tools, max_tokens, temperature, model, extra_body)
-            .await
-    }
-
-    fn chat_completion_stream(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-        self.inner.chat_completion_stream(
-            messages,
-            tools,
-            max_tokens,
-            temperature,
-            model,
-            extra_body,
-        )
-    }
-}
+forward_chat!(KimiProvider);
 
 // ---------------------------------------------------------------------------
 // MiniMaxProvider
@@ -237,66 +128,10 @@ impl MiniMaxProvider {
         }
     }
 
-    pub fn with_model(self, model: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_model(model),
-        }
-    }
-
-    pub fn with_base_url(self, url: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_base_url(url),
-        }
-    }
-
-    pub fn with_optional_request_timeout_seconds(self, seconds: Option<f64>) -> Self {
-        Self {
-            inner: self.inner.with_optional_request_timeout_seconds(seconds),
-        }
-    }
-
-    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
-        Ok(Self {
-            inner: self.inner.with_transport_policy(policy)?,
-        })
-    }
+    provider_options!();
 }
 
-#[async_trait]
-impl LlmProvider for MiniMaxProvider {
-    async fn chat_completion(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> Result<LlmResponse, AgentError> {
-        self.inner
-            .chat_completion(messages, tools, max_tokens, temperature, model, extra_body)
-            .await
-    }
-
-    fn chat_completion_stream(
-        &self,
-        messages: &[Message],
-        tools: &[ToolSchema],
-        max_tokens: Option<u32>,
-        temperature: Option<f64>,
-        model: Option<&str>,
-        extra_body: Option<&Value>,
-    ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-        self.inner.chat_completion_stream(
-            messages,
-            tools,
-            max_tokens,
-            temperature,
-            model,
-            extra_body,
-        )
-    }
-}
+forward_chat!(MiniMaxProvider);
 
 // ---------------------------------------------------------------------------
 // NousProvider — Nous Research
@@ -323,29 +158,7 @@ impl NousProvider {
         }
     }
 
-    pub fn with_model(self, model: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_model(model),
-        }
-    }
-
-    pub fn with_base_url(self, url: impl Into<String>) -> Self {
-        Self {
-            inner: self.inner.with_base_url(url),
-        }
-    }
-
-    pub fn with_optional_request_timeout_seconds(self, seconds: Option<f64>) -> Self {
-        Self {
-            inner: self.inner.with_optional_request_timeout_seconds(seconds),
-        }
-    }
-
-    pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
-        Ok(Self {
-            inner: self.inner.with_transport_policy(policy)?,
-        })
-    }
+    provider_options!();
 }
 
 #[async_trait]

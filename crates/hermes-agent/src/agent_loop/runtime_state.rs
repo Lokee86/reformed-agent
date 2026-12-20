@@ -740,6 +740,14 @@ fn should_trip_tool_loop_guard_with_config(
     consecutive_error_turns >= max_consecutive_error_turns
 }
 
+/// A shortened skill may fit under the ceiling only because a prior turn cut it.
+pub(crate) fn is_complete_skill_view(id: &str, name: &str, args: &str, body: &str) -> bool {
+    !id.is_empty()
+        && budget::keeps_skill_view_whole(name, args, body)
+        && !body.contains(budget::TRUNCATION_MARKER)
+        && !looks_like_tool_error_output(body)
+}
+
 fn looks_like_tool_error_output(output: &str) -> bool {
     let trimmed = output.trim();
     if trimmed.is_empty() {

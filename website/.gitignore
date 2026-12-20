@@ -10,7 +10,6 @@
 src/data/skills.json
 src/data/skills-meta.json
 static/api/skills-index.json
-static/llms.txt
 static/llms-full.txt
 static/install/
 

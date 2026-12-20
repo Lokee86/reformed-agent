@@ -127,15 +127,11 @@ fn run_route_learning(cli: Cli, action: Option<String>, json: bool) -> Result<()
     let now_ms = jiff::Timestamp::now().as_millisecond();
     let mut rows: Vec<(String, RouteLearningStatsRecord, f64)> = state
         .entries
-        .iter()
+        .into_iter()
         .filter_map(|(key, stats)| {
-            route_learning_effective_stats(stats, now_ms).map(|effective| {
-                (
-                    key.clone(),
-                    effective.clone(),
-                    route_learning_score(&effective),
-                )
-            })
+            let effective = route_learning_effective_stats(&stats, now_ms)?;
+            let score = route_learning_score(&effective);
+            Some((key, effective, score))
         })
         .collect();
     rows.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
@@ -204,12 +200,12 @@ fn route_autotune_state_path_for_cli(cli: &Cli) -> PathBuf {
         .join("route-autotune.json")
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Serialize)]
 struct RouteHealthEntry {
     key: String,
     health_score: f64,
-    tier: String,
-    reasons: Vec<String>,
+    tier: &'static str,
+    reasons: Vec<&'static str>,
     stats: RouteLearningStatsRecord,
 }
 
@@ -237,24 +233,14 @@ fn build_route_autotune_plan(
     cli: &Cli,
     learning_path: &Path,
     report_path: &Path,
-    entries: &[RouteHealthEntry],
-    summary: &serde_json::Value,
+    summary: &RouteHealthSummary,
 ) -> RouteAutotunePlan {
-    let total = entries.len() as f64;
-    let healthy = summary.get("healthy").and_then(|v| v.as_u64()).unwrap_or(0) as f64;
-    let watch = summary.get("watch").and_then(|v| v.as_u64()).unwrap_or(0) as f64;
-    let degraded = summary
-        .get("degraded")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as f64;
-    let critical = summary
-        .get("critical")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as f64;
-    let avg_score = summary
-        .get("average_score")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
+    let total = summary.entries as f64;
+    let healthy = summary.healthy as f64;
+    let watch = summary.watch as f64;
+    let degraded = summary.degraded as f64;
+    let critical = summary.critical as f64;
+    let avg_score = summary.average_score;
 
     let unhealthy_ratio = if total > 0.0 {
         (degraded + critical) / total
@@ -365,29 +351,32 @@ fn build_route_autotune_plan(
         learning_path: learning_path.display().to_string(),
         health_report_path: report_path.display().to_string(),
         env_path: route_autotune_env_path_for_cli(cli).display().to_string(),
-        summary: summary.clone(),
+        summary: serde_json::json!(summary),
         confidence: confidence.to_string(),
         reasons,
         overrides,
     }
 }
 
-fn route_health_tier(stats: &RouteLearningStatsRecord, score: f64) -> (String, Vec<String>, f64) {
+fn route_health_tier(
+    stats: &RouteLearningStatsRecord,
+    score: f64,
+) -> (&'static str, Vec<&'static str>, f64) {
     let mut reasons = Vec::new();
     if stats.success_rate < 0.55 {
-        reasons.push("low_success_rate".to_string());
+        reasons.push("low_success_rate");
     } else if stats.success_rate < 0.72 {
-        reasons.push("recovering_success_rate".to_string());
+        reasons.push("recovering_success_rate");
     }
     if stats.consecutive_failures >= 5 {
-        reasons.push("failure_streak_critical".to_string());
+        reasons.push("failure_streak_critical");
     } else if stats.consecutive_failures >= 3 {
-        reasons.push("failure_streak_watch".to_string());
+        reasons.push("failure_streak_watch");
     }
     if stats.avg_latency_ms > 5000.0 {
-        reasons.push("high_latency".to_string());
+        reasons.push("high_latency");
     } else if stats.avg_latency_ms > 3000.0 {
-        reasons.push("latency_watch".to_string());
+        reasons.push("latency_watch");
     }
 
     let health_score = ((score + 0.30) / 1.20).clamp(0.0, 1.0);
@@ -402,7 +391,77 @@ fn route_health_tier(stats: &RouteLearningStatsRecord, score: f64) -> (String, V
     } else {
         "critical"
     };
-    (tier.to_string(), reasons, health_score)
+    (tier, reasons, health_score)
+}
+
+#[derive(Default, serde::Serialize)]
+struct RouteHealthSummary {
+    entries: usize,
+    overall: &'static str,
+    average_score: f64,
+    healthy: usize,
+    watch: usize,
+    degraded: usize,
+    critical: usize,
+}
+
+fn load_route_health(
+    learning_path: &Path,
+) -> Result<(Vec<RouteHealthEntry>, RouteHealthSummary), AgentError> {
+    let state = load_route_learning_state_for_cli(learning_path)?;
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+    let mut entries: Vec<RouteHealthEntry> = state
+        .entries
+        .into_iter()
+        .filter_map(|(key, stats)| {
+            route_learning_effective_stats(&stats, now_ms).map(|effective| {
+                let score = route_learning_score(&effective);
+                let (tier, reasons, health_score) = route_health_tier(&effective, score);
+                RouteHealthEntry {
+                    key,
+                    health_score,
+                    tier,
+                    reasons,
+                    stats: effective,
+                }
+            })
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        b.health_score
+            .partial_cmp(&a.health_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.key.cmp(&b.key))
+    });
+
+    let mut summary = RouteHealthSummary {
+        entries: entries.len(),
+        ..Default::default()
+    };
+    for entry in &entries {
+        summary.average_score += entry.health_score;
+        match entry.tier {
+            "healthy" => summary.healthy += 1,
+            "watch" => summary.watch += 1,
+            "degraded" => summary.degraded += 1,
+            _ => summary.critical += 1,
+        }
+    }
+    if !entries.is_empty() {
+        summary.average_score /= entries.len() as f64;
+    }
+    summary.overall = if summary.critical > 0 {
+        "critical"
+    } else if summary.degraded > 0 {
+        "degraded"
+    } else if summary.watch > 0 {
+        "watch"
+    } else if summary.healthy > 0 {
+        "healthy"
+    } else {
+        "unknown"
+    };
+    Ok((entries, summary))
 }
 
 fn run_route_health(cli: Cli, action: Option<String>, json: bool) -> Result<(), AgentError> {
@@ -445,94 +504,37 @@ fn run_route_health(cli: Cli, action: Option<String>, json: bool) -> Result<(), 
     }
 
     let learning_path = route_learning_state_path_for_cli(&cli);
-    let state = load_route_learning_state_for_cli(&learning_path)?;
-    let now_ms = jiff::Timestamp::now().as_millisecond();
-    let mut entries: Vec<RouteHealthEntry> = state
-        .entries
-        .into_iter()
-        .filter_map(|(key, stats)| {
-            route_learning_effective_stats(&stats, now_ms).map(|effective| {
-                let score = route_learning_score(&effective);
-                let (tier, reasons, health_score) = route_health_tier(&effective, score);
-                RouteHealthEntry {
-                    key,
-                    health_score,
-                    tier,
-                    reasons,
-                    stats: effective,
-                }
-            })
-        })
-        .collect();
-    entries.sort_by(|a, b| {
-        b.health_score
-            .partial_cmp(&a.health_score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.key.cmp(&b.key))
-    });
-
-    let healthy = entries.iter().filter(|e| e.tier == "healthy").count();
-    let watch = entries.iter().filter(|e| e.tier == "watch").count();
-    let degraded = entries.iter().filter(|e| e.tier == "degraded").count();
-    let critical = entries.iter().filter(|e| e.tier == "critical").count();
-    let overall = if critical > 0 {
-        "critical"
-    } else if degraded > 0 {
-        "degraded"
-    } else if watch > 0 {
-        "watch"
-    } else if healthy > 0 {
-        "healthy"
-    } else {
-        "unknown"
-    };
-    let avg_score = if entries.is_empty() {
-        0.0
-    } else {
-        entries.iter().map(|e| e.health_score).sum::<f64>() / (entries.len() as f64)
-    };
+    let (entries, summary) = load_route_health(&learning_path)?;
 
     let payload = serde_json::json!({
         "generated_at": hermes_core::time::now_rfc3339(),
         "path": report_path.display().to_string(),
         "learning_path": learning_path.display().to_string(),
-        "summary": {
-            "entries": entries.len(),
-            "overall": overall,
-            "average_score": avg_score,
-            "healthy": healthy,
-            "watch": watch,
-            "degraded": degraded,
-            "critical": critical,
-        },
+        "summary": summary,
         "entries": entries,
     });
 
     ensure_parent_dir(&report_path)?;
     let body = serde_json::to_string_pretty(&payload)
         .map_err(|e| AgentError::Config(format!("serialize route-health: {}", e)))?;
-    std::fs::write(&report_path, body)
+    std::fs::write(&report_path, &body)
         .map_err(|e| AgentError::Io(format!("write {}: {}", report_path.display(), e)))?;
 
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&payload)
-                .map_err(|e| AgentError::Config(format!("serialize route-health json: {}", e)))?
-        );
+        println!("{body}");
         return Ok(());
     }
 
     println!("Route-health report: {}", report_path.display());
     println!(
         "Overall={} entries={} avg_score={:.3} (healthy={} watch={} degraded={} critical={})",
-        overall,
-        payload["summary"]["entries"].as_u64().unwrap_or(0),
-        avg_score,
-        healthy,
-        watch,
-        degraded,
-        critical
+        summary.overall,
+        summary.entries,
+        summary.average_score,
+        summary.healthy,
+        summary.watch,
+        summary.degraded,
+        summary.critical
     );
     if entries.is_empty() {
         println!("(no routes learned yet)");
@@ -612,64 +614,8 @@ fn run_route_autotune(
     }
 
     let learning_path = route_learning_state_path_for_cli(&cli);
-    let state = load_route_learning_state_for_cli(&learning_path)?;
-    let now_ms = jiff::Timestamp::now().as_millisecond();
-    let mut entries: Vec<RouteHealthEntry> = state
-        .entries
-        .into_iter()
-        .filter_map(|(key, stats)| {
-            route_learning_effective_stats(&stats, now_ms).map(|effective| {
-                let score = route_learning_score(&effective);
-                let (tier, reasons, health_score) = route_health_tier(&effective, score);
-                RouteHealthEntry {
-                    key,
-                    health_score,
-                    tier,
-                    reasons,
-                    stats: effective,
-                }
-            })
-        })
-        .collect();
-    entries.sort_by(|a, b| {
-        b.health_score
-            .partial_cmp(&a.health_score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.key.cmp(&b.key))
-    });
-
-    let healthy = entries.iter().filter(|e| e.tier == "healthy").count();
-    let watch = entries.iter().filter(|e| e.tier == "watch").count();
-    let degraded = entries.iter().filter(|e| e.tier == "degraded").count();
-    let critical = entries.iter().filter(|e| e.tier == "critical").count();
-    let overall = if critical > 0 {
-        "critical"
-    } else if degraded > 0 {
-        "degraded"
-    } else if watch > 0 {
-        "watch"
-    } else if healthy > 0 {
-        "healthy"
-    } else {
-        "unknown"
-    };
-    let avg_score = if entries.is_empty() {
-        0.0
-    } else {
-        entries.iter().map(|e| e.health_score).sum::<f64>() / (entries.len() as f64)
-    };
-
-    let summary = serde_json::json!({
-        "entries": entries.len(),
-        "overall": overall,
-        "average_score": avg_score,
-        "healthy": healthy,
-        "watch": watch,
-        "degraded": degraded,
-        "critical": critical,
-    });
-    let plan =
-        build_route_autotune_plan(&cli, &learning_path, &route_report_path, &entries, &summary);
+    let (_, summary) = load_route_health(&learning_path)?;
+    let plan = build_route_autotune_plan(&cli, &learning_path, &route_report_path, &summary);
     if strict && plan.confidence == "low" {
         return Err(AgentError::Config(
             "route-autotune strict mode requires at least 5 learned routes".to_string(),
@@ -697,16 +643,16 @@ fn run_route_autotune(
             .map_err(|e| AgentError::Io(format!("write {}: {}", autotune_env_path.display(), e)))?;
     }
 
-    let payload = serde_json::json!({
-        "ok": true,
-        "action": action,
-        "applied": should_apply,
-        "strict": strict,
-        "state_path": autotune_state_path.display().to_string(),
-        "env_path": autotune_env_path.display().to_string(),
-        "plan": &plan,
-    });
     if json {
+        let payload = serde_json::json!({
+            "ok": true,
+            "action": action,
+            "applied": should_apply,
+            "strict": strict,
+            "state_path": autotune_state_path.display().to_string(),
+            "env_path": autotune_env_path.display().to_string(),
+            "plan": &plan,
+        });
         println!(
             "{}",
             serde_json::to_string_pretty(&payload)
@@ -718,9 +664,9 @@ fn run_route_autotune(
     println!("Route-autotune plan: {}", autotune_state_path.display());
     println!(
         "Overall={} entries={} avg_score={:.3} confidence={} applied={}",
-        overall,
-        entries.len(),
-        avg_score,
+        summary.overall,
+        summary.entries,
+        summary.average_score,
         plan.confidence,
         if should_apply { "yes" } else { "no" },
     );

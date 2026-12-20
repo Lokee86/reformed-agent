@@ -114,6 +114,7 @@ pub(crate) mod tests {
     include!("agent_loop/tests_core.rs");
     include!("agent_loop/tests_runtime.rs");
     include!("agent_loop/tests/tool_result_prune.rs");
+    include!("agent_loop/tests/skill_view_budget.rs");
     include!("agent_loop/tests/compaction_refill.rs");
     include!("agent_loop/tests/refine_review.rs");
 }

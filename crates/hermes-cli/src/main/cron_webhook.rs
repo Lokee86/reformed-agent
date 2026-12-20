@@ -679,18 +679,9 @@ async fn run_webhook(
                 .unwrap_or(8644);
             let display_host = if host == "0.0.0.0" { "127.0.0.1" } else { host };
             let target_url = format!("http://{}:{}/webhooks/{}", display_host, port, route);
-            let client = reqwest::Client::new();
-            let resp = client
-                .post(&target_url)
-                .header("Content-Type", "application/json")
-                .header("X-Hub-Signature-256", sig)
-                .header("X-GitHub-Event", "test")
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| AgentError::Io(format!("webhook test send: {}", e)))?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let (status, text) =
+                hermes_cli::webhook_delivery::send_signed_webhook_test(&target_url, &sig, body)
+                    .await?;
             println!("Test POST {} -> {}", target_url, status);
             if !text.trim().is_empty() {
                 println!("{}", text);
@@ -1130,6 +1121,9 @@ fn resolve_cli_cron_owner(
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "cron_webhook_coverage_gen.rs"]
 mod coverage_gen;
+#[cfg(test)]
+#[path = "cron_webhook_redirect_tests.rs"]
+mod cron_webhook_redirect_tests;
 #[cfg(test)]
 #[path = "cron_webhook_silent_tests.rs"]
 mod cron_webhook_silent_tests;

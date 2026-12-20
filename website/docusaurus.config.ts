@@ -20,6 +20,33 @@ function builtCommit(): string {
 }
 
 
+const softwareApplicationJsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'Reformed Agent',
+  applicationCategory: 'DeveloperApplication',
+  operatingSystem: 'Linux, macOS, Windows',
+  license: 'https://github.com/yungSNAT/reformed-agent/blob/main/LICENSE',
+  codeRepository: 'https://github.com/yungSNAT/reformed-agent',
+  programmingLanguage: 'Rust',
+  url: 'https://yungsnat.github.io/reformed-agent/',
+  description:
+    'Local-first autonomous agent runtime written in Rust for Linux, macOS and Windows without Python or Node.js. Supports local OpenAI-compatible inference, Model Context Protocol (MCP), Agent Client Protocol (ACP), in-process PDF, XLSX and DOCX extraction, approval gates, credential redaction and offline audit ledger verification for privacy-sensitive workflows including Australian accounting practices.',
+  offers: {
+    '@type': 'Offer',
+    price: '0',
+    priceCurrency: 'AUD',
+  },
+  featureList: [
+    'Single native CLI executable for Linux, macOS and Windows with no Python or Node.js runtime',
+    'Local loopback inference across 13 built-in OpenAI-compatible self-hosted provider presets including Ollama and llama.cpp',
+    'In-process document extraction for PDF, DOCX, XLSX, PPTX, OpenDocument, EPUB and Jupyter notebooks',
+    'Dangerous command approval gates, fail-closed external tool guard and runtime tool policy engine',
+    'Automatic credential redaction, AES-256-GCM sealed local token storage and offline SHA-256 decision ledger verification',
+    'Bidirectional Model Context Protocol (MCP), Agent Client Protocol (ACP), 17 built-in chat platforms, scheduled cron jobs and state snapshots',
+  ],
+};
+
 const config: Config = {
   title: 'Reformed Agent',
   tagline: 'A Rust port of Hermes Agent that runs without Python or Node.js',
@@ -34,6 +61,16 @@ const config: Config = {
   onBrokenAnchors: 'throw',
 
   customFields: {commit: builtCommit()},
+
+  headTags: [
+    {
+      tagName: 'script',
+      attributes: {
+        type: 'application/ld+json',
+      },
+      innerHTML: JSON.stringify(softwareApplicationJsonLd),
+    },
+  ],
 
   markdown: {
     mermaid: true,
@@ -113,6 +150,35 @@ const config: Config = {
   ],
 
   themeConfig: {
+    metadata: [
+      {
+        name: 'description',
+        content:
+          'Reformed Agent is a local-first Rust autonomous agent runtime with no Python or Node.js dependency, built-in PDF, XLSX and DOCX extraction, loopback inference, approval gates, credential redaction and offline audit verification for privacy-focused teams including Australian accounting practices.',
+      },
+      {
+        name: 'keywords',
+        content:
+          'Reformed Agent, Rust autonomous agent, local-first AI agent, Australian accounting automation, BAS workpapers, local LLM Ollama, Model Context Protocol, MCP, ACP, approval gates, credential redaction, offline audit ledger',
+      },
+      {
+        property: 'og:type',
+        content: 'website',
+      },
+      {
+        property: 'og:site_name',
+        content: 'Reformed Agent',
+      },
+      {
+        property: 'og:description',
+        content:
+          'Local-first Rust autonomous agent runtime with no Python or Node.js dependency, local OpenAI-compatible inference, in-process PDF, XLSX and DOCX extraction, approval gates and offline audit verification.',
+      },
+      {
+        name: 'twitter:card',
+        content: 'summary',
+      },
+    ],
     colorMode: {
       defaultMode: 'dark',
       respectPrefersColorScheme: true,

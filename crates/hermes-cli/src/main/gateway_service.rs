@@ -307,30 +307,7 @@ fn install_gateway_service(force: bool, dry_run: bool) -> Result<(), AgentError>
         let logs_dir = hermes_home().join("logs");
         std::fs::create_dir_all(&logs_dir)
             .map_err(|e| AgentError::Io(format!("mkdir {}: {e}", logs_dir.display())))?;
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-  <dict>
-    <key>Label</key><string>{label}</string>
-    <key>ProgramArguments</key>
-    <array>
-      <string>{exe}</string>
-      <string>gateway</string>
-      <string>run</string>
-    </array>
-    <key>RunAtLoad</key><true/>
-    <key>KeepAlive</key><true/>
-    <key>StandardOutPath</key><string>{stdout}</string>
-    <key>StandardErrorPath</key><string>{stderr}</string>
-  </dict>
-</plist>
-"#,
-            label = gateway_launchd_label(),
-            exe = exe.display(),
-            stdout = logs_dir.join("gateway-service.log").display(),
-            stderr = logs_dir.join("gateway-service.err.log").display(),
-        );
+        let plist = hermes_cli::gateway_launchd::gateway_plist(&exe, &hermes_home());
         std::fs::write(&plist_path, plist)
             .map_err(|e| AgentError::Io(format!("write {}: {e}", plist_path.display())))?;
         launchctl_bootstrap(&plist_path)?;
