@@ -147,6 +147,7 @@ impl LlmProvider for ScriptedChat {
 mod enrollment;
 mod lifecycle;
 mod storage;
+mod withdrawal;
 
 use reliquary_memory::{
     ConfiguredRuntime, EmbeddingEndpoint, EmbeddingEndpointError, EmbeddingNormalization,

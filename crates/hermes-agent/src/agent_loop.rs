@@ -73,8 +73,11 @@ use crate::steer::{format_steer_marker, TurnSteers, STEER_CHANNEL_NOTE};
 use crate::tool_call_args::{repair_tool_call_arguments, ToolArgumentRepair};
 
 mod compaction_gate;
+mod completion;
 mod delegation_origin;
 mod otel_genai;
+
+use completion::CompletionLimits;
 
 // Keep these includes in original item order. This split preserves the public
 // `agent_loop` module namespace while separating config, runtime state, loop
