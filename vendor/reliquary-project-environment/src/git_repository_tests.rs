@@ -2,6 +2,26 @@ use super::*;
 use reliquary_archive::{ProjectRepositoryKind, ProjectRepositoryRef};
 use std::{fs, path::Path, process::Command};
 
+#[test]
+fn git_object_ids_require_full_hex_without_revision_syntax() {
+    for width in [40, 64] {
+        let id = "Ab09".repeat(width / 4);
+        crate::validate_object_id(&id, "invalid object").unwrap();
+        for malformed in [
+            id[..width - 1].to_owned(),
+            format!("{id}0"),
+            format!("{}^", &id[..width - 1]),
+            format!("{}\n", &id[..width - 1]),
+        ] {
+            assert_eq!(
+                crate::validate_object_id(&malformed, "invalid object").unwrap_err(),
+                "invalid object",
+                "{malformed:?}"
+            );
+        }
+    }
+}
+
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")

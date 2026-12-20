@@ -336,13 +336,18 @@ keep this suffix",
         .unwrap();
 
         let standing = "Approved standing context";
-        std::sync::Arc::get_mut(&mut turn).unwrap().standing = standing.into();
+        let hint = "Recall is available for this conversation.";
+        let current = Arc::get_mut(&mut turn).unwrap();
+        current.standing = standing.into();
+        current.hint = Some(hint.into());
         super::super::ACTIVE
             .scope(Some(turn), async {
                 let small = project(&messages, &[], 0).await.unwrap();
                 assert_eq!(small.messages, messages);
                 let expanded = project(&messages, &[], 4096).await.unwrap();
                 assert_eq!(expanded.messages.last(), messages.last());
+                assert_eq!(expanded.messages.len(), 4);
+                assert_eq!(expanded.messages[1], Message::system(hint));
                 assert_eq!(
                     expanded.messages[expanded.messages.len() - 2],
                     Message::system(standing)

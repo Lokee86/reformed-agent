@@ -1,5 +1,65 @@
 use super::*;
 
+#[tokio::test]
+async fn native_reliquary_ineligible_turn_respects_the_normal_tool_registry() {
+    check_ineligible_recall(
+        ToolRegistry::new(),
+        false,
+        "Tool 'memory_recall' does not exist.",
+    )
+    .await;
+    let mut registry = ToolRegistry::new();
+    registry.register(
+        "memory_recall",
+        ToolSchema::new(
+            "memory_recall",
+            "Local lookup",
+            hermes_core::JsonSchema::new("object"),
+        ),
+        Arc::new(|args| Ok(format!("Local lookup: {}", args["question"]))),
+    );
+    check_ineligible_recall(registry, true, "Local lookup: \"Quasar packet flag\"").await;
+}
+
+async fn check_ineligible_recall(registry: ToolRegistry, advertised: bool, expected: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    let provider = Arc::new(ScriptedChat {
+        first_tool: Some("memory_recall"),
+        ..Default::default()
+    });
+    let config = AgentConfig {
+        hermes_home: Some(home.to_string_lossy().into_owned()),
+        session_id: Some("ineligible".into()),
+        model: "fixture".into(),
+        skip_context_files: true,
+        ..Default::default()
+    };
+    let agent = AgentLoop::new(config, Arc::new(registry), provider.clone())
+        .with_native_reliquary_caller(Caller::Ineligible);
+    let result = agent
+        .run(vec![Message::user("Recall a flag")], None)
+        .await
+        .unwrap();
+    assert!(result.native_memory.is_none());
+    let requests = provider.requests.lock().unwrap();
+    assert_eq!(
+        requests[0]
+            .1
+            .iter()
+            .any(|tool| tool.name == "memory_recall"),
+        advertised
+    );
+    let response = requests[1]
+        .0
+        .iter()
+        .find(|message| message.tool_call_id.as_deref() == Some("fixture-context"))
+        .and_then(|message| message.content.as_deref())
+        .expect("the provider must receive the tool outcome");
+    assert!(response.contains(expected), "{response}");
+}
+
 #[test]
 fn native_reliquary_remount_waits_for_the_last_owner_to_close() {
     use std::sync::mpsc::{self, RecvTimeoutError};

@@ -109,10 +109,10 @@ fn resolve_tree(root: &Path, revision: &str) -> Result<String, String> {
     // Project Environment records full Git object IDs (commit IDs for normal
     // heads and tree IDs for immutable Warlock snapshots). Reject revision
     // expressions and option-like strings; the stored correlation is opaque.
-    if !matches!(revision.len(), 40 | 64) || !revision.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err("Historical Git project revision is not a full object ID".into());
-    }
+    crate::validate_object_id(
+        revision,
+        "Historical Git project revision is not a full object ID",
+    )?;
     let expression = format!("{revision}^{{tree}}");
     let output = git_output(
         root,
@@ -122,9 +122,7 @@ fn resolve_tree(root: &Path, revision: &str) -> Result<String, String> {
         .map_err(|_| "Git returned non-UTF-8 tree identity".to_string())?
         .trim()
         .to_owned();
-    if !matches!(tree.len(), 40 | 64) || !tree.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("Git returned an invalid tree identity".into());
-    }
+    crate::validate_object_id(&tree, "Git returned an invalid tree identity")?;
     Ok(tree)
 }
 

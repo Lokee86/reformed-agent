@@ -2,6 +2,13 @@ type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 #[cfg(feature = "reliquary")]
+fn native_gateway_rewind_handler(
+    default_home: Option<String>,
+) -> hermes_gateway::SessionRewindHandler {
+    Arc::new(move |request| persist_native_gateway_rewind(request, default_home.as_deref()))
+}
+
+#[cfg(feature = "reliquary")]
 fn persist_native_gateway_rewind(
     request: hermes_gateway::SessionRewindRequest,
     default_home: Option<&str>,
@@ -51,8 +58,16 @@ fn native_gateway_rewind_skips_unenrolled_and_checks_enrolled_sessions() {
 
     let mut fallback_request = request();
     fallback_request.home = None;
-    let fallback = dir.path().to_string_lossy();
-    assert!(!persist_native_gateway_rewind(fallback_request, Some(&fallback)).unwrap());
+    let rewind = native_gateway_rewind_handler(Some(dir.path().to_string_lossy().into_owned()));
+    assert!(!rewind(fallback_request).unwrap());
+    let other = tempfile::tempdir().unwrap();
+    let mut explicit = request();
+    explicit.home = Some(other.path().to_string_lossy().into_owned());
+    assert!(
+        rewind(explicit).unwrap(),
+        "the request home must override the enrolled default"
+    );
+    assert!(!SessionPersistence::new(other.path()).db_path().exists());
 
     let sessions = SessionPersistence::new(dir.path());
     std::fs::create_dir(sessions.db_path()).unwrap();
@@ -281,14 +296,9 @@ async fn run_gateway(
                 .set_platform_access_policies(build_gateway_platform_access_policies(&config))
                 .await;
             #[cfg(feature = "reliquary")]
-            {
-                let default_home = config.home_dir.clone();
-                gateway
-                    .set_session_rewind_handler(Arc::new(move |request| {
-                        persist_native_gateway_rewind(request, default_home.as_deref())
-                    }))
-                    .await;
-            }
+            gateway
+                .set_session_rewind_handler(native_gateway_rewind_handler(config.home_dir.clone()))
+                .await;
             let mut hook_registry = HookRegistry::new();
             hook_registry.register_builtins();
             hook_registry.discover_and_load(&hermes_home().join("hooks"));

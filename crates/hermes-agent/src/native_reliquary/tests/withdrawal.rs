@@ -152,6 +152,42 @@ fn queue_turn(home: &std::path::Path, profile: &Profile) -> rusqlite::Connection
 }
 
 #[test]
+fn native_reliquary_completed_import_can_be_acknowledged_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    let profile = Profile::load_with_runtime(home, true, Some(runtime()))
+        .unwrap()
+        .unwrap();
+    let db = queue_turn(home, &profile);
+    capture::drain(&profile).unwrap();
+    let completed = || {
+        db.query_row(
+            "SELECT import_id FROM reliquary_capture_events
+             WHERE event = 'turn-1' AND complete = 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let import = completed();
+    let branches = super::super::archive_tree(home).unwrap();
+    drop(profile);
+
+    // Simulate a crash between Core completion and the host acknowledgement.
+    db.execute(
+        "UPDATE reliquary_capture_events SET complete = 0 WHERE event = 'turn-1'",
+        [],
+    )
+    .unwrap();
+    let offline = Profile::load(home, true).unwrap().unwrap();
+    assert!(offline.runtime.is_none());
+    capture::drain(&offline).unwrap();
+    assert_eq!(completed(), import);
+    assert_eq!(super::super::archive_tree(home).unwrap(), branches);
+}
+
+#[test]
 fn native_reliquary_held_import_rechecks_its_source_on_retry() {
     use std::sync::atomic::Ordering;
 

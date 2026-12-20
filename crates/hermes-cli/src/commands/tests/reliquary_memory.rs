@@ -102,6 +102,30 @@ async fn reliquary_cli_enrolls_paired_owners_and_dispatches_memory_actions() {
 
 #[cfg(feature = "reliquary")]
 #[tokio::test]
+async fn reliquary_setup_without_a_disabled_marker_enrolls_default_owners() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::reliquary_setup_without_a_disabled_marker_enrolls_default_owners",
+    ) {
+        return;
+    }
+    let home = hermes_config::hermes_home();
+    assert!(!home.join(".memory_disabled").exists());
+    handle_cli_memory(
+        Some("setup".into()),
+        Some("reliquary".into()),
+        MemorySetupCliOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert!(hermes_agent::native_reliquary::enabled_at(&home));
+    let status = hermes_agent::native_reliquary::status(&home)
+        .unwrap()
+        .unwrap();
+    assert_eq!(status["enabled"], true);
+}
+
+#[cfg(feature = "reliquary")]
+#[tokio::test]
 async fn reliquary_acp_persists_the_turn_for_the_loaded_profile() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -129,7 +153,7 @@ async fn reliquary_acp_persists_the_turn_for_the_loaded_profile() {
             format!("data: {chunk}\n\ndata: [DONE]\n\n"),
             "text/event-stream",
         ))
-        .expect(1)
+        .expect(2)
         .mount(&mock)
         .await;
     let mut config: GatewayConfig = serde_json::from_value(serde_json::json!({
@@ -166,12 +190,30 @@ async fn reliquary_acp_persists_the_turn_for_the_loaded_profile() {
     .await
     .unwrap();
     assert_eq!(reply.response_text, "fixture ACP answer");
-    let messages = hermes_agent::session_persistence::SessionPersistence::new(&home)
-        .load_session(&session.session_id)
-        .unwrap();
+    let persistence = hermes_agent::session_persistence::SessionPersistence::new(&home);
+    let messages = persistence.load_session(&session.session_id).unwrap();
     assert_eq!(
         messages.last().and_then(|row| row.content.as_deref()),
         Some("fixture ACP answer")
+    );
+
+    let db = rusqlite::Connection::open(persistence.db_path()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_capture BEFORE INSERT ON reliquary_capture_events
+         BEGIN SELECT RAISE(ABORT, 'fixture capture refused'); END;",
+    )
+    .unwrap();
+    let failed = hermes_acp::AcpPromptExecutor::execute_prompt(
+        &executor,
+        &session,
+        "A second question that must roll back",
+        &[],
+    )
+    .await;
+    assert!(matches!(failed, Err(error) if error.contains("fixture capture refused")));
+    assert_eq!(
+        persistence.load_session(&session.session_id).unwrap(),
+        messages
     );
 }
 

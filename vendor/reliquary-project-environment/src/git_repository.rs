@@ -25,9 +25,7 @@ pub fn current_git_revision(
     }
     let project_path = project_relative_path(&root, project_dir)?;
     let revision = git_text(&root, &["rev-parse", "--verify", "HEAD^{commit}"])?;
-    if !full_object_id(&revision) {
-        return Err("Git returned an invalid current revision".into());
-    }
+    crate::validate_object_id(&revision, "Git returned an invalid current revision")?;
     Ok(ProjectRevisionRef {
         repository: ProjectRepositoryRef {
             kind: ProjectRepositoryKind::Git,
@@ -52,9 +50,7 @@ pub fn snapshot_git_project_file(
     validate_file_path(&current.repository.project_path, path)?;
     let root = git_root(project_dir)?;
     let blob = git_with_input(&root, &["hash-object", "-w", "--stdin"], bytes)?;
-    if !full_object_id(&blob) {
-        return Err("Git returned an invalid file blob identity".into());
-    }
+    crate::validate_object_id(&blob, "Git returned an invalid file blob identity")?;
     let dir = temporary_index_dir(&root)?;
     let index = plain_windows_path(&dir.path().join("index"));
     let revision = snapshot_with_index(&root, &current.revision, path, &blob, &index)?;
@@ -78,9 +74,7 @@ fn snapshot_with_index(
         index,
     )?;
     let tree = git_text_with_index(root, &["write-tree"], index)?;
-    if !full_object_id(&tree) {
-        return Err("Git returned an invalid snapshot tree identity".into());
-    }
+    crate::validate_object_id(&tree, "Git returned an invalid snapshot tree identity")?;
     git_text(
         root,
         &[
@@ -191,10 +185,6 @@ fn validate_relative_path(path: &str) -> Result<(), ()> {
     } else {
         Ok(())
     }
-}
-
-fn full_object_id(value: &str) -> bool {
-    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn resolve_git_path(root: &Path, value: &str) -> PathBuf {

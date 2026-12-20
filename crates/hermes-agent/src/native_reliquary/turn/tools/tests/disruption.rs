@@ -29,6 +29,48 @@ fn recall(home: &Path, direct: bool) -> (Arc<Turn>, Message) {
     (turn, Message::tool_result("recall", pending.to_string()))
 }
 
+#[test]
+fn native_reliquary_runtime_shutdown_cannot_admit_or_project_memory() {
+    use crate::native_reliquary::turn::{admitted_run, selected};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (current, message) = recall(dir.path(), true);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let handle = runtime.handle().clone();
+    runtime.shutdown_background();
+    handle.block_on(async {
+        let result = admitted_run(
+            dir.path(),
+            Some("after-shutdown"),
+            Caller::Local,
+            Some("prompt".into()),
+            (0, false),
+            async {
+                assert!(
+                    !selected(),
+                    "failed admission must leave the user turn usable"
+                );
+                Ok(AgentResult::default())
+            },
+        )
+        .await
+        .unwrap();
+        assert!(result.native_memory.is_none());
+        ACTIVE
+            .scope(Some(current.clone()), async {
+                assert!(project(&[message], &[], 32_000).await.is_none());
+                let unavailable = invoke(current, "call".into(), DIRECT.into(), json!({})).await;
+                assert_eq!(
+                    unavailable,
+                    ToolResult::err("call", "Native Reliquary tool unavailable")
+                );
+            })
+            .await;
+    });
+}
+
 #[tokio::test]
 async fn native_reliquary_refuses_direct_projection_when_staging_fails() {
     let dir = tempfile::tempdir().unwrap();
@@ -119,6 +161,61 @@ async fn native_reliquary_missing_context_projection_cannot_open_exact_tools() {
             assert!(!request.tools.iter().any(|tool| tool.name == "archive_read"));
         })
         .await;
+}
+
+#[test]
+fn native_reliquary_unreadable_withdrawal_fence_blocks_existing_and_new_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    let current = turn(home);
+    let _guard = current.profile.writer.lock().unwrap();
+    let db = capture::connection(home).unwrap();
+    db.execute_batch("ALTER TABLE reliquary_capture_events RENAME COLUMN rel TO missing_rel")
+        .unwrap();
+    let error = current.check().unwrap_err();
+    assert!(error.to_string().contains("no such column: rel"), "{error}");
+    let next = Turn::open(home, "next", &Caller::Local, "test".into(), (0, false));
+    assert!(matches!(next, Err(error) if error.to_string().contains("no such column: rel")));
+    db.execute_batch("ALTER TABLE reliquary_capture_events RENAME COLUMN missing_rel TO rel")
+        .unwrap();
+    current.check().unwrap();
+}
+
+#[test]
+fn native_reliquary_transcript_rewrite_keeps_only_the_captured_turn_linked() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    let current = turn(home);
+    let mut result = AgentResult {
+        messages: vec![
+            Message::user("Before enrolment"),
+            Message::assistant("First reply"),
+            Message::user("test"),
+            Message::assistant("Second reply"),
+        ],
+        finished_naturally: true,
+        ..Default::default()
+    };
+    result.native_memory = Some(Box::new(current.capture(&result).unwrap()));
+    let sessions = crate::session_persistence::SessionPersistence::new(home);
+    sessions
+        .persist_agent_result("tool-fixture", &result, None, Some("cli"))
+        .unwrap();
+    result.messages.push(Message::user("Unfinished"));
+    sessions
+        .persist_session("tool-fixture", &result.messages, None, None, None, None)
+        .unwrap();
+    let db = capture::connection(home).unwrap();
+    assert_eq!(
+        capture::saved_keys(&db, "tool-fixture").unwrap(),
+        vec![
+            (Some("Before enrolment".into()), None),
+            (Some("test".into()), Some(current.id.clone())),
+            (Some("Unfinished".into()), None),
+        ]
+    );
 }
 
 #[test]
