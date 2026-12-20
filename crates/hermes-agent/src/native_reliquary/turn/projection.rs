@@ -270,6 +270,25 @@ mod projection_tests {
     use super::*;
     use crate::native_reliquary::{enroll, identity, Caller};
 
+    #[test]
+    fn native_reliquary_unmapped_gateway_never_uses_the_local_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        enroll(dir.path(), None, None).unwrap();
+        let caller = Caller::Gateway {
+            platform: "fixture".into(),
+            conversation: "external".into(),
+            thread: None,
+            user: "reader".into(),
+            logical_session: "gateway".into(),
+            is_current: Arc::new(|| true),
+        };
+        assert!(
+            Turn::open(dir.path(), "local", &caller, "hello".into(), (0, false))
+                .unwrap()
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn native_reliquary_projection_honors_identity_budget_and_retirement() {
         let dir = tempfile::tempdir().unwrap();

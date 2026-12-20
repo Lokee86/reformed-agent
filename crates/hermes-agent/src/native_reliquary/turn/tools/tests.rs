@@ -135,9 +135,42 @@ fn native_reliquary_turn_tools_reject_bad_requests_before_model_io() {
     );
 }
 
+fn direct_turn(home: &std::path::Path) -> Arc<Turn> {
+    use crate::native_reliquary::profile::Profile;
+
+    let registry = home.join("reliquary.json");
+    let mut settings: Value = serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+    settings["memory_context_enabled"] = json!(false);
+    std::fs::write(registry, settings.to_string()).unwrap();
+    let _profile =
+        Profile::load_with_runtime(home, true, Some(crate::native_reliquary::tests::runtime()))
+            .unwrap()
+            .unwrap();
+    turn(home)
+}
+
+#[tokio::test]
+async fn native_reliquary_empty_recall_has_no_pending_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    enroll(dir.path(), None, None).unwrap();
+    let turn = direct_turn(dir.path());
+    let result = invoke(
+        turn.clone(),
+        "empty".into(),
+        DIRECT.into(),
+        json!({"question":"Quasar packet flag"}),
+    )
+    .await;
+    assert!(!result.is_error, "{}", result.content);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.content).unwrap(),
+        json!({"memories": [], "observations": []})
+    );
+    assert!(turn.state.lock().unwrap().results.is_empty());
+}
+
 #[tokio::test]
 async fn native_reliquary_direct_receipt_retries_only_after_provider_refusal() {
-    use crate::native_reliquary::profile::Profile;
     use hermes_core::Message;
     use reliquary_memory::MemoryDeliveryStatus;
 
@@ -148,15 +181,7 @@ async fn native_reliquary_direct_receipt_retries_only_after_provider_refusal() {
     std::fs::write(&rel, include_bytes!("../../fixtures/context.rel")).unwrap();
     std::fs::write(&phy, include_bytes!("../../fixtures/context.phy")).unwrap();
     enroll(home, Some(rel), Some(phy)).unwrap();
-    let registry = home.join("reliquary.json");
-    let mut saved: Value = serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
-    saved["memory_context_enabled"] = json!(false);
-    std::fs::write(&registry, saved.to_string()).unwrap();
-    let _profile =
-        Profile::load_with_runtime(home, true, Some(crate::native_reliquary::tests::runtime()))
-            .unwrap()
-            .unwrap();
-    let turn = turn(home);
+    let turn = direct_turn(home);
     assert!(turn
         .invoke("wrong-mode", CONTEXT, json!({"question":"Quasar"}))
         .unwrap_err()
@@ -247,7 +272,7 @@ fn native_reliquary_pending_withdrawal_fences_projection_and_tools() {
     let home = dir.path();
     enroll(home, None, None).unwrap();
     let turn = turn(home);
-    let _writer = turn.profile.writer.lock().unwrap();
+    let writer = turn.profile.writer.lock().unwrap();
     let db = capture::connection(home).unwrap();
     capture::schema(&db).unwrap();
     db.execute(
@@ -281,6 +306,16 @@ fn native_reliquary_pending_withdrawal_fences_projection_and_tools() {
         .build()
         .unwrap();
     runtime.block_on(super::super::ACTIVE.scope(Some(turn.clone()), async {
+        let result = invoke(
+            turn.clone(),
+            "withdrawn".into(),
+            CONTEXT.into(),
+            json!({"question":"fixture"}),
+        )
+        .await;
+        assert!(result.is_error);
+        assert_eq!(result.tool_call_id, "withdrawn");
+        assert_eq!(result.content, denied.to_string());
         let request = super::super::project(&messages, &schemas(vec![]), 32_000)
             .await
             .unwrap();
@@ -288,6 +323,17 @@ fn native_reliquary_pending_withdrawal_fences_projection_and_tools() {
         assert_eq!(request.messages[0].content, messages[0].content);
         assert!(request.receipt.is_none());
     }));
+    // A removal for another profile cannot clear the fence or be acknowledged.
+    db.execute(
+        "UPDATE reliquary_capture_events
+         SET payload = json_set(payload, '$.profile', 'different-profile') WHERE is_removal = 1",
+        [],
+    )
+    .unwrap();
+    drop(writer);
+    let error = capture::drain(&turn.profile).unwrap_err();
+    assert!(error.to_string().contains("different profile"), "{error}");
+    assert!(capture::fenced(&db, [turn.scope.rel]).unwrap());
 }
 
 #[tokio::test]
