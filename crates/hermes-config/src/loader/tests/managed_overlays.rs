@@ -370,19 +370,22 @@ fn effective_config_keeps_the_managed_overlay_when_user_yaml_is_unusable() {
     set_test_env("HERMES_MANAGED_DIR", managed.path());
 
     let mut results = vec![load_effective_config_yaml_value(&user_config)];
-    for content in [" \n", "- old-item\n", "max_turns: [unclosed\n"] {
+    for content in [
+        " \n",
+        "- old-item\n",
+        "max_turns: [unclosed\n",
+        "skin: mono\nskin: dark\n",
+    ] {
         std::fs::write(&user_config, content).unwrap();
         results.push(load_effective_config_yaml_value(&user_config));
     }
     clear_managed_scope_test_env();
 
-    assert_eq!(results, vec![Some(serde_json::json!({"max_turns": 24})); 4]);
+    assert_eq!(results, vec![Some(serde_json::json!({"max_turns": 24})); 5]);
 }
 
-/// The strict read fails only a user file that exists and cannot be read or parsed; absent,
-/// blank, commented and non-mapping files read as an empty user layer, as the plain read does.
 #[test]
-fn try_effective_config_fails_only_a_user_file_that_cannot_be_read() {
+fn strict_config_rejects_unusable_user_settings_but_accepts_an_empty_document() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_managed_scope_test_env();
     let home = tempfile::tempdir().unwrap();
@@ -398,9 +401,13 @@ fn try_effective_config_fails_only_a_user_file_that_cannot_be_read() {
     let unreadable = try_load_effective_config_yaml_value(&user_config);
     std::fs::remove_dir(&user_config).unwrap();
     let mut read = vec![try_load_effective_config_yaml_value(&user_config)];
-    for content in ["", "# nothing set yet\n", "- old-item\n", "skin: mono\n"] {
+    for content in ["", "# nothing set yet\n", "null\n", "skin: mono\n"] {
         std::fs::write(&user_config, content).unwrap();
         read.push(try_load_effective_config_yaml_value(&user_config));
+    }
+    for text in ["- old-item\n", "model", "max_turns: 14\nmax_turns: 15\n"] {
+        std::fs::write(&user_config, text).unwrap();
+        assert!(try_load_effective_config_yaml_value(&user_config).is_err());
     }
     std::fs::write(&user_config, "max_turns: [unclosed\n").unwrap();
     set_test_env("HERMES_IGNORE_USER_CONFIG", "1");
@@ -414,6 +421,69 @@ fn try_effective_config_fails_only_a_user_file_that_cannot_be_read() {
     let mut expected = vec![managed_only.clone(); 4];
     expected.extend([with_skin, managed_only]);
     assert_eq!(read, expected);
+}
+
+#[test]
+fn full_read_keeps_numeric_key_spellings_distinct() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    std::fs::write(&path, "future: {0x10: first, '16': second}\n").unwrap();
+    let expected = serde_json::json!({"future": {"0x10": "first", "16": "second"}});
+    assert_eq!(
+        load_effective_config_yaml_value(&path),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        try_load_effective_config_yaml_value(&path),
+        Ok(Some(expected.clone()))
+    );
+    set_test_env("HERMES_MANAGED_DIR", home.path());
+    let managed = try_load_effective_config_yaml_value(&home.path().join("missing.yaml"));
+    clear_managed_scope_test_env();
+    assert_eq!(managed, Ok(Some(expected)));
+}
+
+#[test]
+fn strict_reads_refuse_keys_that_collapse_in_the_runtime_view() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(&path, "future: [{16: first, '16': second}]\n").unwrap();
+    assert!(try_load_effective_config_yaml_value(&path).is_err());
+    set_test_env("HERMES_MANAGED_DIR", dir.path());
+    let managed = try_load_effective_config_yaml_value(&dir.path().join("missing.yaml"));
+    clear_managed_scope_test_env();
+    assert!(managed.is_err());
+}
+
+#[test]
+fn strict_config_rejects_broken_managed_settings_and_sees_the_repair() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let overlay = managed.path().join("config.yaml");
+    std::fs::write(&path, "max_turns: 13\n").unwrap();
+    set_test_env("HERMES_MANAGED_DIR", managed.path());
+    let read = || try_load_effective_config_yaml_value(&path);
+    let no_overlay = read();
+    let failures = ["max_turns: [\n", "- invalid\n", "? [a, b]\n: 3\n"].map(|doc| {
+        std::fs::write(&overlay, doc).unwrap();
+        read()
+    });
+    std::fs::write(&overlay, "max_turns: 24\n").unwrap();
+    let repaired = read();
+    clear_managed_scope_test_env();
+
+    assert_eq!(no_overlay, Ok(Some(serde_json::json!({"max_turns": 13}))));
+    for result in failures {
+        assert!(result.is_err(), "{result:?}");
+    }
+    assert_eq!(repaired, Ok(Some(serde_json::json!({"max_turns": 24}))));
 }
 
 #[test]
@@ -445,7 +515,7 @@ fn effective_config_keeps_user_settings_when_the_managed_overlay_is_unusable() {
     let expected = Some(serde_json::json!({"max_turns": 13}));
     assert_eq!(
         results,
-        [1, 0, 1, 1, 1].map(|warnings| (expected.clone(), warnings))
+        [0, 0, 1, 1, 1].map(|warnings| (expected.clone(), warnings))
     );
 }
 

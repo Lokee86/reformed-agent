@@ -277,12 +277,13 @@ impl MatrixAdapter {
                 m.iter()
                     .filter_map(|(room_id, invite)| {
                         let sender = self.invite_sender(invite);
-                        matrix_invite_sender_allowed(sender, allowed_users, allow_all)
-                            .then(|| MatrixInviteJoinRequest {
+                        matrix_invite_sender_allowed(sender, allowed_users, allow_all).then(|| {
+                            MatrixInviteJoinRequest {
                                 room_id: room_id.clone(),
                                 is_direct: self.invite_is_direct(invite),
                                 inviter: sender.map(str::to_string),
-                            })
+                            }
+                        })
                     })
                     .collect()
             })
@@ -300,7 +301,9 @@ impl MatrixAdapter {
                         return None;
                     }
                     let state_key = event.get("state_key").and_then(|v| v.as_str());
-                    let membership = event.pointer("/content/membership").and_then(|v| v.as_str());
+                    let membership = event
+                        .pointer("/content/membership")
+                        .and_then(|v| v.as_str());
                     if state_key == Some(self.config.user_id.as_str())
                         && membership == Some("invite")
                     {
@@ -330,7 +333,9 @@ impl MatrixAdapter {
                     event.get("type").and_then(|v| v.as_str()) == Some("m.room.member")
                         && event.get("state_key").and_then(|v| v.as_str())
                             == Some(self.config.user_id.as_str())
-                        && event.pointer("/content/membership").and_then(|v| v.as_str())
+                        && event
+                            .pointer("/content/membership")
+                            .and_then(|v| v.as_str())
                             == Some("invite")
                         && event
                             .pointer("/content/is_direct")
@@ -350,18 +355,27 @@ impl MatrixAdapter {
     }
 }
 
+fn parse_matrix_invite_allowed_users(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|user| !user.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 fn matrix_invite_allowed_users_from_env() -> Vec<String> {
     std::env::var("HERMES_MATRIX_ALLOWED_USERS")
         .ok()
         .or_else(|| std::env::var("MATRIX_ALLOWED_USERS").ok())
-        .map(|raw| {
-            raw.split(',')
-                .map(str::trim)
-                .filter(|user| !user.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
+        .map(|raw| parse_matrix_invite_allowed_users(&raw))
         .unwrap_or_default()
+}
+
+fn parse_matrix_invite_allow_all(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on" | "*"
+    )
 }
 
 fn matrix_invite_allow_all_from_env() -> bool {
@@ -370,13 +384,7 @@ fn matrix_invite_allow_all_from_env() -> bool {
         .any(|key| {
             std::env::var(key)
                 .ok()
-                .map(|value| {
-                    matches!(
-                        value.trim().to_ascii_lowercase().as_str(),
-                        "1" | "true" | "yes" | "on" | "*"
-                    )
-                })
-                .unwrap_or(false)
+                .is_some_and(|v| parse_matrix_invite_allow_all(&v))
         })
 }
 

@@ -172,6 +172,12 @@ mod tests {
     async fn test_empty_question_rejected() {
         let handler = ClarifyHandler::new(Arc::new(MockClarifyBackend::default()));
         let err = handler
+            .execute(json!({"choices": ["A"]}))
+            .await
+            .expect_err("expected missing question error");
+        assert!(err.to_string().contains("Missing 'question'"));
+
+        let err = handler
             .execute(json!({"question": "   ", "choices": ["A"]}))
             .await
             .expect_err("expected empty question error");
@@ -185,7 +191,7 @@ mod tests {
         handler
             .execute(json!({
                 "question": " Pick one ",
-                "choices": ["  a  ", "", "b", 3, true, "c", "d", "e"]
+                "choices": ["  a  ", "", null, "b", 3, true, "c", "d", "e"]
             }))
             .await
             .expect("execute should succeed");

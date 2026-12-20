@@ -21,6 +21,14 @@ engines:
       - "**/*_tests.rs"
       - "**/tests_*.rs"
       - "**/__tests__/**"
+  # The skill pages are generated from each skill's own text, so the
+  # repeated sub-headings are the skill author's, and the fixtures hold
+  # deliberate generator input and expected output. Neither is maintained
+  # prose, so markdownlint skips them; the hand-written docs are still linted.
+  markdownlint:
+    exclude_paths:
+      - "website/docs/user-guide/skills/**"
+      - "crates/hermes-parity-tools/tests/fixtures/**"
   bandit:
     exclude_paths:
       - "tests/**"

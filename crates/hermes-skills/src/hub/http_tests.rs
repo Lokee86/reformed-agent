@@ -31,15 +31,10 @@ async fn stub_skill_hub_batch<const N: usize>(
         .await
         .unwrap();
     let deadline = Duration::from_secs(5);
-    let mut client = SkillsHubClient::with_base_url(
+    let client = SkillsHubClient::with_base_url(
         format!("http://{}/api/v1", listener.local_addr().unwrap()),
         "local-fixture-key",
     );
-    client.client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(deadline)
-        .build()
-        .unwrap();
 
     let server = tokio::spawn(async move {
         tokio::time::timeout(deadline, async move {
@@ -153,26 +148,35 @@ async fn download_preserves_the_skill_fields() {
 }
 
 #[tokio::test]
-async fn download_sends_the_skill_id_as_one_encoded_path_segment() {
-    for (skill_id, request_line) in [
-        ("../admin", "GET /api/v1/skills/..%2Fadmin HTTP/1.1"),
-        ("x?y=1", "GET /api/v1/skills/x%3Fy=1 HTTP/1.1"),
-        (
-            "%2e%2e%2Fadmin",
-            "GET /api/v1/skills/%252e%252e%252Fadmin HTTP/1.1",
-        ),
-        (r"a\b", "GET /api/v1/skills/a%5Cb HTTP/1.1"),
-        ("été", "GET /api/v1/skills/%C3%A9t%C3%A9 HTTP/1.1"),
-    ] {
-        let (client, server) =
-            stub_skill_hub(request_line, None, "404 Not Found", "Skill not found").await;
-        let result = client.download_skill(skill_id).await;
-        server.await.unwrap();
-        assert!(
-            matches!(&result, Err(SkillError::HubError(detail)) if detail.starts_with("Download failed (404 Not Found)")),
-            "{skill_id}: {result:?}"
-        );
+async fn download_sends_unicode_skill_id_encoded_and_rejects_hostile_ids_without_network() {
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let no_hit_client = SkillsHubClient::with_base_url(format!("http://{addr}/api/v1"), "");
+    for hostile in ["../admin", "x?y=1", "%2e%2e%2Fadmin", r"a\b", "a#b", "100%"] {
+        let result = no_hit_client.download_skill(hostile).await;
+        assert!(matches!(result, Err(SkillError::HubError(ref m)) if m == "Invalid skill id"));
     }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), listener.accept())
+            .await
+            .is_err()
+    );
+
+    let (client, server) = stub_skill_hub(
+        "GET /api/v1/skills/%C3%A9t%C3%A9 HTTP/1.1",
+        None,
+        "404 Not Found",
+        "Skill not found",
+    )
+    .await;
+    let result = client.download_skill("été").await;
+    server.await.unwrap();
+    let detail = result.unwrap_err().to_string();
+    assert!(
+        detail.contains("Download failed (404 Not Found)") && !detail.contains("Skill not found")
+    );
 }
 
 #[tokio::test]
@@ -203,7 +207,7 @@ async fn download_distinguishes_status_errors_and_invalid_responses() {
         (
             "404 Not Found",
             "Skill not found",
-            "Download failed (404 Not Found): Skill not found",
+            "Download failed (404 Not Found)",
         ),
         ("200 OK", "{}", "Failed to parse download response:"),
         (
@@ -226,10 +230,8 @@ async fn download_distinguishes_status_errors_and_invalid_responses() {
         .await;
         let result = client.download_skill("garden-plan").await;
         server.await.unwrap();
-        assert!(
-            matches!(&result, Err(SkillError::HubError(detail)) if detail.starts_with(message)),
-            "unexpected download result: {result:?}"
-        );
+        let detail = result.unwrap_err().to_string();
+        assert!(detail.contains(message) && !detail.contains("Skill not found"));
     }
 }
 

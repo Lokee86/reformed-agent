@@ -1,10 +1,7 @@
 use super::*;
 
 fn parse(text: &str) -> Py {
-    match py::loads(text) {
-        Ok(value) => value,
-        Err(error) => panic!("invalid test JSON: {error}"),
-    }
+    py::loads(text).expect("invalid test JSON")
 }
 
 fn catalogue() -> TestCatalogue {
@@ -214,16 +211,16 @@ fn read_domains_rejects_invalid_specs() {
     let tests = catalogue();
 
     fs::write(root.join(DOMAIN_SPECS), "{}").unwrap();
-    match read_domains(root, &tests) {
-        Err(error) => assert!(error.contains("must contain a list")),
-        Ok(_) => panic!("expected non-list error"),
-    }
+    let error = read_domains(root, &tests)
+        .err()
+        .expect("expected non-list error");
+    assert!(error.contains("must contain a list"));
 
     fs::write(root.join(DOMAIN_SPECS), r#"[{"id":1}]"#).unwrap();
-    match read_domains(root, &tests) {
-        Err(error) => assert!(error.contains("invalid domain")),
-        Ok(_) => panic!("expected invalid domain error"),
-    }
+    let error = read_domains(root, &tests)
+        .err()
+        .expect("expected invalid domain error");
+    assert!(error.contains("invalid domain"));
 }
 
 #[test]

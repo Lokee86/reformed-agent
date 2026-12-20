@@ -941,7 +941,7 @@ include!("tests/env_overrides.rs");
 
 #[cfg(unix)]
 #[test]
-fn atomic_write_accepts_a_file_name_that_is_not_utf8() {
+fn atomic_write_respects_filesystem_filename_encoding() {
     use std::os::unix::ffi::OsStrExt;
     let dir = tempfile::tempdir().unwrap();
     let target = dir
@@ -950,7 +950,19 @@ fn atomic_write_accepts_a_file_name_that_is_not_utf8() {
     let link = dir
         .path()
         .join(std::ffi::OsStr::from_bytes(b"link-\xfe.json"));
-    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let (target, link) = match std::os::unix::fs::symlink(&target, &link) {
+        Ok(()) => (target, link),
+        Err(err) if err.raw_os_error() == Some(libc::EILSEQ) => {
+            // APFS rejects invalid UTF-8. Never write a lossy substitute.
+            assert!(atomic_write_bytes(&target, b"direct").is_err());
+            assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+            let target = dir.path().join("store-猫.json");
+            let link = dir.path().join("link-猫.json");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            (target, link)
+        }
+        Err(err) => panic!("create file symlink: {err}"),
+    };
 
     atomic_write_bytes(&target, b"direct").unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"direct");
@@ -1649,5 +1661,257 @@ fn managed_overlay_preserves_and_overrides_api_key_env_source() {
             .api_key_env_source
             .as_deref(),
         Some("HERMES_OPENAI_CODEX_API_KEY")
+    );
+}
+
+#[test]
+fn loader_edge_cases_and_prefill_error_paths() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // `atomic_temp_path` and `save_config_yaml` with root path (no file_name / no parent).
+    assert!(atomic_temp_path(Path::new("/")).is_err());
+    assert!(save_config_yaml(Path::new("/"), &GatewayConfig::default()).is_err());
+
+    // `validate_config` with non-empty `delegation.api_key`.
+    let mut cfg = GatewayConfig::default();
+    cfg.delegation.api_key = Some("sk-valid".into());
+    assert!(validate_config(&cfg).is_ok());
+
+    // `check_no_follow_leaf`: missing target with `expected_existing` or `must_exist`.
+    let missing = dir.path().join("missing.yaml");
+    let dummy_id = crate::FileIdentity {
+        volume: 1,
+        file: 2,
+        links: 1,
+    };
+    assert!(check_no_follow_leaf(&missing, Some(dummy_id), false).is_err());
+    assert!(check_no_follow_leaf(&missing, None, true).is_err());
+
+    // `verify_parent_unchanged` rejects a mismatched parent.
+    let target = dir.path().join("target.yaml");
+    let other = dir.path().join("other.yaml");
+    std::fs::write(&target, "a: 1\n").unwrap();
+    std::fs::write(&other, "b: 2\n").unwrap();
+    let other_dir = tempfile::tempdir().unwrap();
+    assert!(verify_parent_unchanged(&target, other_dir.path()).is_err());
+
+    // `atomic_write_bytes_with_mode` rejects held file whose identity does not match expected.
+    let target_id = crate::file_identity(&target).unwrap();
+    let other_file = std::fs::File::open(&other).unwrap();
+    let mode = AtomicWriteMode::NoFollowExisting {
+        identity: Some(target_id),
+        profile: None,
+    };
+    assert!(atomic_write_bytes_with_mode(&target, b"x", mode, Some(other_file)).is_err());
+
+    // `replace_temp_file_with` cross-device fallback copies and removes temp file.
+    let src = dir.path().join("src.tmp");
+    let dst = dir.path().join("dst.yaml");
+    std::fs::write(&src, "copied").unwrap();
+    let exdev = if cfg!(windows) { 17 } else { 18 };
+    replace_temp_file_with(&src, &dst, false, |_, _| {
+        Err(std::io::Error::from_raw_os_error(exdev))
+    })
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&dst).unwrap(), "copied");
+    assert!(!src.exists());
+
+    // `mark_platform_enabled_explicit` ignores platform block without `enabled`, and
+    // `json_scalar_to_string` converts booleans.
+    let mut root: serde_yaml::Value =
+        serde_yaml::from_str("platforms:\n  slack:\n    token: x\n").unwrap();
+    mark_platform_enabled_explicit(&mut root, "slack");
+    assert_eq!(
+        json_scalar_to_string(&serde_json::json!(true)).as_deref(),
+        Some("true")
+    );
+
+    // `load_prefill_messages_file` error paths: directory, invalid JSON, non-array, bad item.
+    assert!(load_prefill_messages_file(dir.path()).is_empty());
+    for (name, body) in [
+        ("bad.json", "{not json"),
+        ("obj.json", "{}"),
+        ("bad_item.json", "[123]"),
+    ] {
+        let p = dir.path().join(name);
+        std::fs::write(&p, body).unwrap();
+        assert!(load_prefill_messages_file(&p).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn loader_managed_non_mapping_and_unscannable_nan_and_skip_chmod() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    clear_managed_scope_test_env();
+
+    let managed = tempfile::tempdir().unwrap();
+    std::fs::write(managed.path().join("config.yaml"), "- not-a-mapping\n").unwrap();
+    set_test_env(MANAGED_SCOPE_ENV, managed.path());
+    let (loaded, warnings) = count_warnings(load_managed_config_overlay_with_sources);
+    assert!(loaded.is_none());
+    assert_eq!(warnings, 1);
+    remove_test_env(MANAGED_SCOPE_ENV);
+
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("config.yaml"),
+        "llm_providers:\n  p:\n    base_url: https://example.com\n    temperature: .nan\n",
+    )
+    .unwrap();
+    let cfg = load_config(home.path().to_str()).unwrap();
+    assert!(cfg.llm_providers["p"].temperature.is_none());
+
+    #[cfg(unix)]
+    {
+        set_test_env("HERMES_SKIP_CHMOD", "1");
+        let f = home.path().join("skip.yaml");
+        std::fs::write(&f, "x").unwrap();
+        assert!(secure_config_file(&f).is_ok());
+        remove_test_env("HERMES_SKIP_CHMOD");
+    }
+
+    clear_managed_scope_test_env();
+}
+
+#[cfg(windows)]
+#[test]
+fn loader_windows_handle_and_dacl_error_paths() {
+    use crate::file_identity::HandleKind;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL};
+
+    let dir = tempfile::tempdir().unwrap();
+    let file_a = dir.path().join("a.yaml");
+    let file_b = dir.path().join("b.yaml");
+    std::fs::write(&file_a, "a").unwrap();
+    std::fs::write(&file_b, "b").unwrap();
+
+    let id_a = crate::file_identity(&file_a).unwrap();
+    let id_b = crate::file_identity(&file_b).unwrap();
+
+    // `finalize_windows_handle`: missing identity, LinkOrDir, OtherReparse (ok & mismatch), non-file.
+    assert!(finalize_windows_handle(
+        std::fs::File::open(&file_a).unwrap(),
+        &file_a,
+        &file_a,
+        None,
+    )
+    .is_err());
+    assert!(finalize_windows_handle(
+        std::fs::File::open(&file_a).unwrap(),
+        &file_a,
+        &file_a,
+        Some((id_a, HandleKind::LinkOrDir)),
+    )
+    .is_err());
+    assert!(finalize_windows_handle(
+        std::fs::File::open(&file_a).unwrap(),
+        &file_a,
+        &file_a,
+        Some((id_a, HandleKind::OtherReparse)),
+    )
+    .is_ok());
+    assert!(finalize_windows_handle(
+        std::fs::File::open(&file_a).unwrap(),
+        &file_a,
+        &file_a,
+        Some((id_b, HandleKind::OtherReparse)),
+    )
+    .is_err());
+    let dir_handle = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir.path())
+        .unwrap();
+    assert!(finalize_windows_handle(
+        dir_handle,
+        dir.path(),
+        dir.path(),
+        Some((id_a, HandleKind::Regular)),
+    )
+    .is_err());
+
+    // `open_access_list` on a directory fails (lacks FILE_FLAG_BACKUP_SEMANTICS).
+    assert!(open_access_list(dir.path()).is_err());
+
+    // `preserve_access_list` error path when `held` has no READ_CONTROL.
+    let no_read_ctrl = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .open(&file_a)
+        .unwrap();
+    let mut held = Some(no_read_ctrl);
+    assert!(preserve_access_list(&file_a, &file_b, &mut held, &file_a).is_err());
+
+    // `dacl_inheritance_flag` on invalid security descriptor buffer fails.
+    let mut bad_sd = [0u8; 20];
+    assert!(dacl_inheritance_flag(bad_sd.as_mut_ptr().cast()).is_err());
+
+    // `copy_dacl_between`: SetSecurityInfo fails when target lacks WRITE_DAC.
+    let valid_from = std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .open(&file_a)
+        .unwrap();
+    let ro_target = std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .open(&file_b)
+        .unwrap();
+    assert!(copy_dacl_between(&valid_from, &ro_target).is_err());
+    let called = std::cell::Cell::new(false);
+    let mark_called = |_: *mut u8| {
+        called.set(true);
+        Ok(())
+    };
+    assert!(apply_non_null_dacl(std::ptr::null_mut::<u8>(), mark_called).is_ok());
+    assert!(!called.get());
+    let mut dummy = 0u8;
+    assert!(apply_non_null_dacl(&mut dummy, mark_called).is_ok());
+    assert!(called.get());
+}
+
+#[test]
+fn complex_route_keys_do_not_disable_overlays_or_credential_redaction() {
+    let mut config: GatewayConfig = serde_yaml::from_str(
+        "model: sample:retained\nllm_providers:\n  sample:\n    api_key: made-up-overlay-fixture-704\ngateway:\n  profile_routes:\n    - ? [broken, key]\n      : value\n",
+    )
+    .unwrap();
+    let routes = config.gateway.profile_routes.clone();
+    config = merge_configs(&GatewayConfig::default(), &config);
+    assert_eq!(config.model.as_deref(), Some("sample:retained"));
+    assert_eq!(config.gateway.profile_routes, routes);
+    let overlay = serde_json::json!({"max_turns": 17, "gateway": {"standalone": true}});
+    apply_managed_config_overlay(&mut config, &overlay, &Default::default()).unwrap();
+    assert_eq!(config.max_turns, 17);
+    assert!(config.gateway.standalone);
+    assert_eq!(config.gateway.profile_routes, routes);
+    register_config_secrets(config_as_json(&config));
+    assert_eq!(
+        hermes_core::secret_values::mask("key made-up-overlay-fixture-704"),
+        "key ***"
+    );
+    let replace = serde_json::json!({"gateway": {"profile_routes": []}});
+    apply_managed_config_overlay(&mut config, &replace, &Default::default()).unwrap();
+    assert_eq!(
+        config.gateway.profile_routes,
+        Some(serde_yaml::Value::Sequence(vec![]))
+    );
+}
+
+#[test]
+fn register_config_secrets_warns_on_serialization_error() {
+    register_config_secrets(serde_json::from_str("{"));
+}
+
+#[cfg(unix)]
+#[test]
+fn warn_keep_mode_failure_handles_ok_and_err() {
+    let target = Path::new("/tmp/config.yaml");
+    warn_keep_mode_failure(Ok(()), 0o644, target);
+    warn_keep_mode_failure(
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        )),
+        0o644,
+        target,
     );
 }

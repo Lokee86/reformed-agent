@@ -1,5 +1,7 @@
 //! Data types and constants for the pure Desktop D3b conversation state model.
 
+use crate::session_controls::{SessionDefaultsPatch, SessionDefaultsState};
+
 /// Maximum messages retained in the visible transcript before the oldest is evicted.
 pub const MAX_TRANSCRIPT_MESSAGES: usize = 200;
 /// Maximum UTF-8 bytes retained per message across streamed deltas or terminal payloads.
@@ -126,6 +128,16 @@ pub enum ChatEffect {
         op_id: String,
         text: String,
     },
+    LoadSessionDefaults {
+        run: u64,
+        session_id: String,
+    },
+    UpdateSessionDefaults {
+        run: u64,
+        session_id: String,
+        expected_revision: u64,
+        patch: SessionDefaultsPatch,
+    },
 }
 
 impl ChatEffect {
@@ -133,7 +145,9 @@ impl ChatEffect {
         match self {
             ChatEffect::CreateSession { run, .. }
             | ChatEffect::ReplayEvents { run, .. }
-            | ChatEffect::SubmitPrompt { run, .. } => *run,
+            | ChatEffect::SubmitPrompt { run, .. }
+            | ChatEffect::LoadSessionDefaults { run, .. }
+            | ChatEffect::UpdateSessionDefaults { run, .. } => *run,
         }
     }
 }
@@ -186,6 +200,7 @@ pub struct ChatSnapshot {
     pub last_error: Option<String>,
     pub confirmed_seq: u64,
     pub confirmed_prompt: Option<String>,
+    pub defaults: SessionDefaultsState,
 }
 
 impl ChatSnapshot {

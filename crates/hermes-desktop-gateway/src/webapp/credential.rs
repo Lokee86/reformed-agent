@@ -240,6 +240,19 @@ mod tests {
         std::os::unix::fs::symlink(elsewhere.path(), other.path().join(FOLDER)).unwrap();
         assert!(Credential::load(other.path()).is_err());
         assert!(!elsewhere.path().join(FILE).exists());
+
+        // A file in place of the home makes symlink_metadata fail with ENOTDIR, not NotFound.
+        let file_home = other.path().join("not-a-dir");
+        std::fs::write(&file_home, "").unwrap();
+        assert!(Credential::load(&file_home).is_err());
+
+        // A directory at the token path makes atomic rename fail and cleans up the staged file.
+        let blocked = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(token_file(blocked.path())).unwrap();
+        let err = Credential::load(blocked.path()).err().unwrap();
+        assert!(err
+            .to_string()
+            .contains("could not store the Webapp's browser credential"));
     }
 
     #[test]

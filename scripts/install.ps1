@@ -1,4 +1,4 @@
-# Install Reformed Agent on 64-bit Windows from GitHub Releases.
+# Install Reformed Agent on Windows from GitHub Releases.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Position = 0)]
@@ -36,8 +36,8 @@ function Show-Usage {
     @'
 Usage: scripts/install.ps1 [-Version TAG] [-InstallDir PATH] [-HermesHome PATH] [options]
 
-Install Reformed Agent on Windows (x86_64) from GitHub Releases.
-Downloads reformed-agent-windows-x86_64.zip and verifies SHA256SUMS (plus its cosign signature
+Install Reformed Agent on Windows (x86_64, aarch64 or i686) from GitHub Releases.
+Downloads reformed-agent-windows-<arch>.zip and verifies SHA256SUMS (plus its cosign signature
 when cosign is on PATH) before extracting.
 
 Options:
@@ -404,8 +404,14 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($PSVersionTable.Platform -and $PSVersionTable.Platform -ne 'Win32NT') {
         throw 'Refusing to install: scripts/install.ps1 supports Windows only. Use scripts/install.sh on Linux/macOS.'
     }
-    if (-not [Environment]::Is64BitOperatingSystem) {
-        throw 'Refusing to install: prebuilt Windows releases require 64-bit Windows.'
+    # A 32-bit PowerShell on 64-bit Windows reports x86 in PROCESSOR_ARCHITECTURE
+    # and the machine's architecture in PROCESSOR_ARCHITEW6432.
+    $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $assetNames = switch ($cpu) {
+        'AMD64' { @('reformed-agent-windows-x86_64.zip', 'hermes-windows-x86_64.zip') }
+        'ARM64' { @('reformed-agent-windows-aarch64.zip') }
+        'x86' { @('reformed-agent-windows-i686.zip') }
+        default { throw "Refusing to install: no prebuilt Windows release for processor architecture '$cpu'." }
     }
     $Repo = $Repo.Trim()
     if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') {
@@ -520,9 +526,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             Write-Output 'cosign not found; checking SHA256SUMS without its signature. Install cosign to verify it.'
         }
 
-        $releaseAsset = Get-ExpectedAssetHash -SumsPath $sumsPath -AssetNames @(
-            'reformed-agent-windows-x86_64.zip', 'hermes-windows-x86_64.zip'
-        )
+        $releaseAsset = Get-ExpectedAssetHash -SumsPath $sumsPath -AssetNames $assetNames
         $asset = $releaseAsset.Name
         $zipPath = Join-Path $tmp $asset
         $expectedHash = $releaseAsset.Hash

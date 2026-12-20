@@ -383,11 +383,7 @@ async fn handle_mission_command(app: &mut App, args: &[&str]) -> Result<CommandR
                             row.project_id,
                             row.passed,
                             row.files_scanned,
-                            if row.missing_metrics.is_empty() {
-                                "none".to_string()
-                            } else {
-                                row.missing_metrics.join(",")
-                            }
+                            csv_or_none(&row.missing_metrics)
                         );
                     }
                     emit_command_output(app, out.trim_end());
@@ -405,11 +401,7 @@ async fn handle_mission_command(app: &mut App, args: &[&str]) -> Result<CommandR
                             row.project_id,
                             row.passed,
                             row.inspected_files.len(),
-                            if row.conflicting_keys.is_empty() {
-                                "none".to_string()
-                            } else {
-                                row.conflicting_keys.join(",")
-                            },
+                            csv_or_none(&row.conflicting_keys),
                             row.decision
                         );
                     }
@@ -510,6 +502,14 @@ async fn handle_mission_command(app: &mut App, args: &[&str]) -> Result<CommandR
             );
             Ok(CommandResult::Handled)
         }
+    }
+}
+
+fn csv_or_none(items: &[String]) -> String {
+    if items.is_empty() {
+        "none".to_string()
+    } else {
+        items.join(",")
     }
 }
 
@@ -1019,10 +1019,9 @@ fn persist_browser_cdp_url(url: Option<&str>) -> Result<(), AgentError> {
     if let Some(value) = url.map(str::trim).filter(|v| !v.is_empty()) {
         lines.push(format!("CHROME_CDP_URL={}", value));
     }
-    if let Some(parent) = env_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
-    }
+    let parent = env_path.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
     let mut payload = lines.join("\n");
     if !payload.is_empty() {
         payload.push('\n');
@@ -1306,12 +1305,16 @@ fn manual_chrome_debug_command(port: u16, system: &str) -> Option<String> {
 
 fn try_launch_chrome_debug(port: u16, system: &str) -> bool {
     let candidates = get_chrome_debug_candidates(system);
+    try_launch_chrome_debug_with_candidates(port, &candidates)
+}
+
+fn try_launch_chrome_debug_with_candidates(port: u16, candidates: &[String]) -> bool {
     if candidates.is_empty() {
         return false;
     }
     let _ = std::fs::create_dir_all(chrome_debug_data_dir());
     for candidate in candidates {
-        let mut command = Command::new(&candidate);
+        let mut command = Command::new(candidate);
         command.args(chrome_debug_args(port));
         command
             .stdin(Stdio::null())
@@ -1379,7 +1382,73 @@ async fn browser_probe(endpoint: &str) -> Result<String, AgentError> {
     ))
 }
 
+#[cfg(target_os = "macos")]
+fn browser_launch_system() -> &'static str {
+    "Darwin"
+}
+
+#[cfg(target_os = "windows")]
+fn browser_launch_system() -> &'static str {
+    "Windows"
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn browser_launch_system() -> &'static str {
+    "Linux"
+}
+
+fn handle_browser_launch_with(
+    app: &mut App,
+    args: &[&str],
+    system: &str,
+    launch: impl FnOnce(u16, &str) -> bool,
+    manual_command: impl FnOnce(u16, &str) -> Option<String>,
+) -> Result<CommandResult, AgentError> {
+    let port = args
+        .get(1)
+        .and_then(|raw| raw.parse::<u16>().ok())
+        .unwrap_or(DEFAULT_BROWSER_CDP_PORT);
+    let endpoint = format!("http://127.0.0.1:{port}");
+    if launch(port, system) {
+        std::env::set_var("CHROME_CDP_URL", &endpoint);
+        persist_browser_cdp_url(Some(&endpoint))?;
+        emit_command_output(
+            app,
+            format!(
+                "Launched Chromium-family browser debug session on {endpoint}. Saved CHROME_CDP_URL to {}/.env.",
+                hermes_config::hermes_home().display()
+            ),
+        );
+    } else {
+        let manual = manual_command(port, system).unwrap_or_else(|| {
+            "Install Chrome/Chromium/Brave/Edge and rerun `/browser launch`.".to_string()
+        });
+        emit_command_output(
+            app,
+            format!("Could not auto-launch a Chromium-family browser.\nManual command:\n{manual}"),
+        );
+    }
+    Ok(CommandResult::Handled)
+}
+
 async fn handle_browser_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
+    handle_browser_command_with(
+        app,
+        args,
+        browser_launch_system(),
+        try_launch_chrome_debug,
+        manual_chrome_debug_command,
+    )
+    .await
+}
+
+async fn handle_browser_command_with(
+    app: &mut App,
+    args: &[&str],
+    system: &str,
+    launch: impl FnOnce(u16, &str) -> bool,
+    manual_command: impl FnOnce(u16, &str) -> Option<String>,
+) -> Result<CommandResult, AgentError> {
     let action = args
         .first()
         .copied()
@@ -1425,38 +1494,7 @@ async fn handle_browser_command(app: &mut App, args: &[&str]) -> Result<CommandR
             Ok(CommandResult::Handled)
         }
         "launch" | "start" => {
-            let port = args
-                .get(1)
-                .and_then(|raw| raw.parse::<u16>().ok())
-                .unwrap_or(DEFAULT_BROWSER_CDP_PORT);
-            let endpoint = format!("http://127.0.0.1:{port}");
-            let system = match std::env::consts::OS {
-                "macos" => "Darwin",
-                "windows" => "Windows",
-                _ => "Linux",
-            };
-            if try_launch_chrome_debug(port, system) {
-                std::env::set_var("CHROME_CDP_URL", &endpoint);
-                persist_browser_cdp_url(Some(&endpoint))?;
-                emit_command_output(
-                    app,
-                    format!(
-                        "Launched Chromium-family browser debug session on {endpoint}. Saved CHROME_CDP_URL to {}/.env.",
-                        hermes_config::hermes_home().display()
-                    ),
-                );
-            } else {
-                let manual = manual_chrome_debug_command(port, system).unwrap_or_else(|| {
-                    "Install Chrome/Chromium/Brave/Edge and rerun `/browser launch`.".to_string()
-                });
-                emit_command_output(
-                    app,
-                    format!(
-                        "Could not auto-launch a Chromium-family browser.\nManual command:\n{manual}"
-                    ),
-                );
-            }
-            Ok(CommandResult::Handled)
+            handle_browser_launch_with(app, args, system, launch, manual_command)
         }
         "disconnect" => {
             std::env::remove_var("CHROME_CDP_URL");
@@ -1486,6 +1524,6 @@ struct QueuedBackgroundJob {
 
 include!("command_background_browser/triage_background.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_background_browser_coverage_gen.rs"]
 mod coverage_gen_commands_command_background_browser;

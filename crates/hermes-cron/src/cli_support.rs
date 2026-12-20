@@ -73,9 +73,12 @@ impl LlmProvider for MinimalCronLlm {
 
 /// Build a scheduler that persists jobs under `data_dir` (e.g. `$HERMES_HOME/cron`).
 pub fn cron_scheduler_for_data_dir(data_dir: PathBuf) -> CronScheduler {
+    let inbox_config = crate::inbox::InboxDeliveryConfig::for_cron_dir(&data_dir);
     let persistence = Arc::new(FileJobPersistence::with_dir(data_dir));
     let llm: Arc<dyn LlmProvider> = Arc::new(MinimalCronLlm);
-    let runner = Arc::new(CronRunner::new(llm, Arc::new(ToolRegistry::new())));
+    let runner = Arc::new(
+        CronRunner::new(llm, Arc::new(ToolRegistry::new())).with_inbox_config(inbox_config),
+    );
     CronScheduler::new(persistence, runner)
 }
 

@@ -11,6 +11,7 @@
 //! - Linux and macOS: the pipe's write end closes with the app, so the gateway reads end of file
 //!   and stops itself. A gateway that was hung rather than waiting would not notice.
 
+mod attach;
 mod find;
 mod job;
 mod launch;
@@ -24,6 +25,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use attach::{
+    parse_loopback_origin, parse_status_reply, parse_ticket_reply, AttachLoop, AttachState,
+    GatewayOwnership, LocalSocketProvider, OnAttachChange, SharedProvider, SharedTarget,
+};
 pub use find::{child_env, locate, resolve};
 pub use job::Job;
 pub use supervisor::{Clock, Decision, Event, Policy, Supervisor, SystemClock};

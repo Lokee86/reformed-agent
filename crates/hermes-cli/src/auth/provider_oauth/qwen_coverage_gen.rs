@@ -61,24 +61,29 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 }
 
 fn expect_err<T>(r: Result<T, AgentError>) -> AgentError {
-    match r {
-        Ok(_) => panic!("expected an error"),
-        Err(e) => e,
-    }
+    r.err().expect("expected an error")
 }
 
 fn auth_failed_msg(err: AgentError) -> String {
-    match err {
-        AgentError::AuthFailed(m) => m,
-        other => panic!("expected AuthFailed, got {other:?}"),
-    }
+    assert!(
+        matches!(err, AgentError::AuthFailed(_)),
+        "expected AuthFailed, got {err:?}"
+    );
+    err.to_string()
+        .strip_prefix("Authentication failed: ")
+        .expect("AuthFailed prefix")
+        .to_string()
 }
 
 fn config_msg(err: AgentError) -> String {
-    match err {
-        AgentError::Config(m) => m,
-        other => panic!("expected Config, got {other:?}"),
-    }
+    assert!(
+        matches!(err, AgentError::Config(_)),
+        "expected Config, got {err:?}"
+    );
+    err.to_string()
+        .strip_prefix("Configuration error: ")
+        .expect("Config prefix")
+        .to_string()
 }
 
 fn sample_tokens(refresh: Option<&str>) -> QwenCliTokens {
@@ -381,17 +386,61 @@ fn run_isolated(test: &str) -> bool {
         return false;
     }
     let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
+    let name = path
+        .split_once("::")
+        .map_or(path.as_str(), |(_, rest)| rest);
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
+}
+
+#[test]
+fn env_guard_restores_existing_value_and_nous_empty_runtime_key_is_none() {
+    if run_isolated("env_guard_restores_existing_value_and_nous_empty_runtime_key_is_none") {
+        return;
+    }
+    set_env("HERMES_QWEN_BASE_URL", "before");
+    {
+        let _guard = EnvGuard::new();
+        set_env("HERMES_QWEN_BASE_URL", "during");
+        assert_eq!(
+            std::env::var("HERMES_QWEN_BASE_URL").ok().as_deref(),
+            Some("during")
+        );
+    }
+    assert_eq!(
+        std::env::var("HERMES_QWEN_BASE_URL").ok().as_deref(),
+        Some("before")
+    );
+    remove_env("HERMES_QWEN_BASE_URL");
+
+    let empty_nous = NousAuthState {
+        portal_base_url: String::new(),
+        inference_base_url: String::new(),
+        client_id: String::new(),
+        scope: Some(String::new()),
+        token_type: String::new(),
+        access_token: "   ".to_string(),
+        refresh_token: None,
+        expires_in: None,
+        obtained_at: String::new(),
+        obtained_at_trusted: false,
+        expires_at: None,
+        agent_key: Some("  ".to_string()),
+        agent_key_id: None,
+        agent_key_expires_at: None,
+        agent_key_expires_in: None,
+        agent_key_obtained_at: None,
+        agent_key_reused: None,
+    };
+    assert_eq!(empty_nous.runtime_api_key(), None);
 }

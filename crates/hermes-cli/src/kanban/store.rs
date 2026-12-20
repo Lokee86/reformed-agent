@@ -36,13 +36,15 @@ pub(crate) fn lock_store() -> Result<KanbanStoreLock, AgentError> {
     KanbanStoreLock::open(kanban_store_path())
 }
 
+fn io_err(op: &str, path: &Path, error: std::io::Error) -> AgentError {
+    AgentError::Io(format!("{op} {} failed: {error}", path.display()))
+}
+
 impl KanbanStoreLock {
     pub(super) fn open(path: PathBuf) -> Result<Self, AgentError> {
         let lock_path = path.with_extension("lock");
         if let Some(parent) = lock_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                AgentError::Io(format!("create {} failed: {error}", parent.display()))
-            })?;
+            std::fs::create_dir_all(parent).map_err(|e| io_err("create", parent, e))?;
         }
         let file = OpenOptions::new()
             .read(true)
@@ -50,12 +52,8 @@ impl KanbanStoreLock {
             .create(true)
             .truncate(false)
             .open(&lock_path)
-            .map_err(|error| {
-                AgentError::Io(format!("open {} failed: {error}", lock_path.display()))
-            })?;
-        file.lock().map_err(|error| {
-            AgentError::Io(format!("lock {} failed: {error}", lock_path.display()))
-        })?;
+            .map_err(|e| io_err("open", &lock_path, e))?;
+        file.lock().map_err(|e| io_err("lock", &lock_path, e))?;
         Ok(Self { path, file })
     }
 
@@ -141,10 +139,16 @@ fn corrupt_store_error(path: &Path, reason: impl AsRef<str>) -> AgentError {
 }
 
 fn backup_corrupt_store(path: &Path) -> Option<PathBuf> {
+    let timestamp = jiff::Timestamp::now()
+        .strftime("%Y%m%dT%H%M%SZ")
+        .to_string();
+    backup_corrupt_store_with_timestamp(path, &timestamp)
+}
+
+fn backup_corrupt_store_with_timestamp(path: &Path, timestamp: &str) -> Option<PathBuf> {
     let resolved = path.canonicalize().ok()?;
     let parent = resolved.parent()?.to_path_buf();
     let base_name = resolved.file_name()?.to_string_lossy();
-    let timestamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
     let base_backup_name = format!("{base_name}.corrupt.{timestamp}");
     for idx in 0..100 {
         let backup_name = if idx == 0 {
@@ -190,5 +194,42 @@ mod tests {
             .expect("commit must unlock before the duplicate closes");
         contender.unlock().unwrap();
         drop(duplicate);
+    }
+
+    #[test]
+    fn lock_open_and_backup_cover_edge_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        // OpenOptions::open fails when lock_path is a directory.
+        let blocked = dir.path().join("store.json");
+        std::fs::create_dir(blocked.with_extension("lock")).unwrap();
+        assert!(KanbanStoreLock::open(blocked).is_err());
+
+        // Path with no parent fails open cleanly.
+        assert!(KanbanStoreLock::open(PathBuf::from("")).is_err());
+
+        // Backup on a corrupt file twice with a fixed timestamp deterministically exercises idx > 0 & continue.
+        let corrupt = dir.path().join("corrupt.json");
+        std::fs::write(&corrupt, b"{").unwrap();
+        let first = backup_corrupt_store_with_timestamp(&corrupt, "20260101T000000Z");
+        let second = backup_corrupt_store_with_timestamp(&corrupt, "20260101T000000Z");
+        assert_eq!(
+            first
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
+            Some("corrupt.json.corrupt.20260101T000000Z")
+        );
+        assert_eq!(
+            second
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
+            Some("corrupt.json.corrupt.20260101T000000Z.1")
+        );
+
+        // Backup on a directory cannot copy, exhausting all 100 attempts and returning None.
+        let sub = dir.path().join("adir");
+        std::fs::create_dir(&sub).unwrap();
+        assert!(backup_corrupt_store(&sub).is_none());
     }
 }

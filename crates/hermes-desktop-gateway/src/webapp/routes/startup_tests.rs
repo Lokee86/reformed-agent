@@ -371,4 +371,62 @@ fn a_placeholder_or_missing_terminal_folder_falls_through() {
 fn a_folder_outside_any_repository_has_no_branch() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(branch_of(dir.path()), "");
+    assert_eq!(branch_of(&dir.path().join("absent")), "");
+}
+
+#[test]
+fn startup_edge_cases_cover_error_and_home_paths() {
+    assert_eq!(
+        ApiError::from(PrefsError::Busy("busy".into())).0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(expand_home("~/sub"), dirs_home().join("sub"));
+
+    let dir = tempfile::tempdir().unwrap();
+    // Non-object `values` in preferences file reads as empty map.
+    std::fs::write(store(&dir), r#"{"values": 123}"#).unwrap();
+    assert!(read_preferences(&store(&dir)).unwrap().values.is_empty());
+
+    // Parent path is a file -> create_dir_all fails with Busy.
+    let file_parent = dir.path().join("not-a-dir");
+    std::fs::write(&file_parent, "x").unwrap();
+    assert!(matches!(
+        write_preferences(
+            &file_parent.join("prefs.json"),
+            &changes(&[("hermes.desktop.a", Some("1"))]),
+            false
+        ),
+        Err(PrefsError::Busy(_))
+    ));
+
+    // Lock displaced before commit -> Busy("preferences store lock was taken over").
+    let taken_dir = tempfile::tempdir().unwrap();
+    let owner = taken_dir
+        .path()
+        .join("ui-preferences.json.lock")
+        .join("owner");
+    crate::webapp::routes::store::SEAMS.with(|seams| {
+        seams.borrow_mut().push((
+            "before_write",
+            Box::new(move || {
+                let _ = std::fs::write(&owner, "other");
+            }),
+        ));
+    });
+    assert!(matches!(
+        write_preferences(
+            &store(&taken_dir),
+            &changes(&[("hermes.desktop.a", Some("1"))]),
+            false
+        ),
+        Err(PrefsError::Busy(_))
+    ));
+
+    // File at desktop-plugins blocks plugins_root with 500.
+    let blocked = tempfile::tempdir().unwrap();
+    std::fs::write(blocked.path().join("desktop-plugins"), "x").unwrap();
+    assert_eq!(
+        plugins_root(blocked.path()).unwrap_err().0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
 }

@@ -19,10 +19,7 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing::{debug, error, info, warn};
 
-use hermes_config::{
-    load_user_config_file, normalize_service_tier, save_config_yaml, DisplayConfig,
-    QuickCommandConfig,
-};
+use hermes_config::{normalize_service_tier, DisplayConfig, QuickCommandConfig};
 use hermes_core::errors::GatewayError;
 use hermes_core::subprocess::CommandNoWindowExt;
 use hermes_core::traits::{ParseMode, PlatformAdapter, SendMessageOptions};
@@ -45,14 +42,20 @@ use crate::dm::{DmDecision, DmManager};
 use crate::hooks::{HookEvent, HookRegistry};
 use crate::media::validate_media_delivery_path;
 use crate::platforms::helpers::{extract_inline_images, extract_media_markers};
-use crate::session::{Session, SessionGeneration, SessionManager, SessionTransition};
+use crate::session::{
+    Session, SessionAdmission, SessionGeneration, SessionManager, SessionTransition,
+};
 use crate::session_control::{
     ActiveSessionControl, BusyInputMode, BusySessionCoordinator, MessageEvent, MessageType,
-    ProcessingOutcome, SessionSource,
+    PendingHeadReservation, ProcessingOutcome, SessionFenceLease, SessionFencePermit,
+    SessionFenceWaiter, SessionSource, TurnAdmission, TurnInput,
 };
 use crate::stream::{StreamConfig, StreamManager};
 
 const DEFAULT_MESSAGE_DEDUP_CAPACITY: usize = 4096;
+const DRAIN_YIELD_INTERVAL: usize = 32;
+const COMPRESS_BUSY_OR_RECOVERY_REFUSAL: &str =
+    "Session busy or reply recovery unresolved. Retry /compress later.";
 
 // ---------------------------------------------------------------------------
 // GatewayConfig
@@ -364,6 +367,16 @@ struct UsageStats {
 enum SlashCommandOutcome {
     Handled,
     ForwardToAgent { message: String },
+    ApproveAndRetry { request_id: u64 },
+}
+
+struct TurnDeliveryContext<'a> {
+    incoming: &'a IncomingMessage,
+    messages: Vec<Message>,
+    session_key: &'a str,
+    browser: Option<BrowserLease>,
+    generation: &'a SessionGeneration,
+    fence: Option<SessionFenceLease>,
 }
 
 enum CompressionOutcome {
@@ -438,17 +451,32 @@ impl MessageDeduplicator {
     }
 }
 
-include!("gateway/profile_overlay.rs");
+mod profile_overlay;
+use profile_overlay::*;
 
 // ---------------------------------------------------------------------------
 // Gateway
 // ---------------------------------------------------------------------------
+
+type ReplyRecordsState = (PathBuf, fn(u32) -> bool);
 
 /// Central orchestrator for all platform adapters.
 ///
 /// The `Gateway` owns a collection of named `PlatformAdapter` instances,
 /// a `SessionManager`, a `DmManager`, and a `StreamManager`. It provides
 /// a unified interface to start/stop adapters and route messages.
+/// Outcome of cancelling persisted subagent continuations when `/stop` runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StopContinuationOutcome {
+    pub pending_locked_ids: Vec<String>,
+    pub had_error: bool,
+}
+
+/// Callback invoked by `/stop` to supersede persisted subagent continuations
+/// for the active gateway session IDs (`session_key` + logical `session_id`).
+pub type SessionStopContinuationHandler =
+    Arc<dyn Fn(&[String]) -> StopContinuationOutcome + Send + Sync>;
+
 pub struct Gateway {
     adapters: RwLock<HashMap<String, Arc<dyn PlatformAdapter>>>,
     session_manager: Arc<SessionManager>,
@@ -465,10 +493,12 @@ pub struct Gateway {
     /// Optional context-aware streaming message handler.
     streaming_handler_with_context: RwLock<Option<StreamingMessageHandlerWithContext>>,
     session_rewind_handler: RwLock<Option<SessionRewindHandler>>,
+    session_stop_continuation_handler: RwLock<Option<SessionStopContinuationHandler>>,
     /// Runtime command state for each session.
     runtime_state: RwLock<HashMap<String, SessionRuntimeState>>,
     /// Process-wide gateway default model updated by persistent `/model` switches.
-    default_model: RwLock<Option<String>>,
+    default_model: Arc<RwLock<Option<String>>>,
+    model_writer: Arc<tokio::sync::Mutex<()>>,
     tool_progress_modes: RwLock<BTreeMap<String, String>>,
     /// Basic usage counters for each session.
     usage_stats: RwLock<HashMap<String, UsageStats>>,
@@ -478,6 +508,8 @@ pub struct Gateway {
     mcp_reload_generation: RwLock<u64>,
     /// Optional hook registry for runtime event emission.
     hook_registry: RwLock<Option<Arc<HookRegistry>>>,
+    /// Optional authority decision sink for durable audit logging (V1-1B / C2C-3).
+    decision_sink: RwLock<Option<hermes_core::authority::SharedDecisionSink>>,
     /// Per-platform allowlist policy for group and slash-command traffic.
     platform_access_policies: RwLock<HashMap<String, PlatformAccessPolicy>>,
     /// One-shot warnings for platform policies that fail closed by default.
@@ -487,8 +519,7 @@ pub struct Gateway {
     /// Active gateway sessions plus queued/steered busy follow-ups.
     busy_sessions: Arc<RwLock<BusySessionCoordinator>>,
     /// Where turns in flight are recorded for recovery after a restart.
-    reply_records: std::sync::OnceLock<PathBuf>,
-    reply_writer_alive: std::sync::OnceLock<fn(u32) -> bool>,
+    reply_records: std::sync::OnceLock<ReplyRecordsState>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -512,7 +543,7 @@ pub struct PlatformAccessPolicy {
     pub reactions_enabled: Option<bool>,
 }
 
-include!("gateway/platform_access_policy.rs");
+mod platform_access_policy;
 
 #[derive(Debug, Clone, Copy)]
 struct ReactionLifecyclePlan {
@@ -521,12 +552,19 @@ struct ReactionLifecyclePlan {
     error: &'static str,
 }
 
-include!("gateway/lifecycle_methods.rs");
-include!("gateway/routing_methods.rs");
+mod lifecycle_methods;
+mod routing_fence_guards;
+use routing_fence_guards::*;
+include!("gateway/routing_fence_methods.rs");
+mod routing_methods;
+mod slash_command_text;
 include!("gateway/slash_command_methods.rs");
 
 include!("gateway/routing_send.rs");
-include!("gateway/reply_recovery_methods.rs");
+mod agent_turn;
+mod reply_recovery_methods;
+#[cfg(test)]
+use reply_recovery_methods::*;
 
 #[cfg(test)]
 #[path = "gateway/tests/routing_send_contracts.rs"]

@@ -78,17 +78,22 @@ fn objective_runtime_reads_normalized_environment() {
         .output()
         .expect("run the isolated environment test");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let status = output.status;
         assert!(
-            output.status.success() && stdout.contains("running 1 test"),
-            "isolated test exited with {}\nstdout:\n{stdout}\nstderr:\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+            status.success() && stdout.contains("running 1 test"),
+            "isolated test exited with {status}\nstdout:\n{stdout}\nstderr:\n{stderr}"
         );
         return;
     }
 
     let flag = SavedEnv::capture("HERMES_TEST_OBJECTIVE_RUNTIME_FLAG");
     flag.set("original");
+    {
+        let _nested = SavedEnv::capture("HERMES_TEST_OBJECTIVE_RUNTIME_FLAG");
+        _nested.set("override");
+    }
+    assert_eq!(std::env::var(flag.key).as_deref().ok(), Some("original"));
     assert!(!App::set_env_if_changed(flag.key, " \t\n "));
     assert_eq!(std::env::var(flag.key).as_deref().ok(), Some("original"));
     assert!(App::set_env_if_changed(flag.key, " \tTrUe\n "));
@@ -159,6 +164,7 @@ fn transient_retry_classification_checks_messages_across_error_variants() {
         AgentError::Config("Unknown option".into()),
         AgentError::AuthFailed("Invalid credentials".into()),
         AgentError::Io("Permission denied".into()),
+        AgentError::Timeout("request timed out".into()),
     ] {
         assert!(!App::is_transient_retryable_error(&error), "{error:?}");
     }
@@ -177,7 +183,7 @@ fn status_only_output_distinguishes_blank_output_from_execution_evidence() {
     ));
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn objective_pid_probe_reports_the_current_process_alive() {
     if run_isolated("objective_pid_probe_reports_the_current_process_alive") {
@@ -185,6 +191,18 @@ fn objective_pid_probe_reports_the_current_process_alive() {
     }
 
     assert!(App::objective_pid_is_alive(std::process::id()));
+}
+
+#[cfg(windows)]
+#[test]
+fn objective_pid_probe_rejects_invalid_and_exited_processes() {
+    assert!(!App::objective_pid_is_alive(0));
+    let mut child = std::process::Command::new("cmd.exe")
+        .args(["/D", "/C", "exit 0"])
+        .spawn()
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(!App::objective_pid_is_alive(child.id()));
 }
 
 #[cfg(target_os = "linux")]
@@ -206,17 +224,19 @@ fn run_isolated(test: &str) -> bool {
         return false;
     }
     let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
+    let name = path
+        .split_once("::")
+        .map_or(path.as_str(), |(_, rest)| rest);
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
 }

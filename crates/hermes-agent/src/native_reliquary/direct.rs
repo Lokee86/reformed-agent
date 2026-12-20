@@ -122,6 +122,9 @@ impl Direct {
         question: &str,
         runtime: &ConfiguredRuntime,
     ) -> Result<Option<String>, AgentError> {
+        if self.selected.is_some() {
+            return Err(config_error("direct recall already selected for this turn"));
+        }
         let outcome = scope
             .instance
             .memory_query_limited(&self.retrieval, question, runtime, 8)
@@ -139,17 +142,12 @@ impl Direct {
             .instance
             .preview_retrieval(&self.retrieval, selection)
             .map_err(config_error)?;
-        let text_is_safe = |text: &str| {
-            !text.contains(";base64,") && hermes_intelligence::redact_sensitive_text(text) == text
-        };
-        if preview
-            .memories
+        if preview.memories.iter().any(|hit| {
+            !super::safe_recall_text(&hit.title) || !super::safe_recall_text(&hit.content)
+        }) || preview
+            .observations
             .iter()
-            .any(|hit| !text_is_safe(&hit.title) || !text_is_safe(&hit.content))
-            || preview
-                .observations
-                .iter()
-                .any(|hit| !text_is_safe(&hit.claim.proposition))
+            .any(|hit| !super::safe_recall_text(&hit.claim.proposition))
         {
             return Err(config_error("direct recall contains excluded text"));
         }
@@ -227,4 +225,35 @@ impl Direct {
             .filter(|result| result.stable_id() == id)
             .ok_or_else(|| config_error("direct recall result expired"))
     }
+}
+
+#[test]
+fn native_reliquary_generic_handoff_cannot_acknowledge_a_memory_delivery() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = DeliveryHost {
+        history: Arc::new(History::new(dir.path(), "local".into(), "session".into())),
+        turn: "turn".into(),
+    };
+    let operation = HostOperation {
+        stable_id: "unsubmitted".into(),
+        payload_digest: Sha256::digest([]).into(),
+        payload: Vec::new(),
+    };
+    let capability = RuntimeCapability::MemoryDelivery;
+    assert!(host.handoff(capability, &operation).is_err());
+    let id = &operation.stable_id;
+    assert!(matches!(
+        host.status(capability, id).unwrap(),
+        HostOperationStatus::Unknown
+    ));
+    assert!(matches!(
+        host.cancel(capability, id).unwrap(),
+        HostCancelOutcome::Unknown
+    ));
+    assert_eq!(
+        host.history.status(id).unwrap(),
+        MemoryDeliveryStatus::NotFound
+    );
 }

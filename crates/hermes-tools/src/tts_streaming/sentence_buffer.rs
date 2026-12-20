@@ -88,25 +88,15 @@ impl SentenceBuffer {
     /// Duplicate sentences (case-insensitive, ignoring trailing `.!,`) are
     /// dropped.
     pub fn push(&mut self, delta: &str) -> Vec<String> {
-        self.buf.push_str(delta);
-        self.extract_sentences()
+        let mut sentences = self.push_candidates(delta);
+        sentences.retain(|sentence| self.admit(sentence));
+        sentences
     }
 
     /// Drain any remaining buffered text as a final pseudo-sentence. Called
     /// at end-of-stream.
     pub fn finish(&mut self) -> Option<String> {
-        let leftover = std::mem::take(&mut self.buf);
-        let trimmed = leftover.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            let owned = trimmed.to_string();
-            if self.admit(&owned) {
-                Some(owned)
-            } else {
-                None
-            }
-        }
+        self.take_tail().filter(|sentence| self.admit(sentence))
     }
 
     /// Emit the buffer right now if it has exceeded the force-flush length.
@@ -116,20 +106,27 @@ impl SentenceBuffer {
     /// enough — this mirrors Python's timeout-based flush in the queue-read
     /// loop.
     pub fn force_flush(&mut self) -> Option<String> {
+        self.force_candidate()
+            .filter(|sentence| self.admit(sentence))
+    }
+
+    pub(super) fn force_candidate(&mut self) -> Option<String> {
         if self.buf.len() < self.config.long_flush_len {
             return None;
         }
+        self.take_tail()
+    }
+
+    pub(super) fn take_tail(&mut self) -> Option<String> {
         let taken = std::mem::take(&mut self.buf);
         let trimmed = taken.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let owned = trimmed.to_string();
-        if self.admit(&owned) {
-            Some(owned)
-        } else {
-            None
-        }
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
+
+    /// Discard any buffered text that has not yet been emitted without
+    /// recording it in the dedup history.
+    pub fn clear_pending(&mut self) {
+        self.buf.clear();
     }
 
     /// Raw access to the internal buffer (useful for diagnostics and tests).
@@ -139,7 +136,9 @@ impl SentenceBuffer {
 
     // -- internals --------------------------------------------------------
 
-    fn extract_sentences(&mut self) -> Vec<String> {
+    // The pipeline admits each candidate only when it reaches the sentence sink.
+    pub(super) fn push_candidates(&mut self, delta: &str) -> Vec<String> {
+        self.buf.push_str(delta);
         let mut out = Vec::new();
         loop {
             // Find the *smallest* prefix ending at a sentence boundary such
@@ -167,16 +166,14 @@ impl SentenceBuffer {
             }
             let candidate = self.buf[..end].to_string();
             self.buf.drain(..end);
-            if self.admit(&candidate) {
-                out.push(candidate);
-            }
+            out.push(candidate);
         }
         out
     }
 
     /// Dedup check + record. Returns true if the sentence is new and should
     /// be emitted.
-    fn admit(&mut self, sentence: &str) -> bool {
+    pub(super) fn admit(&mut self, sentence: &str) -> bool {
         let cleaned = super::sanitizer::strip_markdown_for_tts(sentence);
         if cleaned.is_empty() {
             return false;
@@ -315,5 +312,45 @@ mod tests {
         assert!(out1[0].contains("**"));
         let out2 = b.push("This is a reasonably long sentence. ");
         assert!(out2.is_empty(), "markdown-normalised dedup should fire");
+    }
+
+    #[test]
+    fn finish_force_flush_and_dedup_window_eviction_edges() {
+        let mut b = SentenceBuffer::new(SentenceBufferConfig {
+            min_sentence_len: 5,
+            long_flush_len: 10,
+            dedup_window: 2,
+        });
+        assert_eq!(b.push("First sentence here. ").len(), 1);
+        assert_eq!(b.push("Second sentence here. ").len(), 1);
+        assert_eq!(b.push("Third sentence here. ").len(), 1);
+
+        // Blank-only force_flush returns None.
+        let _ = b.push(&" ".repeat(12));
+        assert!(b.force_flush().is_none());
+
+        // Duplicate force_flush returns None.
+        let _ = b.push("Third sentence here");
+        assert!(b.force_flush().is_none());
+
+        // Markdown-only text strips to empty in admit() -> finish() returns None.
+        let _ = b.push("---");
+        assert!(b.finish().is_none());
+    }
+
+    #[test]
+    fn clear_pending_discards_buffered_text_without_polluting_dedup() {
+        let mut b = default_buffer();
+        assert!(b
+            .push("Queued partial sentence waiting to speak")
+            .is_empty());
+        assert!(b.pending_len() > 0);
+        b.clear_pending();
+        assert_eq!(b.pending_len(), 0);
+        assert!(b.finish().is_none());
+
+        // Speaking the same text later must still be admitted (not deduped).
+        let out = b.push("Queued partial sentence waiting to speak. ");
+        assert_eq!(out, ["Queued partial sentence waiting to speak. "]);
     }
 }

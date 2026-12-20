@@ -108,11 +108,11 @@ fn with_isolated_git(test: &str, git_on_path: bool, check: impl FnOnce(&Path)) {
 
     let output = child.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.lines().any(|line| line == COMPLETED),
-        "isolated test {test_name} ended with {}:\n{stdout}\n{}",
+        "isolated test {test_name} ended with {}:\n{stdout}\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -124,11 +124,8 @@ fn git_failures_have_command_specific_results() {
             .args(["init", "--quiet", "--template="])
             .output()
             .unwrap();
-        assert!(
-            init.status.success(),
-            "git init: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
+        let init_stderr = String::from_utf8_lossy(&init.stderr);
+        assert!(init.status.success(), "git init: {init_stderr}");
 
         // A new repository is a worktree, but there is no HEAD to diff against.
         let all = parse_diff_args(&["all", "--stat"]).unwrap();
@@ -174,6 +171,25 @@ fn untracked_listing_propagates_git_discovery_failure() {
                     "or this repository's configuration could not be read or names a user."
                 )
             );
+            assert_eq!(
+                collect_working_diff(cwd, &parse_diff_args(&[]).unwrap()).unwrap_err(),
+                concat!(
+                    "git could not be run safely here: it is missing, older than 2.39.1, ",
+                    "or this repository's configuration could not be read or names a user."
+                )
+            );
         },
+    );
+}
+
+#[test]
+fn rev_parse_and_ls_files_timeout_errors_are_specific() {
+    assert_eq!(
+        check_rev_parse_worktree(Git::TimedOut).unwrap_err(),
+        "git rev-parse timed out."
+    );
+    assert_eq!(
+        decode_ls_files(Git::TimedOut).unwrap_err(),
+        "git ls-files timed out."
     );
 }

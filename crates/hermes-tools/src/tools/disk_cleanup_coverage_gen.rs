@@ -660,22 +660,23 @@ fn default_handler_and_path_fallbacks_use_isolated_process_state() {
     let home = cleaner.hermes_home();
     let module = module_path!().split_once("::").unwrap().1;
     let test = format!("{module}::default_handler_and_path_fallbacks_use_isolated_process_state");
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test.as_str(), "--nocapture"])
+    let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+    cmd.args(["--exact", test.as_str(), "--nocapture"])
         .env(CHILD_HOME, home)
         .env("HERMES_HOME", home)
         .env("HOME", home)
         .env("USERPROFILE", home)
-        .current_dir(home)
-        .output()
-        .unwrap();
+        .current_dir(home);
+    let output =
+        crate::test_env::run_command_bounded(&mut cmd, crate::test_env::ISOLATED_TEST_TIMEOUT)
+            .unwrap();
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains(CHECKED),
-        "isolated test did not complete: {}\n{stdout}\n{}",
+        "isolated test did not complete: {}\n{stdout}\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -683,23 +684,5 @@ fn default_handler_and_path_fallbacks_use_isolated_process_state() {
 /// because these tests change process-wide state. Returns true in the parent (which then returns)
 /// once the child passed, and false inside the child, which runs the test body.
 fn run_isolated(test: &str) -> bool {
-    if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
-        return false;
-    }
-    let path = format!("{}::{test}", module_path!());
-    let name = path
-        .split_once("::")
-        .map_or(path.as_str(), |(_, rest)| rest);
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args([name, "--exact", "--test-threads=1", "--nocapture"])
-        .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
-        .output()
-        .expect("run the isolated test");
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    true
+    crate::test_env::run_isolated_test(module_path!(), test)
 }

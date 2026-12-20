@@ -265,7 +265,7 @@ fn format_listing_row(meta: &std::fs::Metadata, mut name: String, path: &Path) -
 type ListingRank = (bool, String, std::ffi::OsString);
 
 fn collect_listing_entries(
-    entries: std::fs::ReadDir,
+    entries: impl Iterator<Item = std::io::Result<std::fs::DirEntry>>,
     canonical_dir: &Path,
     guard: &CredentialGuard,
     safety: &hermes_config::file_safety::ReadSafetyGuard,
@@ -546,7 +546,7 @@ fn check_read_path_access_for(
     check_read_path_access_with(path, is_local, windows, &guard, &safety)
 }
 
-fn check_read_path_access_with(
+pub(crate) fn check_read_path_access_with(
     path: &str,
     is_local: bool,
     windows: bool,
@@ -564,10 +564,87 @@ fn check_read_path_access_with(
     Ok(path.to_owned())
 }
 
+#[derive(Clone, Copy)]
 struct TailSpec {
     n: u64,
     page: u64,
     max_chars: Option<usize>,
+}
+
+/// The tail a negative `offset` asks for: the last N lines, which `limit`
+/// still bounds per page.
+fn tail_spec(params: &Value, limit: Option<u64>, unbounded: bool) -> Option<TailSpec> {
+    let n = Some(parse_int_param(params.get("offset"), DEFAULT_READ_OFFSET))
+        .filter(|n| *n < 0)
+        .map(i64::unsigned_abs)?;
+    Some(TailSpec {
+        n,
+        page: n.min(limit.unwrap_or(u64::MAX)),
+        max_chars: unbounded.then_some(DEFAULT_MAX_READ_CHARS),
+    })
+}
+
+/// The part of extracted document `text` that a tail, or `offset` and `limit`,
+/// asks for.
+fn document_window(
+    text: &str,
+    tail: Option<TailSpec>,
+    offset: Option<u64>,
+    limit: Option<u64>,
+) -> String {
+    if let Some(spec) = tail {
+        // Extracted text is valid UTF-8 in memory, so its window cannot fail.
+        let window = std::io::Cursor::new(text.as_bytes());
+        return tail_window(window, spec.n, spec.page, spec.max_chars)
+            .unwrap_or_default()
+            .join("\n");
+    }
+    let skip = usize::try_from(offset.unwrap_or(0)).unwrap_or(usize::MAX);
+    let take = limit.map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
+    text.lines()
+        .skip(skip)
+        .take(take)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Credits a read of `content` to the file at `path`, if it is tracked.
+async fn note_read_credit(
+    params: &Value,
+    path: &str,
+    offset: Option<u64>,
+    limit: Option<u64>,
+    content: &str,
+) {
+    if let Some(file) = crate::file_state::tracked_file(path).await {
+        crate::file_state::note_read(params, &file, offset, limit, content).await;
+    }
+}
+
+/// The text of a local document `read_file` extracts (PDF, Office,
+/// OpenDocument, EPUB or notebook) at `effective_path`, the path the read
+/// guards passed. `None` leaves the read to the ordinary path: not local, not
+/// a document, not a regular file, or a notebook that is not valid JSON.
+async fn read_local_document(
+    is_local: bool,
+    effective_path: &str,
+    raw_path: &str,
+) -> Result<Option<String>, ToolError> {
+    let Some(kind) = super::doc_extract::document_kind(effective_path).filter(|_| is_local) else {
+        return Ok(None);
+    };
+    let (file, shown) = (PathBuf::from(effective_path), raw_path.to_owned());
+    let extracted =
+        tokio::task::spawn_blocking(move || super::doc_extract::extract_file(&file, kind, &shown))
+            .await
+            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+    match extracted {
+        Ok(text) => Ok(text),
+        Err(_) if kind == super::doc_extract::Kind::Notebook => Ok(None),
+        Err(e) => Err(ToolError::ExecutionFailed(format!(
+            "Cannot read '{raw_path}': document extraction failed: {e}. Use terminal utilities to inspect or convert the file."
+        ))),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -734,22 +811,21 @@ impl ReadFileHandler {
         let unbounded = params.get("limit").is_none();
         let (offset, limit) = normalize_read_pagination(params.get("offset"), params.get("limit"));
         // A negative offset asks for the last N lines; limit still bounds the page.
-        let tail = Some(parse_int_param(params.get("offset"), DEFAULT_READ_OFFSET))
-            .filter(|n| *n < 0)
-            .map(i64::unsigned_abs);
-        let content = if let Some(n) = tail {
-            let spec = TailSpec {
-                n,
-                page: n.min(limit.unwrap_or(u64::MAX)),
-                max_chars: unbounded.then_some(DEFAULT_MAX_READ_CHARS),
-            };
-            self.read_tail_content(&effective_path, path, is_local, spec)
-                .await?
-        } else {
-            self.backend
+        let tail = tail_spec(&params, limit, unbounded);
+        // `raw` reads a document's file as it is, such as a notebook's JSON.
+        let extract = is_local && params.get("raw").and_then(Value::as_bool) != Some(true);
+        let document = read_local_document(extract, &effective_path, path).await?;
+        let content = match (&document, tail) {
+            (Some(text), _) => document_window(text, tail, offset, limit),
+            (None, Some(spec)) => {
+                self.read_tail_content(&effective_path, path, is_local, spec)
+                    .await?
+            }
+            (None, None) => self
+                .backend
                 .read_file(&effective_path, offset, limit)
                 .await
-                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?,
         };
         if unbounded && content.chars().count() > DEFAULT_MAX_READ_CHARS {
             return Err(ToolError::ExecutionFailed(format!(
@@ -757,8 +833,9 @@ impl ReadFileHandler {
             )));
         }
         // A tail earns no read credit: checking its view would load the whole file.
-        if let (None, Some(file)) = (tail, crate::file_state::tracked_file(&effective_path).await) {
-            crate::file_state::note_read(&params, &file, offset, limit, &content).await;
+        // Nor does extracted text, so write_file cannot replace a document with it.
+        if tail.is_none() && document.is_none() {
+            note_read_credit(&params, &effective_path, offset, limit, &content).await;
         }
         Ok(content)
     }
@@ -795,6 +872,13 @@ impl ToolHandler for ReadFileHandler {
             }),
         );
         props.insert(
+            "raw".into(),
+            json!({
+                "type": "boolean",
+                "description": "true reads a document's file as it is, without text extraction: a Jupyter notebook's JSON, to edit it"
+            }),
+        );
+        props.insert(
             "addressing".into(),
             json!({
                 "type": "string",
@@ -805,7 +889,7 @@ impl ToolHandler for ReadFileHandler {
 
         tool_schema(
             "read_file",
-            "Read file contents with optional offset and line limit, or list a directory. Returns the file content as a string with line numbers.",
+            "Read file contents with optional offset and line limit, or list a directory. Returns the file content as a string with line numbers. PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OpenDocument (.odt, .ods, .odp), EPUB and Jupyter notebook files are read as their extracted text, which offset and limit page; raw: true reads a notebook's JSON instead, as editing it needs.",
             JsonSchema::object(props, vec!["path".into()]),
         )
     }
@@ -1269,9 +1353,9 @@ mod tests {
     use super::*;
     use hermes_core::{AgentError, CommandOutput};
 
-    /// Counts its writes.
+    /// Counts its writes; optional fixed read payload for oversized-read tests.
     #[derive(Default)]
-    struct MockBackend(std::sync::atomic::AtomicUsize);
+    struct MockBackend(std::sync::atomic::AtomicUsize, Option<String>);
     #[async_trait]
     impl TerminalBackend for MockBackend {
         async fn execute_command(
@@ -1294,7 +1378,10 @@ mod tests {
             _offset: Option<u64>,
             _limit: Option<u64>,
         ) -> Result<String, AgentError> {
-            Ok(format!("contents of {}", path))
+            Ok(self
+                .1
+                .clone()
+                .unwrap_or_else(|| format!("contents of {}", path)))
         }
         async fn write_file(&self, _path: &str, _content: &str) -> Result<(), AgentError> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1456,36 +1543,10 @@ mod tests {
 
     #[tokio::test]
     async fn read_file_handler_rejects_oversized_unbounded_reads() {
-        struct BigBackend;
-        #[async_trait]
-        impl TerminalBackend for BigBackend {
-            async fn execute_command(
-                &self,
-                _cmd: &str,
-                _timeout: Option<u64>,
-                _workdir: Option<&str>,
-                _bg: bool,
-                _pty: bool,
-            ) -> Result<CommandOutput, AgentError> {
-                unreachable!()
-            }
-            async fn read_file(
-                &self,
-                _path: &str,
-                _offset: Option<u64>,
-                _limit: Option<u64>,
-            ) -> Result<String, AgentError> {
-                Ok("x".repeat(DEFAULT_MAX_READ_CHARS + 1))
-            }
-            async fn write_file(&self, _path: &str, _content: &str) -> Result<(), AgentError> {
-                unreachable!()
-            }
-            async fn file_exists(&self, _path: &str) -> Result<bool, AgentError> {
-                Ok(true)
-            }
-        }
-
-        let handler = ReadFileHandler::new(Arc::new(BigBackend));
+        let handler = ReadFileHandler::new(Arc::new(MockBackend(
+            Default::default(),
+            Some("x".repeat(DEFAULT_MAX_READ_CHARS + 1)),
+        )));
         let err = handler
             .execute(json!({"path": "/tmp/huge.txt"}))
             .await
@@ -1562,7 +1623,11 @@ mod tests {
             _bg: bool,
             _pty: bool,
         ) -> Result<CommandOutput, AgentError> {
-            unreachable!("file tools run no commands")
+            Ok(CommandOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
         }
         async fn read_file(
             &self,
@@ -1601,9 +1666,7 @@ mod tests {
     /// terminal gets a backend that only answers `contents of <path>`, so a local
     /// read that reaches the backend shows; another reads the disk.
     fn read_on(terminal: Option<&str>, params: Value) -> Result<String, ToolError> {
-        let _lock = crate::approval::TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _lock = crate::test_env::lock_env();
         match terminal {
             Some(name) => std::env::set_var("TERMINAL_ENV", name),
             None => std::env::remove_var("TERMINAL_ENV"),
@@ -1682,9 +1745,7 @@ mod tests {
         crate::file_state::delivered("read_file", &params, true, &content, false);
 
         // The lock is released before the assertions, so a failure does not poison it.
-        let lock = crate::approval::TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let lock = crate::test_env::lock_env();
         let handler = WriteFileHandler::new(Arc::new(DiskBackend));
         let write = handler.execute(json!({ "path": path, "content": "c\n" }));
         let written = tokio::runtime::Builder::new_current_thread()
@@ -1868,7 +1929,7 @@ mod tests {
         )
         .unwrap();
 
-        let expected = work.path().join("relative/notes.txt");
+        let expected = work.path().join("relative").join("notes.txt");
         assert_eq!(backend.1.lock().unwrap().as_deref(), expected.to_str());
     }
 
@@ -1911,9 +1972,7 @@ mod tests {
                     })
                 },
             )
-            .unwrap_or_else(|e| {
-                panic!("patch did not find the file write_file wrote for {path}: {e}")
-            });
+            .expect("patch should find the file write_file wrote");
 
             assert_eq!(
                 std::fs::read_to_string(file).unwrap(),
@@ -2259,6 +2318,147 @@ mod tests {
             Arc::ptr_eq(&through_alias, &after),
             "creating the file changed its lock"
         );
+    }
+
+    struct MockSearchBackend;
+    #[async_trait]
+    impl SearchBackend for MockSearchBackend {
+        async fn search_content(
+            &self,
+            pattern: &str,
+            path: &str,
+            file_glob: Option<&str>,
+            _max_results: Option<usize>,
+            _offset: Option<usize>,
+            output_mode: Option<&str>,
+            context: Option<usize>,
+        ) -> Result<String, ToolError> {
+            Ok(format!(
+                "content:{pattern}:{path}:{file_glob:?}:{output_mode:?}:{context:?}"
+            ))
+        }
+        async fn search_files(
+            &self,
+            pattern: &str,
+            path: &str,
+            _max_results: Option<usize>,
+            _offset: Option<usize>,
+        ) -> Result<String, ToolError> {
+            Ok(format!("files:{pattern}:{path}"))
+        }
+    }
+
+    #[tokio::test]
+    async fn file_tool_param_validation_helpers_and_search_handler_edges() {
+        assert_eq!(parse_int_param(Some(&json!(u64::MAX)), 7), i64::MAX);
+        assert_eq!(parse_int_param(Some(&json!("42")), 7), 42);
+        assert_eq!(parse_int_param(Some(&json!(true)), 7), 7);
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("gateway.json"), "{}").unwrap();
+        let _cfg = load_tool_output_config_without_env_side_effects(tmp.path());
+
+        let mut budget = hermes_config::file_safety::ReadChainBudget::new(
+            DIR_LISTING_MAX_HOPS,
+            DIR_LISTING_MAX_PROBES,
+        );
+        let (heap, total, dirs) = collect_listing_entries(
+            std::iter::once(Err(std::io::Error::other("simulated"))),
+            tmp.path(),
+            &CredentialGuard::new(),
+            &hermes_config::file_safety::ReadSafetyGuard::new(),
+            10,
+            &mut budget,
+        )
+        .unwrap();
+        assert!(heap.is_empty() && total == 0 && dirs == 0);
+
+        let mock = MockBackend::default();
+        assert_eq!(
+            mock.execute_command("true", None, None, false, false)
+                .await
+                .unwrap()
+                .exit_code,
+            0
+        );
+        assert!(mock.file_exists("x").await.unwrap());
+
+        let disk = DiskBackend;
+        assert_eq!(
+            disk.execute_command("true", None, None, false, false)
+                .await
+                .unwrap()
+                .exit_code,
+            0
+        );
+        assert!(!disk
+            .file_exists(tmp.path().join("missing").to_str().unwrap())
+            .await
+            .unwrap());
+        assert!(disk
+            .write_file(tmp.path().join("no-such-dir/f.txt").to_str().unwrap(), "x")
+            .await
+            .is_err());
+
+        let writer = WriteFileHandler::new(Arc::new(MockBackend::default()));
+        assert!(writer.execute(json!({"content": "a"})).await.is_err());
+        assert!(writer.execute(json!({"path": "a"})).await.is_err());
+
+        let patch = PatchHandler::new(Arc::new(CountingPatch::default()));
+        assert!(patch.execute(json!({"old_string": "a"})).await.is_err());
+        assert!(patch.execute(json!({"path": "a"})).await.is_err());
+
+        let search = SearchFilesHandler::new(Arc::new(MockSearchBackend));
+        assert!(search.execute(json!({})).await.is_err());
+        let out = search
+            .execute(json!({
+                "pattern": "foo",
+                "path": "src",
+                "target": "content",
+                "file_glob": "*.rs",
+                "output_mode": "count",
+                "context": 2,
+            }))
+            .await
+            .unwrap();
+        assert!(out.contains("content:foo:src"));
+        assert!(search
+            .execute(json!({"pattern": "*.rs", "target": "files"}))
+            .await
+            .unwrap()
+            .contains("files:*.rs"));
+        assert!(search
+            .execute(json!({"pattern": "x", "target": "bogus"}))
+            .await
+            .is_err());
+    }
+
+    #[test]
+    fn patch_replace_all_and_unresolved_tilde_fallback() {
+        let patch = PatchHandler::new(Arc::new(CountingPatch::default()));
+        let res = crate::test_env::with_env(&[("HOME", None), ("USERPROFILE", None)], || {
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(patch.execute(json!({
+                    "path": "~/notes.txt",
+                    "old_string": "a",
+                    "new_string": "b",
+                    "replace_all": true,
+                })))
+        });
+        assert!(res.is_ok());
+
+        let tilde_user = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(patch.execute(json!({
+                "path": "~otheruser/notes.txt",
+                "old_string": "a",
+                "new_string": "b",
+            })));
+        assert!(matches!(
+            tilde_user,
+            Err(ToolError::ExecutionFailed(ref msg)) if msg.contains("Write denied")
+        ));
     }
 }
 

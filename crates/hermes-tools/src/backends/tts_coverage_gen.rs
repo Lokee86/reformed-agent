@@ -339,19 +339,21 @@ fn run_isolated(test: &str, configure: impl FnOnce(&mut std::process::Command, &
 
     let output = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
-        "{test}: {}\n{stdout}\n{}",
+        "{test}: {}\n{stdout}\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
 }
 
 fn execution_failure(error: ToolError) -> String {
-    match error {
-        ToolError::ExecutionFailed(message) => message,
-        other => panic!("expected an execution failure, got {other}"),
-    }
+    assert!(matches!(error, ToolError::ExecutionFailed(_)), "{error}");
+    error
+        .to_string()
+        .strip_prefix("Tool execution failed: ")
+        .expect("ToolError::ExecutionFailed display prefix")
+        .to_string()
 }
 
 #[test]
@@ -508,7 +510,6 @@ async fn openai_speech_round_trip() {
     assert_eq!(tokio::fs::read(&output).await.unwrap(), audio);
 }
 
-#[cfg(unix)]
 fn child_root() -> PathBuf {
     PathBuf::from(std::env::var_os(CHILD_ROOT).unwrap())
 }
@@ -719,6 +720,94 @@ async fn command_fixture_spawn_failure() {
     assert!(
         message.starts_with("TTS command provider 'fixture' failed to start:"),
         "{message}"
+    );
+    assert!(!output.exists());
+}
+
+#[test]
+fn use_gateway_selects_the_managed_openai_route_over_the_named_provider() {
+    let resolve =
+        |config: Value, explicit: Option<&str>| resolve_tts_provider_name(explicit, &config, true);
+    for flag in [json!(true), json!(" Yes "), json!(1), json!(0.5)] {
+        let config = json!({"provider": "elevenlabs", "use_gateway": flag});
+        assert_eq!(resolve(config.clone(), None), "openai", "{flag}");
+        assert_eq!(resolve(config, Some("minimax")), "openai", "{flag}");
+    }
+    for flag in [json!(false), json!("no"), json!(0), json!(null), json!([1])] {
+        let config = json!({"provider": "elevenlabs", "use_gateway": flag});
+        assert_eq!(resolve(config, None), "elevenlabs", "{flag}");
+    }
+    assert_eq!(
+        resolve(json!({"provider": "elevenlabs"}), None),
+        "elevenlabs"
+    );
+    assert_eq!(resolve(json!({}), None), "elevenlabs");
+}
+
+fn managed_selection_fixture(command: &mut std::process::Command) {
+    command
+        .env(
+            "HERMES_TTS_CONFIG_JSON",
+            r#"{"provider":"elevenlabs","use_gateway":true}"#,
+        )
+        .env("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1")
+        .env("ELEVENLABS_API_KEY", "fixture-elevenlabs-value")
+        .env("VOICE_TOOLS_OPENAI_KEY", "fixture-direct-value")
+        .env("OPENAI_BASE_URL", "not-a-url");
+}
+
+#[test]
+fn use_gateway_speaks_through_the_managed_gateway_or_reports_it_unavailable() {
+    run_isolated("managed_selection_round_trip", |command, _| {
+        managed_selection_fixture(command);
+        command.env("TOOL_GATEWAY_USER_TOKEN", "fixture-nous-value");
+    });
+    run_isolated("managed_selection_without_sign_in", |command, _| {
+        managed_selection_fixture(command);
+    });
+}
+
+#[tokio::test]
+#[ignore = "run with isolated managed-gateway settings by the parent test"]
+async fn managed_selection_round_trip() {
+    std::env::var_os(CHILD_ROOT).expect("isolated managed-gateway fixture");
+    let server = MockServer::start().await;
+    assert!(server.address().ip().is_loopback());
+    std::env::set_var("OPENAI_AUDIO_GATEWAY_URL", server.uri());
+    let audio = b"fixture audio";
+    Mock::given(method("POST"))
+        .and(path("/audio/speech"))
+        .and(header("authorization", "Bearer fixture-nous-value"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(audio.to_vec(), "audio/mpeg"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let output = child_root().join("managed.mp3");
+    let result = MultiTtsBackend::default()
+        .synthesize("hello", None, None, output.to_str(), None)
+        .await
+        .unwrap();
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["provider"], "openai");
+    assert_eq!(result["transport"], "managed");
+    assert_eq!(tokio::fs::read(&output).await.unwrap(), audio);
+}
+
+#[tokio::test]
+#[ignore = "run without a managed-gateway sign-in by the parent test"]
+async fn managed_selection_without_sign_in() {
+    std::env::var_os(CHILD_ROOT).expect("isolated managed-gateway fixture");
+    let output = child_root().join("unsigned.mp3");
+    let message = execution_failure(
+        MultiTtsBackend::default()
+            .synthesize("hello", None, None, output.to_str(), None)
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(
+        message,
+        "tts is configured to use nous (set via reformed tools), but the Nous Tool Gateway \
+         is not available (not entitled or unreachable). Run 'reformed tools' to change it."
     );
     assert!(!output.exists());
 }

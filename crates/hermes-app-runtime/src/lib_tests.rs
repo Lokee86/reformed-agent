@@ -55,8 +55,10 @@ mod tests {
         config.prompt_caching.cache_ttl = hermes_config::PromptCacheTtl::OneHour;
         config.prompt_caching.keep_alive.max_pings = 3;
         config.prompt_caching.compact_when_cold = true;
+        config.skills.index_desc_limit = Some(120);
 
         let agent_config = build_agent_config(&config, "anthropic:claude-test");
+        assert_eq!(agent_config.skills_index_desc_limit, Some(120));
 
         assert_eq!(agent_config.prompt_caching, config.prompt_caching);
     }
@@ -988,15 +990,100 @@ mod tests {
     }
 
     #[test]
+    fn build_agent_config_with_reasoning_merges_and_overrides_extra_body() {
+        let mut config = GatewayConfig::default();
+        config.llm_providers.insert(
+            "openai".to_string(),
+            hermes_config::LlmProviderConfig {
+                extra_body: Some(serde_json::json!({
+                    "reasoning_effort": "low",
+                    "custom": true
+                })),
+                ..Default::default()
+            },
+        );
+        let default_cfg = build_agent_config_with_reasoning(&config, "openai:gpt-5.4", None);
+        assert_eq!(
+            default_cfg.extra_body,
+            Some(serde_json::json!({"reasoning_effort": "low", "custom": true}))
+        );
+        let overridden = build_agent_config_with_reasoning(&config, "openai:gpt-5.4", Some(" high "));
+        assert_eq!(
+            overridden.extra_body,
+            Some(serde_json::json!({"reasoning_effort": "high", "custom": true}))
+        );
+        let blank = build_agent_config_with_reasoning(&config, "openai:gpt-5.4", Some("   "));
+        assert_eq!(
+            blank.extra_body,
+            Some(serde_json::json!({"reasoning_effort": "low", "custom": true}))
+        );
+    }
+
+    #[test]
     fn provider_override_keeps_model_slug() {
         let resolved = resolve_cli_chat_provider_model_with(
-            Some("original: catalogue/model"),
+            Some("openai: catalogue/model"),
             None,
             Some(" NEW "),
             |_| panic!("a qualified model requires no normalisation"),
         )
         .expect("resolve");
         assert_eq!(resolved, "new:catalogue/model");
+
+        let configured = resolve_cli_chat_provider_model_for_config_with(
+            Some("original: catalogue/model"),
+            None,
+            Some(" NEW "),
+            &["original"],
+            |_| panic!("a configured qualified model requires no normalisation"),
+        )
+        .expect("resolve configured");
+        assert_eq!(configured, "new:catalogue/model");
+    }
+
+    #[test]
+    fn resolve_cli_chat_provider_model_preserves_colon_bearing_bf16_models() {
+        let _lock = env_test_lock();
+        let _env = EnvSnapshot::capture(&["HERMES_INFERENCE_MODEL"]);
+        std::env::remove_var("HERMES_INFERENCE_MODEL");
+
+        for model in ["bf16/auto:fast", "bf16/auto:coding", "bf16/auto:reasoning"] {
+            let resolved = resolve_cli_chat_provider_model_with(
+                Some("openai:gpt-4o"),
+                Some(model),
+                Some("bf16"),
+                |_| panic!("explicit provider should not fall back to normalize"),
+            )
+            .expect("resolve bf16 router");
+            assert_eq!(resolved, format!("bf16:{model}"), "{model}");
+        }
+
+        let already_qualified = resolve_cli_chat_provider_model_with(
+            Some("openai:gpt-4o"),
+            Some("bf16:bf16/auto:fast"),
+            Some("bf16"),
+            |_| panic!("already qualified"),
+        )
+        .expect("resolve already qualified");
+        assert_eq!(already_qualified, "bf16:bf16/auto:fast");
+
+        let alias_qualified = resolve_cli_chat_provider_model_with(
+            Some("openai:gpt-4o"),
+            Some("bf16.ai:bf16/auto:fast"),
+            Some("bf16"),
+            |_| panic!("alias qualified"),
+        )
+        .expect("resolve alias qualified");
+        assert_eq!(alias_qualified, "bf16:bf16/auto:fast");
+
+        let bare_without_provider = resolve_cli_chat_provider_model_with(
+            Some("openai:gpt-4o"),
+            Some("bf16/auto:fast"),
+            None,
+            |m| Ok(format!("openai:{m}")),
+        )
+        .expect("normalize bare colon-bearing model");
+        assert_eq!(bare_without_provider, "openai:bf16/auto:fast");
     }
 
     #[test]

@@ -126,6 +126,18 @@ pub(super) fn ticket_name(ticket: usize) -> &'static str {
     }
 }
 
+#[cfg(test)]
+mod ticket_name_tests {
+    use super::ticket_name;
+
+    #[test]
+    fn all_gpar_tickets_have_names() {
+        for ticket in 20..=26 {
+            assert_ne!(ticket_name(ticket), "unknown");
+        }
+    }
+}
+
 pub(super) fn classify_ticket(files: &[String]) -> usize {
     let mut votes: Vec<(usize, usize)> = Vec::new();
     for file in files {

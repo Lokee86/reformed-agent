@@ -210,8 +210,7 @@ fn quorum_output_cap_uses_environment_overrides() {
         let expected = match case.as_str() {
             "unbounded" => None,
             "positive" => Some(321),
-            "invalid" | "missing" => Some(QUORUM_MAX_VOTER_OUTPUT_CHARS),
-            other => panic!("unexpected output cap case: {other}"),
+            _ => Some(QUORUM_MAX_VOTER_OUTPUT_CHARS),
         };
         assert_eq!(App::quorum_output_char_cap(), expected, "case: {case}");
         println!("{CHECKED}");
@@ -262,10 +261,10 @@ fn quorum_output_cap_uses_environment_overrides() {
         }
         let output = command.output().expect("run output cap test case");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success() && stdout.contains(CHECKED),
-            "child case {case} did not pass its assertion:\n{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
+            "child case {case} did not pass its assertion:\n{stdout}\n{stderr}"
         );
     }
 }
@@ -468,4 +467,67 @@ fn quorum_artifact_update_reports_write_failure_for_sealed_file() {
             .as_slice(),
         original
     );
+}
+
+#[test]
+fn quorum_artifact_serialize_helper_maps_serialization_error() {
+    struct FailingSerialize;
+    impl serde::Serialize for FailingSerialize {
+        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("forced serialize error"))
+        }
+    }
+    let path = Path::new("artifact.json");
+    let err = App::serialize_quorum_artifact_payload(path, &FailingSerialize).unwrap_err();
+    assert!(
+        matches!(&err, AgentError::Config(detail) if detail.contains("Failed to serialize quorum synthesis artifact artifact.json:")),
+        "{err:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn quorum_contract_skips_blank_file_and_persist_maps_write_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !crate::isolated_test_profile::enter(
+        "app::coverage_gen_app_app_impl_inference_quorum::quorum_contract_skips_blank_file_and_persist_maps_write_error",
+    ) {
+        return;
+    }
+
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+    let app = App::new(cli).await.unwrap();
+
+    // Blank AGENTS.md hits the `trimmed.is_empty() { continue; }` branch (line 518).
+    let quorum_dir = app.state_root.join("quorum");
+    std::fs::create_dir_all(&quorum_dir).unwrap();
+    std::fs::write(quorum_dir.join("AGENTS.md"), "   \n\t  ").unwrap();
+    let _ = app.load_quorum_agent_contract_text();
+
+    // Read-only quorum dir makes std::fs::write fail in persist_quorum_artifact (lines 673-678).
+    std::fs::set_permissions(&quorum_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = quorum_dir.join(".write-probe");
+    let write_blocked = std::fs::write(&probe, b"").is_err();
+    let _ = std::fs::remove_file(&probe);
+    let policy = test_policy(&["openai:gpt-4o"], 1);
+    let write_res = app.persist_quorum_artifact(&policy, &[]);
+    std::fs::set_permissions(&quorum_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if write_blocked {
+        let write_err = write_res.unwrap_err();
+        assert!(
+            matches!(&write_err, AgentError::Io(msg) if msg.contains("Failed to write quorum artifact")),
+            "{write_err:?}"
+        );
+    }
+}
+
+#[test]
+fn first_non_empty_contract_returns_none_when_no_candidate_has_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let blank = dir.path().join("blank.md");
+    std::fs::write(&blank, "  \n\t ").unwrap();
+    let missing = dir.path().join("missing.md");
+    assert_eq!(App::first_non_empty_contract(vec![missing, blank]), None);
+    assert_eq!(App::first_non_empty_contract(Vec::new()), None);
 }

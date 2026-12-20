@@ -378,5 +378,9 @@ mod tests {
         let input = format!("{prefix}Adapter Chaos Harness Mismatches: detail line");
         let excerpt = extract_failure_excerpt(&input, "");
         assert_eq!(excerpt, "Adapter Chaos Harness Mismatches: detail line");
+        assert!(super::extract_scenario_runs("noise line\n").is_empty());
+        assert_eq!(super::outcome_rank("unknown"), 2);
+        assert!(super::index_runs(&super::Py::Null).is_empty());
+        assert_eq!(super::dict_or_empty(None), super::Py::Dict(Vec::new()));
     }
 }

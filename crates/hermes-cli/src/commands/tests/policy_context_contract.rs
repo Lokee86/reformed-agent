@@ -1,5 +1,13 @@
 use super::*;
 
+#[test]
+fn context_only_warns_before_a_known_cache_expiry() {
+    assert_eq!(context_cache_hint(false), "");
+    let hint = context_cache_hint(true);
+    assert!(hint.contains("within 30s"));
+    assert!(hint.contains("Compressing now can discard a warm prefix"));
+}
+
 #[tokio::test]
 async fn operator_cockpit_combines_home_reports_and_mission_status() {
     use wiremock::matchers::{method, path};

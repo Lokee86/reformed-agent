@@ -139,9 +139,7 @@ pub fn record_terminal_result(
     };
 
     let path = verification_ledger_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    fs::create_dir_all(path.parent().expect("ledger path has parent"))?;
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     serde_json::to_writer(&mut file, &evidence).map_err(std::io::Error::other)?;
     file.write_all(b"\n")?;
@@ -205,9 +203,7 @@ pub fn verification_status(session_id: Option<&str>, cwd: Option<&Path>) -> Veri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{LazyLock, Mutex};
-
-    static ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    use crate::test_env::lock_env;
 
     struct EnvGuard {
         key: &'static str,
@@ -233,7 +229,8 @@ mod tests {
 
     #[test]
     fn records_and_reads_passive_verification_status() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _global = hermes_config::managed_gateway::test_lock::lock();
+        let _guard = lock_env();
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let repo = tmp.path().join("repo");
@@ -274,7 +271,8 @@ mod tests {
 
     #[test]
     fn reports_not_applicable_outside_workspace() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+        let _global = hermes_config::managed_gateway::test_lock::lock();
+        let _guard = lock_env();
         let tmp = tempdir_outside_workspaces();
         let home = tmp.path().join("home");
         let plain = tmp.path().join("plain");
@@ -285,5 +283,52 @@ mod tests {
 
         assert_eq!(status.status, "not_applicable");
         assert!(status.evidence.is_none());
+    }
+
+    #[test]
+    fn covers_truncation_filters_failure_and_unknown_status() {
+        let _global = hermes_config::managed_gateway::test_lock::lock();
+        let _guard = lock_env();
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo_a = tmp.path().join("repo_a");
+        let repo_b = tmp.path().join("repo_b");
+        for repo in [&repo_a, &repo_b] {
+            std::fs::create_dir_all(repo).unwrap();
+            std::fs::write(
+                repo.join("Cargo.toml"),
+                "[package]\nname='x'\nversion='0.1.0'\n",
+            )
+            .unwrap();
+        }
+        let _outer = EnvGuard::set("HERMES_HOME", home.to_str().unwrap());
+        let _inner = EnvGuard::set("HERMES_HOME", home.to_str().unwrap());
+
+        // Multi-byte truncation in output_preview (forces char-boundary walk).
+        let long_utf8 = format!("a{}", "é".repeat(MAX_OUTPUT_PREVIEW_BYTES));
+        let ev =
+            record_terminal_result("echo hi", Some(&repo_a), Some("s1"), 1, &long_utf8).unwrap();
+        assert!(ev.output_preview.ends_with("...(truncated)"));
+        assert_eq!(ev.scope, "targeted");
+
+        // Record in another repo and append a corrupt line to the ledger.
+        record_terminal_result("echo b", Some(&repo_b), Some("s2"), 0, "ok").unwrap();
+        let mut ledger = OpenOptions::new()
+            .append(true)
+            .open(verification_ledger_path())
+            .unwrap();
+        writeln!(ledger, "not-json").unwrap();
+
+        // Matching repo + matching session -> failed (exit_code == 1).
+        assert_eq!(
+            verification_status(Some("s1"), Some(&repo_a)).status,
+            "failed"
+        );
+        // Matching repo + no session filter -> failed.
+        assert_eq!(verification_status(None, Some(&repo_a)).status, "failed");
+        // Matching repo + non-matching session -> unknown.
+        let unknown = verification_status(Some("other"), Some(&repo_a));
+        assert_eq!(unknown.status, "unknown");
+        assert!(unknown.evidence.is_none());
     }
 }

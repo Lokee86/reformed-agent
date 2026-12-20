@@ -72,11 +72,13 @@ impl BrowserbaseBrowserBackend {
             .to_string();
         let suffix = Uuid::new_v4().simple().to_string();
         let session_name = format!("hermes_{}_{}", self.config.task_id, &suffix[..8]);
+        let keep_alive = self.config.keep_alive && !keepalive_fallback;
+        let proxies = self.config.proxies && !proxies_fallback;
         tracing::info!(
             session_id = %bb_session_id,
             session_name = %session_name,
-            keep_alive = self.config.keep_alive && !keepalive_fallback,
-            proxies = self.config.proxies && !proxies_fallback,
+            keep_alive,
+            proxies,
             advanced_stealth = self.config.advanced_stealth,
             "created Browserbase session"
         );
@@ -238,11 +240,12 @@ impl BrowserUseBrowserBackend {
             .to_string();
         let suffix = Uuid::new_v4().simple().to_string();
         let session_name = format!("hermes_{}_{}", self.config.task_id, &suffix[..8]);
+        let external_call_id_ref = external_call_id.as_deref();
         tracing::info!(
             session_id = %bb_session_id,
             session_name = %session_name,
             managed = self.config.managed_mode,
-            external_call_id = external_call_id.as_deref(),
+            external_call_id = external_call_id_ref,
             "created Browser Use session"
         );
         Ok(BrowserUseSession {
@@ -472,7 +475,9 @@ async fn release_session_request(
                     | reqwest::StatusCode::BAD_GATEWAY
                     | reqwest::StatusCode::SERVICE_UNAVAILABLE
                     | reqwest::StatusCode::GATEWAY_TIMEOUT
-            ) && !response.headers().contains_key(reqwest::header::RETRY_AFTER)
+            ) && !response
+                .headers()
+                .contains_key(reqwest::header::RETRY_AFTER)
         }
         // A connection can close before the response even when dialing succeeded.
         Err(error) => error.is_request() || error.is_timeout(),

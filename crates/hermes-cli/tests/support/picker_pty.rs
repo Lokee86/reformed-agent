@@ -15,6 +15,12 @@ fn native_picker_driver() {
     };
     let choices: Vec<_> = (0..35).map(|i| format!("Choice {i:02}")).collect();
     let selected = match mode.as_str() {
+        "drop-tui" => {
+            let mut tui = hermes_cli::Tui::new().unwrap();
+            tui.set_mouse_capture(true).unwrap();
+            // An early return can drop the UI without an explicit restore.
+            return;
+        }
         "standalone" => curses_select("Select a survey", &choices, 0),
         "embedded" => {
             crossterm::terminal::enable_raw_mode().unwrap();
@@ -67,6 +73,27 @@ fn picker_command(sandbox: &std::path::Path, mode: &str) -> Command {
         command.env("LLVM_PROFILE_FILE", profile);
     }
     command
+}
+
+#[tokio::test]
+async fn native_tui_drop_restores_terminal_modes_and_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut child, mut terminal, initial_flags) =
+        start_command_in_pty(picker_command(home.path(), "drop-tui"));
+    let output = read_until(&mut terminal, b"\x1b[?25h").await;
+    assert!(timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    assert_eq!(terminal_flags(&terminal), initial_flags);
+    let output = String::from_utf8_lossy(&output);
+    assert!(output.contains("\x1b[?1049h"));
+    assert!(output.contains("\x1b[?2004h"));
+    let (_, cleanup) = output.rsplit_once("\x1b[?1000h").unwrap();
+    for reset in ["\x1b[?1000l", "\x1b[?2004l", "\x1b[?1049l", "\x1b[?25h"] {
+        assert!(cleanup.contains(reset), "missing {reset:?} in {cleanup:?}");
+    }
 }
 
 #[tokio::test]

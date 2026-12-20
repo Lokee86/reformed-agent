@@ -122,3 +122,111 @@ fn a_listing_stops_once_it_passes_the_room_left() {
     assert!((11..=546).contains(&short), "{short} listed");
     assert_eq!(whole, 1000);
 }
+
+#[test]
+fn walk_error_and_race_paths_refuse_or_skip_cleanly() {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, READ_CONTROL};
+    let dir = tempfile::tempdir().unwrap();
+    let user = windows::current_user().unwrap();
+    let file_a = dir.path().join("a.txt");
+    let file_b = dir.path().join("b.txt");
+    let sub = dir.path().join("sub");
+    std::fs::write(&file_a, "a").unwrap();
+    std::fs::write(&file_b, "b").unwrap();
+    std::fs::create_dir(&sub).unwrap();
+
+    // `list` on a regular file fails with a non-ERROR_NO_MORE_FILES error.
+    let a_handle = windows::open(&file_a, READ_CONTROL).unwrap();
+    assert!(windows::list(&a_handle, 10).is_err());
+
+    // `vanished` returns false for unrelated error codes.
+    let folder = windows::open(dir.path(), FILE_LIST_DIRECTORY).unwrap();
+    assert!(!windows::vanished(&folder, 0, &io::Error::other("other"), 10).unwrap());
+
+    // `Narrowing::start` rejects replaced files and handles with no file identity.
+    assert!(windows::Narrowing::start(&file_a, &a_handle, &user, |_| {
+        windows::open(&file_b, READ_CONTROL)
+    })
+    .is_err());
+    assert!(windows::Narrowing::start(&file_a, &a_handle, &user, |_| {
+        std::fs::File::open(r"\\.\NUL")
+    })
+    .is_err());
+
+    // `Narrowing::finish` returns refusal when handle lacks WRITE_DAC.
+    let ours_file = windows::Descriptor::parse(&windows::sddl(&user, false)).unwrap();
+    let ours_dir = windows::Descriptor::parse(&windows::sddl(&user, true)).unwrap();
+    let n = windows::Narrowing::start(&file_a, &a_handle, &user, |_| {
+        windows::open(&file_a, READ_CONTROL)
+    })
+    .unwrap();
+    assert!(n.finish(&ours_file).is_err());
+
+    // `count_with` skips unreadable subfolders without failing.
+    let mut left = 10;
+    windows::count_with(
+        &folder,
+        dir.path(),
+        1,
+        windows::WALK,
+        &mut left,
+        &|_, _, _| Err(io::Error::from_raw_os_error(5)),
+    )
+    .unwrap();
+
+    // `narrow_within_with`: non-vanished error fails.
+    let mut left = 10;
+    assert!(windows::narrow_within_with(
+        &folder,
+        dir.path(),
+        1,
+        &mut left,
+        &windows::NarrowContext {
+            user: &user,
+            ours: (&ours_file, &ours_dir),
+            walk: windows::WALK,
+            open_entry: &|_, _, _| Err(io::Error::other("io")),
+        },
+    )
+    .is_err());
+
+    // `narrow_within_with`: file changed identity between list and open fails.
+    let mut left = 10;
+    let b_path = file_b.clone();
+    assert!(windows::narrow_within_with(
+        &folder,
+        dir.path(),
+        1,
+        &mut left,
+        &windows::NarrowContext {
+            user: &user,
+            ours: (&ours_file, &ours_dir),
+            walk: windows::WALK,
+            open_entry: &|_, _, access| windows::open(&b_path, access),
+        },
+    )
+    .is_err());
+
+    // `narrow_within_with`: vanished entry is skipped cleanly.
+    let vanish_dir = tempfile::tempdir().unwrap();
+    let doomed = vanish_dir.path().join("doomed.txt");
+    std::fs::write(&doomed, "x").unwrap();
+    let v_folder = windows::open(vanish_dir.path(), FILE_LIST_DIRECTORY).unwrap();
+    let mut left = 10;
+    windows::narrow_within_with(
+        &v_folder,
+        vanish_dir.path(),
+        1,
+        &mut left,
+        &windows::NarrowContext {
+            user: &user,
+            ours: (&ours_file, &ours_dir),
+            walk: windows::WALK,
+            open_entry: &|d, id, access| {
+                let _ = std::fs::remove_file(&doomed);
+                windows::open_by_id(d, id, access)
+            },
+        },
+    )
+    .unwrap();
+}

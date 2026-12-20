@@ -68,11 +68,14 @@ pub fn archive_pointer(content: &str) -> Option<&str> {
         return None;
     }
     let path = content.rsplit_once(ARCHIVE_POINTER_SEP)?.1.trim();
+    is_archive(path).then_some(path)
+}
+
+pub(super) fn is_archive(path: &str) -> bool {
     let file = Path::new(path);
-    let in_archive = file.is_absolute()
+    file.is_absolute()
         && file.parent().is_some_and(is_real_archive_dir)
-        && fs::symlink_metadata(file).is_ok_and(|m| m.is_file());
-    in_archive.then_some(path)
+        && fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
 }
 
 /// True when `dir` is `cache/pruned` and resolves to that folder inside its
@@ -166,7 +169,7 @@ pub fn remove_session_archives(dir: &Path, session_id: &str) -> usize {
 
 /// Create `dir`, owner-only on Unix. Refuses a `dir` that leads outside its
 /// Hermes home through a symlink, so archives stay where their stubs say.
-fn create_archive_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_archive_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     if !is_real_archive_dir(dir) {
         return Err(std::io::Error::other("the archive folder leads elsewhere"));
@@ -199,12 +202,23 @@ fn safe_name_part(text: &str) -> String {
 }
 
 /// Write `body` to a new file in `dir` and confirm it reads back the same.
-fn write_archive(
+pub(crate) fn write_archive(
     dir: &Path,
     session_id: &str,
     tool_name: &str,
     call_id: &str,
     body: &str,
+) -> Option<PathBuf> {
+    write_archive_attempts(dir, session_id, tool_name, call_id, body, 1_000)
+}
+
+fn write_archive_attempts(
+    dir: &Path,
+    session_id: &str,
+    tool_name: &str,
+    call_id: &str,
+    body: &str,
+    max_attempts: usize,
 ) -> Option<PathBuf> {
     let stamp = jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ");
     let digest = Sha256::digest(call_id.as_bytes());
@@ -215,7 +229,7 @@ fn write_archive(
         safe_name_part(tool_name)
     );
     // A resumed history can repeat a call id: take the first free name.
-    for n in 0..1_000 {
+    for n in 0..max_attempts {
         let name = if n == 0 {
             format!("{stem}.txt")
         } else {
@@ -373,9 +387,9 @@ pub(crate) fn record_cache_touch_at(session_id: &str, at: Instant) {
     if session_id.is_empty() {
         return;
     }
-    let Ok(mut clock) = LAST_REQUEST.lock() else {
-        return;
-    };
+    let mut clock = LAST_REQUEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     touch_clock(&mut clock, session_id, at);
 }
 
@@ -431,6 +445,21 @@ pub fn cache_expired(session_id: &str, ttl: Duration) -> bool {
         .ok()
         .and_then(|clock| clock.get(session_id).copied())
         .is_some_and(|at| at.elapsed() > ttl)
+}
+
+/// Remaining provider prompt-cache TTL for `session_id`, or `None` when unknown.
+pub fn cache_remaining_ttl(session_id: &str, ttl: Duration) -> Option<Duration> {
+    LAST_REQUEST
+        .lock()
+        .ok()
+        .and_then(|clock| clock.get(session_id).copied())
+        .map(|at| ttl.saturating_sub(at.elapsed()))
+}
+
+/// True when `session_id` has a known warm cache whose remaining TTL is at or below `lead_time`
+/// (and not yet expired), signalling that pre-expiry compaction/keepalive should run now.
+pub fn should_pre_expiry_compact(session_id: &str, ttl: Duration, lead_time: Duration) -> bool {
+    cache_remaining_ttl(session_id, ttl).is_some_and(|rem| !rem.is_zero() && rem <= lead_time)
 }
 
 #[cfg(test)]

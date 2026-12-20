@@ -129,5 +129,9 @@ mod tests {
 
         strip_reserved_params(&mut params);
         assert_eq!(params, json!({ "path": "a.txt" }));
+
+        let mut non_object = json!("not-an-object");
+        scope_file_tool_params("read_file", &mut non_object, Some("s1"), "call-4");
+        assert_eq!(non_object, json!("not-an-object"));
     }
 }

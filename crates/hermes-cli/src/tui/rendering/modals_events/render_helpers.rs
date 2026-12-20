@@ -497,6 +497,7 @@ fn render_status(
             status_text.push_str(&format!(" | {frame_token}"));
         }
     }
+    let status_text = crate::battery::in_status_line(status_text);
     let clipped = fit_status_line(&status_text, area.width.saturating_sub(1) as usize);
     let line_style = if state.status_message.is_empty() {
         base
@@ -706,6 +707,6 @@ fn pet_frame_token(
     Some(frames[frame % frames.len()].to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "render_helpers_coverage_gen.rs"]
 mod coverage_gen_tui_rendering_modals_events_render_helpers;

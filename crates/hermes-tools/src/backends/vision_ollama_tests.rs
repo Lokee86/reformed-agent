@@ -22,7 +22,7 @@ const OLLAMA_VISION_ENV_KEYS: &[&str] = &[
 
 #[test]
 fn ollama_vision_endpoint_uses_independent_env_precedence() {
-    let _lock = tests::ENV_LOCK.lock().expect("env lock");
+    let _lock = crate::test_env::lock_env();
     let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
 
     // Default local Ollama vision endpoint needs no OpenAI key and ignores ambient OPENAI_API_KEY.
@@ -53,7 +53,7 @@ fn ollama_vision_endpoint_uses_independent_env_precedence() {
 
 #[test]
 fn ollama_vision_env_never_switches_non_ollama_provider() {
-    let _lock = tests::ENV_LOCK.lock().expect("env lock");
+    let _lock = crate::test_env::lock_env();
     let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
 
     std::env::set_var("VISION_PROVIDER", "openai");
@@ -71,7 +71,7 @@ fn ollama_vision_env_never_switches_non_ollama_provider() {
 
 #[test]
 fn vision_endpoint_enforces_cloud_escalation_never_for_all_providers() {
-    let _lock = tests::ENV_LOCK.lock().expect("env lock");
+    let _lock = crate::test_env::lock_env();
     let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
 
     std::env::set_var("HERMES_CLOUD_ESCALATION", "never");
@@ -132,7 +132,7 @@ async fn vision_local_only_client_blocks_redirects_under_cloud_escalation_never(
         .await;
 
     let backend = {
-        let _lock = tests::ENV_LOCK.lock().expect("env lock");
+        let _lock = crate::test_env::lock_env();
         let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
         std::env::set_var("HERMES_CLOUD_ESCALATION", "never");
         std::env::set_var("VISION_PROVIDER", "ollama");
@@ -153,7 +153,7 @@ async fn vision_local_only_client_blocks_redirects_under_cloud_escalation_never(
 
     // Direct OpenAiVisionBackend::new() also fails closed on remote URLs under ask/never.
     let direct_blocked = {
-        let _lock = tests::ENV_LOCK.lock().expect("env lock");
+        let _lock = crate::test_env::lock_env();
         let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
         std::env::set_var("HERMES_CLOUD_ESCALATION", "ask");
         OpenAiVisionBackend::new(

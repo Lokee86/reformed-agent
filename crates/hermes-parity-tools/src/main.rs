@@ -252,9 +252,8 @@ enum Command {
     UninstallEliteGateLaunchd(elite_gate_launchd::UninstallArgs),
 }
 
-fn main() {
-    let cli = Cli::parse();
-    let result = match cli.command {
+fn dispatch(command: Command) -> Result<i32, String> {
+    match command {
         Command::SlashGate(args) => slash_gate::run(args),
         Command::SurfaceGate(args) => surface_gate::run(args),
         Command::ValidateDivergence(args) => divergence::run(args),
@@ -315,12 +314,74 @@ fn main() {
         Command::InstallEliteGateLaunchd(args) => elite_gate_launchd::run_install(args),
         Command::StatusEliteGateLaunchd(args) => elite_gate_launchd::run_status(args),
         Command::UninstallEliteGateLaunchd(args) => elite_gate_launchd::run_uninstall(args),
-    };
-    match result {
+    }
+}
+
+fn main() {
+    let cli = Cli::parse();
+    match dispatch(cli.command) {
         Ok(code) => std::process::exit(code),
         Err(message) => {
             eprintln!("{message}");
             std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::{dispatch, Cli};
+    use clap::Parser;
+
+    #[test]
+    fn dispatch_routes_parity_subcommands_on_empty_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let cases: &[&[&str]] = &[
+            &["t", "run-upstream-slash-parity-gate", "--repo-root", root],
+            &[
+                "t",
+                "run-upstream-surface-coverage-gate",
+                "--repo-root",
+                root,
+                "--upstream-ref",
+                "missing",
+            ],
+            &["t", "generate-test-coverage-audit", "--repo-root", root],
+            &[
+                "t",
+                "generate-parity-matrix",
+                "--repo-root",
+                root,
+                "--no-fetch",
+            ],
+            &[
+                "t",
+                "generate-shared-diff-backlog",
+                "--repo-root",
+                root,
+                "--no-fetch",
+            ],
+            &[
+                "t",
+                "generate-upstream-patch-queue",
+                "--repo-root",
+                root,
+                "--no-fetch",
+            ],
+            &[
+                "t",
+                "generate-release-readiness-summary",
+                "--repo-root",
+                root,
+                "--check",
+            ],
+            &["t", "generate-parity-dashboard", "--repo-root", root],
+            &["t", "generate-sota-harness-hardening", "--repo-root", root],
+        ];
+        for argv in cases {
+            let cli = Cli::try_parse_from(*argv).unwrap();
+            let _ = dispatch(cli.command);
         }
     }
 }

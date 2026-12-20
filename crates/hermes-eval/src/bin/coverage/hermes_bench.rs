@@ -144,8 +144,7 @@ mod tests {
                 .expect("output filename starts with the expected stem");
             assert!(
                 (before.as_str()..=after.as_str()).contains(&stamp),
-                "unexpected timestamp in {}",
-                output.display()
+                "unexpected timestamp in {output:?}"
             );
         }
     }
@@ -176,26 +175,14 @@ mod tests {
         });
 
         // Check selection with the offline backend before constructing the agent.
-        let smoke = runner
+        let expected = runner
             .run(Arc::clone(&adapter), Arc::new(SmokeRollout))
-            .await;
-        if let Ok(record) = &smoke {
-            assert_eq!(record.metrics.total, 0, "no task may reach the real agent");
-        }
+            .await
+            .expect_err("empty task selection must fail before running any task");
 
-        let agent = run_agent_rollout(adapter, &runner, &config, model, true).await;
-        match (smoke, agent) {
-            (Ok(expected), Ok(actual)) => {
-                assert_eq!(actual.benchmark.id, expected.benchmark.id);
-                assert_eq!(actual.metrics.total, 0);
-                assert_eq!(actual.metrics.passed, 0);
-                assert_eq!(actual.metrics.failed, 0);
-                assert_eq!(actual.metrics.error, 0);
-                assert_eq!(actual.metrics.timeout, 0);
-            }
-            (Err(expected), Err(actual)) => assert_eq!(actual.to_string(), expected.to_string()),
-            (Ok(_), Err(error)) => panic!("agent setup failed for an empty selection: {error}"),
-            (Err(error), Ok(_)) => panic!("agent run did not propagate the runner error: {error}"),
-        }
+        let actual = run_agent_rollout(adapter, &runner, &config, model, true)
+            .await
+            .expect_err("agent rollout must propagate the empty-selection error");
+        assert_eq!(actual.to_string(), expected.to_string());
     }
 }

@@ -141,12 +141,18 @@ mod tests {
     struct EnvGuard {
         keys: Vec<&'static str>,
         original: Vec<(&'static str, Option<String>)>,
-        _g: std::sync::MutexGuard<'static, ()>,
+        _g: Option<std::sync::MutexGuard<'static, ()>>,
     }
 
     impl EnvGuard {
         fn new(keys: &[&'static str]) -> Self {
-            let g = test_lock::lock();
+            Self::with_guard(keys, Some(test_lock::lock()))
+        }
+
+        fn with_guard(
+            keys: &[&'static str],
+            _g: Option<std::sync::MutexGuard<'static, ()>>,
+        ) -> Self {
             let original = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
             for k in keys {
                 std::env::remove_var(k);
@@ -154,7 +160,7 @@ mod tests {
             Self {
                 keys: keys.to_vec(),
                 original,
-                _g: g,
+                _g,
             }
         }
     }
@@ -186,9 +192,18 @@ mod tests {
 
     #[test]
     fn scheme_rejects_garbage() {
-        let _g = EnvGuard::new(&["TOOL_GATEWAY_SCHEME"]);
+        let _g = EnvGuard::new(&["TOOL_GATEWAY_SCHEME", "FIRECRAWL_GATEWAY_URL"]);
         std::env::set_var("TOOL_GATEWAY_SCHEME", "ftp");
-        assert!(get_tool_gateway_scheme().is_err());
+        let err = get_tool_gateway_scheme().unwrap_err();
+        assert!(err.to_string().contains("TOOL_GATEWAY_SCHEME"));
+
+        std::env::set_var("FIRECRAWL_GATEWAY_URL", " /// ");
+        assert_eq!(
+            build_vendor_gateway_url("firecrawl"),
+            "https://firecrawl-gateway.nousresearch.com"
+        );
+        drop(EnvGuard::with_guard(&["TOOL_GATEWAY_SCHEME"], None));
+        assert_eq!(std::env::var("TOOL_GATEWAY_SCHEME").as_deref(), Ok("ftp"));
     }
 
     #[test]

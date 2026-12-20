@@ -270,7 +270,7 @@ fn export_replay_trace_json(
         "source_replay": replay_path.display().to_string(),
         "rows": rows,
     });
-    if let Some(parent) = output_path.parent() {
+    if let Some(parent) = output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| {
             AgentError::Io(format!(
                 "Failed to create replay export directory {}: {}",
@@ -437,11 +437,10 @@ fn handle_raw_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Age
                 );
             }
             Some("on") | Some("off") | Some("toggle") => {
-                let next = match sub.as_deref().unwrap_or("status") {
-                    "on" => true,
-                    "off" => false,
-                    "toggle" => !replay_enabled_runtime(),
-                    _ => replay_enabled_runtime(),
+                let next = match sub.as_deref() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => !replay_enabled_runtime(),
                 };
                 std::env::set_var("HERMES_REPLAY_ENABLED", if next { "1" } else { "0" });
                 emit_command_output(
@@ -500,8 +499,7 @@ fn handle_raw_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Age
             let next = match args[0].trim().to_ascii_lowercase().as_str() {
                 "on" | "true" | "yes" | "1" => true,
                 "off" | "false" | "no" | "0" => false,
-                "toggle" => !state.enabled,
-                _ => state.enabled,
+                _ => !state.enabled,
             };
             app.tool_registry.set_raw_mode(next);
             std::env::set_var("HERMES_RTK_RAW", if next { "1" } else { "0" });
@@ -519,6 +517,6 @@ fn handle_raw_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Age
     Ok(CommandResult::Handled)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "replay_coverage_gen.rs"]
 mod coverage_gen_commands_command_reasoning_session_replay;

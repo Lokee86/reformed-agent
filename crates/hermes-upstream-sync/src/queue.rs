@@ -1,8 +1,9 @@
 //! Durable local SQLite queue for the webhook listener and worker.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 
 use crate::event::SyncEvent;
@@ -83,119 +84,138 @@ impl SqliteQueue {
         let queue = SqliteQueue {
             path: path.to_path_buf(),
         };
-        let mut conn = queue.connect()?;
-        // One writer at a time, so a listener and worker opening the same
-        // file cannot both add the column.
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        tx.execute_batch(SCHEMA).map_err(db_error)?;
-        for (name, kind) in ADDED_COLUMNS {
-            let has = tx
-                .prepare("SELECT 1 FROM pragma_table_info('queue_events') WHERE name = ?1")
-                .and_then(|mut s| s.exists([name]))
-                .map_err(db_error)?;
-            if !has {
-                tx.execute_batch(&format!(
-                    "ALTER TABLE queue_events ADD COLUMN {name} {kind}"
-                ))
-                .map_err(db_error)?;
+        retry_busy(|timeout| {
+            let mut conn = queue.connect(timeout)?;
+            conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+            // A read first: `IF NOT EXISTS` and the column check write nothing when the
+            // schema is current, so an open waits for no writer. Otherwise the first
+            // write takes the lock; an opener whose read another opener's change made
+            // stale gets SQLITE_BUSY and is retried, so no column is added twice.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+            tx.execute_batch(SCHEMA)?;
+            for (name, kind) in ADDED_COLUMNS {
+                let has = tx
+                    .prepare("SELECT 1 FROM pragma_table_info('queue_events') WHERE name = ?1")
+                    .and_then(|mut s| s.exists([name]))?;
+                if !has {
+                    tx.execute_batch(&format!(
+                        "ALTER TABLE queue_events ADD COLUMN {name} {kind}"
+                    ))?;
+                }
             }
-        }
-        tx.execute_batch(BODY_HASH_INDEX).map_err(db_error)?;
-        tx.commit().map_err(db_error)?;
-        Ok(queue)
+            tx.execute_batch(BODY_HASH_INDEX)?;
+            tx.commit()
+        })
+        .map(|()| queue)
+        .map_err(String::from)
     }
 
-    fn connect(&self) -> Result<Connection, String> {
-        let conn = Connection::open(&self.path).map_err(db_error)?;
-        conn.busy_timeout(Duration::from_secs(30))
-            .map_err(db_error)?;
+    fn connect(&self, timeout: Duration) -> rusqlite::Result<Connection> {
+        let conn = Connection::open(&self.path)?;
+        // Each call closes its own connection. Closing the last one would take an exclusive
+        // lock, checkpoint the whole WAL with its own syncs and delete it, whilst other
+        // workers wait; on slow storage that outlasts their busy budget. Commits still sync
+        // the WAL, so durability is unchanged.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        // A connection that opens alone rebuilds the WAL index, so SQLite's own checkpoints
+        // never let the WAL restart. Past the limit it is checkpointed and emptied here; with
+        // no busy handler yet this only tries, and a busy database leaves it to a later call.
+        let mut wal = self.path.clone().into_os_string();
+        wal.push("-wal");
+        if std::fs::metadata(&wal).is_ok_and(|m| m.len() > WAL_LIMIT) {
+            conn.busy_timeout(Duration::ZERO)?;
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        }
+        conn.busy_timeout(timeout)?;
         Ok(conn)
     }
 
     /// Oldest pending event, marked `processing` with one more attempt.
-    pub fn claim_next(&self) -> Result<Option<QueueItem>, String> {
-        let mut conn = self.connect()?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db_error)?;
-        let row = tx
-            .query_row(
-                "SELECT id, attempts, delivery_id, event_name, repository, ref, before_sha,
-                        after_sha, compare_url, pushed_at, payload_json
-                 FROM queue_events WHERE status = 'pending' ORDER BY id ASC LIMIT 1",
-                [],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, i64>(1)?,
-                        [2, 3, 4, 5, 6, 7, 8, 9, 10].map(|i| r.get::<_, String>(i)),
-                    ))
-                },
-            )
-            .optional()
-            .map_err(db_error)?;
-        let Some((id, attempts, columns)) = row else {
-            tx.commit().map_err(db_error)?;
-            return Ok(None);
-        };
-        let [delivery_id, event_name, repository, git_ref, before_sha, after_sha, compare_url, pushed_at, payload_json] =
-            columns.map(|c| c.map_err(db_error));
-        let event = || -> Result<SyncEvent, String> {
-            Ok(SyncEvent {
-                delivery_id: delivery_id?,
-                event_name: event_name?,
-                repository: repository?,
-                git_ref: git_ref?,
-                before_sha: before_sha?,
-                after_sha: after_sha?,
-                compare_url: compare_url?,
-                pushed_at: pushed_at?,
-                payload: hermes_py::loads(&payload_json?)
-                    .map_err(|e| format!("queued payload {id} is not JSON: {e}"))?,
-            })
-        };
-        let attempts = attempts + 1;
-        let now = hermes_py::utc_isoformat();
-        let event = match event() {
-            Ok(event) => event,
-            Err(error) => {
-                // A row that cannot be read is dead at once, where the
-                // script left it `processing` and stopped; the claim moves
-                // on to the next row.
-                crate::log(
-                    crate::Level::Error,
-                    &format!("queued row {id} is dead: {error}"),
-                );
-                tx.execute(
-                    "UPDATE queue_events SET status='dead', attempts=?1, last_error=?2, updated_at=?3 WHERE id=?4",
-                    params![attempts, error, now, id],
+    pub fn claim_next(&self) -> Result<Option<QueueItem>, QueueError> {
+        use std::ops::ControlFlow::{Break, Continue};
+
+        let claim = |timeout| {
+            let mut conn = self.connect(timeout)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let row = tx
+                .query_row(
+                    "SELECT id, attempts, delivery_id, event_name, repository, ref, before_sha,
+                            after_sha, compare_url, pushed_at, payload_json
+                     FROM queue_events WHERE status = 'pending' ORDER BY id ASC LIMIT 1",
+                    [],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i64>(1)?,
+                            [2, 3, 4, 5, 6, 7, 8, 9, 10].map(|i| r.get::<_, String>(i)),
+                        ))
+                    },
                 )
-                .map_err(db_error)?;
-                tx.commit().map_err(db_error)?;
-                return self.claim_next();
-            }
+                .optional()?;
+            let Some((id, attempts, columns)) = row else {
+                tx.commit()?;
+                return Ok(Break(None));
+            };
+            let [delivery_id, event_name, repository, git_ref, before_sha, after_sha, compare_url, pushed_at, payload_json] =
+                columns.map(|c| c.map_err(db_error));
+            let event = || -> Result<SyncEvent, String> {
+                Ok(SyncEvent {
+                    delivery_id: delivery_id?,
+                    event_name: event_name?,
+                    repository: repository?,
+                    git_ref: git_ref?,
+                    before_sha: before_sha?,
+                    after_sha: after_sha?,
+                    compare_url: compare_url?,
+                    pushed_at: pushed_at?,
+                    payload: hermes_py::loads(&payload_json?)
+                        .map_err(|e| format!("queued payload {id} is not JSON: {e}"))?,
+                })
+            };
+            let attempts = attempts + 1;
+            let now = hermes_py::utc_isoformat();
+            let event = match event() {
+                Ok(event) => event,
+                Err(error) => {
+                    // A row that cannot be read is dead at once, where the
+                    // script left it `processing` and stopped; the claim moves
+                    // on to the next row.
+                    crate::log(
+                        crate::Level::Error,
+                        &format!("queued row {id} is dead: {error}"),
+                    );
+                    tx.execute(
+                        "UPDATE queue_events SET status='dead', attempts=?1, last_error=?2, updated_at=?3 WHERE id=?4",
+                        params![attempts, error, now, id],
+                    )?;
+                    tx.commit()?;
+                    return Ok(Continue(()));
+                }
+            };
+            tx.execute(
+                "UPDATE queue_events SET status='processing', attempts=?1, updated_at=?2,
+                   sync_pgid=NULL, sync_started=NULL WHERE id=?3",
+                params![attempts, now, id],
+            )?;
+            tx.commit()?;
+            Ok(Break(Some(QueueItem {
+                id,
+                attempts,
+                event,
+            })))
         };
-        tx.execute(
-            "UPDATE queue_events SET status='processing', attempts=?1, updated_at=?2,
-               sync_pgid=NULL, sync_started=NULL WHERE id=?3",
-            params![attempts, now, id],
-        )
-        .map_err(db_error)?;
-        tx.commit().map_err(db_error)?;
-        Ok(Some(QueueItem {
-            id,
-            attempts,
-            event,
-        }))
+        loop {
+            if let Break(item) = retry_busy(claim)? {
+                return Ok(item);
+            }
+        }
     }
 
     /// Each outcome write changes a row only while it is `processing`, and
     /// says whether it did, so a row never gets a second outcome. It also
     /// clears the recorded sync, so a later claim by the script (which does
     /// not clear it) never inherits this attempt's process group.
-    pub fn mark_done(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, String> {
+    pub fn mark_done(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, QueueError> {
         self.set_status(id, status, note)
     }
 
@@ -207,11 +227,12 @@ impl SqliteQueue {
                sync_pgid=NULL, sync_started=NULL WHERE id=?4 AND status='processing'",
             params![attempts, note, hermes_py::utc_isoformat(), id],
         )
+        .map_err(String::from)
     }
 
     /// Records the sync started for the row's current attempt: its process
     /// group and the group leader's start time.
-    pub fn record_sync(&self, id: i64, pgid: u32, started: &str) -> Result<bool, String> {
+    pub fn record_sync(&self, id: i64, pgid: u32, started: &str) -> Result<bool, QueueError> {
         self.write(
             "UPDATE queue_events SET sync_pgid=?1, sync_started=?2 WHERE id=?3 AND status='processing'",
             params![pgid, started, id],
@@ -220,16 +241,14 @@ impl SqliteQueue {
 
     /// The rows left `processing`, oldest first.
     pub fn processing(&self) -> Result<Vec<Stranded>, String> {
-        let conn = self.connect()?;
-        let mut rows = conn
-            .prepare(
-                "SELECT id, attempts, updated_at, sync_pgid, sync_started, delivery_id, event_name,
+        const SQL: &str =
+            "SELECT id, attempts, updated_at, sync_pgid, sync_started, delivery_id, event_name,
                         repository, ref, before_sha, after_sha, compare_url, pushed_at
-                 FROM queue_events WHERE status = 'processing' ORDER BY id ASC",
-            )
-            .map_err(db_error)?;
-        let rows = rows
-            .query_map([], |r| {
+                 FROM queue_events WHERE status = 'processing' ORDER BY id ASC";
+        retry_busy(|timeout| {
+            let conn = self.connect(timeout)?;
+            let mut rows = conn.prepare(SQL)?;
+            let rows = rows.query_map([], |r| {
                 let [delivery_id, event_name, repository, git_ref, before_sha, after_sha, compare_url, pushed_at] =
                     [5, 6, 7, 8, 9, 10, 11, 12].map(|i| r.get::<_, String>(i));
                 let pgid: Option<u32> = r.get(3)?;
@@ -251,9 +270,10 @@ impl SqliteQueue {
                         payload: hermes_py::Py::Null,
                     },
                 })
-            })
-            .map_err(db_error)?;
-        rows.collect::<Result<_, _>>().map_err(db_error)
+            })?;
+            rows.collect()
+        })
+        .map_err(String::from)
     }
 
     /// Back to `pending`, or `dead` once `attempts` reaches `max_attempts`.
@@ -263,7 +283,7 @@ impl SqliteQueue {
         attempts: i64,
         max_attempts: i64,
         error: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, QueueError> {
         let status = if attempts >= max_attempts {
             "dead"
         } else {
@@ -272,7 +292,7 @@ impl SqliteQueue {
         self.set_status(id, status, Some(error))
     }
 
-    fn set_status(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, String> {
+    fn set_status(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, QueueError> {
         self.write(
             "UPDATE queue_events SET status=?1, last_error=?2, updated_at=?3,
                sync_pgid=NULL, sync_started=NULL WHERE id=?4 AND status='processing'",
@@ -281,47 +301,102 @@ impl SqliteQueue {
     }
 
     /// Runs one UPDATE; whether it changed a row.
-    fn write(&self, sql: &str, values: impl rusqlite::Params) -> Result<bool, String> {
-        self.connect()?
-            .execute(sql, values)
-            .map(|changed| changed > 0)
-            .map_err(db_error)
+    fn write(&self, sql: &str, values: impl rusqlite::Params + Copy) -> Result<bool, QueueError> {
+        retry_busy(|timeout| {
+            self.connect(timeout)?
+                .execute(sql, values)
+                .map(|changed| changed > 0)
+        })
     }
 }
 
 impl Publisher for SqliteQueue {
     fn enqueue(&self, event: &SyncEvent, body_sha256: &str) -> Result<bool, String> {
         let now = hermes_py::utc_isoformat();
-        let result = self.connect()?.execute(
-            "INSERT INTO queue_events(
-               delivery_id, event_name, repository, ref, before_sha, after_sha,
-               compare_url, pushed_at, payload_json, status, attempts, created_at, updated_at,
-               body_sha256
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', 0, ?10, ?10, ?11)",
-            params![
-                event.delivery_id,
-                event.event_name,
-                event.repository,
-                event.git_ref,
-                event.before_sha,
-                event.after_sha,
-                event.compare_url,
-                event.pushed_at,
-                hermes_py::dumps(&event.payload, None, false),
-                now,
-                body_sha256,
-            ],
-        );
-        match result {
-            Ok(_) => Ok(true),
-            // A repeated GitHub delivery id or body is accepted without a
-            // second row.
-            Err(rusqlite::Error::SqliteFailure(e, _))
-                if e.code == ErrorCode::ConstraintViolation =>
-            {
-                Ok(false)
+        let payload_json = hermes_py::dumps(&event.payload, None, false);
+        retry_busy(|timeout| {
+            let result = self.connect(timeout)?.execute(
+                "INSERT INTO queue_events(
+                   delivery_id, event_name, repository, ref, before_sha, after_sha,
+                   compare_url, pushed_at, payload_json, status, attempts, created_at, updated_at,
+                   body_sha256
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', 0, ?10, ?10, ?11)",
+                params![
+                    event.delivery_id,
+                    event.event_name,
+                    event.repository,
+                    event.git_ref,
+                    event.before_sha,
+                    event.after_sha,
+                    event.compare_url,
+                    event.pushed_at,
+                    payload_json,
+                    now,
+                    body_sha256,
+                ],
+            );
+            match result {
+                Ok(_) => Ok(true),
+                // A repeated GitHub delivery id or body is accepted without a
+                // second row.
+                Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == ErrorCode::ConstraintViolation =>
+                {
+                    Ok(false)
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(db_error(e)),
+        })
+        .map_err(String::from)
+    }
+}
+
+const BUSY_BUDGET: Duration = Duration::from_secs(5);
+/// The WAL size at which a call's connection checkpoints and empties it: just under SQLite's
+/// default automatic checkpoint of 1,000 frames of 4 KiB pages, so this runs first.
+const WAL_LIMIT: u64 = 1000 * 4096;
+
+/// Why a queue call failed: `Busy` when the database stayed locked past the call's
+/// busy budget, `Failed` for anything else.
+#[derive(Debug)]
+pub enum QueueError {
+    Busy(String),
+    Failed(String),
+}
+
+impl From<QueueError> for String {
+    fn from(error: QueueError) -> String {
+        match error {
+            QueueError::Busy(error) | QueueError::Failed(error) => error,
+        }
+    }
+}
+
+fn retry_busy<T>(op: impl FnMut(Duration) -> rusqlite::Result<T>) -> Result<T, QueueError> {
+    retry_busy_within(BUSY_BUDGET, op)
+}
+
+fn retry_busy_within<T>(
+    budget: Duration,
+    mut op: impl FnMut(Duration) -> rusqlite::Result<T>,
+) -> Result<T, QueueError> {
+    let deadline = Instant::now() + budget;
+    let mut attempt = 0u64;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match op(remaining) {
+            Ok(value) => return Ok(value),
+            Err(rusqlite::Error::SqliteFailure(e, msg)) if e.code == ErrorCode::DatabaseBusy => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(QueueError::Busy(db_error(rusqlite::Error::SqliteFailure(
+                        e, msg,
+                    ))));
+                }
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(10 * attempt).min(left));
+            }
+            Err(e) => return Err(QueueError::Failed(db_error(e))),
         }
     }
 }
@@ -474,6 +549,65 @@ mod tests {
         std::fs::remove_file(&db).unwrap();
     }
 
+    /// Closing a call's connection leaves the WAL in place, and a later connection reads
+    /// the rows it holds.
+    #[test]
+    fn closing_the_last_connection_leaves_the_wal_for_later() {
+        let scratch = tempfile::tempdir().unwrap();
+        let db = scratch.path().join("queue.sqlite");
+        let queue = SqliteQueue::open(&db).unwrap();
+        assert!(queue.enqueue(&push_event("d-1"), "d-1").unwrap());
+        let wal = scratch.path().join("queue.sqlite-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        let reopened = SqliteQueue::open(&db).unwrap();
+        assert_eq!(reopened.claim_next().unwrap().unwrap().id, 1);
+    }
+
+    /// Calls that each open alone still keep the WAL near its limit, and lose no row.
+    #[test]
+    fn the_wal_stays_bounded_when_every_call_opens_alone() {
+        let scratch = tempfile::tempdir().unwrap();
+        let db = scratch.path().join("queue.sqlite");
+        let queue = SqliteQueue::open(&db).unwrap();
+        let wal = scratch.path().join("queue.sqlite-wal");
+        let mut peak = 0;
+        for n in 0..100 {
+            let event = SyncEvent {
+                compare_url: "x".repeat(64_000),
+                ..push_event(&format!("d-{n}"))
+            };
+            assert!(queue.enqueue(&event, &n.to_string()).unwrap());
+            peak = peak.max(std::fs::metadata(&wal).map_or(0, |m| m.len()));
+        }
+        assert!(peak > WAL_LIMIT, "the test never reached the limit: {peak}");
+        assert!(peak < WAL_LIMIT + (1 << 20), "{peak}");
+        let mut claimed = 0;
+        while queue.claim_next().unwrap().is_some() {
+            claimed += 1;
+        }
+        assert_eq!(claimed, 100);
+    }
+
+    /// A call checkpoints and empties the WAL only once it is over the limit.
+    #[test]
+    fn a_call_empties_the_wal_only_past_the_limit() {
+        for (size, emptied) in [(WAL_LIMIT, false), (WAL_LIMIT + 1, true)] {
+            let scratch = tempfile::tempdir().unwrap();
+            let db = scratch.path().join("queue.sqlite");
+            let queue = SqliteQueue::open(&db).unwrap();
+            Connection::open(&db)
+                .unwrap()
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+                .unwrap();
+            // A WAL of zeros has no valid header, so SQLite reads it as empty.
+            let wal = scratch.path().join("queue.sqlite-wal");
+            std::fs::write(&wal, vec![0; usize::try_from(size).unwrap()]).unwrap();
+            assert!(queue.enqueue(&push_event("d-1"), "d-1").unwrap());
+            let len = std::fs::metadata(&wal).unwrap().len();
+            assert_eq!(len < WAL_LIMIT, emptied, "{size}: {len}");
+        }
+    }
+
     #[test]
     fn payload_is_stored_as_python_json_dumps_wrote_it() {
         let scratch = tempfile::tempdir().unwrap();
@@ -541,30 +675,59 @@ mod tests {
         );
     }
 
-    /// A row whose payload is not JSON is `dead` at once, never left
-    /// `processing`, and the claim takes the next row.
+    /// Opening a file whose schema is current takes no write lock, so it does
+    /// not wait out a writer; openers racing on a file the script made each
+    /// add nothing twice.
+    #[test]
+    fn open_writes_only_a_missing_schema() {
+        let scratch = tempfile::tempdir().unwrap();
+        let db = scratch.path().join("q.db");
+        SqliteQueue::open(&db).unwrap();
+        let writer = Connection::open(&db).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        SqliteQueue::open(&db).unwrap();
+        writer.execute_batch("COMMIT").unwrap();
+        let script = scratch.path().join("script.db");
+        Connection::open(&script)
+            .unwrap()
+            .execute_batch(&script_schema())
+            .unwrap();
+        std::thread::scope(|scope| {
+            let openers: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| SqliteQueue::open(&script).map(drop)))
+                .collect();
+            for opener in openers {
+                opener.join().unwrap().unwrap();
+            }
+        });
+    }
+
+    /// A run of unreadable rows must not exhaust the stack before the next valid row.
     #[test]
     fn a_row_that_cannot_be_read_is_dead_and_the_claim_moves_on() {
         let scratch = tempfile::tempdir().unwrap();
         let db = scratch.path().join("queue.sqlite");
         let queue = SqliteQueue::open(&db).unwrap();
-        for id in ["bad", "good"] {
-            assert!(queue.enqueue(&push_event(id), id).unwrap());
-        }
         let conn = Connection::open(&db).unwrap();
-        let broken = "UPDATE queue_events SET payload_json='not json' WHERE delivery_id='bad'";
-        conn.execute(broken, []).unwrap();
+        let bad_rows = 512;
+        for n in 0..bad_rows {
+            let id = n.to_string();
+            assert!(queue.enqueue(&push_event(&id), &id).unwrap());
+        }
+        conn.execute("UPDATE queue_events SET payload_json='not json'", [])
+            .unwrap();
+        assert!(queue.enqueue(&push_event("good"), "good").unwrap());
         let item = queue.claim_next().unwrap().unwrap();
         assert_eq!(item.event.delivery_id, "good");
-        let (status, attempts, error): (String, i64, String) = conn
+        let dead: i64 = conn
             .query_row(
-                "SELECT status, attempts, last_error FROM queue_events WHERE delivery_id='bad'",
+                "SELECT count(*) FROM queue_events WHERE status='dead' AND attempts=1
+                 AND instr(last_error, 'queued payload ' || id || ' is not JSON') = 1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| r.get(0),
             )
             .unwrap();
-        assert_eq!((status.as_str(), attempts), ("dead", 1));
-        assert!(error.starts_with("queued payload 1 is not JSON"), "{error}");
+        assert_eq!(dead, bad_rows);
         assert!(queue.claim_next().unwrap().is_none());
     }
 
@@ -580,15 +743,17 @@ mod tests {
                 .enqueue(&push_event(&format!("d-{n}")), &n.to_string())
                 .unwrap());
         }
-        let workers: Vec<_> = (0..4)
-            .map(|_| {
-                let queue = SqliteQueue::open(&db).unwrap();
+        let queues: Vec<_> = (0..4).map(|_| SqliteQueue::open(&db).unwrap()).collect();
+        let workers: Vec<_> = queues
+            .into_iter()
+            .map(|queue| {
                 std::thread::spawn(move || {
-                    let mut ids = vec![];
-                    while let Some(item) = queue.claim_next().unwrap() {
-                        ids.push(item.id);
-                    }
-                    ids
+                    std::iter::repeat_with(|| queue.claim_next())
+                        // As `run_worker` does, a claim locked past its budget is tried again.
+                        .filter(|claim| !matches!(claim, Err(QueueError::Busy(_))))
+                        .map_while(|claim| claim.unwrap())
+                        .map(|item| item.id)
+                        .collect::<Vec<_>>()
                 })
             })
             .collect();
@@ -612,5 +777,52 @@ mod tests {
             .unwrap();
         let again = queue.claim_next().unwrap().unwrap();
         assert_eq!((again.id, again.attempts), (item.id, 1));
+    }
+
+    #[test]
+    fn open_and_enqueue_report_filesystem_and_database_errors() {
+        let scratch = tempfile::tempdir().unwrap();
+        let blocker = scratch.path().join("not-a-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        let err = SqliteQueue::open(&blocker.join("q.db")).err().unwrap();
+        assert!(err.starts_with("could not create "));
+
+        let mem = SqliteQueue::open(Path::new(":memory:")).unwrap();
+        let err = mem.enqueue(&push_event("d"), "h").unwrap_err();
+        assert!(err.starts_with("queue database error:"));
+    }
+
+    #[test]
+    fn retry_busy_retries_database_busy_within_budget_and_surfaces_errors() {
+        let mut tries = 0;
+        let busy = || {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                None,
+            )
+        };
+        let value = retry_busy(|timeout| {
+            assert!(!timeout.is_zero());
+            tries += 1;
+            if tries < 2 {
+                Err(busy())
+            } else {
+                Ok(7)
+            }
+        })
+        .unwrap();
+        assert_eq!((value, tries), (7, 2));
+
+        let err = retry_busy::<()>(|_| Err(rusqlite::Error::QueryReturnedNoRows)).unwrap_err();
+        assert!(matches!(&err, QueueError::Failed(e) if e.starts_with("queue database error:")));
+
+        let mut exhausted_tries = 0;
+        let err = retry_busy_within::<()>(Duration::from_millis(25), |_| {
+            exhausted_tries += 1;
+            Err(busy())
+        })
+        .unwrap_err();
+        assert!(exhausted_tries >= 1);
+        assert!(matches!(&err, QueueError::Busy(e) if e.starts_with("queue database error:")));
     }
 }

@@ -187,8 +187,11 @@
         assert!(listed.contains("Suggested automations"));
         assert!(listed.contains("Important-mail monitor"));
 
-        let store = hermes_cron::SuggestionStore::default();
-        assert!(store.path().starts_with(tmp.path()));
+        let dir = app.state_root.join("cron");
+        let store = hermes_cron::SuggestionStore::for_cron_dir(dir.clone());
+        assert_eq!(store.path(), &dir.join("suggestions").join("catalog.json"));
+        assert!(dir.starts_with(tmp.path()));
+        assert!(!hermes_cron::SuggestionStore::default().path().exists());
         let original = std::fs::read(store.path()).expect("read fixture suggestions");
 
         for (args, expected) in [
@@ -229,9 +232,12 @@
         let accepted = latest_ui_assistant_text(&app);
         assert!(accepted.contains("Scheduled 'Morning briefing'"));
         let jobs = app.cron_scheduler.list_jobs().await;
-        assert!(jobs.iter().any(|job| {
-            job.name.as_deref() == Some("Morning briefing") && job.schedule == "0 8 * * *"
-        }));
+        let scheduled = jobs.iter().find(|job| job.name.as_deref() == Some("Morning briefing")).unwrap();
+        assert_eq!(scheduled.schedule, "0 8 * * *");
+        assert_eq!(scheduled.owner, Some(crate::runtime_tool_wiring::local_cron_owner(&app.config)));
+        let restarted = hermes_cron::cli_support::cron_scheduler_for_data_dir(dir);
+        restarted.load_persisted_jobs().await.unwrap();
+        assert_eq!(restarted.get_job(&scheduled.id).await.as_ref(), Some(scheduled));
 
         handle_slash_command(&mut app, "/suggestions", &["dismiss", "1"])
             .await
@@ -812,6 +818,23 @@
                 .as_deref(),
             Some("320")
         );
+    }
+
+    #[tokio::test]
+    async fn compression_prioritises_an_explicit_phrase_outside_recent_history() {
+        use hermes_core::Message;
+        let home = tempfile::tempdir().unwrap();
+        let mut app = build_test_app_with_stream(home.path()).await;
+        let mut transcript = vec![Message::user("First draft. Keep Blue Sky in June.")];
+        for i in 0..20 {
+            transcript.extend([Message::user(format!("Update {i}")), Message::assistant("Done")]);
+        }
+        for (args, expected) in [(vec![], false), (vec!["blue", "sky"], true)] {
+            app.messages = transcript.clone();
+            handle_slash_command(&mut app, "/compress", &args).await.unwrap();
+            let summary = app.messages[0].content.as_deref().unwrap();
+            assert_eq!(summary.contains("Blue Sky in June"), expected, "{summary}");
+        }
     }
 
     #[tokio::test]

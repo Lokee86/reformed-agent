@@ -7,7 +7,6 @@
 //! `tests/worker_signal.rs`.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -15,7 +14,7 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 
 use crate::worker::{effect, run_worker, WorkerConfig};
-use crate::worker_git_tests::{case, repository, work, Work};
+use crate::worker_git_tests::{case, repository, work, write_script, Work};
 use crate::worker_loop_tests::{config, prepare};
 
 /// Runs the loop on its own thread until `started` holds, sets the stop,
@@ -146,12 +145,10 @@ fn a_sync_that_finished_before_the_stop_keeps_its_status() {
         if slow_cargo {
             fs::create_dir(&slow).unwrap();
             let cargo = slow.join("cargo");
-            fs::write(
+            write_script(
                 &cargo,
                 "#!/bin/sh\ntouch \"${0%/*}/started\"\nexec sleep 30\n",
-            )
-            .unwrap();
-            fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700)).unwrap();
+            );
             work.tools.cargo = cargo;
         }
         // The held sync has exited once its report is half a second old.

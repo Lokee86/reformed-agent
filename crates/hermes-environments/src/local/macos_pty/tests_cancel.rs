@@ -3,6 +3,7 @@ use super::*;
 use crate::local::tests::{
     assert_wait_exited, clean_test_backend, started_session_id, wait_for_process_log,
 };
+use crate::local::ProcessStdin;
 use crate::LocalBackend;
 use hermes_core::{AgentError, TerminalBackend};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -49,21 +50,8 @@ impl BlockingHook {
             calls.fetch_add(1, Ordering::SeqCst);
             entered.add_permits(1);
             let (lock, cv) = &*gate;
-            let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while !*ready {
-                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                let (next, waited) = cv
-                    .wait_timeout(ready, remaining)
-                    .unwrap_or_else(|e| e.into_inner());
-                ready = next;
-                if waited.timed_out() && !*ready {
-                    break;
-                }
-            }
+            let ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = cv.wait_timeout_while(ready, std::time::Duration::from_secs(5), |r| !*r);
         })
     }
 }
@@ -78,17 +66,23 @@ async fn start_ready_pty_session(backend: &LocalBackend, cmd: &str) -> String {
     session_id
 }
 
+fn pty_stdin_mut(stdin: Option<&mut ProcessStdin>) -> Option<&mut MacosPtyStdin> {
+    match stdin {
+        Some(ProcessStdin::Pty(pty)) => Some(pty),
+        _ => None,
+    }
+}
+
 async fn install_pty_hook(
     backend: &LocalBackend,
     session_id: &str,
     write: bool,
     hook: Arc<dyn Fn() + Send + Sync>,
 ) {
+    assert!(pty_stdin_mut(None).is_none());
     let session = backend.get_session(session_id).unwrap();
     let mut guard = session.stdin.lock().await;
-    let Some(crate::local::ProcessStdin::Pty(pty)) = guard.as_mut() else {
-        panic!("expected PTY stdin on background PTY session");
-    };
+    let pty = pty_stdin_mut(guard.as_mut()).expect("expected PTY stdin");
     if write {
         pty.write_hook = Some(hook);
     } else {
@@ -222,10 +216,8 @@ fn cancelled_saturated_background_pty_write_releases_mutex_and_blocking_worker()
         let session_id = start_ready_pty_session(&backend, "echo ready; exec sleep 30").await;
         let last_byte = {
             let session = backend.get_session(&session_id).unwrap();
-            let guard = session.stdin.lock().await;
-            let Some(crate::local::ProcessStdin::Pty(pty)) = guard.as_ref() else {
-                panic!("expected PTY stdin on background PTY session");
-            };
+            let mut guard = session.stdin.lock().await;
+            let pty = pty_stdin_mut(guard.as_mut()).expect("expected PTY stdin");
             Arc::clone(&pty.last_byte)
         };
         let payload = "\n".repeat(128 * 1024);

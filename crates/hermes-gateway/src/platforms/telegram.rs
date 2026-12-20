@@ -22,9 +22,7 @@ use hermes_core::errors::GatewayError;
 use hermes_core::traits::{ParseMode, PlatformAdapter};
 use hermes_tools::approval::{self, ApprovalChoice, GatewayApprovalRequest};
 
-use crate::adapter::{
-    describe_secret, platform_http_client_builder, AdapterProxyConfig, BasePlatformAdapter,
-};
+use crate::adapter::{describe_secret, AdapterProxyConfig, BasePlatformAdapter};
 use crate::commands::all_commands;
 use crate::format::to_telegram_markdown_v2;
 
@@ -884,10 +882,553 @@ impl TelegramMultipartRequest<'_> {
     }
 }
 
-include!("telegram/adapter_impl.rs");
+mod adapter_impl;
+#[cfg(test)]
+use adapter_impl::*;
 
 #[path = "telegram/gateway_polling.rs"]
 mod gateway_polling;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod telegram_cov_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn base_cfg() -> TelegramConfig {
+        serde_json::from_value(serde_json::json!({ "token": "fake_token_12345" })).expect("cfg")
+    }
+
+    fn mk_adapter(cfg: TelegramConfig, api_base: String) -> TelegramAdapter {
+        let mut adapter = TelegramAdapter::new(cfg).expect("adapter");
+        adapter.api_base = api_base;
+        adapter
+    }
+
+    fn mk_msg(val: serde_json::Value) -> TelegramMessage {
+        serde_json::from_value(val).expect("msg")
+    }
+
+    #[test]
+    fn telegram_pure_helpers_and_routing_branches() {
+        // telegram.rs: batcher empty text, topic store disable/recover
+        let mut batcher = TelegramTextBatcher::new(Duration::from_millis(10));
+        let now = Instant::now();
+        let empty_in = TelegramAdapter::parse_update(&Update {
+            update_id: 1,
+            message: Some(mk_msg(serde_json::json!({
+                "message_id": 1,
+                "chat": { "id": 10, "type": "private" }
+            }))),
+            callback_query: None,
+        })
+        .expect("parsed");
+        batcher.enqueue_at(empty_in, now);
+        assert_eq!(batcher.pending_len(), 1);
+
+        let mut store = TelegramTopicBindingStore::default();
+        assert_eq!(store.recover_thread_id("10", "u1", None), None);
+        store.enable("10", "u1");
+        store.bind("10", "77", "s1", "u1", None, false);
+        store.disable("10", "u1");
+        assert!(store.get("10", "77").is_none());
+
+        // adapter_impl.rs: split_message tiny limit, parse_approval_callback edge cases
+        assert_eq!(split_message("😀a", 1), vec!["😀", "a"]);
+        assert_eq!(parse_approval_callback("approval:bogus:1"), None);
+        assert_eq!(parse_approval_callback("approval:once:1:extra"), None);
+
+        // core.rs: split_gateway_chat_thread, fallback_socket_addrs, sanitize_bot_command_name, build_client proxies
+        assert_eq!(
+            TelegramAdapter::split_gateway_chat_thread(":123"),
+            (":123", None)
+        );
+        assert_eq!(
+            TelegramAdapter::fallback_socket_addrs(&["".into(), "1.2.3.4, , 1.2.3.4".into()]).len(),
+            1
+        );
+        assert_eq!(TelegramAdapter::sanitize_bot_command_name("/@bot"), None);
+        assert_eq!(
+            TelegramAdapter::sanitize_bot_command_name(&"a".repeat(40)).map(|s| s.len()),
+            Some(32)
+        );
+
+        let mut proxy_cfg = base_cfg();
+        proxy_cfg.fallback_ips = vec!["149.154.167.220".into()];
+        proxy_cfg.proxy.http_proxy = Some("http://127.0.0.1:8080".into());
+        proxy_cfg.proxy.socks_proxy = Some("socks5://127.0.0.1:1080".into());
+        let adapter = TelegramAdapter::new(proxy_cfg.clone()).expect("proxy adapter");
+        assert!(PlatformAdapter::splits_long_messages(&adapter));
+
+        let mut bad_http = proxy_cfg.clone();
+        bad_http.proxy.http_proxy = Some("://bad".into());
+        assert!(TelegramAdapter::new(bad_http).is_err());
+
+        let mut bad_socks = proxy_cfg;
+        bad_socks.proxy.http_proxy = None;
+        bad_socks.proxy.socks_proxy = Some("://bad".into());
+        assert!(TelegramAdapter::new(bad_socks).is_err());
+
+        // files_admin.rs: extension_from_mime
+        for (mime, expected) in [
+            ("image/jpeg", Some("jpg")),
+            (
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                Some("docx"),
+            ),
+            (
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                Some("xlsx"),
+            ),
+            (
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                Some("pptx"),
+            ),
+            ("application/octet-stream", None),
+        ] {
+            assert_eq!(
+                TelegramAdapter::extension_from_mime(mime).as_deref(),
+                expected
+            );
+        }
+
+        // http_helpers.rs: resolve_parse_mode
+        assert_eq!(
+            adapter.resolve_parse_mode(Some(ParseMode::Markdown)),
+            Some("MarkdownV2")
+        );
+        assert_eq!(
+            adapter.resolve_parse_mode(Some(ParseMode::Html)),
+            Some("HTML")
+        );
+        let mut md_cfg = base_cfg();
+        md_cfg.parse_markdown = true;
+        assert_eq!(
+            TelegramAdapter::new(md_cfg)
+                .expect("md")
+                .resolve_parse_mode(None),
+            Some("MarkdownV2")
+        );
+        let mut html_cfg = base_cfg();
+        html_cfg.parse_html = true;
+        assert_eq!(
+            TelegramAdapter::new(html_cfg)
+                .expect("html")
+                .resolve_parse_mode(None),
+            Some("HTML")
+        );
+
+        // rich_text.rs: CJK ranges, needs_rich_rendering, rich_normalize_linebreaks
+        assert!(TelegramAdapter::has_telegram_desktop_cjk_rich_garble_shape(
+            "\u{f900}"
+        ));
+        assert!(TelegramAdapter::has_telegram_desktop_cjk_rich_garble_shape(
+            "\u{20000}"
+        ));
+        assert!(!TelegramAdapter::needs_rich_rendering("   "));
+        assert!(TelegramAdapter::needs_rich_rendering(
+            "<details>hi</details>"
+        ));
+        assert_eq!(
+            TelegramAdapter::rich_normalize_linebreaks("single"),
+            "single"
+        );
+
+        // text_delivery.rs: pure helpers
+        let mut null_val = serde_json::json!(null);
+        assert!(!TelegramAdapter::strip_thread_fields_for_fallback(
+            &mut null_val
+        ));
+        adapter.prune_stale_dm_topic_binding_target(None);
+        adapter.bind_dm_topic("123", "45", "s1", "u1", None, false);
+        adapter.prune_stale_dm_topic_binding_target(Some(("123".into(), "45".into())));
+        assert!(adapter.dm_topic_binding("123", "45").is_none());
+        assert!(TelegramAdapter::gateway_error_thread_or_reply_missing(
+            &GatewayError::Platform("thread not found".into())
+        ));
+
+        // message_routing.rs: remaining branches
+        let mut routing_cfg = base_cfg();
+        routing_cfg.require_mention = true;
+        routing_cfg.free_response_chats = vec!["-1001".into()];
+        let routing = TelegramAdapter::new(routing_cfg).expect("routing");
+
+        let free_group_msg = mk_msg(serde_json::json!({
+            "message_id": 1,
+            "chat": { "id": -1001, "type": "supergroup" },
+            "from": { "id": 9, "is_bot": true, "username": "somebot" },
+            "text": "hello"
+        }));
+        assert!(routing.should_process_message(&free_group_msg, false));
+
+        let no_sender = mk_msg(serde_json::json!({
+            "message_id": 2,
+            "chat": { "id": 10, "type": "private" }
+        }));
+        assert!(routing.telegram_message_sender_authorized(&no_sender, false));
+
+        let chan_sender = mk_msg(serde_json::json!({
+            "message_id": 3,
+            "chat": { "id": -1001, "type": "supergroup" },
+            "sender_chat": { "id": -2002, "type": "channel", "username": "mychan" }
+        }));
+        assert!(routing.telegram_message_sender_authorized(&chan_sender, true));
+
+        let u = User {
+            id: 42,
+            first_name: None,
+            username: Some("alice".into()),
+            is_bot: Some(false),
+        };
+        assert!(!TelegramAdapter::telegram_user_matches_allowed(&u, "   "));
+        assert!(TelegramAdapter::telegram_user_matches_allowed(&u, "*"));
+
+        let c = Chat {
+            id: -2002,
+            chat_type: "channel".into(),
+            title: None,
+            username: Some("mychan".into()),
+        };
+        assert!(!TelegramAdapter::telegram_chat_matches_allowed(&c, "   "));
+        assert!(TelegramAdapter::telegram_chat_matches_allowed(&c, "*"));
+        assert!(TelegramAdapter::telegram_chat_matches_allowed(&c, "-2002"));
+        assert!(!TelegramAdapter::telegram_chat_matches_allowed(&c, "other"));
+
+        let mut blank_bot_cfg = base_cfg();
+        blank_bot_cfg.bot_username = Some(" @ ".into());
+        let blank_bot = TelegramAdapter::new(blank_bot_cfg).expect("blank_bot");
+        assert!(!blank_bot.is_own_bot_message(&free_group_msg));
+        assert!(!blank_bot.has_direct_bot_mention(&free_group_msg, false));
+
+        let mut cmd_cfg = base_cfg();
+        cmd_cfg.bot_username = Some("mybot".into());
+        let cmd_adapter = TelegramAdapter::new(cmd_cfg).expect("cmd_adapter");
+        let cmd_msg = mk_msg(serde_json::json!({
+            "message_id": 4,
+            "chat": { "id": -1001, "type": "group" },
+            "text": "/help hi",
+            "entities": [
+                { "type": "mention", "offset": 99, "length": 5 },
+                { "type": "bold", "offset": 6, "length": 2 },
+                { "type": "bot_command", "offset": 0, "length": 5 }
+            ]
+        }));
+        assert!(cmd_adapter.has_direct_bot_mention(&cmd_msg, true));
+
+        let other_cmd = mk_msg(serde_json::json!({
+            "message_id": 5,
+            "chat": { "id": -1001, "type": "group" },
+            "text": "/help@other",
+            "entities": [{ "type": "bot_command", "offset": 0, "length": 11 }]
+        }));
+        assert!(!cmd_adapter.has_direct_bot_mention(&other_cmd, true));
+
+        let reply_no_from = mk_msg(serde_json::json!({
+            "message_id": 6,
+            "chat": { "id": -1001, "type": "group" },
+            "reply_to_message": { "message_id": 1, "chat": { "id": -1001, "type": "group" } }
+        }));
+        assert!(!cmd_adapter.is_reply_to_bot(&reply_no_from));
+
+        let reply_no_user = mk_msg(serde_json::json!({
+            "message_id": 7,
+            "chat": { "id": -1001, "type": "group" },
+            "reply_to_message": {
+                "message_id": 1,
+                "chat": { "id": -1001, "type": "group" },
+                "from": { "id": 5, "is_bot": false }
+            }
+        }));
+        assert!(!cmd_adapter.is_reply_to_bot(&reply_no_user));
+    }
+
+    #[tokio::test]
+    async fn telegram_http_and_trait_edge_branches() {
+        let server = MockServer::start().await;
+        let mut cfg = base_cfg();
+        cfg.reactions = true;
+        cfg.rich_messages = true;
+        let adapter = mk_adapter(cfg, server.uri());
+
+        // image_approval.rs: invalid reaction message_id & non-approval callback
+        assert!(adapter
+            .set_message_reaction("123", "not-a-num", Some("👍"))
+            .await
+            .is_err());
+        let cq = CallbackQuery {
+            id: "cq1".into(),
+            from: User {
+                id: 1,
+                first_name: None,
+                username: None,
+                is_bot: None,
+            },
+            message: None,
+            data: Some("other:data".into()),
+            chat_instance: None,
+        };
+        assert!(!adapter.handle_approval_callback(&cq).await.expect("cb"));
+
+        // adapter_impl.rs: delete_message invalid id
+        assert!(PlatformAdapter::delete_message(&adapter, "123", "bad")
+            .await
+            .is_err());
+
+        // adapter_impl.rs: delete_message ok=false, description=None
+        Mock::given(method("POST"))
+            .and(path("/deleteMessage"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "ok": false, "description": null })),
+            )
+            .mount(&server)
+            .await;
+        assert!(PlatformAdapter::delete_message(&adapter, "123", "99")
+            .await
+            .is_err());
+
+        // core.rs: register_command_menu ok=false, description=None
+        Mock::given(method("POST"))
+            .and(path("/setMyCommands"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "ok": false, "description": null })),
+            )
+            .mount(&server)
+            .await;
+        assert!(adapter.register_command_menu().await.is_err());
+
+        // media_delivery.rs: send_sticker_by_id result=None, description=None
+        Mock::given(method("POST"))
+            .and(path("/sendSticker"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "ok": true, "result": null })),
+            )
+            .mount(&server)
+            .await;
+        assert!(adapter.send_sticker_by_id("123", "stk1").await.is_err());
+
+        // polling.rs: get_updates result=None, delete_webhook ok=false, sleep_backoff
+        Mock::given(method("POST"))
+            .and(path("/getUpdates"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "ok": true, "result": null })),
+            )
+            .mount(&server)
+            .await;
+        assert!(adapter.get_updates().await.expect("updates").is_empty());
+
+        Mock::given(method("POST"))
+            .and(path("/deleteWebhook"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "ok": false, "description": null })),
+            )
+            .mount(&server)
+            .await;
+        assert!(adapter.delete_webhook(true).await.is_err());
+
+        adapter.backoff_ms.store(1, Ordering::SeqCst);
+        adapter.sleep_backoff().await;
+
+        // adapter_impl.rs: send_or_update_status + send_file
+        Mock::given(method("POST"))
+            .and(path("/sendMessage"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "ok": true, "result": { "message_id": 42 } }),
+                ),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        PlatformAdapter::send_or_update_status(&adapter, "123", "st", "working", None)
+            .await
+            .expect("status");
+
+        Mock::given(method("POST"))
+            .and(path("/sendDocument"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "ok": true, "result": { "message_id": 43 } }),
+                ),
+            )
+            .mount(&server)
+            .await;
+        let tmp = tempfile::Builder::new()
+            .suffix(".txt")
+            .tempfile()
+            .expect("tmp");
+        std::fs::write(tmp.path(), b"hi").expect("write");
+        PlatformAdapter::send_file(&adapter, "123", tmp.path().to_str().expect("utf8"), None)
+            .await
+            .expect("send_file");
+
+        // text_delivery.rs: sendMessage result=None
+        Mock::given(method("POST"))
+            .and(path("/sendMessage"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "ok": true, "result": null })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert!(adapter.send_text("123", "plain", None, None).await.is_err());
+
+        // text_delivery.rs: try_send_rich_text capability error + non-fallback error
+        Mock::given(method("POST"))
+            .and(path("/sendRichMessage"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "ok": false, "description": "no such method" }),
+                ),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            adapter
+                .try_send_rich_text("123", "| a | b |\n| --- | --- |", None, None)
+                .await
+                .expect("fallback"),
+            None
+        );
+        assert!(adapter.rich_send_is_disabled());
+
+        Mock::given(method("POST"))
+            .and(path("/sendRichMessage"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "ok": false, "description": "forbidden" })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert!(adapter
+            .try_send_rich_text("123", "| a | b |\n| --- | --- |", None, None)
+            .await
+            .is_err());
+
+        // text_delivery.rs: try_edit_rich_text capability error + non-fallback error
+        Mock::given(method("POST"))
+            .and(path("/editMessageText"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "ok": false, "description": "no such method" }),
+                ),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert_eq!(
+            adapter
+                .try_edit_rich_text("123", "10", "| a | b |\n| --- | --- |", None)
+                .await
+                .expect("edit fallback"),
+            None
+        );
+
+        Mock::given(method("POST"))
+            .and(path("/editMessageText"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "ok": false, "description": "forbidden" })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        assert!(adapter
+            .try_edit_rich_text("123", "10", "| a | b |\n| --- | --- |", None)
+            .await
+            .is_err());
+
+        // text_delivery.rs: edit_text with thread_id + parse_mode
+        Mock::given(method("POST"))
+            .and(path("/editMessageText"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "ok": true, "result": true })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        adapter
+            .edit_text("123:45", "10", "plain", Some("HTML"))
+            .await
+            .expect("edit_text");
+
+        // text_delivery.rs: send_json_with_thread_fallback ok=false retry failure
+        let fallback_server = MockServer::start().await;
+        let fb_adapter = mk_adapter(base_cfg(), fallback_server.uri());
+        Mock::given(method("POST"))
+            .and(path("/sendMessage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({ "ok": false, "description": "message thread not found" }),
+            ))
+            .up_to_n_times(1)
+            .mount(&fallback_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/sendMessage"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "ok": false, "description": "retry failed" }),
+                ),
+            )
+            .up_to_n_times(1)
+            .mount(&fallback_server)
+            .await;
+        assert!(fb_adapter
+            .send_json_with_thread_fallback::<SentMessage>(
+                "sendMessage",
+                serde_json::json!({ "chat_id": "123", "message_thread_id": 45, "text": "x" }),
+            )
+            .await
+            .is_err());
+
+        // text_delivery.rs: send_json_with_thread_fallback HTTP 400 with & without thread fields
+        Mock::given(method("POST"))
+            .and(path("/sendMessage"))
+            .respond_with(ResponseTemplate::new(400).set_body_string("message thread not found"))
+            .up_to_n_times(1)
+            .mount(&fallback_server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/sendMessage"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "ok": true, "result": { "message_id": 99 } }),
+                ),
+            )
+            .up_to_n_times(1)
+            .mount(&fallback_server)
+            .await;
+        assert!(fb_adapter
+            .send_json_with_thread_fallback::<SentMessage>(
+                "sendMessage",
+                serde_json::json!({ "chat_id": "123", "message_thread_id": 45, "text": "x" }),
+            )
+            .await
+            .is_ok());
+
+        Mock::given(method("POST"))
+            .and(path("/sendMessage"))
+            .respond_with(ResponseTemplate::new(400).set_body_string("message thread not found"))
+            .up_to_n_times(1)
+            .mount(&fallback_server)
+            .await;
+        assert!(fb_adapter
+            .send_json_with_thread_fallback::<SentMessage>(
+                "sendMessage",
+                serde_json::json!({ "chat_id": "123", "text": "x" }),
+            )
+            .await
+            .is_err());
+    }
+}

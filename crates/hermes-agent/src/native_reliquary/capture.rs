@@ -88,6 +88,34 @@ pub(crate) fn has_schema(db: &Connection) -> Result<bool, AgentError> {
     .map_err(config_error)
 }
 
+/// Keep gateway writes and withdrawals on their original session even if
+/// capture is disabled or the registration has since been removed.
+pub fn owns_gateway_session(home: &Path, session: &str) -> Result<bool, AgentError> {
+    if home
+        .join(super::profile::PROFILE_FILE)
+        .try_exists()
+        .map_err(config_error)?
+    {
+        return Ok(true);
+    }
+    let path = home.join(crate::SessionPersistence::DB_FILENAME);
+    if !path.try_exists().map_err(config_error)? {
+        return Ok(false);
+    }
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(config_error)?;
+    if !has_schema(&db)? {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM reliquary_capture_sources
+                       WHERE host_session = ?1 AND closed = 0)",
+        [session],
+        |row| row.get(0),
+    )
+    .map_err(config_error)
+}
+
 fn core_owner(bytes: [u8; 16]) -> OwnerId {
     OwnerId::from_bytes(bytes)
 }
@@ -281,7 +309,7 @@ fn copy_payload(
         else {
             continue;
         };
-        let content = if content.contains(";base64,") {
+        let content = if super::has_inline_data(content) {
             "[inline data omitted]".into()
         } else {
             hermes_intelligence::redact_sensitive_text(content)
@@ -301,11 +329,29 @@ fn copy_payload(
 }
 
 fn clean_echo(text: &str) -> String {
-    if text.contains(";base64,") {
+    let bounded: String = text.chars().take(MAX_ECHO_CHARS).collect();
+    if super::has_inline_data(text) || (bounded.contains('\\') && unsafe_json_string(&bounded)) {
         return "[inline data omitted]".into();
     }
-    let bounded: String = text.chars().take(MAX_ECHO_CHARS).collect();
     hermes_intelligence::redact_sensitive_text(bounded)
+}
+
+// Check each quoted string before retaining the original spelling. Parsing an
+// object into a map would hide earlier values when a key occurs twice.
+fn unsafe_json_string(mut text: &str) -> bool {
+    while let Some(start) = text.find('"') {
+        let quoted = &text[start..];
+        let mut strings = serde_json::Deserializer::from_str(quoted).into_iter::<String>();
+        let Some(Ok(value)) = strings.next() else {
+            // An invalid or truncated escape cannot be checked.
+            return true;
+        };
+        if super::has_inline_data(&value) {
+            return true;
+        }
+        text = &quoted[strings.byte_offset()..];
+    }
+    false
 }
 
 pub(crate) type SavedKeys = Vec<(Option<String>, Option<String>)>;
@@ -435,7 +481,7 @@ pub(crate) fn note_removal(
         let payload = serde_json::to_string(&outcome).map_err(config_error)?;
         db.execute(
             "UPDATE reliquary_capture_events
-             SET terminal = 1, complete = CASE WHEN started = 1 THEN complete ELSE 1 END
+             SET terminal = 1, payload = '', complete = CASE WHEN started = 1 THEN complete ELSE 1 END
              WHERE source = ?1 AND id >= ?2 AND is_removal = 0",
             params![source, first],
         )
@@ -488,4 +534,22 @@ pub(super) fn connection(home: &Path) -> Result<Connection, AgentError> {
         .map_err(config_error)?;
     schema(&db)?;
     Ok(db)
+}
+
+#[cfg(test)]
+#[test]
+fn native_reliquary_tool_echo_excludes_escaped_inline_data() {
+    for input in [
+        r#"{"data":["data:image/png;\u0020BaSe64,QUJD"]}"#,
+        r#"{"data":"data:image/png\u003b\u0042ase64,QUJD","data":""}"#,
+        r#"["data:image/png;\tbase64\u002cQUJD"]"#,
+        r#""data:image/png;\u0062ase64,QUJD""#,
+    ] {
+        assert_eq!(clean_echo(input), "[inline data omitted]");
+    }
+    let ordinary = r#"{"path":"C:\\tmp\\file","text":"\u03bb"}"#;
+    assert_eq!(clean_echo(ordinary), ordinary);
+    let truncated = format!(r#"{{"text":"\u03bb{}"}}"#, "x".repeat(MAX_ECHO_CHARS));
+    assert_eq!(clean_echo(&truncated), "[inline data omitted]");
+    assert_eq!(clean_echo(r"C:\tmp\log"), r"C:\tmp\log");
 }

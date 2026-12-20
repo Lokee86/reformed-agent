@@ -499,13 +499,9 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
             ),
         ),
     ]);
-    write_reports(
-        &root,
-        &args.out_json,
-        &args.out_md,
-        py::dumps(&report, Some(2), true) + "\n",
-        markdown(&generated, &range, &rows, &counts),
-    )?;
+    let json = py::dumps(&report, Some(2), true) + "\n";
+    let md = markdown(&generated, &range, &rows, &counts);
+    write_reports(&root, &args.out_json, &args.out_md, json, md)?;
     if let (true, Some(path), Some(old)) = (args.advance_cursor, &cursor_path, &cursor) {
         let leading: Vec<_> = rows.iter().take_while(|row| !row.needs_review).collect();
         for row in leading.into_iter().rev() {
@@ -521,6 +517,6 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
     Ok(0)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "upstream_queue_coverage_gen.rs"]
 mod coverage_gen;

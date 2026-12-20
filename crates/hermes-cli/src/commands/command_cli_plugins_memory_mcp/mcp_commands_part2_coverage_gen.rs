@@ -202,10 +202,160 @@ fn mcp_profile_commands_sync_json_and_yaml_and_report_path_status() {
 }
 
 #[test]
+fn reliquary_mcp_profile_roundtrip_and_path_detection() {
+    let sandbox = McpSandbox::new();
+    let empty_bin = sandbox.path("empty-bin");
+    fs::create_dir_all(&empty_bin).unwrap();
+    let fake_bin = sandbox.path("fake-bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    fs::write(fake_bin.join(RELIQUARY_MCP_COMMAND), "stub").unwrap();
+
+    // Missing binary path prints warning and still writes JSON + YAML entries.
+    expect_ok(
+        sandbox
+            .cli(Some("reliquary"))
+            .env("PATH", empty_bin.as_os_str()),
+        &[
+            "not currently on PATH",
+            "Configured MCP server",
+            RELIQUARY_MCP_SERVER_NAME,
+            "workspace.rel",
+            "reliquary.cfg",
+        ],
+    );
+    expect_ok(
+        sandbox
+            .cli(Some("reliquary-status"))
+            .env("PATH", empty_bin.as_os_str()),
+        &[
+            "binary_on_path: no",
+            "in_mcp_servers.json: yes",
+            "in_config.yaml: yes",
+            "preset_parallel_tool_calls: off",
+        ],
+    );
+
+    // Detected binary path prints detected message and reports binary_on_path: yes.
+    expect_ok(
+        sandbox
+            .cli(Some("setup-reliquary"))
+            .env("PATH", fake_bin.as_os_str()),
+        &["Detected 'reliquary' on PATH", "Configured MCP server"],
+    );
+    expect_ok(
+        sandbox
+            .cli(Some("reliquary-status"))
+            .env("PATH", fake_bin.as_os_str()),
+        &[
+            "binary_on_path: yes",
+            "in_mcp_servers.json: yes",
+            "in_config.yaml: yes",
+        ],
+    );
+
+    let rel_path = sandbox.root.path().join("reliquary").join("workspace.rel");
+    let cfg_path = sandbox.root.path().join("reliquary").join("reliquary.cfg");
+    let servers = sandbox.read_json(SERVERS_FILE);
+    assert_eq!(
+        servers[RELIQUARY_MCP_SERVER_NAME],
+        json!({
+            "command": RELIQUARY_MCP_COMMAND,
+            "args": [
+                "mcp",
+                "--rel",
+                rel_path.to_string_lossy(),
+                "--config",
+                cfg_path.to_string_lossy()
+            ],
+            "enabled": true,
+            "supports_parallel_tool_calls": false
+        })
+    );
+    let yaml = sandbox.yaml_servers();
+    assert_eq!(yaml.len(), 1);
+    assert_eq!(yaml[0].name, RELIQUARY_MCP_SERVER_NAME);
+    assert!(!yaml[0].supports_parallel_tool_calls);
+    assert_eq!(
+        yaml[0].command.as_deref(),
+        Some(
+            format!(
+                "{RELIQUARY_MCP_COMMAND} mcp --rel {} --config {}",
+                rel_path.display(),
+                cfg_path.display()
+            )
+            .as_str()
+        )
+    );
+
+    // Delete JSON while YAML still contains Reliquary (I2), verify status and YAML cleanup.
+    fs::remove_file(sandbox.path(SERVERS_FILE)).unwrap();
+    expect_ok(
+        &mut sandbox.cli(Some("reliquary-status")),
+        &["in_mcp_servers.json: no", "in_config.yaml: yes"],
+    );
+    expect_ok(&mut sandbox.cli(Some("reliquary-remove")), &["Removed"]);
+    assert!(!sandbox.path(SERVERS_FILE).exists());
+    assert!(sandbox.yaml_servers().is_empty());
+
+    // Re-add then remove with both JSON and YAML present.
+    expect_ok(&mut sandbox.cli(Some("reliquary")), &["Configured MCP server"]);
+    expect_ok(&mut sandbox.cli(Some("reliquary-remove")), &["Removed"]);
+    assert!(sandbox.read_json(SERVERS_FILE).get(RELIQUARY_MCP_SERVER_NAME).is_none());
+    assert!(sandbox.yaml_servers().is_empty());
+
+    // Malformed JSON and non-object JSON roots are rejected without overwriting files (S1),
+    // and status reports "error" rather than "no" for corrupt files (S4).
+    for bad in ["{truncated", "[]"] {
+        fs::write(sandbox.path(SERVERS_FILE), bad).unwrap();
+        expect_error(&mut sandbox.cli(Some("reliquary")), "config:");
+        expect_error(&mut sandbox.cli(Some("reliquary-remove")), "config:");
+        assert_eq!(fs::read_to_string(sandbox.path(SERVERS_FILE)).unwrap(), bad);
+    }
+    expect_ok(
+        &mut sandbox.cli(Some("reliquary-status")),
+        &["in_mcp_servers.json: error", "in_config.yaml: no"],
+    );
+    fs::remove_file(sandbox.path(SERVERS_FILE)).unwrap();
+    fs::remove_file(sandbox.path("config.yaml")).unwrap();
+    // Missing config.yaml reports "no".
+    expect_ok(
+        &mut sandbox.cli(Some("reliquary-status")),
+        &["in_mcp_servers.json: no", "in_config.yaml: no"],
+    );
+    // Unreadable config.yaml (directory) reports "error" (S4).
+    fs::create_dir(sandbox.path("config.yaml")).unwrap();
+    expect_ok(
+        &mut sandbox.cli(Some("reliquary-status")),
+        &["in_mcp_servers.json: no", "in_config.yaml: error"],
+    );
+    fs::remove_dir(sandbox.path("config.yaml")).unwrap();
+    // Corrupt YAML reports "error" (S4).
+    fs::write(sandbox.path("config.yaml"), "mcp_servers: [unclosed").unwrap();
+    expect_ok(
+        &mut sandbox.cli(Some("reliquary-status")),
+        &["in_mcp_servers.json: no", "in_config.yaml: error"],
+    );
+
+    // Paths containing whitespace fail closed because config.yaml splits commands on whitespace (Q1).
+    let spaced_home = sandbox.path("home with spaces");
+    fs::create_dir_all(&spaced_home).unwrap();
+    assert!(upsert_reliquary_mcp_profile(&spaced_home).is_err());
+    // Missing config directory exercises the JSON write error path cleanly on all OSes.
+    assert!(upsert_reliquary_mcp_profile(&sandbox.path("missing-parent")).is_err());
+}
+
+#[test]
 fn mcp_config_reads_report_io_errors() {
     let sandbox = McpSandbox::new();
     fs::create_dir(sandbox.path(SERVERS_FILE)).unwrap();
-    for action in ["add", "remove", "sentrux", "unreal-engine"] {
+    for action in [
+        "add",
+        "remove",
+        "sentrux",
+        "reliquary",
+        "reliquary-remove",
+        "unreal-engine",
+    ] {
         expect_error(
             sandbox
                 .cli(Some(action))

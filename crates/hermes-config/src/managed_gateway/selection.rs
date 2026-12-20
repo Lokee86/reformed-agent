@@ -215,12 +215,18 @@ mod tests {
     struct EnvGuard {
         keys: Vec<&'static str>,
         original: Vec<(&'static str, Option<String>)>,
-        _g: std::sync::MutexGuard<'static, ()>,
+        _g: Option<std::sync::MutexGuard<'static, ()>>,
     }
 
     impl EnvGuard {
         fn new(keys: &[&'static str]) -> Self {
-            let g = test_lock::lock();
+            Self::with_guard(keys, Some(test_lock::lock()))
+        }
+
+        fn with_guard(
+            keys: &[&'static str],
+            _g: Option<std::sync::MutexGuard<'static, ()>>,
+        ) -> Self {
             let original = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
             for k in keys {
                 std::env::remove_var(k);
@@ -228,7 +234,7 @@ mod tests {
             Self {
                 keys: keys.to_vec(),
                 original,
-                _g: g,
+                _g,
             }
         }
     }
@@ -308,6 +314,28 @@ mod tests {
 
         let s = resolve_modal_backend_state(None, false, true);
         assert_eq!(s.selected_backend, Some(SelectedBackend::Managed));
+
+        let s = resolve_modal_backend_state(Some("auto"), false, false);
+        assert_eq!(s.selected_backend, None);
+    }
+
+    #[test]
+    fn direct_modal_credentials_detects_modal_toml_in_home() {
+        let _g = EnvGuard::new(&[
+            "MODAL_TOKEN_ID",
+            "MODAL_TOKEN_SECRET",
+            "HOME",
+            "USERPROFILE",
+        ]);
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", tmp.path());
+        assert!(!has_direct_modal_credentials());
+
+        std::fs::write(tmp.path().join(".modal.toml"), "[default]\n").unwrap();
+        assert!(has_direct_modal_credentials());
+
+        drop(EnvGuard::with_guard(&["HOME"], None));
+        assert_eq!(std::env::var_os("HOME"), Some(tmp.path().into()));
     }
 
     #[test]

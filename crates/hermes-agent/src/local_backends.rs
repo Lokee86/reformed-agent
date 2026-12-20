@@ -237,3 +237,15 @@ fn non_empty_env(env_var: &str) -> Option<String> {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolved_base_url_and_localhost_detection() {
+        assert!(local_backend_resolved_base_url("unknown-provider").is_none());
+        assert!(local_backend_resolved_base_url("ollama-local").is_some());
+        assert!(is_local_or_private_base_url("http://localhost:11434/v1"));
+    }
+}

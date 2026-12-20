@@ -98,9 +98,8 @@ fn a_missing_config_stays_absent_until_the_runtime_is_written() {
 #[test]
 #[ignore = "run by the version probe test with an isolated PATH"]
 fn isolated_codex_version_probe() {
-    let Ok(expected) = std::env::var("HERMES_COVERAGE_CODEX_PROBE_EXPECTED") else {
-        return;
-    };
+    let expected =
+        std::env::var("HERMES_COVERAGE_CODEX_PROBE_EXPECTED").expect("expected probe status");
     let expected: (bool, String) = serde_json::from_str(&expected).expect("decode expected status");
     assert_eq!(check_codex_binary_status(), expected);
     println!("isolated Codex version assertion passed");
@@ -172,4 +171,62 @@ fn codex_version_probe_uses_stdout_then_stderr_and_reports_failures() {
             output.status
         );
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "run by codex_runtime_command_covers_status_errors_and_switching"]
+async fn isolated_codex_runtime_command_worker() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+    let mut app = App::new(cli).await.unwrap();
+    app.state_root = dir.path().join("state");
+    std::fs::create_dir(&app.state_root).unwrap();
+
+    // Parentless path covers `if let Some(parent)` None branch in write_codex_runtime_config.
+    assert!(write_codex_runtime_config(Path::new("/"), &parse_yaml("model: {}")).is_err());
+
+    // Empty PATH: codex CLI unavailable.
+    std::env::set_var("PATH", &bin);
+    handle_codex_runtime_command(&mut app, &["bogus"]).unwrap();
+    handle_codex_runtime_command(&mut app, &[]).unwrap();
+    handle_codex_runtime_command(&mut app, &["default"]).unwrap();
+    handle_codex_runtime_command(&mut app, &["codex_app_server"]).unwrap();
+
+    // Fake codex binary available: status OK, switch to codex_app_server, then back to default.
+    let codex = bin.join("codex");
+    std::fs::write(&codex, "#!/bin/sh\necho 'codex 1.0.0'\n").unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+    handle_codex_runtime_command(&mut app, &[]).unwrap();
+    handle_codex_runtime_command(&mut app, &["codex_app_server"]).unwrap();
+    handle_codex_runtime_command(&mut app, &["default"]).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_runtime_command_covers_status_errors_and_switching() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, test_module) = module_path!().split_once("::").unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+        .args([
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            &format!("{test_module}::isolated_codex_runtime_command_worker"),
+        ])
+        .env("HERMES_HOME", dir.path())
+        .env("HOME", dir.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("running 1 test") && stdout.contains("1 passed; 0 failed"),
+        "{stdout}\n{stderr}"
+    );
 }

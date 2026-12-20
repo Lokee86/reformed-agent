@@ -1,147 +1,125 @@
-# Reformed Agent Quickstart
+# Reformed Agent quickstart
 
-This guide is the fastest path from install to a working interactive session.
+[Reformed Agent v0.25.2](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.25.2)
+installs the `reformed` command. You can check the version and the selected
+profile before signing in.
 
-## 1) Install
+**Upgrading from v0.22.0?** Read [Upgrading an existing install](./README.md#upgrading-an-existing-install)
+first, especially if you run a gateway. Keep your existing profile in place.
+You do not need to migrate it to use the new command.
 
-These commands install v0.22.0, the published release, by its tag; its command
-is `hermes-ultra` and its home is `~/.hermes-agent-ultra`, and this guide uses
-those names. From the next release they become `reformed` and `~/.reformed-agent`
-(see the [README](./README.md)).
+## Install the CLI
 
-Prebuilt binaries (Linux and macOS, `x86_64` / `aarch64`):
+Choose one method. Start in an empty working folder. Stop if any step fails.
+The first 2 examples check
+the downloaded installer, install the CLI without starting setup and put it on
+the current shell’s path. For later shells, use the installed folder shown by
+the installer. See [Install](./README.md#install) for package managers, manual
+downloads, signature checks and desktop installers.
+
+### Linux or macOS
+
+Run in Bash on Linux (`x86_64`, `aarch64`, `armv7` hard float, `i686` or
+`riscv64`) or macOS (`x86_64` or `aarch64`).
 
 ```bash
-curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/download/v0.22.0/install.sh -o install.sh
-bash install.sh v0.22.0
+curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/download/v0.25.2/install.sh -o install.sh &&
+  printf '%s  install.sh\n' 259fbe31f9182272e7ff1015bb098dec2be0a073d000c216ed93d8ef5cd37f4d |
+  if command -v sha256sum >/dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi &&
+  bash install.sh v0.25.2 --skip-setup --dir "$HOME/.local/bin" &&
+  export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Windows (`x86_64`, PowerShell):
+### Windows
+
+Run in PowerShell 7 on `x86_64`, `aarch64` or `i686`.
 
 ```powershell
-irm https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.ps1 -OutFile install.ps1
-.\install.ps1 -Version v0.22.0
+& {
+    $ErrorActionPreference = 'Stop'
+    Invoke-WebRequest 'https://github.com/yungSNAT/reformed-agent/releases/download/v0.25.2/install.ps1' -OutFile install.ps1
+    if ((Get-FileHash .\install.ps1 -Algorithm SHA256).Hash -ne 'abf65787cb3cc51e4a6b42689a01096f361046bbc4fa0fd860fc77677cbec0e3') {
+        throw 'Installer checksum mismatch'
+    }
+    $bin = Join-Path $env:LOCALAPPDATA 'Programs\ReformedAgent'
+    .\install.ps1 -Version v0.25.2 -InstallDir $bin -SkipSetup -NoModifyPath
+    if (-not $?) { throw 'Installation failed' }
+    $env:Path = "$bin;$env:Path"
+}
 ```
 
-This installs the v0.22.0 binary as `reformed.exe`: on Windows, type `reformed`
-wherever this guide says `hermes-ultra`.
+### Other installation methods
 
-Homebrew (macOS and Linux):
+See [Homebrew and other packages](./README.md#prebuilt-binaries) or
+[build from source](./README.md#from-source). These instructions follow the
+current release or source tree. Use the installers above for v0.25.2.
+
+## Check the version and profile
+
+Run both commands in the same shell. Neither needs a provider key.
 
 ```bash
-test -d "$(brew --repository local/reformed)/Formula" || brew tap-new --no-git local/reformed
-curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/download/v0.22.0/hermes-agent-ultra.rb -o "$(brew --repository local/reformed)/Formula/hermes-agent-ultra.rb"
-brew install local/reformed/hermes-agent-ultra
+reformed --version
+reformed config path
 ```
 
-From source:
+Stop if the first result is not `Reformed Agent 0.25.2`.
+Check the folder in the second result before
+you run setup or start a session. With no home override, the CLI uses
+`~/.reformed-agent` for a fresh install. If only `~/.hermes-agent-ultra`
+contains a profile, the CLI keeps using it. If both contain profiles, it
+selects `~/.reformed-agent`. The check leaves the earlier profile in place.
+
+If the folder is unexpected, stop here. Follow the
+[profile selection instructions](./README.md#upgrading-an-existing-install)
+and run `reformed config path` again. Set `HERMES_HOME` to the existing folder
+before installation and leave it set when running the CLI to use that profile.
+
+## Set up a provider
+
+Skip this step if the selected profile already has the settings you need.
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent --tag v0.22.0 hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
-hash -r
+reformed setup
 ```
 
-Add `--bin hermes` only if you also want the `hermes` command; it replaces one
-installed by upstream Hermes.
+Choose quick or full setup, select a provider, sign in and select a model.
+Save the configuration when prompted.
 
-### Check the install without an API key
-
-`--version` needs no provider key, profile or gateway. These commands pin
-[v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0), the
-latest release; the version command prints `Reformed Agent 0.22.0`.
-
-Linux and macOS: the installer verifies the archive against `SHA256SUMS`, copies
-its `hermes` binary to `hermes-agent-ultra` and links `hermes-ultra` to it.
-`--skip-setup` skips its setup prompt. It also creates
-`~/.hermes-agent-ultra/SOUL.md`, a default personality file:
+## Start a session
 
 ```bash
-curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/download/v0.22.0/install.sh -o install.sh
-bash install.sh v0.22.0 --skip-setup
-hermes-ultra --version
+reformed
 ```
 
-Windows: `hermes-windows-x86_64.zip` holds a single `hermes.exe`. Run it under
-that name: `hermes-ultra` is the alias the Unix installer adds, not a file in any
-archive. Check the archive against the release's `SHA256SUMS`, then run it from
-the unpacked folder:
+Use `/help` for commands, `/model` to switch models, `/personality list` for
+personalities, `/tools` for available tools and `/about` for build information.
 
-```powershell
-$base = 'https://github.com/yungSNAT/reformed-agent/releases/download/v0.22.0'
-curl.exe -fsSL -O "$base/hermes-windows-x86_64.zip" -O "$base/SHA256SUMS"
-$hash = (Get-FileHash hermes-windows-x86_64.zip).Hash
-if ($LASTEXITCODE -eq 0 -and (Select-String SHA256SUMS -Pattern "^$hash  hermes-windows-x86_64\.zip$" -Quiet)) {
-  Expand-Archive hermes-windows-x86_64.zip -DestinationPath reformed-agent-v0.22.0
-  .\reformed-agent-v0.22.0\hermes.exe --version
-} else { throw 'Download or SHA256 check failed' }
-```
-
-The release workflow ran these version checks on every archive before
-publishing v0.22.0, and the installer check again afterwards on Linux `x86_64`;
-see the [release smoke proof](./docs/demo.md#release-artefact-smoke).
-
-## 2) Run Setup Wizard
+## Check runtime health
 
 ```bash
-hermes-ultra setup
+reformed doctor --deep --snapshot
 ```
 
-Recommended wizard flow:
+Add `--bundle` to create a support bundle. Review it before sharing.
 
-1. Choose `Quick setup` (or `Full setup` if you want platform/tool tuning immediately).
-2. Select provider first.
-3. Complete OAuth/API-key auth for that provider.
-4. Pick model from the provider model list.
-5. Save config when prompted.
+## Run the gateway (optional)
 
-Setup writes config under:
-
-- `~/.hermes-agent-ultra/config.yaml`
-- `~/.hermes-agent-ultra/auth/`
-
-## 3) Start Interactive Session
+`reformed gateway setup` configures chat platforms. To run the gateway in the
+foreground, use the following command.
 
 ```bash
-hermes-ultra
+reformed gateway run
 ```
 
-Useful in-session commands:
+## Migrate from Hermes Agent
 
-- `/help` — command catalog
-- `/model` — interactive provider/model switcher
-- `/personality list` — built-in personalities with usage guidance
-- `/tools` — tool registry view
-- `/about` — build + parity + upstream sync snapshot
-
-## 4) Verify Runtime Health
+This is for an upstream Hermes Agent profile under `~/.hermes`. To preview
+the proposed migration, run the following command.
 
 ```bash
-hermes-ultra doctor --deep --snapshot
+reformed migrate
 ```
 
-Optional support bundle:
-
-```bash
-hermes-ultra doctor --deep --snapshot --bundle
-```
-
-## 5) Gateway Mode (Optional)
-
-Run the gateway in the foreground. Without chat platforms it serves only cron
-jobs and HTTP webhooks; `hermes-ultra gateway setup` enables platforms.
-
-```bash
-hermes-ultra gateway run
-```
-
-## 6) Coming from Hermes Agent
-
-Preview what `hermes-ultra migrate` would move from `~/.hermes`, then apply it:
-
-```bash
-hermes-ultra migrate
-hermes-ultra migrate --apply
-```
-
-See [Migrating from Hermes](./README.md#migrating-from-hermes) for what moves
-and what does not.
+Review the preview and [what moves](./README.md#migrating-from-hermes).
+Run `reformed migrate --apply` only if you want to proceed.

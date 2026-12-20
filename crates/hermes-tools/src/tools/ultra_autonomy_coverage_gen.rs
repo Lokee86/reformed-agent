@@ -71,25 +71,23 @@ fn provider(
     }
 }
 
+fn strip_err(err: ToolError, prefix: &str) -> String {
+    err.to_string()
+        .strip_prefix(prefix)
+        .expect("unexpected ToolError variant")
+        .to_string()
+}
+
 fn invalid_msg(err: ToolError) -> String {
-    match err {
-        ToolError::InvalidParams(msg) => msg,
-        other => panic!("expected InvalidParams, got {other:?}"),
-    }
+    strip_err(err, "Invalid tool parameters: ")
 }
 
 fn not_found_msg(err: ToolError) -> String {
-    match err {
-        ToolError::NotFound(msg) => msg,
-        other => panic!("expected NotFound, got {other:?}"),
-    }
+    strip_err(err, "Tool not found: ")
 }
 
 fn exec_failed_msg(err: ToolError) -> String {
-    match err {
-        ToolError::ExecutionFailed(msg) => msg,
-        other => panic!("expected ExecutionFailed, got {other:?}"),
-    }
+    strip_err(err, "Tool execution failed: ")
 }
 
 async fn run(handler: &UltraAutonomyHandler, params: Value) -> Value {

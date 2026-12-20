@@ -94,10 +94,7 @@ fn backend_from_env(isolated: bool) -> Arc<dyn BrowserBackend> {
                 backend,
                 local(),
             )),
-            Err(err) if explicit_browser_use_requested_from_env_or_config() => {
-                Arc::new(UnavailableBrowserBackend::new(err.to_string()))
-            }
-            Err(_) => Arc::new(local()),
+            Err(err) => Arc::new(UnavailableBrowserBackend::new(err.to_string())),
         },
         "browserbase" => match BrowserbaseBrowserBackend::from_env() {
             Ok(backend) => Arc::new(CloudFallbackBrowserBackend::new(
@@ -105,10 +102,7 @@ fn backend_from_env(isolated: bool) -> Arc<dyn BrowserBackend> {
                 backend,
                 local(),
             )),
-            Err(err) if explicit_browserbase_requested_from_env_or_config() => {
-                Arc::new(UnavailableBrowserBackend::new(err.to_string()))
-            }
-            Err(_) => Arc::new(local()),
+            Err(err) => Arc::new(UnavailableBrowserBackend::new(err.to_string())),
         },
         "firecrawl" => match FirecrawlBrowserBackend::from_env() {
             Ok(backend) => Arc::new(CloudFallbackBrowserBackend::new(
@@ -116,10 +110,7 @@ fn backend_from_env(isolated: bool) -> Arc<dyn BrowserBackend> {
                 backend,
                 local(),
             )),
-            Err(err) if explicit_firecrawl_requested_from_env_or_config() => {
-                Arc::new(UnavailableBrowserBackend::new(err.to_string()))
-            }
-            Err(_) => Arc::new(local()),
+            Err(err) => Arc::new(UnavailableBrowserBackend::new(err.to_string())),
         },
         "camofox" => {
             let mut camofox = CamoFoxBrowserBackend::from_env();
@@ -135,49 +126,37 @@ pub fn unavailable_browser_backend(message: impl Into<String>) -> Arc<dyn Browse
     Arc::new(UnavailableBrowserBackend::new(message.into()))
 }
 
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
+fn explicit_provider_requested_from_env_or_config(provider: &str) -> bool {
+    for key in [
+        "HERMES_BROWSER_BACKEND",
+        "BROWSER_CLOUD_PROVIDER",
+        "BROWSER_PROVIDER",
+    ] {
+        if env_optional_nonempty(key)
+            .as_deref()
+            .and_then(normalize_browser_provider)
+            == Some(provider)
+        {
+            return true;
+        }
+    }
+    configured_browser_cloud_provider() == Some(provider)
+}
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 fn explicit_browser_use_requested_from_env_or_config() -> bool {
-    for key in [
-        "HERMES_BROWSER_BACKEND",
-        "BROWSER_CLOUD_PROVIDER",
-        "BROWSER_PROVIDER",
-    ] {
-        if let Some(value) = env_optional_nonempty(key) {
-            if normalize_browser_provider(&value) == Some("browser-use") {
-                return true;
-            }
-        }
-    }
-    matches!(configured_browser_cloud_provider(), Some("browser-use"))
+    explicit_provider_requested_from_env_or_config("browser-use")
 }
 
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 fn explicit_browserbase_requested_from_env_or_config() -> bool {
-    for key in [
-        "HERMES_BROWSER_BACKEND",
-        "BROWSER_CLOUD_PROVIDER",
-        "BROWSER_PROVIDER",
-    ] {
-        if let Some(value) = env_optional_nonempty(key) {
-            if normalize_browser_provider(&value) == Some("browserbase") {
-                return true;
-            }
-        }
-    }
-    matches!(configured_browser_cloud_provider(), Some("browserbase"))
+    explicit_provider_requested_from_env_or_config("browserbase")
 }
 
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 fn explicit_firecrawl_requested_from_env_or_config() -> bool {
-    for key in [
-        "HERMES_BROWSER_BACKEND",
-        "BROWSER_CLOUD_PROVIDER",
-        "BROWSER_PROVIDER",
-    ] {
-        if let Some(value) = env_optional_nonempty(key) {
-            if normalize_browser_provider(&value) == Some("firecrawl") {
-                return true;
-            }
-        }
-    }
-    matches!(configured_browser_cloud_provider(), Some("firecrawl"))
+    explicit_provider_requested_from_env_or_config("firecrawl")
 }
 
 fn browser_backend_choice_from_env() -> &'static str {
@@ -406,12 +385,11 @@ fn rewrite_loopback_url_for_camofox(
     if !matches!(parsed.scheme(), "http" | "https") {
         return (input.to_string(), None);
     }
-    let Some(host) = parsed
+    let host = parsed
         .host_str()
-        .map(|host| host.trim_matches(['[', ']']).to_string())
-    else {
-        return (input.to_string(), None);
-    };
+        .map(|host| host.trim_matches(['[', ']']))
+        .unwrap_or_default()
+        .to_string();
     if !is_loopback_hostname(&host) {
         return (input.to_string(), None);
     }
@@ -555,20 +533,16 @@ fn browser_use_prefers_gateway_from_config() -> bool {
 fn browser_use_gateway_preference_from_yaml_path(path: &Path) -> Option<bool> {
     let text = std::fs::read_to_string(path).ok()?;
     let value: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
-
-    if let Some(raw) = value
+    value
         .get("browser")
         .and_then(|browser| browser.get("use_gateway"))
-    {
-        return Some(yaml_truthy(raw));
-    }
-    if let Some(raw) = value
-        .get("tool_gateway")
-        .and_then(|gateway| gateway.get("browser"))
-    {
-        return Some(yaml_gateway_route(raw));
-    }
-    None
+        .map(yaml_truthy)
+        .or_else(|| {
+            value
+                .get("tool_gateway")
+                .and_then(|gateway| gateway.get("browser"))
+                .map(yaml_gateway_route)
+        })
 }
 
 fn yaml_scalar_as_string(value: &serde_yaml::Value) -> Option<String> {
@@ -608,9 +582,20 @@ fn yaml_gateway_route(value: &serde_yaml::Value) -> bool {
 /// stops a capture. Upstream also skips the scan if it ran within the hour;
 /// this scans on every capture, which costs one directory listing.
 async fn prune_old_screenshots(dir: &Path) {
-    let Some(cutoff) = std::time::SystemTime::now().checked_sub(SCREENSHOT_MAX_AGE) else {
-        return;
-    };
+    prune_old_screenshots_with_modified(dir, |entry| async move {
+        entry.metadata().await.and_then(|meta| meta.modified())
+    })
+    .await;
+}
+
+async fn prune_old_screenshots_with_modified<F, Fut>(dir: &Path, modified_of: F)
+where
+    F: Fn(tokio::fs::DirEntry) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<std::time::SystemTime>>,
+{
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(SCREENSHOT_MAX_AGE)
+        .unwrap_or(std::time::UNIX_EPOCH);
     let mut entries = match tokio::fs::read_dir(dir).await {
         Ok(entries) => entries,
         Err(e) => {
@@ -619,37 +604,24 @@ async fn prune_old_screenshots(dir: &Path) {
         }
     };
     let protected = crate::credential_guard::ProtectedPaths::current();
-    loop {
-        let entry = match entries.next_entry().await {
-            Ok(Some(entry)) => entry,
-            Ok(None) => break,
-            Err(e) => {
-                tracing::debug!("listing {} for old screenshots failed: {e}", dir.display());
-                break;
-            }
-        };
+    while let Ok(Some(entry)) = entries.next_entry().await {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if !(name.starts_with("browser_screenshot_") && name.ends_with(".png")) {
             continue;
         }
         let path = entry.path();
-        let outcome = match entry.metadata().await.and_then(|meta| meta.modified()) {
-            Ok(modified) if modified < cutoff => {
+        if let Ok(modified) = modified_of(entry).await {
+            if modified < cutoff {
                 if protected.contains(&path) {
-                    tracing::debug!(
-                        "keeping old screenshot {}: a credential store links to it",
-                        path.display()
-                    );
+                    let display_path = path.display();
+                    tracing::debug!("keeping old screenshot {display_path}: credential store link");
                     continue;
                 }
-                tokio::fs::remove_file(&path).await
+                if let Err(e) = tokio::fs::remove_file(&path).await {
+                    tracing::debug!("removing old screenshot {} failed: {e}", path.display());
+                }
             }
-            Ok(_) => continue,
-            Err(e) => Err(e),
-        };
-        if let Err(e) = outcome {
-            tracing::debug!("removing old screenshot {} failed: {e}", path.display());
         }
     }
 }
@@ -858,6 +830,6 @@ include!("browser/local_backends.rs");
 #[cfg(test)]
 pub(crate) mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "browser_coverage_gen.rs"]
 mod coverage_gen;

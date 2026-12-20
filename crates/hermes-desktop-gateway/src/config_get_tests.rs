@@ -90,16 +90,30 @@ fn mouse_tracking_aliases() {
 }
 
 #[test]
-fn a_config_that_is_not_a_mapping_reads_as_empty() {
+fn a_non_mapping_config_fails_the_full_read_until_repaired() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join("config.yaml"), "- a\n- b\n").unwrap();
+    let path = home.path().join("config.yaml");
+    for text in [
+        "- a\n- b\n",
+        "display",
+        "false",
+        "display: {}\ndisplay: {}\n",
+    ] {
+        std::fs::write(&path, text).unwrap();
+        assert_eq!(
+            value(home.path(), "busy", ""),
+            Ok(json!({"value": "interrupt"}))
+        );
+        assert_eq!(
+            value(home.path(), "full", ""),
+            Err((READ_FAILED, "config.yaml could not be read".into())),
+            "{text:?}"
+        );
+    }
+    std::fs::write(path, "voice:\n  record_key: ctrl+m\n").unwrap();
     assert_eq!(
         value(home.path(), "full", ""),
-        Ok(json!({"config": {"voice": {}}}))
-    );
-    assert_eq!(
-        value(home.path(), "busy", ""),
-        Ok(json!({"value": "interrupt"}))
+        Ok(json!({"config": {"voice": {"record_key": "ctrl+m"}}}))
     );
 }
 

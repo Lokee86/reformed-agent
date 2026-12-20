@@ -39,9 +39,6 @@ fn autocomplete_contextual_with_runtime(
         .last()
         .is_some_and(char::is_whitespace);
     let tokens: Vec<&str> = trimmed_start.split_whitespace().collect();
-    if tokens.is_empty() {
-        return Vec::new();
-    }
 
     // First token only: preserve current fuzzy top-level behavior.
     if tokens.len() == 1 && !trailing_space {
@@ -350,7 +347,14 @@ fn command_subcommand_overrides(cmd: &str) -> &'static [&'static str] {
         ],
         "/simulate" => &["status"],
         "/timetravel" => &["list", "latest", "goto", "undo", "branch"],
-        "/journey" => &["status", "graph", "ledger", "tail", "walkthrough", "timetravel"],
+        "/journey" => &[
+            "status",
+            "graph",
+            "ledger",
+            "tail",
+            "walkthrough",
+            "timetravel",
+        ],
         "/autocompact" => &["status", "now", "governance"],
         "/qos" => &["status", "health", "autotune"],
         "/claims" => &["status", "on", "off"],
@@ -362,6 +366,10 @@ fn inferred_subcommands_from_description(cmd: &str) -> Vec<String> {
     let Some((_, desc)) = SLASH_COMMANDS.iter().find(|(name, _)| *name == cmd) else {
         return Vec::new();
     };
+    inferred_subcommands_from_text(cmd, desc)
+}
+
+fn inferred_subcommands_from_text(cmd: &str, desc: &str) -> Vec<String> {
     let mut segments: Vec<String> = Vec::new();
     let mut in_tick = false;
     let mut buf = String::new();
@@ -416,6 +424,6 @@ fn canonical_command(cmd: &str) -> &str {
     hermes_cli_ui::canonical_command(cmd)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "completions_coverage_gen.rs"]
 mod coverage_gen_commands_command_catalog_skill_resolution_completions;

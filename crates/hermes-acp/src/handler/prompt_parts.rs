@@ -102,10 +102,11 @@ fn path_from_file_uri(uri: &str) -> Option<PathBuf> {
     if parsed.scheme() != "file" {
         return None;
     }
-    if let Some(host) = parsed.host_str() {
-        if host != "localhost" && !host.is_empty() {
-            return None;
-        }
+    if parsed
+        .host_str()
+        .is_some_and(|host| host != "localhost" && !host.is_empty())
+    {
+        return None;
     }
     let mut path_text = parsed.path().to_string();
     if path_text.starts_with("/%3A") {
@@ -116,16 +117,6 @@ fn path_from_file_uri(uri: &str) -> Option<PathBuf> {
         if bytes[0] == b'/' && bytes[2] == b':' && bytes[1].is_ascii_alphabetic() {
             let drive = (bytes[1] as char).to_ascii_lowercase();
             let rest = path_text[3..]
-                .trim_start_matches(['/', '\\'])
-                .replace('\\', "/");
-            return Some(PathBuf::from(format!("/mnt/{drive}/{rest}")));
-        }
-    }
-    if path_text.len() >= 2 {
-        let bytes = path_text.as_bytes();
-        if bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-            let drive = (bytes[0] as char).to_ascii_lowercase();
-            let rest = path_text[2..]
                 .trim_start_matches(['/', '\\'])
                 .replace('\\', "/");
             return Some(PathBuf::from(format!("/mnt/{drive}/{rest}")));
@@ -434,13 +425,7 @@ fn extract_prompt_payload(p: &serde_json::Map<String, Value>) -> PromptExtractio
                     }
                     "image" => {
                         text_only_prompt = false;
-                        let image_parts = image_block_to_parts(obj);
-                        for part in image_parts {
-                            if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-                                text_parts.push(text.to_string());
-                            }
-                            parts.push(part);
-                        }
+                        parts.extend(image_block_to_parts(obj));
                     }
                     "resource_link" => {
                         text_only_prompt = false;
@@ -561,6 +546,6 @@ const SLASH_COMMANDS: &[SlashCommand] = &[
     },
 ];
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "prompt_parts_coverage_gen.rs"]
 mod coverage_gen;

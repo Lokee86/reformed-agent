@@ -161,6 +161,7 @@ export class GatewayClient extends EventEmitter {
   private bufferedEvents = new CircularBuffer<GatewayEvent>(MAX_BUFFERED_EVENTS)
   private pendingExit: number | null | undefined
   private ready = false
+  private supportedMethods: Set<string> | null = null
   private readyTimer: ReturnType<typeof setTimeout> | null = null
   private subscribed = false
   private stdoutRl: ReturnType<typeof createInterface> | null = null
@@ -176,6 +177,11 @@ export class GatewayClient extends EventEmitter {
   private publish(ev: GatewayEvent) {
     if (ev.type === 'gateway.ready') {
       this.ready = true
+      const methods = ev.payload?.supported_methods
+
+      this.supportedMethods = Array.isArray(methods) && methods.every(method => typeof method === 'string')
+        ? new Set(methods)
+        : null
 
       if (this.readyTimer) {
         clearTimeout(this.readyTimer)
@@ -218,6 +224,7 @@ export class GatewayClient extends EventEmitter {
     const ws = this.ws
     this.ws = null
     this.wsConnectPromise = null
+
     try {
       ws?.close()
     } catch {
@@ -233,6 +240,7 @@ export class GatewayClient extends EventEmitter {
     // attached to a discarded child / socket.
     this.rejectPending(new Error('gateway restarting'))
     this.ready = false
+    this.supportedMethods = null
     this.bufferedEvents.clear()
     this.pendingExit = undefined
     this.stdoutRl?.close()
@@ -292,6 +300,7 @@ export class GatewayClient extends EventEmitter {
 
     if (typeof WebSocket === 'undefined') {
       this.pushLog(`[sidecar] WebSocket unavailable; skipping mirror to ${redactUrl(this.sidecarUrl)}`)
+
       return
     }
 
@@ -479,6 +488,7 @@ export class GatewayClient extends EventEmitter {
       let settled = false
 
       this.ws = ws
+
       const connectPromise = new Promise<void>((resolve, reject) => {
         ws.addEventListener(
           'open',
@@ -576,6 +586,7 @@ export class GatewayClient extends EventEmitter {
     if (this.proc && !this.proc.killed && this.proc.exitCode === null) {
       this.proc.kill()
     }
+
     this.proc = null
     this.closeGatewaySocket()
     this.closeSidecarSocket()
@@ -583,6 +594,7 @@ export class GatewayClient extends EventEmitter {
     if (attachUrl) {
       this.startReadyTimer('websocket', redactUrl(attachUrl))
       this.startAttachedGateway(attachUrl)
+
       return
     }
 
@@ -725,6 +737,10 @@ export class GatewayClient extends EventEmitter {
       // this client spawned is stopped rather than left running beside the new one.
       this.rejectPending(new Error('gateway attach url changed'))
       this.start()
+    }
+
+    if (this.supportedMethods && !this.supportedMethods.has(method)) {
+      return Promise.reject(new Error(`This gateway does not support ${method}`))
     }
 
     return this.requestOverWebSocket<T>(method, params)

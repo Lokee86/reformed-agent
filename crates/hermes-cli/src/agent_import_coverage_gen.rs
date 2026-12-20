@@ -1,6 +1,31 @@
 use super::*;
 use serde_json::json;
+use std::cell::Cell;
 use std::fs;
+
+thread_local! {
+    static RECORDED_SAVES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn record_save(_: &Path, _: &hermes_config::GatewayConfig) -> Result<(), String> {
+    RECORDED_SAVES.with(|count| count.set(count.get() + 1));
+    Ok(())
+}
+
+fn take_recorded_saves() -> usize {
+    RECORDED_SAVES.with(|count| count.replace(0))
+}
+
+#[test]
+fn record_save_counts_invocations() {
+    let _ = take_recorded_saves();
+    assert!(record_save(
+        Path::new("config.yaml"),
+        &hermes_config::GatewayConfig::default()
+    )
+    .is_ok());
+    assert_eq!(take_recorded_saves(), 1);
+}
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -78,13 +103,15 @@ fn default_home_lookup_and_parentless_source_use_the_isolated_fixture() {
             home: &home,
             apply: false,
         };
+        let _ = take_recorded_saves();
         let mut importer = Importer {
             request: &request,
             report: AgentImportReport::default(),
             left_out: Vec::new(),
-            save_config: |_, _| panic!("a plan must not save config"),
+            save_config: record_save,
         };
         importer.claude_code();
+        assert_eq!(take_recorded_saves(), 0);
         assert!(!importer.report.failed, "{:#?}", importer.report.lines);
         assert_line(&importer.report, "would import CLAUDE.md: 1 of 1 entries");
         assert_eq!(fs::read_dir(home).unwrap().count(), 0);
@@ -109,10 +136,10 @@ fn default_home_lookup_and_parentless_source_use_the_isolated_fixture() {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed"),
-        "{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        "{stdout}\n{stderr}"
     );
 }
 

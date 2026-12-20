@@ -381,7 +381,7 @@ fn records_are_readable_by_their_owner_only_and_chmod_failures_fail_closed() {
     assert!(std::fs::read_dir(&perm_dir).expect("dir").next().is_none());
 
     let failed_lock_dir = tmp.path().join("rejected-lock-chmod");
-    assert!(lock_dir_with(&failed_lock_dir, file_chmod_fails).is_none());
+    assert!(lock_dir_with(&failed_lock_dir, file_chmod_fails, std::fs::File::lock).is_none());
     let lock_file = std::fs::File::options()
         .read(true)
         .write(true)
@@ -515,4 +515,303 @@ fn recovery_keeps_a_record_with_a_non_utf8_file_name_in_place() {
     assert_eq!(take_over_report(&dir, never_alive).moved, 0);
     assert!(recovering(&dir).is_empty());
     assert_eq!(std::fs::read(&path).expect("retained record"), stored);
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_handles_permission_and_path_error_edges() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn noop_chmod(_: &Path, _: u32) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let rec = record("s1", "1-1");
+    assert!(!write_at_with(Path::new(""), &rec, set_unix_mode));
+
+    let as_dir = tmp.path().join("record-dir.json");
+    std::fs::create_dir_all(&as_dir).unwrap();
+    assert!(!write_at_with(&as_dir, &rec, set_unix_mode));
+
+    // Deterministic filesystem-type and path-limit error fixtures that fail even as root.
+    let blocking_file = tmp.path().join("blocking-file");
+    std::fs::write(&blocking_file, b"x").unwrap();
+    assert!(!private_dir_with(&blocking_file, set_unix_mode));
+    assert!(!private_dir_with(
+        &blocking_file.join("leaf"),
+        set_unix_mode
+    ));
+    assert!(lock_dir_with(&blocking_file, noop_chmod, std::fs::File::lock).is_none());
+    assert!(!write_at_with(
+        &blocking_file.join("r.json"),
+        &rec,
+        noop_chmod
+    ));
+    assert!(json_files(&blocking_file).is_empty());
+
+    let dangling = tmp.path().join("dangling");
+    symlink(tmp.path().join("missing-target"), &dangling).unwrap();
+    assert!(!private_dir_with(&dangling, set_unix_mode));
+    assert!(!private_dir_with(&dangling.join("leaf"), set_unix_mode));
+    assert!(!private_dir_with(Path::new(""), set_unix_mode));
+
+    let long_name = "a".repeat(250);
+    assert!(!write_at_with(
+        &tmp.path().join(long_name),
+        &rec,
+        set_unix_mode
+    ));
+
+    // Permission-only error edges (lock stat/open and read_dir on an unreadable dir)
+    // are bypassed by root; probe whether chmod(0555) is enforced before asserting them.
+    let ro = tmp.path().join("ro");
+    std::fs::create_dir_all(&ro).unwrap();
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::File::create(ro.join(".probe")).is_err() {
+        assert!(lock_dir_with(&ro, noop_chmod, std::fs::File::lock).is_none());
+
+        let no_perm = tmp.path().join("no_perm");
+        std::fs::create_dir_all(&no_perm).unwrap();
+        std::fs::set_permissions(&no_perm, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(lock_dir_with(&no_perm, noop_chmod, std::fs::File::lock).is_none());
+        assert!(json_files(&no_perm).is_empty());
+        let _ = std::fs::set_permissions(&no_perm, std::fs::Permissions::from_mode(0o700));
+    }
+    let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700));
+}
+
+#[test]
+fn private_dir_already_exists_race_and_lock_failure_return_cleanly() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let raced = tmp.path().join("raced-dir");
+    assert!(private_dir_with_create(&raced, set_unix_mode, |path| {
+        std::fs::create_dir(path)?;
+        create_private_dir(path)
+    }));
+    assert!(raced.is_dir());
+
+    let occupied = tmp.path().join("occupied");
+    assert!(!private_dir_with_create(&occupied, set_unix_mode, |path| {
+        std::fs::write(path, b"other writer")?;
+        create_private_dir(path)
+    }));
+    assert_eq!(std::fs::read(&occupied).unwrap(), b"other writer");
+    let lock_target = tmp.path().join("lock-fail");
+    assert!(lock_dir_with(&lock_target, set_unix_mode, |_| {
+        Err(std::io::Error::other("lock failed"))
+    })
+    .is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn reply_recovery_decode_macos_boottime_cases() {
+    let valid = libc::timeval {
+        tv_sec: 1_700_000_000,
+        tv_usec: 123_456,
+    };
+    let size = std::mem::size_of::<libc::timeval>();
+    assert!(decode_macos_boottime(-1, size, valid).is_none());
+    assert!(decode_macos_boottime(0, size - 1, valid).is_none());
+    assert!(decode_macos_boottime(
+        0,
+        size,
+        libc::timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        }
+    )
+    .is_none());
+    assert!(decode_macos_boottime(
+        0,
+        size,
+        libc::timeval {
+            tv_sec: 10,
+            tv_usec: -1,
+        }
+    )
+    .is_none());
+    let decoded = decode_macos_boottime(0, size, valid).expect("valid boottime");
+    assert_eq!(
+        decoded,
+        std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(1_700_000_000)
+            + std::time::Duration::from_micros(123_456)
+    );
+}
+
+#[test]
+fn has_pending_for_session_covers_root_recovering_and_unrelated_keys() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = records_dir(tmp.path());
+    let (key, other_key) = ("test:chat-a", "test:chat-b");
+    assert!(!has_pending_for_session(&dir, key));
+
+    let other_root = write(&dir, &record(other_key, &this_process())).expect("other root");
+    assert!(!has_pending_for_session(&dir, key));
+    let other_stopped = write(&dir, &record(other_key, "1-1")).expect("other stopped");
+    assert_eq!(take_over(&dir, never_alive), 1);
+    assert!(!other_stopped.exists());
+    assert!(!has_pending_for_session(&dir, key));
+
+    let own_root = write(&dir, &record(key, &this_process())).expect("own root");
+    assert!(has_pending_for_session(&dir, key));
+    finish(&dir, &own_root);
+    assert!(!has_pending_for_session(&dir, key));
+
+    let own_stopped = write(&dir, &record(key, "1-1")).expect("own stopped");
+    assert_eq!(take_over(&dir, never_alive), 1);
+    assert!(!own_stopped.exists());
+    assert!(has_pending_for_session(&dir, key));
+    for (p, r) in recovering(&dir) {
+        if r.session_key == key {
+            mark_delivered(&dir, &p);
+        }
+    }
+    assert!(!has_pending_for_session(&dir, key));
+    finish(&dir, &other_root);
+}
+
+#[test]
+fn has_pending_for_session_blocks_corrupt_ambiguous_and_mismatched_bytes_unchanged() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = records_dir(tmp.path());
+    let (key, other_key) = ("test:chat-a", "test:chat-b");
+    let prefix = session_key_prefix(key);
+    let other_prefix = session_key_prefix(other_key);
+    assert!(!has_pending_for_session(&dir, key));
+    std::fs::create_dir_all(recovering_dir(&dir)).unwrap();
+
+    let raw = b"{broken-bytes-must-stay";
+    for path in [
+        dir.join(format!("{prefix}-99-0.json")),
+        recovering_dir(&dir).join(format!("{prefix}-99-0-99.json")),
+        dir.join("ambiguous.json"),
+        dir.join("stale.tmp"),
+        dir.join(format!("{other_prefix}-99-1.json")),
+    ] {
+        std::fs::write(&path, raw).unwrap();
+        assert!(has_pending_for_session(&dir, key));
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    let mismatched = dir.join(format!("{other_prefix}-99-0.json"));
+    std::fs::write(
+        &mismatched,
+        serde_json::to_vec(&record(key, "1-1")).unwrap(),
+    )
+    .unwrap();
+    assert!(has_pending_for_session(&dir, key));
+    std::fs::remove_file(&mismatched).unwrap();
+}
+
+#[test]
+fn has_pending_for_session_fails_closed_on_missing_or_injected_errors() {
+    use hermes_config::pinned_dir::{PinnedDir, PinnedDirEntry, PinnedEntryKind};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = records_dir(tmp.path());
+    let key = "test:chat-err";
+    assert!(!has_pending_for_session(&dir, key));
+    assert!(!dir.exists(), "missing root dir must not be created");
+
+    let file_as_root = tmp.path().join("not-a-dir");
+    std::fs::write(&file_as_root, b"x").unwrap();
+    assert!(has_pending_for_session(&file_as_root, key));
+
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(!has_pending_for_session(&dir, key));
+    assert!(!lock_path(&dir).exists());
+    assert!(has_pending_for_session_with(
+        &dir,
+        key,
+        |_| Err(std::io::Error::other("lock err")),
+        list_pinned_entries,
+    ));
+    assert!(has_pending_for_session_with(
+        &dir,
+        key,
+        lock_existing_pinned_dir,
+        |_| Err(std::io::Error::other("enum err")),
+    ));
+
+    let root = PinnedDir::open_existing(&dir).unwrap().unwrap();
+    let target = RecoveryTarget {
+        prefix: &session_key_prefix(key),
+        session_key: key,
+    };
+    let bad_lock = PinnedDirEntry {
+        name: ".lock".into(),
+        kind: PinnedEntryKind::Directory,
+    };
+    assert!(inspect_pinned_entry(&root, &bad_lock, target, true));
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let non_utf8 = PinnedDirEntry {
+            name: std::ffi::OsString::from_vec(b"bad-\xff.json".to_vec()),
+            kind: PinnedEntryKind::RegularFile,
+        };
+        assert!(inspect_pinned_entry(&root, &non_utf8, target, true));
+    }
+}
+
+#[test]
+fn has_pending_for_session_fails_closed_on_unsafe_entries() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = records_dir(tmp.path());
+    let key = "test:chat-err";
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let subdir = dir.join("unexpected-subdir");
+    std::fs::create_dir(&subdir).unwrap();
+    assert!(has_pending_for_session(&dir, key));
+    std::fs::remove_dir(&subdir).unwrap();
+
+    std::fs::write(recovering_dir(&dir), b"not-a-dir").unwrap();
+    assert!(has_pending_for_session(&dir, key));
+    std::fs::remove_file(recovering_dir(&dir)).unwrap();
+
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("outside.json");
+        std::fs::write(&outside, b"{}").unwrap();
+        let link = dir.join(format!("{}-1-0.json", session_key_prefix("other")));
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(has_pending_for_session(&dir, key));
+        std::fs::remove_file(&link).unwrap();
+    }
+    std::fs::create_dir(lock_path(&dir)).unwrap();
+    assert!(has_pending_for_session(&dir, key));
+}
+
+#[test]
+fn private_dir_dangling_symlink_and_exhausted_temp_nonces_fail_closed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    #[cfg(unix)]
+    {
+        let dangling = tmp.path().join("dangling-dir");
+        std::os::unix::fs::symlink(tmp.path().join("missing-target"), &dangling).unwrap();
+        assert!(!private_dir_with(&dangling, set_unix_mode));
+    }
+
+    let rec_dir = tmp.path().join("records");
+    std::fs::create_dir_all(&rec_dir).unwrap();
+    let target = rec_dir.join("exhausted.json");
+    let pid = std::process::id();
+    let local_nonce = std::sync::atomic::AtomicU64::new(0);
+    for nonce in 0..16 {
+        let blocker = rec_dir.join(format!(".exhausted.json.tmp.{pid}.{nonce}"));
+        std::fs::write(blocker, b"busy").unwrap();
+    }
+    let rec = record("test:exhausted", "p1");
+    assert!(!write_at_with_nonce(
+        &target,
+        &rec,
+        set_unix_mode,
+        &local_nonce
+    ));
 }

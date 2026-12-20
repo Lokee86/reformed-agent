@@ -8,13 +8,13 @@ description: "Real-time voice conversations with Hermes Agent — CLI, Telegram,
 
 Hermes Agent supports full voice interaction across CLI and messaging platforms. Talk to the agent using your microphone, hear spoken replies, and have live voice conversations in Discord voice channels.
 
-If you want a practical setup walkthrough with recommended configurations and real usage patterns, see [Use Voice Mode with Hermes](/docs/guides/use-voice-mode-with-hermes).
+If you want a practical setup walkthrough with recommended configurations and real usage patterns, see [Use Voice Mode with Hermes](/guides/use-voice-mode-with-hermes).
 
 ## Prerequisites
 
 Before using voice features, make sure you have:
 
-1. **Reformed Agent installed** — use the [release installer](/docs/getting-started/installation)
+1. **Reformed Agent installed** — use the [release installer](/getting-started/installation)
 2. **An LLM provider configured** — run `reformed model` or set your preferred provider credentials in `~/.reformed-agent/.env`
 3. **A working base setup** — run `reformed` to verify the agent responds to text before enabling voice
 

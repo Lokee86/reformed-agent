@@ -10,7 +10,8 @@ pub(crate) fn isolated_hermes(sandbox: &std::path::Path) -> tokio::process::Comm
         .env("HERMES_MANAGED_DIR", managed)
         .current_dir(sandbox)
         .kill_on_drop(true);
-    for key in ["LLVM_PROFILE_FILE", "SystemRoot"] {
+    // Windows expands the machine policy folder from %SystemDrive%\ProgramData.
+    for key in ["LLVM_PROFILE_FILE", "SystemRoot", "SystemDrive"] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }

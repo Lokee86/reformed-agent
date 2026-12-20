@@ -44,3 +44,33 @@ impl MessagingBackend for SignalMessagingBackend {
         Ok(response.to_string())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[tokio::test]
+    #[allow(clippy::default_constructed_unit_structs)]
+    async fn signal_messaging_backend_returns_pending_payload() {
+        let backend = SignalMessagingBackend::default();
+        let with_thread: Value = serde_json::from_str(
+            &backend
+                .send("slack", "#general", "hello", Some("t-1"))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(with_thread["type"], "messaging_request");
+        assert_eq!(with_thread["platform"], "slack");
+        assert_eq!(with_thread["recipient"], "#general");
+        assert_eq!(with_thread["message"], "hello");
+        assert_eq!(with_thread["thread_id"], "t-1");
+        assert_eq!(with_thread["status"], "pending");
+
+        let without_thread: Value =
+            serde_json::from_str(&backend.send("telegram", "@user", "hi", None).await.unwrap())
+                .unwrap();
+        assert!(without_thread.get("thread_id").is_none());
+    }
+}

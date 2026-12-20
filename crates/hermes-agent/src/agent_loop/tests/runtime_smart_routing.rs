@@ -967,6 +967,188 @@
         );
     }
 
+    fn write_oauth_store_entries(home: &std::path::Path, entries: &[(&str, &str)]) {
+        let auth_dir = home.join("auth");
+        std::fs::create_dir_all(&auth_dir).expect("create auth dir");
+        let mut store = serde_json::Map::new();
+        for (provider, token) in entries {
+            store.insert(
+                (*provider).to_string(),
+                serde_json::json!({
+                    "provider": provider,
+                    "access_token": token,
+                    "token_type": "bearer",
+                    "expires_at": "2099-01-01T00:00:00Z"
+                }),
+            );
+        }
+        std::fs::write(
+            auth_dir.join("tokens.json"),
+            serde_json::Value::Object(store).to_string(),
+        )
+        .expect("write token store");
+    }
+
+    #[test]
+    fn test_oauth_store_lookup_resolves_qwen_and_gemini_aliases_and_rejects_non_oauth() {
+        let home = tempfile::tempdir().expect("tempdir");
+        write_oauth_store_entries(
+            home.path(),
+            &[
+                ("qwen-oauth", "stored-qwen-oauth-token"),
+                ("google-gemini-cli", "stored-gemini-cli-token"),
+                ("nous", "stored-nous-oauth-token"),
+            ],
+        );
+        let agent = AgentLoop::new(
+            AgentConfig {
+                hermes_home: Some(home.path().to_string_lossy().to_string()),
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            Arc::new(ReliabilityRoutePrimary),
+        );
+        for (provider, expected) in [
+            ("qwen-oauth", Some("stored-qwen-oauth-token")),
+            ("qwen-cli", Some("stored-qwen-oauth-token")),
+            (" Qwen-Portal ", Some("stored-qwen-oauth-token")),
+            ("google-gemini-cli", Some("stored-gemini-cli-token")),
+            (" Gemini-CLI ", Some("stored-gemini-cli-token")),
+            ("\tGEMINI-OAUTH\n", Some("stored-gemini-cli-token")),
+            ("nous", Some("stored-nous-oauth-token")),
+            (" NOUS ", Some("stored-nous-oauth-token")),
+            ("qwen", None),
+            ("gemini", None),
+            ("nous-api", None),
+            ("unknown", None),
+        ] {
+            assert_eq!(
+                agent.resolve_oauth_store_api_key(provider).as_deref(),
+                expected,
+                "{provider}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_qwen_oauth_aliases_resolve_dashscope_url_and_qwen_dispatch() {
+        let _env_lock = env_test_lock();
+        let _clear_qwen_url = EnvVarGuard::remove("HERMES_QWEN_BASE_URL");
+        let _clear_qwen_key = EnvVarGuard::remove("HERMES_QWEN_OAUTH_API_KEY");
+        let _clear_dashscope_key = EnvVarGuard::remove("DASHSCOPE_API_KEY");
+        let home = tempfile::tempdir().expect("tempdir");
+        write_oauth_store_entries(home.path(), &[("qwen-oauth", "stored-qwen-token")]);
+        let agent = AgentLoop::new(
+            AgentConfig {
+                hermes_home: Some(home.path().to_string_lossy().to_string()),
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            Arc::new(ReliabilityRoutePrimary),
+        );
+        for alias in ["qwen-oauth", "qwen-cli", "qwen-portal", " Qwen-Portal "] {
+            assert_eq!(
+                agent.resolve_runtime_base_url(alias, None).as_deref(),
+                Some("https://dashscope.aliyuncs.com/compatible-mode/v1"),
+                "{alias}"
+            );
+            assert_eq!(
+                AgentLoop::runtime_provider_dispatch_target(alias),
+                "qwen-oauth"
+            );
+            assert!(
+                agent
+                    .build_runtime_provider(alias, "qwen3-coder-plus", None, None, None, None, None)
+                    .is_ok(),
+                "{alias}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_claude_and_codex_aliases_dispatch_to_oauth_aware_providers() {
+        let _env_lock = env_test_lock();
+        let _clear_anth_key = EnvVarGuard::remove("ANTHROPIC_API_KEY");
+        let _clear_codex_key = EnvVarGuard::remove("HERMES_OPENAI_CODEX_API_KEY");
+        let home = tempfile::tempdir().expect("tempdir");
+        write_oauth_store_entries(
+            home.path(),
+            &[
+                ("anthropic", "stored-anthropic-token"),
+                ("openai-codex", "stored-codex-token"),
+            ],
+        );
+        let agent = AgentLoop::new(
+            AgentConfig {
+                hermes_home: Some(home.path().to_string_lossy().to_string()),
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            Arc::new(ReliabilityRoutePrimary),
+        );
+        for (alias, expected_target, model, expected_tok) in [
+            ("claude", "anthropic", "claude-sonnet-4-6", "stored-anthropic-token"),
+            ("claude-code", "anthropic", "claude-sonnet-4-6", "stored-anthropic-token"),
+            (" CODEX ", "openai-codex", "gpt-5.3-codex", "stored-codex-token"),
+        ] {
+            assert_eq!(
+                AgentLoop::runtime_provider_dispatch_target(alias),
+                expected_target
+            );
+            let built = agent
+                .build_runtime_provider(alias, model, None, None, None, None, None)
+                .expect("build oauth alias provider");
+            assert!(built.credential_from_oauth_store(), "{alias}");
+            assert_eq!(built.active_credential().as_deref(), Some(expected_tok));
+        }
+    }
+
+    #[test]
+    fn test_oauth_refresh_config_resolves_unambiguous_alias_and_canonical_precedence() {
+        let _env_lock = env_test_lock();
+        let _clear_url = EnvVarGuard::remove("HERMES_QWEN_OAUTH_TOKEN_URL");
+        let _clear_client = EnvVarGuard::remove("HERMES_QWEN_OAUTH_CLIENT_ID");
+        let make_cfg = |url: &str, client: &str| RuntimeProviderConfig {
+            oauth_token_url: Some(url.to_string()),
+            oauth_client_id: Some(client.to_string()),
+            ..RuntimeProviderConfig::default()
+        };
+        let make_agent = |runtime_providers| {
+            AgentLoop::new(
+                AgentConfig {
+                    runtime_providers,
+                    ..AgentConfig::default()
+                },
+                Arc::new(ToolRegistry::new()),
+                Arc::new(ReliabilityRoutePrimary),
+            )
+        };
+
+        let alias_only = make_agent(HashMap::from([
+            ("qwen-cli".to_string(), make_cfg("https://cli.example/tok", "cli-id")),
+            ("qwen".to_string(), make_cfg("https://api.example/tok", "api-id")),
+        ]));
+        assert_eq!(
+            alias_only.oauth_refresher().oauth_refresh_config("qwen-oauth"),
+            Some(("https://cli.example/tok".to_string(), "cli-id".to_string()))
+        );
+
+        let canonical_wins = make_agent(HashMap::from([
+            ("qwen-oauth".to_string(), make_cfg("https://canon.example/tok", "canon-id")),
+            ("qwen-cli".to_string(), make_cfg("https://cli.example/tok", "cli-id")),
+        ]));
+        assert_eq!(
+            canonical_wins.oauth_refresher().oauth_refresh_config("qwen-oauth"),
+            Some(("https://canon.example/tok".to_string(), "canon-id".to_string()))
+        );
+
+        let ambiguous = make_agent(HashMap::from([
+            ("qwen-cli".to_string(), make_cfg("https://cli.example/tok", "cli-id")),
+            ("qwen-portal".to_string(), make_cfg("https://portal.example/tok", "portal-id")),
+        ]));
+        assert_eq!(ambiguous.oauth_refresher().oauth_refresh_config("qwen-oauth"), None);
+    }
+
     #[test]
     fn test_runtime_provider_vertex_aliases_build_without_static_key() {
         let agent = AgentLoop::new(

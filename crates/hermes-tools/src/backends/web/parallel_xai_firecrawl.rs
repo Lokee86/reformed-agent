@@ -213,59 +213,65 @@ fn normalize_parallel_search_results(response: &Value, limit: usize) -> Vec<Valu
 
 fn normalize_parallel_extract_documents(response: &Value, requested_urls: &[&str]) -> Vec<Value> {
     let mut rows = Vec::new();
-    if let Some(results) = response.get("results").and_then(Value::as_array) {
-        for item in results {
-            let url = item.get("url").and_then(Value::as_str).unwrap_or("");
-            let title = item.get("title").and_then(Value::as_str).unwrap_or("");
-            let content = item
-                .get("full_content")
-                .or_else(|| item.get("raw_content"))
-                .or_else(|| item.get("content"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| {
-                    item.get("excerpts").and_then(Value::as_array).map(|items| {
-                        items
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join("\n\n")
-                    })
+    for item in response
+        .get("results")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let url = item.get("url").and_then(Value::as_str).unwrap_or("");
+        let title = item.get("title").and_then(Value::as_str).unwrap_or("");
+        let content = item
+            .get("full_content")
+            .or_else(|| item.get("raw_content"))
+            .or_else(|| item.get("content"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                item.get("excerpts").and_then(Value::as_array).map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n\n")
                 })
-                .unwrap_or_default();
-            rows.push(json!({
-                "url": url,
-                "title": title,
-                "content": content,
-                "raw_content": content,
-                "source_quality": source_quality_for_url(url).label,
-                "source_quality_score": source_quality_for_url(url).score,
-                "source_quality_reason": source_quality_for_url(url).reason,
-                "metadata": {"sourceURL": url, "title": title},
-            }));
-        }
+            })
+            .unwrap_or_default();
+        rows.push(json!({
+            "url": url,
+            "title": title,
+            "content": content,
+            "raw_content": content,
+            "source_quality": source_quality_for_url(url).label,
+            "source_quality_score": source_quality_for_url(url).score,
+            "source_quality_reason": source_quality_for_url(url).reason,
+            "metadata": {"sourceURL": url, "title": title},
+        }));
     }
-    if let Some(errors) = response.get("errors").and_then(Value::as_array) {
-        for item in errors {
-            let url = item.get("url").and_then(Value::as_str).unwrap_or("");
-            let error = item
-                .get("message")
-                .or_else(|| item.get("content"))
-                .or_else(|| item.get("error_type"))
-                .or_else(|| item.get("error"))
-                .and_then(Value::as_str)
-                .unwrap_or("extraction failed");
-            rows.push(json!({
-                "url": url,
-                "title": "",
-                "content": "",
-                "error": error,
-                "source_quality": source_quality_for_url(url).label,
-                "source_quality_score": source_quality_for_url(url).score,
-                "source_quality_reason": source_quality_for_url(url).reason,
-                "metadata": {"sourceURL": url},
-            }));
-        }
+    for item in response
+        .get("errors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let url = item.get("url").and_then(Value::as_str).unwrap_or("");
+        let error = item
+            .get("message")
+            .or_else(|| item.get("content"))
+            .or_else(|| item.get("error_type"))
+            .or_else(|| item.get("error"))
+            .and_then(Value::as_str)
+            .unwrap_or("extraction failed");
+        rows.push(json!({
+            "url": url,
+            "title": "",
+            "content": "",
+            "error": error,
+            "source_quality": source_quality_for_url(url).label,
+            "source_quality_score": source_quality_for_url(url).score,
+            "source_quality_reason": source_quality_for_url(url).reason,
+            "metadata": {"sourceURL": url},
+        }));
     }
     if rows.is_empty() {
         for url in requested_urls {
@@ -700,13 +706,13 @@ impl WebSearchBackend for XaiWebSearchBackend {
 
         let formatted = Self::parse_results(&data, limit);
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let out = json!({
             "results": formatted,
             "provider": "xai",
             "model": &self.model,
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {e}")))
+        });
+        Ok(format!("{out:#}"))
     }
 }
 
@@ -1028,12 +1034,12 @@ impl WebSearchBackend for FirecrawlSearchBackend {
         })?;
         let formatted = normalize_firecrawl_search_results(&data);
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let out = json!({
             "results": formatted,
             "transport": self.transport.label(),
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {}", e)))
+        });
+        Ok(format!("{out:#}"))
     }
 }
 
@@ -1207,11 +1213,10 @@ impl WebExtractBackend for FirecrawlExtractBackend {
             "transport": self.transport.label(),
         });
 
-        serde_json::to_string_pretty(&result)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize result: {}", e)))
+        Ok(format!("{result:#}"))
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "parallel_xai_firecrawl_coverage_gen.rs"]
 mod coverage_gen_backends_web_parallel_xai_firecrawl;

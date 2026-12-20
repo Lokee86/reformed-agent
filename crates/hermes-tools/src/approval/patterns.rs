@@ -6,7 +6,6 @@ static DENIED_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         )
         .unwrap(),
         Regex::new(r"(?i)\b(shred|wipefs)\b").unwrap(),
-        Regex::new(r"(?i):()\s*>\s*/dev/").unwrap(),
         Regex::new(r"(?i)>\s*/dev/sd[a-z]").unwrap(),
     ]
 });
@@ -29,8 +28,8 @@ static CONFIRM_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // Process killing
         Regex::new(r"(?i)\bkill\s+-9\b").unwrap(),
         Regex::new(r"(?i)\bkillall\s+(?:-[A-Za-z]*9|-[A-Za-z]*KILL|-[A-Za-z]*SIGKILL|-s\s+(?:9|KILL)|-r\b)").unwrap(),
-        // Disk operations
-        Regex::new(r"(?i)\bformat\b").unwrap(),
+        // Disk operations. The command reader checks format targets before line folding.
+        Regex::new(r"(?i)\bformat-volume\b").unwrap(),
         Regex::new(r"(?is)\bdd\s+.*(?:if=/dev/|of=)").unwrap(),
         Regex::new(r"(?i)\bchmod\s+(?:-[A-Za-z]*R[A-Za-z]*\s+|--recursive\s+)?777\s").unwrap(),
         // Cron modifications
@@ -71,6 +70,21 @@ static CONFIRM_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     ]
 });
 
+/// `format` as a command word, then arguments of the same simple command up
+/// to a bare drive letter (`D:`) or a `/dev/` path. The arguments stop at a
+/// redirection or the next command, so `ruff format . > /dev/null` and
+/// `dotnet format C:\repo\app.sln` do not match.
+static FORMAT_DISK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r#"(?i)(?:^|[^\w.-])format(?:\.com|\.exe)?["']?\s+"#,
+        r#"(?:[^\s;&|<>]+\s+)*?["']?(?:[a-z]:(?:[\s"';&|<>)]|$)|/dev/)"#,
+    ))
+    .unwrap()
+});
+
+static COLON_DEVICE_REDIRECT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i):\s*>\s*(/dev/[^\s;&|<>]*)").unwrap());
+
 static HARDLINE_RM_PROTECTED_PATH: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?i)\brm\s+(?:-[A-Za-z]*r[A-Za-z]*f[A-Za-z]*|-[A-Za-z]*f[A-Za-z]*r[A-Za-z]*|--recursive\s+--force|--force\s+--recursive)\s+(?:/|/\*|/(?:home|etc|usr|var|boot|bin)(?:/\*)?|~(?:/|/\*|\*)?|\$HOME)(?:$|[\s)`'"])"#,
@@ -78,7 +92,10 @@ static HARDLINE_RM_PROTECTED_PATH: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-static BLOCK_DEVICE_PATH: &str = r"/dev/(?:sd[a-z]\d*|hd[a-z]\d*|nvme\d+n\d+(?:p\d+)?)\b";
+static BLOCK_DEVICE_PATH: &str = concat!(
+    r"/dev/(?:(?:sd|hd|vd|xvd)[a-z]+\d*|",
+    r"(?:nvme\d+n\d+|mmcblk\d+)(?:p\d+)?)\b",
+);
 
 static HARDLINE_MKFS_BLOCK_DEVICE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
@@ -109,11 +126,26 @@ fn stop_system(verb_end: &str) -> Regex {
         (?:
             (?:shutdown|reboot|halt|poweroff){verb_end}|
             (?:init|telinit)\s+(?:0|6)\b|
-            systemctl\s+(?:poweroff|reboot|halt)\b
+            systemctl\s+(?:poweroff|reboot|halt|kexec)\b
         )
         "
     ))
     .unwrap()
+}
+
+/// `sudo` in list mode (`-l` / `--list`), allowing only unambiguous
+/// non-interactive flags ahead of it so `-p -l` or `-ul` still trips.
+static SUDO_LIST_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(?:;|&&|\|\||`|\$\()?\s*sudo[ \t]+(?:(?:-n+|--non-interactive)[ \t]+)*(?:-n*l[ln]*|--list)[ \t]",
+    )
+    .unwrap()
+});
+
+pub(super) fn matches_stop_system(stop_system: &Regex, text: &str) -> bool {
+    stop_system
+        .find_iter(text)
+        .any(|matched| !SUDO_LIST_PREFIX.is_match(matched.as_str()))
 }
 
 static HARDLINE_STOP_SYSTEM: LazyLock<Regex> = LazyLock::new(|| stop_system(r"\b"));

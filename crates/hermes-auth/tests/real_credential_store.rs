@@ -74,4 +74,43 @@ async fn a_new_store_keeps_its_key_in_the_real_credential_store() {
             .map(|c| c.access_token),
         Some("real-store".to_string())
     );
+
+    // Moving a store back to a key file exercises OsKeyVault::delete and leaves no entry behind.
+    struct CleanupGuard {
+        prev_env: Option<std::ffi::OsString>,
+        path: std::path::PathBuf,
+    }
+    impl Drop for CleanupGuard {
+        fn drop(&mut self) {
+            if self.path.parent().is_some_and(|p| p.exists()) {
+                let _ = self::entry(&self.path).delete_credential();
+            }
+            match &self.prev_env {
+                Some(v) => std::env::set_var("HERMES_TOKEN_STORE_CREDENTIAL_STORE", v),
+                None => std::env::remove_var("HERMES_TOKEN_STORE_CREDENTIAL_STORE"),
+            }
+        }
+    }
+
+    let path2 = dir.path().join("auth2").join("tokens.json");
+    let _cleanup = CleanupGuard {
+        prev_env: std::env::var_os("HERMES_TOKEN_STORE_CREDENTIAL_STORE"),
+        path: path2.clone(),
+    };
+    let _store2 = FileTokenStore::new(&path2).await.unwrap();
+    assert!(
+        !path2.with_extension("key").exists(),
+        "path2 should start in the credential store, not a key file"
+    );
+    assert!(
+        self::entry(&path2).get_password().is_ok(),
+        "path2 should have a readable vault entry before migration"
+    );
+    std::env::set_var("HERMES_TOKEN_STORE_CREDENTIAL_STORE", "off");
+    let _moved = FileTokenStore::new(&path2).await.unwrap();
+    assert!(path2.with_extension("key").exists());
+    assert!(matches!(
+        self::entry(&path2).get_password(),
+        Err(keyring_core::Error::NoEntry)
+    ));
 }

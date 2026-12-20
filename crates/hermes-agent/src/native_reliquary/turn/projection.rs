@@ -257,9 +257,7 @@ fn safe_projection(content: &str) -> bool {
                         | "history_generation"
                 ) && matches!(text.len(), 32 | 64)
                     && text.bytes().all(|byte| byte.is_ascii_hexdigit());
-                identifier
-                    || (!text.contains(";base64,")
-                        && hermes_intelligence::redact_sensitive_text(text) == *text)
+                identifier || super::super::safe_recall_text(text)
             }
             _ => true,
         }
@@ -299,7 +297,16 @@ keep this suffix",
         )
         .unwrap();
         identity(home, Some(&draft), true).unwrap();
-        let turn = Turn::open(
+        assert!(Turn::open(
+            home,
+            "blocked",
+            &Caller::Ineligible,
+            "hello".into(),
+            (4096, true)
+        )
+        .unwrap()
+        .is_none());
+        let mut turn = Turn::open(
             home,
             "projection-fixture",
             &Caller::Local,
@@ -309,11 +316,18 @@ keep this suffix",
         .unwrap()
         .unwrap();
 
+        let standing = "Approved standing context";
+        std::sync::Arc::get_mut(&mut turn).unwrap().standing = standing.into();
         super::super::ACTIVE
             .scope(Some(turn), async {
                 let small = project(&messages, &[], 0).await.unwrap();
-                assert_eq!(small.messages[0].content, messages[0].content);
+                assert_eq!(small.messages, messages);
                 let expanded = project(&messages, &[], 4096).await.unwrap();
+                assert_eq!(expanded.messages.last(), messages.last());
+                assert_eq!(
+                    expanded.messages[expanded.messages.len() - 2],
+                    Message::system(standing)
+                );
                 let persona = expanded.messages[0].content.as_deref().unwrap();
                 assert!(persona.contains("A longer approved replacement persona."));
                 assert!(persona.ends_with("keep this suffix"));
@@ -345,6 +359,12 @@ keep this suffix",
         ));
         assert!(!super::safe_projection(
             r#"{"snippet":"data:application/octet-stream;base64,AAAA"}"#
+        ));
+        assert!(!super::safe_projection(
+            r#"{"snippet":"data:image/png; BaSe64,AAAA"}"#
+        ));
+        assert!(super::safe_projection(
+            r#"{"note":"base64, no inline media"}"#
         ));
         assert!(!super::safe_projection("not JSON"));
     }

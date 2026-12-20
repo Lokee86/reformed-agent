@@ -72,6 +72,34 @@ fn a_volume_without_acls_is_refused() {
 }
 
 #[test]
+fn a_profile_on_a_volume_without_acls_stays_a_plain_file() {
+    let path = Path::new(r"C:\fixture\config.yaml");
+    assert!(windows::plain_without_acls(windows::acls_kept(path, Ok(0))).is_ok());
+    let unreadable = windows::acls_kept(path, Err(io::Error::from_raw_os_error(5)));
+    assert!(windows::plain_without_acls(unreadable).is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let created = dir.path().join("config.yaml");
+    drop(create_new_or_plain(&created).unwrap());
+    assert_owner_only(&created);
+}
+
+#[test]
+fn wide_rejects_embedded_nul() {
+    use std::os::windows::ffi::OsStringExt as _;
+    let bad = std::path::PathBuf::from(std::ffi::OsString::from_wide(&[
+        b'C' as u16,
+        b':' as u16,
+        b'\\' as u16,
+        b'a' as u16,
+        0,
+        b'b' as u16,
+    ]));
+    let err = windows::wide(&bad).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
 fn a_volume_check_failure_names_the_path() {
     use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
     let path = Path::new(r"C:\fixture\token.json");
@@ -564,4 +592,61 @@ fn narrowing_a_folder_handle_that_is_a_junction_leaves_its_target_alone() {
 
     let after: Vec<String> = watched.iter().map(|path| sddl_of(path)).collect();
     assert_eq!(after, before, "the junction's target was changed");
+}
+
+#[test]
+fn windows_security_descriptor_and_acl_rollback_error_paths() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    assert!(windows::Descriptor::parse("not-an-sddl").is_err());
+    let no_dacl = windows::Descriptor::parse("O:SY").unwrap();
+    assert!(no_dacl.parts().is_err());
+
+    let mut invalid_sid = [0u8; 8];
+    assert!(windows::sid_string(invalid_sid.as_mut_ptr().cast()).is_err());
+
+    let mut small = [0u64; 1];
+    assert!(windows::user_from_process(Some(std::ptr::null_mut()), &mut small).is_err());
+    assert!(windows::user_from_process(None, &mut small).is_err());
+
+    let embedded_nul =
+        OsString::from_wide(&[b'C' as u16, b':' as u16, b'\\' as u16, b'a' as u16, 0]);
+    assert_eq!(
+        windows::wide(Path::new(&embedded_nul)).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let verbatim_nul =
+        OsString::from_wide(&r"\\?\C:\a".encode_utf16().chain([0]).collect::<Vec<_>>());
+    assert_eq!(
+        windows::wide(Path::new(&verbatim_nul)).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let probe = dir.path().join("probe.txt");
+    std::fs::write(&probe, "x").unwrap();
+    let no_read_ctrl = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .open(&probe)
+        .unwrap();
+    assert!(windows::Current::read(&no_read_ctrl).is_err());
+
+    let user = windows::current_user().unwrap();
+    let fail_acls = |_: &std::fs::File, _: &Path| Err(io::Error::other("no acls"));
+    let created_file = dir.path().join("rolled-back.txt");
+    assert!(windows::create_new_as_with(&created_file, &user, fail_acls).is_err());
+    assert!(!created_file.exists());
+
+    let created_dir = dir.path().join("rolled-back-dir");
+    assert!(windows::dir_as_with(&created_dir, &user, windows::WALK, fail_acls).is_err());
+    assert!(!created_dir.exists());
+
+    let existing_dir = dir.path().join("existing-dir");
+    std::fs::create_dir(&existing_dir).unwrap();
+    assert!(windows::dir_as_with(&existing_dir, &user, windows::WALK, fail_acls).is_err());
+    assert!(existing_dir.exists());
+
+    assert!(windows::dir_as(Path::new("bad?relative"), &user, windows::WALK).is_err());
 }

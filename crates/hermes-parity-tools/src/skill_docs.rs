@@ -97,7 +97,7 @@ impl Meta {
 
     fn href(&self) -> String {
         format!(
-            "/docs/user-guide/skills/{}/{}/{}",
+            "/user-guide/skills/{}/{}/{}",
             self.kind(),
             self.category,
             self.page_id()
@@ -254,7 +254,7 @@ fn mdx_escape_body(body: &str, tag: &Regex) -> String {
 
 fn rewrite_relative_links(body: &str, meta: &Meta, link: &Regex, scheme: &Regex) -> String {
     let base = format!(
-        "https://github.com/NousResearch/hermes-agent/blob/main/{}/{}",
+        "https://github.com/yungSNAT/reformed-agent/blob/main/{}/{}",
         meta.source_dir(),
         meta.rel_path
     );
@@ -297,6 +297,16 @@ fn ticked(value: &Py) -> String {
         .join(", ")
 }
 
+/// The page prints `# {label}` itself, so a body that opens with the same H1
+/// would repeat it; drop that one line and keep everything else.
+fn drop_title_h1(body: &str, label: &str) -> String {
+    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
+    match first.strip_prefix("# ") {
+        Some(text) if text.trim().eq_ignore_ascii_case(label.trim()) => py::strip(rest).to_string(),
+        _ => body.to_string(),
+    }
+}
+
 fn render_page(skill: &Skill, index: &BTreeMap<String, &Meta>, p: &Patterns) -> String {
     let meta = &skill.meta;
     let fm = &skill.fm;
@@ -322,11 +332,12 @@ fn render_page(skill: &Skill, index: &BTreeMap<String, &Meta>, p: &Patterns) -> 
     rows.push((
         "Source",
         if meta.bundled {
-            "Bundled (installed by default)".to_string()
+            "Bundled — `reformed skills sync` copies it from a source checkout".to_string()
         } else {
             format!(
-                "Optional — install with `hermes skills install official/{}/{}`",
-                meta.category, meta.slug
+                "Optional — install with `reformed skills install yungSNAT/reformed-agent/{}/{}`",
+                meta.source_dir(),
+                meta.rel_path
             )
         },
     ));
@@ -386,15 +397,18 @@ fn render_page(skill: &Skill, index: &BTreeMap<String, &Meta>, p: &Patterns) -> 
         .unwrap_or_default();
     let fm_desc = sanitize_yaml_string(&desc_source);
     let label = sanitize_yaml_string(&display);
-    let body = rewrite_relative_links(py::strip(&skill.body), meta, &p.link, &p.scheme);
+    let body = drop_title_h1(py::strip(&skill.body), &display);
+    let body = rewrite_relative_links(&body, meta, &p.link, &p.scheme);
     let body = mdx_escape_body(&body, &p.tag);
     let description = mdx_escape_body(&description, &p.tag);
     format!(
         "---\ntitle: \"{fm_title}\"\nsidebar_label: \"{label}\"\ndescription: \"{fm_desc}\"\n---\n\n\
          {GENERATED_NOTE}\n\n# {display}\n\n{description}\n\n## Skill metadata\n\n\
          | | |\n|---|---|\n{info}\n\n## Reference: full SKILL.md\n\n:::info\n\
-         The following is the complete skill definition that Hermes loads when this skill is triggered. \
-         This is what the agent sees as instructions when the skill is active.\n:::\n\n{body}\n"
+         The following is the complete skill definition that Reformed Agent loads when this skill is triggered. \
+         This is what the agent sees as instructions when the skill is active.\n:::\n\n\
+         The commands, `~/.hermes` paths and Python below are the skill's own instructions, \
+         written for upstream Hermes Agent.\n\n{body}\n"
     )
 }
 
@@ -590,10 +604,8 @@ pub fn run(args: WebsiteArgs) -> Result<i32, String> {
         catalog_rows(&skills, false, &patterns.tag),
         OPTIONAL_TAIL,
     );
-    write_text(
-        &docs.join("reference/optional-skills-catalog.md"),
-        &optional,
-    )?;
+    let optional_path = docs.join("reference/optional-skills-catalog.md");
+    write_text(&optional_path, &optional)?;
     println!("Updated reference/optional-skills-catalog.md");
 
     let sidebar = root.join("website/sidebars.ts");
@@ -605,3 +617,22 @@ pub fn run(args: WebsiteArgs) -> Result<i32, String> {
 #[cfg(test)]
 #[path = "skill_docs_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn skill_docs_edge_cases_cover_scalar_items_deep_layout_and_unclosed_sidebar() {
+        assert_eq!(items(&Py::Int(7)), vec!["7"]);
+        assert!(rewrite_sidebar("label: 'Skills',\nitems: [\n").is_err());
+        assert!(rewrite_sidebar(SKILLS_BLOCK_START).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let deep = dir.path().join("skills/a/b/c/d");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("SKILL.md"), "---\nname: x\n---\n").unwrap();
+        assert!(discover(dir.path()).is_err());
+        std::fs::remove_dir_all(dir.path().join("skills")).unwrap();
+        assert!(discover(dir.path()).unwrap().is_empty());
+    }
+}

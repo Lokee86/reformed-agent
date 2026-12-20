@@ -38,7 +38,11 @@ include!("model_switch/curated_models.rs");
 
 include!("model_switch/catalog_cache.rs");
 
-pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
+pub fn normalize_provider_model_for_providers<S: AsRef<str>>(
+    input: &str,
+    configured_providers: &[S],
+    explicit_provider: Option<&str>,
+) -> Result<String, AgentError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(AgentError::Config("Model cannot be empty".to_string()));
@@ -49,8 +53,14 @@ pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
                 .to_string(),
         ));
     }
+    let has_provider_prefix = hermes_core::providers::split_qualified_provider_model(
+        trimmed,
+        configured_providers,
+        explicit_provider,
+    )
+    .is_some();
     let canonical_provider = canonical_provider_id(trimmed);
-    if !trimmed.contains(':')
+    if !has_provider_prefix
         && curated_provider_slugs().iter().any(|provider| {
             provider.eq_ignore_ascii_case(trimmed)
                 || provider.eq_ignore_ascii_case(canonical_provider.as_str())
@@ -60,11 +70,15 @@ pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
             "`{trimmed}` is a provider, not a model. Use `{canonical_provider}:<model-id>`."
         )));
     }
-    if trimmed.contains(':') {
+    if has_provider_prefix {
         Ok(trimmed.to_string())
     } else {
         Ok(format!("openai:{trimmed}"))
     }
+}
+
+pub fn normalize_provider_model(input: &str) -> Result<String, AgentError> {
+    normalize_provider_model_for_providers(input, &[] as &[&str], None)
 }
 
 pub fn provider_slug_from_provider_model(provider_model: &str) -> &str {
@@ -177,6 +191,10 @@ pub fn provider_picker_description(provider: &str) -> &'static str {
             "deepinfra" => "DeepInfra (100+ open models, pay-per-use)",
             "fireworks" => "Fireworks AI (OpenAI-compatible direct model API)",
             "upstage" => "Upstage Solar (Solar API)",
+            "coreweave" => "CoreWeave Inference (OpenAI-compatible serverless inference)",
+            "together" => "Together AI (Chat models on Together AI)",
+            "reka" => "Reka (OpenAI-compatible API for open-weight models)",
+            "bf16" => "bf16.ai (Uncensored open-weight models, 1M context)",
             "gmi" => "GMI Cloud (Multi-model direct API)",
             "kilocode" => "Kilo Code (Kilo Gateway API)",
             "opencode-zen" => "OpenCode Zen (Curated models, pay-as-you-go)",
@@ -312,6 +330,18 @@ fn resolve_configured_api_key(provider: &LlmProviderConfig) -> Option<String> {
     Some(raw.to_string())
 }
 
+fn push_unique_models<I: IntoIterator<Item = String>>(
+    seen: &mut HashSet<String>,
+    merged: &mut Vec<String>,
+    models: I,
+) {
+    for model in models {
+        if seen.insert(model.to_ascii_lowercase()) {
+            merged.push(model);
+        }
+    }
+}
+
 pub fn provider_slugs_for_config(config: &GatewayConfig) -> Vec<String> {
     let mut providers = Vec::new();
     let mut seen = HashSet::new();
@@ -340,8 +370,24 @@ pub fn provider_slugs_for_config(config: &GatewayConfig) -> Vec<String> {
     providers
 }
 
-pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfig) -> Vec<String> {
-    let configured = configured_llm_provider(config, provider).map(|(_, cfg)| cfg);
+async fn provider_model_ids_for_config_with_probe<F, Fut>(
+    provider: &str,
+    config: &GatewayConfig,
+    probe: F,
+) -> Vec<String>
+where
+    F: FnOnce(String, String, Option<String>) -> Fut,
+    Fut: std::future::Future<Output = Vec<String>>,
+{
+    let canonical = canonical_provider_id(provider);
+    let catalog_provider = if canonical == "nous-api" {
+        "nous"
+    } else {
+        canonical.as_str()
+    };
+    let configured = configured_llm_provider(config, provider)
+        .or_else(|| configured_llm_provider(config, catalog_provider))
+        .map(|(_, cfg)| cfg);
     if let Some(provider_cfg) = configured {
         let configured_models = dedup_model_ids(provider_cfg.models.clone());
         if !provider_cfg.discover_models && !configured_models.is_empty() {
@@ -355,12 +401,17 @@ pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfi
             .filter(|value| !value.is_empty())
         {
             let api_key = resolve_configured_api_key(provider_cfg);
-            let should_probe =
-                provider_cfg.discover_models && (api_key.is_some() || configured_models.is_empty());
+            let should_probe = provider_cfg.discover_models
+                && (api_key.is_some() || configured_models.is_empty())
+                && is_safe_configured_catalog_base_url(catalog_provider, base_url);
             if should_probe {
-                let live = fetch_openai_compatible_live_models(base_url, api_key.as_deref()).await;
+                let live = probe(catalog_provider.to_string(), base_url.to_string(), api_key).await;
                 if !live.is_empty() {
-                    return live;
+                    let curated = provider_curated_models(catalog_provider);
+                    if curated.is_empty() {
+                        return live;
+                    }
+                    return merge_provider_live_models(catalog_provider, live, curated);
                 }
             }
         }
@@ -371,6 +422,18 @@ pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfi
     }
 
     provider_model_ids(provider).await
+}
+
+pub async fn provider_model_ids_for_config(provider: &str, config: &GatewayConfig) -> Vec<String> {
+    provider_model_ids_for_config_with_probe(
+        provider,
+        config,
+        |catalog_provider, base_url, api_key| async move {
+            fetch_openai_compatible_live_models(&catalog_provider, &base_url, api_key.as_deref())
+                .await
+        },
+    )
+    .await
 }
 
 pub async fn provider_catalog_entries_for_config(
@@ -407,7 +470,12 @@ pub async fn provider_model_ids_with_client(
         normalized.as_str()
     };
     let curated = provider_curated_models(catalog_provider);
-    if curated.is_empty() {
+    // A provider in the curated table may list no models (CoreWeave bundles
+    // none, so its picker is its live catalogue alone); others have no picker.
+    if !curated_provider_slugs()
+        .iter()
+        .any(|slug| slug.eq_ignore_ascii_case(catalog_provider))
+    {
         return Vec::new();
     }
     if catalog_provider == MOA_PROVIDER {
@@ -424,25 +492,22 @@ pub async fn provider_model_ids_with_client(
         let mut seen: HashSet<String> = HashSet::new();
         let mut merged: Vec<String> = Vec::new();
         if has_aws_credentials() {
-            for model in discover_bedrock_model_ids(region.as_str()).await {
-                let key = model.to_ascii_lowercase();
-                if seen.insert(key) {
-                    merged.push(model);
-                }
-            }
+            push_unique_models(
+                &mut seen,
+                &mut merged,
+                discover_bedrock_model_ids(region.as_str()).await,
+            );
         }
-        for model in curated_bedrock_models_for_region(region.as_str()) {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push(model);
-            }
-        }
-        for model in curated {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push((*model).to_string());
-            }
-        }
+        push_unique_models(
+            &mut seen,
+            &mut merged,
+            curated_bedrock_models_for_region(region.as_str()),
+        );
+        push_unique_models(
+            &mut seen,
+            &mut merged,
+            curated.iter().map(|model| (*model).to_string()),
+        );
         merged
     } else if catalog_provider == "nous" {
         // Nous model picker should always include curated compatibility picks
@@ -475,11 +540,7 @@ pub async fn provider_model_ids_with_client(
             }
         }
 
-        if merged.is_empty() {
-            curated.iter().map(|model| model.to_string()).collect()
-        } else {
-            merged
-        }
+        merged
     } else if catalog_provider == "huggingface" {
         // For Hugging Face, prefer curated stable picks first, then append live
         // router models and models.dev-discovered agentic entries.
@@ -495,7 +556,7 @@ pub async fn provider_model_ids_with_client(
         if !huggingface_live_catalog_disabled() {
             let (base_url, token) = resolve_huggingface_catalog_endpoint_and_token();
             let live =
-                fetch_openai_compatible_live_models(base_url.as_str(), token.as_deref()).await;
+                fetch_openai_compatible_live_models("", base_url.as_str(), token.as_deref()).await;
             for model in live.into_iter().take(huggingface_catalog_limit()) {
                 let key = model.to_ascii_lowercase();
                 if seen.insert(key) {
@@ -513,50 +574,34 @@ pub async fn provider_model_ids_with_client(
             }
         }
         merged
-    } else if matches!(
-        catalog_provider,
-        "gmi" | "arcee" | "xiaomi" | "tencent-tokenhub" | "deepinfra" | "upstage"
-    ) {
+    } else if openai_compatible_catalog_endpoint(catalog_provider).is_some() {
+        let live = if let Some((base_url, token)) =
+            openai_compatible_catalog_credentials(catalog_provider)
+        {
+            fetch_openai_compatible_live_models(catalog_provider, base_url.as_str(), Some(&token))
+                .await
+        } else {
+            Vec::new()
+        };
+        merge_provider_live_models(catalog_provider, live, curated)
+    } else if let Some(base_url) = is_local_openai_compatible_provider(catalog_provider)
+        .then(|| local_provider_resolved_base_url(catalog_provider))
+        .flatten()
+    {
         let mut seen: HashSet<String> = HashSet::new();
         let mut merged: Vec<String> = Vec::new();
-        if let Some((base_url, token)) = openai_compatible_catalog_credentials(catalog_provider) {
-            let live = fetch_openai_compatible_live_models(base_url.as_str(), Some(&token)).await;
-            for model in live {
-                let key = model.to_ascii_lowercase();
-                if seen.insert(key) {
-                    merged.push(model);
-                }
-            }
-        }
-        for model in curated {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push((*model).to_string());
-            }
-        }
-        merged
-    } else if is_local_openai_compatible_provider(catalog_provider) {
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut merged: Vec<String> = Vec::new();
-        if let Some(base_url) = local_provider_resolved_base_url(catalog_provider) {
-            let live = fetch_openai_compatible_live_models(
-                base_url.as_str(),
-                local_provider_api_key(catalog_provider).as_deref(),
-            )
-            .await;
-            for model in live {
-                let key = model.to_ascii_lowercase();
-                if seen.insert(key) {
-                    merged.push(model);
-                }
-            }
-        }
-        for model in curated {
-            let key = model.to_ascii_lowercase();
-            if seen.insert(key) {
-                merged.push((*model).to_string());
-            }
-        }
+        let live = fetch_openai_compatible_live_models(
+            "",
+            base_url.as_str(),
+            local_provider_api_key(catalog_provider).as_deref(),
+        )
+        .await;
+        push_unique_models(&mut seen, &mut merged, live);
+        push_unique_models(
+            &mut seen,
+            &mut merged,
+            curated.iter().map(|model| (*model).to_string()),
+        );
         merged
     } else if !is_models_dev_preferred_provider(catalog_provider) {
         curated.iter().map(|model| model.to_string()).collect()
@@ -598,12 +643,41 @@ pub async fn provider_catalog_entries(providers: &[&str]) -> Vec<ProviderCatalog
     entries
 }
 
+/// Upstream's Reka plugin adopts a good listing as its whole model list, so a
+/// model Reka stops listing is not offered; other providers merge the listing
+/// with their curated models.
+fn merge_provider_live_models(provider: &str, live: Vec<String>, curated: &[&str]) -> Vec<String> {
+    if provider == "reka" && !live.is_empty() {
+        return live;
+    }
+    merge_live_and_curated_models(live, curated)
+}
+
+fn merge_live_and_curated_models(live: Vec<String>, curated: &[&str]) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut merged: Vec<String> = Vec::new();
+    for model in live {
+        let key = model.to_ascii_lowercase();
+        if seen.insert(key) {
+            merged.push(model);
+        }
+    }
+    for model in curated {
+        let key = model.to_ascii_lowercase();
+        if seen.insert(key) {
+            merged.push((*model).to_string());
+        }
+    }
+    merged
+}
+
 #[cfg(test)]
 mod tests {
     use crate::test_env_lock;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use hermes_config::{GatewayConfig, LlmProviderConfig};
     use hermes_intelligence::models_dev::ModelsDevClient;
     use serde_json::json;
 
@@ -612,9 +686,9 @@ mod tests {
         is_models_dev_preferred_provider, load_provider_catalog_cache, merge_with_models_dev,
         normalize_provider_model, persist_provider_catalog_cache, provider_catalog_cache_path,
         provider_catalog_entries, provider_catalog_entries_for_config,
-        provider_catalog_signature_path, provider_curated_models, provider_model_ids_for_config,
-        provider_model_ids_with_client, provider_picker_description,
-        provider_slug_from_provider_model, provider_slugs_for_config,
+        provider_catalog_signature_path, provider_curated_models, provider_model_ids,
+        provider_model_ids_for_config, provider_model_ids_with_client, provider_picker_description,
+        provider_slug_from_provider_model, provider_slugs_for_config, resolve_configured_api_key,
         resolve_huggingface_catalog_endpoint_and_token, resolve_nous_catalog_endpoint_and_token,
     };
 
@@ -737,6 +811,28 @@ mod tests {
             normalize_provider_model("gpt-4o").expect("bare OpenAI model"),
             "openai:gpt-4o"
         );
+        assert_eq!(
+            normalize_provider_model("bf16/auto:fast").expect("unqualified colon-bearing model"),
+            "openai:bf16/auto:fast"
+        );
+        assert_eq!(
+            normalize_provider_model("bf16:bf16/auto:fast").expect("qualified bf16 router"),
+            "bf16:bf16/auto:fast"
+        );
+        assert_eq!(
+            normalize_provider_model("bf16.ai:bf16/auto:coding")
+                .expect("alias-qualified bf16 router"),
+            "bf16.ai:bf16/auto:coding"
+        );
+        assert_eq!(
+            super::normalize_provider_model_for_providers(
+                "custom-gw:bf16/auto:fast",
+                &["custom-gw"],
+                None,
+            )
+            .expect("configured custom provider"),
+            "custom-gw:bf16/auto:fast"
+        );
     }
 
     #[test]
@@ -812,6 +908,11 @@ mod tests {
         let models = provider_curated_models("deepseek");
         assert!(models.contains(&"deepseek-v4-pro"));
         assert!(models.contains(&"deepseek-v4-flash"));
+        assert!(
+            provider_curated_models("openrouter").contains(&"deepseek/deepseek-v4.1-flash-1214")
+        );
+        assert!(provider_curated_models("nous").contains(&"deepseek/deepseek-v4.1-flash-1214"));
+        assert!(provider_curated_models("nous-api").contains(&"deepseek/deepseek-v4.1-flash-1214"));
     }
 
     #[test]
@@ -976,7 +1077,7 @@ mod tests {
     #[test]
     fn openai_compatible_live_model_url_uses_resolved_base_url() {
         assert_eq!(
-            super::openai_compatible_models_url("https://gateway.example.com/custom/v1/"),
+            super::openai_compatible_models_url("", "https://gateway.example.com/custom/v1/"),
             "https://gateway.example.com/custom/v1/models?output_modalities=all"
         );
     }
@@ -991,6 +1092,38 @@ mod tests {
         let out = provider_model_ids_with_client("aws-bedrock", &client).await;
         assert!(out.iter().any(|model| model.starts_with("eu.anthropic.")));
         assert!(out.iter().any(|model| model.contains("amazon.nova")));
+
+        let tmp_creds = tempfile::tempdir().expect("tempdir");
+        let _env_creds = ScopedCatalogEnv::new(tmp_creds.path());
+        let saved_aws: Vec<_> = [
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "AWS_WEB_IDENTITY_TOKEN_FILE",
+        ]
+        .into_iter()
+        .map(|k| (k, std::env::var_os(k)))
+        .collect();
+        for key in [
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+        ] {
+            std::env::remove_var(key);
+        }
+        std::env::set_var(
+            "AWS_SHARED_CREDENTIALS_FILE",
+            tmp_creds.path().join("missing-credentials"),
+        );
+        std::env::set_var("AWS_WEB_IDENTITY_TOKEN_FILE", "1");
+        let out_with_creds = provider_model_ids_with_client("bedrock", &client).await;
+        for (k, v) in saved_aws {
+            test_env_lock::restore_var(k, v);
+        }
+        assert!(out_with_creds
+            .iter()
+            .any(|model| model.starts_with("eu.anthropic.")));
         std::env::remove_var("AWS_REGION");
     }
 
@@ -1126,6 +1259,7 @@ mod tests {
                 "qwen/qwen3.6-max-preview-20260420".to_string(),
                 "qwen/qwen3.6-max-preview".to_string(),
                 "deepseek/deepseek-v4-pro".to_string(),
+                "deepseek/deepseek-v4.1-flash-1214".to_string(),
                 "moonshotai/kimi-k2.6".to_string(),
                 "nousresearch/hermes-3-llama-3.1-405b".to_string(),
                 "nousresearch/hermes-4-405b".to_string(),
@@ -1425,12 +1559,8 @@ mod tests {
 
         let key = tmp.path().join("auth").join("provenance.key");
         let mode = std::fs::metadata(&key).expect("key").permissions().mode();
-        assert_eq!(
-            mode & 0o777,
-            0o600,
-            "provenance.key mode {:o}",
-            mode & 0o777
-        );
+        let perm = mode & 0o777;
+        assert_eq!(perm, 0o600, "provenance.key mode {perm:o}");
         assert_eq!(load_provider_catalog_cache("openai"), Some(models));
     }
 
@@ -1516,8 +1646,205 @@ mod tests {
         );
         assert!(cached_provider_catalog_status("OpenAI").is_some());
     }
+
+    #[tokio::test]
+    async fn extra_catalog_branches_empty_env_empty_probe_empty_cache_and_gmi_live() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = test_env_lock::lock_async().await;
+        let outer_tmp = tempfile::tempdir().expect("outer tempdir");
+        let _outer = ScopedCatalogEnv::new(outer_tmp.path());
+        let inner_tmp = tempfile::tempdir().expect("inner tempdir");
+        {
+            let _inner = ScopedCatalogEnv::new(inner_tmp.path());
+        }
+
+        let prev_blank = std::env::var_os("TEST_EMPTY_API_KEY_ENV");
+        std::env::set_var("TEST_EMPTY_API_KEY_ENV", "   ");
+        let blank_cfg = LlmProviderConfig {
+            api_key_env: Some("TEST_EMPTY_API_KEY_ENV".into()),
+            api_key: Some("fallback-key".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_configured_api_key(&blank_cfg),
+            Some("fallback-key".to_string())
+        );
+        test_env_lock::restore_var("TEST_EMPTY_API_KEY_ENV", prev_blank);
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/empty/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"data": []})))
+            .mount(&server)
+            .await;
+
+        let mut cfg = GatewayConfig::default();
+        cfg.llm_providers.insert(
+            "custom-empty".into(),
+            LlmProviderConfig {
+                base_url: Some(format!("{}/empty", server.uri())),
+                discover_models: true,
+                models: vec!["fallback-model".into()],
+                api_key: Some("tok".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            provider_model_ids_for_config("custom-empty", &cfg).await,
+            vec!["fallback-model".to_string()]
+        );
+        cfg.llm_providers.insert(
+            "custom-static".into(),
+            LlmProviderConfig {
+                base_url: Some(format!("{}/empty", server.uri())),
+                discover_models: false,
+                models: vec!["static-model".into()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            provider_model_ids_for_config("custom-static", &cfg).await,
+            vec!["static-model".to_string()]
+        );
+        cfg.llm_providers.insert(
+            "custom-no-probe".into(),
+            LlmProviderConfig {
+                base_url: Some(format!("{}/empty", server.uri())),
+                discover_models: false,
+                models: vec![],
+                ..Default::default()
+            },
+        );
+        let reqs_before = server.received_requests().await.unwrap().len();
+        assert!(provider_model_ids_for_config("custom-no-probe", &cfg)
+            .await
+            .is_empty());
+        assert_eq!(server.received_requests().await.unwrap().len(), reqs_before);
+
+        persist_provider_catalog_cache("gmi", &[]);
+        let _gmi_env = test_env_lock::EnvGuard::capture(&["GMI_BASE_URL", "GMI_API_KEY"]);
+        std::env::set_var("GMI_BASE_URL", format!("{}/gmi", server.uri()));
+        std::env::set_var("GMI_API_KEY", "gmi-secret");
+        let gmi_models = provider_model_ids("gmi").await;
+        drop(_gmi_env);
+        assert!(gmi_models.contains(&"zai-org/GLM-5.1-FP8".to_string()));
+        let merged = super::merge_live_and_curated_models(
+            vec![
+                "gmi-live-1".to_string(),
+                "GMI-LIVE-1".to_string(),
+                "shared-model".to_string(),
+            ],
+            &["SHARED-MODEL", "curated-only"],
+        );
+        assert_eq!(merged, vec!["gmi-live-1", "shared-model", "curated-only"]);
+    }
+
+    #[tokio::test]
+    async fn catalogue_plugin_providers_list_their_bundled_or_cached_models() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _catalog = ScopedCatalogEnv::new(tmp.path());
+        let _keys = test_env_lock::EnvGuard::capture(&[
+            "COREWEAVE_API_KEY",
+            "TOGETHER_API_KEY",
+            "REKA_API_KEY",
+            "BF16_API_KEY",
+        ]);
+        for key in [
+            "COREWEAVE_API_KEY",
+            "TOGETHER_API_KEY",
+            "REKA_API_KEY",
+            "BF16_API_KEY",
+        ] {
+            std::env::remove_var(key);
+        }
+
+        assert_eq!(
+            provider_model_ids("togetherai").await,
+            [
+                "deepseek-ai/DeepSeek-V4.1-Flash",
+                "moonshotai/Kimi-K3",
+                "zai-org/GLM-5.3",
+                "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8",
+                "openai/gpt-oss-120b",
+            ]
+        );
+        assert_eq!(
+            provider_model_ids("reka-ai").await,
+            [
+                "qwen3.8-27b",
+                "glm5.3-flash",
+                "deepseek41-flash",
+                "qwen3.6-27b"
+            ]
+        );
+        assert_eq!(
+            provider_model_ids("bf16.ai").await,
+            [
+                "deepseek/deepseek-v4.1-flash-uncensored",
+                "deepseek/deepseek-v4.1-flash-uncensored-fast",
+                "qwen/qwen4-35b-a3b-uncensored",
+                "zai-org/glm-5.3-flash-uncensored",
+                "zai-org/glm-5.3-uncensored",
+                "moonshotai/kimi-k3.1-pro-uncensored",
+                "bf16/auto",
+                "bf16/auto:fast",
+                "bf16/auto:coding",
+                "bf16/auto:reasoning",
+            ]
+        );
+        // CoreWeave bundles no models: nothing to offer until a listing succeeds.
+        assert!(provider_curated_models("coreweave").is_empty());
+        assert!(curated_provider_slugs().contains(&"coreweave"));
+        assert!(provider_model_ids("coreweave").await.is_empty());
+        // A saved listing still reaches its picker, unlike a provider unknown
+        // to the curated table.
+        persist_provider_catalog_cache("coreweave", &["cw-listed".to_string()]);
+        persist_provider_catalog_cache("fixture-unlisted", &["fixture".to_string()]);
+        assert_eq!(provider_model_ids("coreweave").await, ["cw-listed"]);
+        assert!(provider_model_ids("fixture-unlisted").await.is_empty());
+
+        // A good Reka listing replaces its bundled models; others merge.
+        let live = || vec!["listed".to_string()];
+        assert_eq!(
+            crate::model_switch::merge_provider_live_models("reka", live(), &["bundled"]),
+            ["listed"]
+        );
+        assert_eq!(
+            crate::model_switch::merge_provider_live_models("reka", Vec::new(), &["bundled"]),
+            ["bundled"]
+        );
+        assert_eq!(
+            crate::model_switch::merge_provider_live_models("together", live(), &["bundled"]),
+            ["listed", "bundled"]
+        );
+        assert_eq!(
+            crate::model_switch::merge_provider_live_models("bf16", live(), &["bundled"]),
+            ["listed", "bundled"]
+        );
+
+        for (provider, description) in [
+            (
+                "coreweave",
+                "CoreWeave Inference (OpenAI-compatible serverless inference)",
+            ),
+            ("together", "Together AI (Chat models on Together AI)"),
+            (
+                "reka",
+                "Reka (OpenAI-compatible API for open-weight models)",
+            ),
+            (
+                "bf16",
+                "bf16.ai (Uncensored open-weight models, 1M context)",
+            ),
+        ] {
+            assert_eq!(provider_picker_description(provider), description);
+        }
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "model_switch_coverage_gen.rs"]
 mod coverage_gen_model_switch;

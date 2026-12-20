@@ -191,11 +191,7 @@ fn decode_percent_spans(slice: &str) -> Vec<DecodedByte> {
             };
             let start = out[n - 3].start;
             let end = out[n - 1].end;
-            let depth = out[n - 3]
-                .depth
-                .max(out[n - 2].depth)
-                .max(out[n - 1].depth)
-                + 1;
+            let depth = out[n - 3].depth.max(out[n - 2].depth).max(out[n - 1].depth) + 1;
             out.truncate(n - 3);
             out.push(DecodedByte {
                 byte: ((hi << 4) | lo) as u8,

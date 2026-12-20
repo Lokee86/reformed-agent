@@ -46,47 +46,26 @@ impl HermesAcpHandler {
     }
 
     fn available_tools(&self) -> Vec<(String, String)> {
-        let mut tools = vec![
-            (
-                "bash".to_string(),
-                "Execute shell commands with approval controls".to_string(),
-            ),
-            (
-                "read".to_string(),
-                "Read files from the local workspace".to_string(),
-            ),
-            (
-                "write".to_string(),
-                "Write or create files in the local workspace".to_string(),
-            ),
-            ("edit".to_string(), "Patch files in-place".to_string()),
-            ("grep".to_string(), "Search file contents".to_string()),
-            ("glob".to_string(), "Find files by pattern".to_string()),
-            ("web_search".to_string(), "Search the web".to_string()),
-            ("web_fetch".to_string(), "Fetch and parse URLs".to_string()),
-            (
-                "memory".to_string(),
-                "Read/write persistent memory notes".to_string(),
-            ),
-            (
-                "session_search".to_string(),
-                "Search prior session content".to_string(),
-            ),
-            (
-                "skills_list".to_string(),
-                "List installed skills".to_string(),
-            ),
-            (
-                "skill_view".to_string(),
-                "Inspect a specific skill".to_string(),
-            ),
-            (
-                "skill_manage".to_string(),
-                "Install/update/remove skills".to_string(),
-            ),
-            ("todo".to_string(), "Track task progress".to_string()),
-            ("cronjob".to_string(), "Schedule recurring jobs".to_string()),
-        ];
+        let mut tools: Vec<(String, String)> = [
+            ("bash", "Execute shell commands with approval controls"),
+            ("read", "Read files from the local workspace"),
+            ("write", "Write or create files in the local workspace"),
+            ("edit", "Patch files in-place"),
+            ("grep", "Search file contents"),
+            ("glob", "Find files by pattern"),
+            ("web_search", "Search the web"),
+            ("web_fetch", "Fetch and parse URLs"),
+            ("memory", "Read/write persistent memory notes"),
+            ("session_search", "Search prior session content"),
+            ("skills_list", "List installed skills"),
+            ("skill_view", "Inspect a specific skill"),
+            ("skill_manage", "Install/update/remove skills"),
+            ("todo", "Track task progress"),
+            ("cronjob", "Schedule recurring jobs"),
+        ]
+        .into_iter()
+        .map(|(name, desc)| (name.to_string(), desc.to_string()))
+        .collect();
         for entry in self
             .tool_registry
             .list_tools()
@@ -147,7 +126,12 @@ impl HermesAcpHandler {
         // on a slow server it did not name.
         let mut connects = self.mcp_manager.lock().await.start_connects(configs);
         connects.wait().await;
-        let reports = self.mcp_manager.lock().await.finish_connects(connects).await;
+        let reports = self
+            .mcp_manager
+            .lock()
+            .await
+            .finish_connects(connects)
+            .await;
         let connected = reports.iter().filter(|report| report.connected).count();
         let failed = reports.len().saturating_sub(connected);
         if failed > 0 {
@@ -166,7 +150,7 @@ impl HermesAcpHandler {
         }
     }
 
-    fn context_usage_for_state(state: &SessionState) -> Option<(u64, u64)> {
+    fn context_usage_for_state(state: &SessionState) -> (u64, u64) {
         let model = match (state.provider.as_deref(), state.model.as_deref()) {
             (Some(provider), Some(model)) if !model.contains(':') => {
                 format!("{provider}:{model}")
@@ -175,21 +159,17 @@ impl HermesAcpHandler {
             _ => "unknown-model".to_string(),
         };
         let size = get_model_context_length(&model);
-        if size == 0 {
-            return None;
-        }
         let used = estimate_request_tokens_rough(&state.history, "", None);
-        Some((size, used))
+        (size, used)
     }
 
     fn emit_usage_update(&self, session_id: &str) {
         let Some(state) = self.session_manager.get_session(session_id) else {
             return;
         };
-        if let Some((size, used)) = Self::context_usage_for_state(&state) {
-            self.event_sink
-                .push(AcpEvent::usage_update(session_id, size, used));
-        }
+        let (size, used) = Self::context_usage_for_state(&state);
+        self.event_sink
+            .push(AcpEvent::usage_update(session_id, size, used));
     }
 
     fn emit_session_info_update(&self, session_id: &str) {
@@ -308,19 +288,17 @@ impl HermesAcpHandler {
         let mut preserved_system = Vec::new();
         let mut summary_lines = Vec::new();
         for msg in older {
-            let role = msg
-                .get("role")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown")
-                .to_string();
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
             if role == "system" {
                 preserved_system.push(msg.clone());
             }
-
+            if summary_lines.len() >= 10 {
+                continue;
+            }
             let content = msg
                 .get("content")
                 .or_else(|| msg.get("text"))
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim()
                 .replace('\n', " ");
@@ -328,15 +306,11 @@ impl HermesAcpHandler {
                 continue;
             }
             let preview = if content.chars().count() > 140 {
-                let head: String = content.chars().take(140).collect();
-                format!("{head}...")
+                format!("{}...", content.chars().take(140).collect::<String>())
             } else {
                 content
             };
-            summary_lines.push(format!("- {}: {}", role, preview));
-            if summary_lines.len() >= 10 {
-                break;
-            }
+            summary_lines.push(format!("- {role}: {preview}"));
         }
 
         if summary_lines.is_empty() {
@@ -518,30 +492,25 @@ impl HermesAcpHandler {
                         roles.get("system").unwrap_or(&0),
                     )]
                 };
-                if let Some((size, used)) = Self::context_usage_for_state(&state) {
-                    let percent = if size == 0 {
-                        0.0
-                    } else {
-                        (used as f64 / size as f64) * 100.0
-                    };
-                    let threshold = ((size as f64) * 0.80).round() as u64;
+                let (size, used) = Self::context_usage_for_state(&state);
+                let percent = context_usage_percent(used, size);
+                let threshold = ((size as f64) * 0.80).round() as u64;
+                lines.push(format!(
+                    "Context usage: ~{} / {} tokens ({percent:.1}%)",
+                    format_token_count_plain(used),
+                    format_token_count_plain(size)
+                ));
+                if used >= threshold {
                     lines.push(format!(
-                        "Context usage: ~{} / {} tokens ({percent:.1}%)",
-                        format_token_count_plain(used),
-                        format_token_count_plain(size)
+                        "Compression: due now (threshold ~{}, 80%). Run /compact.",
+                        format_token_count_plain(threshold)
                     ));
-                    if used >= threshold {
-                        lines.push(format!(
-                            "Compression: due now (threshold ~{}, 80%). Run /compact.",
-                            format_token_count_plain(threshold)
-                        ));
-                    } else {
-                        lines.push(format!(
-                            "Compression: ~{} tokens until threshold (~{}, 80%).",
-                            format_token_count_plain(threshold.saturating_sub(used)),
-                            format_token_count_plain(threshold)
-                        ));
-                    }
+                } else {
+                    lines.push(format!(
+                        "Compression: ~{} tokens until threshold (~{}, 80%).",
+                        format_token_count_plain(threshold.saturating_sub(used)),
+                        format_token_count_plain(threshold)
+                    ));
                 }
                 Some(lines.join("\n"))
             }
@@ -553,7 +522,7 @@ impl HermesAcpHandler {
             "compact" => self.compact_session_history(session_id),
             "queue" => {
                 if args.is_empty() {
-                    return Some("Usage: /queue <prompt>".to_string());
+                    return Some(hermes_config::i18n::t("gateway.queue.usage", &[]));
                 }
                 if self.session_manager.push_queued_prompt(session_id, args) {
                     Some("Queued prompt for the next turn.".to_string())
@@ -564,9 +533,7 @@ impl HermesAcpHandler {
             "version" => Some(hermes_core::version::version_label()),
             "tools" => {
                 let tools = self.available_tools();
-                if tools.is_empty() {
-                    Some("No tools are currently available.".to_string())
-                } else if args.eq_ignore_ascii_case("json") {
+                if args.eq_ignore_ascii_case("json") {
                     Some(
                         serde_json::to_string_pretty(
                             &tools

@@ -57,7 +57,10 @@ pub fn create_dir_owner_only(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub use windows::create_new;
+pub mod local_pipe;
+
+#[cfg(windows)]
+pub use windows::{create_new, create_new_or_plain};
 
 #[cfg(windows)]
 mod windows {
@@ -65,14 +68,13 @@ mod windows {
     use std::io;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
     use std::ptr::null_mut;
 
     use windows_sys::core::PWSTR;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_WRITE, HANDLE,
-        INVALID_HANDLE_VALUE,
+        LocalFree, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -137,7 +139,7 @@ mod windows {
             Ok(Self(descriptor))
         }
 
-        fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        pub(super) fn attributes(&self) -> SECURITY_ATTRIBUTES {
             SECURITY_ATTRIBUTES {
                 nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
                 lpSecurityDescriptor: self.0,
@@ -146,7 +148,7 @@ mod windows {
         }
 
         /// Its owner and DACL, both pointing into it.
-        fn parts(&self) -> io::Result<(PSID, *mut ACL)> {
+        pub(super) fn parts(&self) -> io::Result<(PSID, *mut ACL)> {
             let (mut owner, mut dacl) = (null_mut(), null_mut());
             let (mut present, mut defaulted) = (0, 0);
             // SAFETY: the descriptor is valid and the out pointers are live
@@ -181,7 +183,7 @@ mod windows {
 
     impl Current {
         /// `file` must be open with READ_CONTROL.
-        pub(super) fn read(file: &File) -> io::Result<Self> {
+        pub(super) fn read(file: &impl AsRawHandle) -> io::Result<Self> {
             let mut current = Self {
                 descriptor: null_mut(),
                 owner: null_mut(),
@@ -291,33 +293,53 @@ mod windows {
 
     /// The SID string of the user this process runs as.
     pub(super) fn current_user() -> io::Result<String> {
-        let mut token: HANDLE = null_mut();
-        // SAFETY: the pseudo-handle needs no closing; `token` is a valid out pointer.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
         // TOKEN_USER (16 bytes) and its SID (at most 68 bytes), 8-byte aligned
         // for the pointer it holds.
         let mut buf = [0u64; 16];
+        user_from_process(None, &mut buf)
+    }
+
+    pub(super) fn process_token(process: Option<HANDLE>) -> io::Result<OwnedHandle> {
+        let mut token: HANDLE = null_mut();
+        // SAFETY: `GetCurrentProcess` is a pseudo-handle needing no closing; `token` is a valid out pointer; `OpenProcessToken` rejects invalid handles.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        if unsafe {
+            OpenProcessToken(
+                process.unwrap_or_else(|| GetCurrentProcess()),
+                TOKEN_QUERY,
+                &mut token,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: OpenProcessToken succeeded and handed us ownership of this handle.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        Ok(unsafe { OwnedHandle::from_raw_handle(token) })
+    }
+
+    pub(super) fn user_from_process(
+        process: Option<HANDLE>,
+        buf: &mut [u64],
+    ) -> io::Result<String> {
+        user_from_token(&process_token(process)?, buf)
+    }
+
+    pub(super) fn user_from_token(token: &OwnedHandle, buf: &mut [u64]) -> io::Result<String> {
         let mut len = 0u32;
         // SAFETY: `token` was opened above with TOKEN_QUERY; `buf` has the stated size.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let ok = unsafe {
             GetTokenInformation(
-                token,
+                token.as_raw_handle(),
                 TokenUser,
                 buf.as_mut_ptr().cast(),
-                size_of_val(&buf) as u32,
+                size_of_val(buf) as u32,
                 &mut len,
             )
         };
-        let error = io::Error::last_os_error();
-        // SAFETY: `token` was opened above and is closed once here.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe { CloseHandle(token) };
         if ok == 0 {
-            return Err(error);
+            return Err(io::Error::last_os_error());
         }
         // SAFETY: on success `buf` starts with a TOKEN_USER whose SID lies in `buf`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -331,13 +353,17 @@ mod windows {
             .as_os_str()
             .encode_wide()
             .collect();
+        wide_from_absolute(&full)
+    }
+
+    pub(super) fn wide_from_absolute(full: &[u16]) -> io::Result<Vec<u16>> {
         let starts = |prefix: &str| full.starts_with(&prefix.encode_utf16().collect::<Vec<_>>());
         let (prefix, rest) = if starts(r"\\?\") || starts(r"\\.\") {
-            ("", &full[..])
+            ("", full)
         } else if starts(r"\\") {
             (r"\\?\UNC\", &full[2..])
         } else {
-            (r"\\?\", &full[..])
+            (r"\\?\", full)
         };
         let mut name: Vec<u16> = prefix.encode_utf16().chain(rest.iter().copied()).collect();
         if name.contains(&0) {
@@ -359,6 +385,10 @@ mod windows {
 
     /// A volume without ACLs accepts a descriptor and ignores it.
     fn require_acls(file: &File, path: &Path) -> io::Result<()> {
+        acls_kept(path, volume_flags(file))
+    }
+
+    pub(super) fn volume_flags(file: &File) -> io::Result<u32> {
         let mut flags = 0;
         // SAFETY: the handle and the flags buffer remain valid for the call.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -374,12 +404,9 @@ mod windows {
                 0,
             )
         };
-        acls_kept(
-            path,
-            (ok != 0)
-                .then_some(flags)
-                .ok_or_else(io::Error::last_os_error),
-        )
+        (ok != 0)
+            .then_some(flags)
+            .ok_or_else(io::Error::last_os_error)
     }
 
     /// `volume_flags`, or the error that stopped them being read, as an error
@@ -397,7 +424,30 @@ mod windows {
         create_new_as(path, &current_user()?)
     }
 
+    /// As [`create_new`], except that a volume keeping no ACLs (FAT, exFAT),
+    /// which ignores the descriptor, gives the plain file a profile had there.
+    pub fn create_new_or_plain(path: &Path) -> io::Result<File> {
+        create_new_as_with(path, &current_user()?, |file, path| {
+            plain_without_acls(require_acls(file, path))
+        })
+    }
+
+    pub(super) fn plain_without_acls(checked: io::Result<()>) -> io::Result<()> {
+        match checked {
+            Err(err) if err.kind() == io::ErrorKind::Unsupported => Ok(()),
+            checked => checked,
+        }
+    }
+
     pub(super) fn create_new_as(path: &Path, owner: &str) -> io::Result<File> {
+        create_new_as_with(path, owner, require_acls)
+    }
+
+    pub(super) fn create_new_as_with(
+        path: &Path,
+        owner: &str,
+        check_acls: impl FnOnce(&File, &Path) -> io::Result<()>,
+    ) -> io::Result<File> {
         let name = wide(path)?;
         let descriptor = Descriptor::parse(&sddl(owner, false))?;
         let attributes = descriptor.attributes();
@@ -422,7 +472,7 @@ mod windows {
         // SAFETY: the handle is new, valid and owned by nothing else.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let file = unsafe { File::from_raw_handle(handle) };
-        if let Err(err) = require_acls(&file, path) {
+        if let Err(err) = check_acls(&file, path) {
             drop(file);
             let _ = std::fs::remove_file(path);
             return Err(err);
@@ -445,10 +495,21 @@ mod windows {
 
     mod walk;
     #[cfg(test)]
-    pub(super) use walk::{list, open_by_id, records, vanished};
+    pub(super) use walk::{
+        count_with, list, narrow_within_with, open_by_id, records, vanished, NarrowContext,
+    };
     pub(super) use walk::{narrow_held, Narrowing};
 
     pub(super) fn dir_as(dir: &Path, user: &str, walk: Walk) -> io::Result<()> {
+        dir_as_with(dir, user, walk, require_acls)
+    }
+
+    pub(super) fn dir_as_with(
+        dir: &Path,
+        user: &str,
+        walk: Walk,
+        check_acls: impl FnOnce(&File, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
@@ -477,7 +538,7 @@ mod windows {
                 ),
             ));
         }
-        if let Err(err) = require_acls(&opened, dir) {
+        if let Err(err) = check_acls(&opened, dir) {
             drop(opened);
             if created {
                 let _ = std::fs::remove_dir(dir);
@@ -574,6 +635,15 @@ fn get_acl(path: &Path, script: &str) -> String {
 
 #[cfg(all(test, windows))]
 mod tests;
+
+#[cfg(all(test, windows))]
+mod win_wide_tests {
+    #[test]
+    fn wide_from_absolute_rejects_embedded_nul() {
+        let err = super::windows::wide_from_absolute(&[b'C' as u16, b':' as u16, 0]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+}
 
 #[cfg(all(test, unix))]
 mod unix_tests {

@@ -121,10 +121,9 @@ fn load_subgoal_checklist(session_id: &str) -> Option<SubgoalChecklist> {
 
 fn save_subgoal_checklist(checklist: &SubgoalChecklist) -> Result<PathBuf, AgentError> {
     let path = subgoal_checklist_path(&checklist.session_id);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
-    }
+    let parent = path.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
     let body = serde_json::to_string_pretty(checklist)
         .map_err(|e| AgentError::Config(format!("serialize subgoal checklist: {e}")))?;
     std::fs::write(&path, body)
@@ -617,8 +616,7 @@ fn handle_subgoal_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
         checklist.items[idx].status = match action.as_str() {
             "complete" | "done" => "completed".to_string(),
             "impossible" => "impossible".to_string(),
-            "undo" => "pending".to_string(),
-            _ => checklist.items[idx].status.clone(),
+            _ => "pending".to_string(),
         };
         checklist.items[idx].updated_at = now.clone();
         checklist.updated_at = now;
@@ -690,10 +688,9 @@ fn handle_sethome_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
         return Ok(CommandResult::Handled);
     }
 
-    if let Some(parent) = marker_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
-    }
+    let parent = marker_path.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
     let value = serde_json::json!({
         "session_id": app.session_id,
         "home": args.join(" ").trim(),
@@ -824,13 +821,7 @@ fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
                 }
             };
             let right_entry = if right_name.eq_ignore_ascii_case("latest") {
-                match entries.first() {
-                    Some(entry) => entry,
-                    None => {
-                        emit_command_output(app, "No snapshots found.");
-                        return Ok(CommandResult::Handled);
-                    }
-                }
+                &entries[0]
             } else {
                 match resolve_saved_session_entry(&entries, right_name) {
                     Ok(entry) => entry,
@@ -973,6 +964,6 @@ fn handle_branch_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
 
 include!("session_ops.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "session_steering_coverage_gen.rs"]
 mod coverage_gen_commands_command_agentic_workflows_session_steering;

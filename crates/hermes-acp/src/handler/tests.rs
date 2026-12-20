@@ -239,3 +239,5 @@ include!("tests/queue_and_steer.rs");
 include!("tests/tools_and_execution.rs");
 
 include!("tests/drain_race.rs");
+
+include!("tests/helpers_w2_tests.rs");

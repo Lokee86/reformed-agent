@@ -248,23 +248,21 @@ fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 }
 
 fn resolve_codex_image_tier() -> CodexImageTier {
-    if let Some(value) = env_optional_nonempty("OPENAI_IMAGE_MODEL") {
-        if let Some(tier) = codex_image_tier(&value) {
-            return tier;
-        }
+    if let Some(tier) = env_optional_nonempty("OPENAI_IMAGE_MODEL")
+        .as_deref()
+        .and_then(codex_image_tier)
+    {
+        return tier;
     }
     if let Some(cfg) = load_image_gen_config() {
-        if let Some(openai_codex) = yaml_get(&cfg, "openai-codex") {
-            if let Some(value) = yaml_get_str(openai_codex, "model") {
-                if let Some(tier) = codex_image_tier(value) {
-                    return tier;
-                }
-            }
+        if let Some(tier) = yaml_get(&cfg, "openai-codex")
+            .and_then(|section| yaml_get_str(section, "model"))
+            .and_then(codex_image_tier)
+        {
+            return tier;
         }
-        if let Some(value) = yaml_get_str(&cfg, "model") {
-            if let Some(tier) = codex_image_tier(value) {
-                return tier;
-            }
+        if let Some(tier) = yaml_get_str(&cfg, "model").and_then(codex_image_tier) {
+            return tier;
         }
     }
     codex_image_tier(DEFAULT_CODEX_IMAGE_MODEL).expect("default Codex image model tier")

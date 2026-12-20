@@ -1,4 +1,114 @@
 #[test]
+fn an_empty_model_template_cannot_reassign_the_original_provider_key() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let input = "model:\n  api_key: synthetic\n  base_url: https://original.invalid\n  default: {model: '${REFORMED_TEST_EMPTY_ALIAS}', provider: target}\n  name: {model: first, provider: original}\n";
+    std::fs::write(&path, input).unwrap();
+    set_test_env("REFORMED_TEST_EMPTY_ALIAS", " ");
+    let prior = load_from_yaml(&path);
+    let result = persist_model_selection(&path, "target:second");
+    remove_test_env("REFORMED_TEST_EMPTY_ALIAS");
+    let prior = prior.unwrap();
+    assert_eq!(prior.model.as_deref(), Some("original:first"));
+    assert_eq!(prior.llm_providers["original"].api_key.as_deref(), Some("synthetic"));
+    assert!(matches!(result, Err(ConfigError::ValidationError(_))));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), input);
+}
+
+#[test]
+fn model_edit_compares_resolved_routes_but_preserves_their_templates() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let input = "# unchanged\nmodel: {provider: '${REFORMED_TEST_MODEL_ROUTE}', default: first, base_url: '${ENDPOINT}', api_key_env: LOCAL_ENV}\n";
+    std::fs::write(&path, input).unwrap();
+    set_test_env("REFORMED_TEST_MODEL_ROUTE", "openai");
+    let same = persist_model_selection(&path, "openai:first");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let new_model = persist_model_selection(&path, "openai:second");
+    remove_test_env("REFORMED_TEST_MODEL_ROUTE");
+    let unknown_route = persist_model_selection(&path, "other:third");
+
+    same.unwrap();
+    assert_eq!(saved, input);
+    new_model.unwrap();
+    assert!(unknown_route.is_err());
+    let yaml: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(yaml["model"]["default"], "second");
+    assert_eq!(yaml["model"]["provider"], "${REFORMED_TEST_MODEL_ROUTE}");
+    assert_eq!(yaml["model"]["base_url"], "${ENDPOINT}");
+    assert_eq!(yaml["model"]["api_key_env"], "LOCAL_ENV");
+}
+
+#[test]
+fn a_broken_profile_cannot_bypass_a_managed_model_via_the_process_fallback() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let user = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let path = user.path().join("config.yaml");
+    let policy = managed.path().join("config.yaml");
+    let broken = "model: [broken";
+    std::fs::write(&path, broken).unwrap();
+    let plain = persist_model_selection(&path, "other:second");
+    set_test_env("HERMES_MANAGED_DIR", managed.path());
+    let mut blocked = Vec::new();
+    for text in ["model: pinned:forced", "model: {provider: pinned}", broken] {
+        std::fs::write(&policy, text).unwrap();
+        blocked.push(persist_model_selection(&path, "other:second"));
+    }
+    clear_managed_scope_test_env();
+
+    assert!(matches!(plain, Err(ConfigError::ParseError(_))));
+    for result in blocked {
+        assert!(matches!(result, Err(ConfigError::ValidationError(_))));
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap(), broken);
+}
+
+#[test]
+fn model_edit_obeys_managed_provider_and_refuses_locked_or_broken_layers() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let user = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let path = user.path().join("config.yaml");
+    let policy = managed.path().join("config.yaml");
+    std::fs::write(&path, "model: old:first\n").unwrap();
+    std::fs::write(&policy, "model: {provider: pinned}\n").unwrap();
+    set_test_env("HERMES_MANAGED_DIR", managed.path());
+
+    let wrong = persist_model_selection(&path, "other:second");
+    let unchanged = std::fs::read_to_string(&path).unwrap();
+    let allowed = persist_model_selection(&path, "second");
+    let expected = std::fs::read_to_string(&path).unwrap();
+    let mut blocked = Vec::new();
+    for text in [
+        "model: pinned:forced\n",
+        "model: [broken",
+        "model: {provider: pinned}\n",
+    ] {
+        std::fs::write(&policy, text).unwrap();
+        if text.contains("provider: pinned") {
+            set_test_env("HERMES_IGNORE_USER_CONFIG", "1");
+        }
+        blocked.push(persist_model_selection(&path, "pinned:third"));
+    }
+    clear_managed_scope_test_env();
+
+    assert!(wrong.is_err());
+    assert_eq!(unchanged, "model: old:first\n");
+    allowed.unwrap();
+    assert!(expected.contains("pinned:second"));
+    assert!(blocked.iter().all(Result::is_err));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), expected);
+}
+
+#[test]
 fn set_user_config_value_preserves_list_siblings_for_indexed_paths() {
     use tempfile::tempdir;
 
@@ -44,6 +154,38 @@ custom_providers:
 }
 
 #[test]
+fn config_set_cannot_move_a_saved_credential_to_another_destination() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    let office =
+        "llm_providers: {office: {base_url: 'https://old.invalid', api_key: synthetic-old}}\n";
+    for (raw, key, value) in [
+        (office, "llm.office.base_url", "https://new.invalid"),
+        (
+            "model: {default: first, provider: office, api_key: synthetic-old}\n",
+            "model.provider",
+            "other",
+        ),
+    ] {
+        std::fs::write(&path, raw).unwrap();
+        let err = set_user_config_value(home.path(), key, value).unwrap_err();
+        assert!(matches!(err, ConfigError::ValidationError(_)), "{key}");
+        assert!(!err.to_string().contains("synthetic-old"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    }
+    // A new key at the same endpoint, or an endpoint without a key, is saved.
+    std::fs::write(&path, office).unwrap();
+    set_user_config_value(home.path(), "llm.office.api_key", "synthetic-new").unwrap();
+    std::fs::write(&path, "llm_providers: {office: {base_url: 'https://old.invalid'}}\n").unwrap();
+    set_user_config_value(home.path(), "llm.office.base_url", "https://new.invalid").unwrap();
+    let saved = load_user_config_file(&path).unwrap();
+    assert_eq!(
+        saved.llm_providers["office"].base_url.as_deref(),
+        Some("https://new.invalid")
+    );
+}
+
+#[test]
 fn config_set_replaces_incompatible_containers_and_keeps_other_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
@@ -67,6 +209,70 @@ fn config_set_replaces_incompatible_containers_and_keeps_other_keys() {
 }
 
 #[test]
+fn config_writers_refuse_to_replace_an_unreadable_or_non_mapping_document() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    std::fs::write(&path, "max_turns: 17\n").unwrap();
+    let stale = load_user_config_file(&path).unwrap();
+    for document in [
+        "display",
+        "false",
+        "12",
+        "[]",
+        "- future: preserve\n",
+        "display: [incomplete\n",
+        "max_turns: 1\nmax_turns: 2\n",
+        "? [a, b]\n: 3\n",
+        "future: {0x10: first, '16': second}\n",
+        "future: {16: first, '16': second}\n",
+        "future: {false: first, 'false': second}\n",
+        "future: {null: first, 'null': second}\n",
+        "future: {1.5: first, '1.5': second}\n",
+        "future: [{'4': earlier, 4: later}]\n",
+        "future: {1: first, '1': first}\n",
+    ] {
+        std::fs::write(&path, document).unwrap();
+        assert!(
+            set_user_config_value(home.path(), "max_turns", "32").is_err(),
+            "{document}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), document.as_bytes());
+        assert!(save_config_yaml(&path, &stale).is_err(), "{document}");
+        assert_eq!(std::fs::read(&path).unwrap(), document.as_bytes());
+    }
+}
+
+#[test]
+fn config_set_accepts_an_empty_document_and_keeps_raw_references() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    for document in ["# new profile\n", "null\n", "---\n"] {
+        std::fs::write(&path, document).unwrap();
+        set_user_config_value(home.path(), "max_turns", "32").unwrap();
+        assert_eq!(load_user_config_file(&path).unwrap().max_turns, 32);
+    }
+    std::fs::write(&path, "future:\n  root: ${HOME}\n").unwrap();
+    set_user_config_value(home.path(), "max_turns", "32").unwrap();
+    let yaml = std::fs::read_to_string(path).unwrap();
+    assert!(yaml.contains("root: ${HOME}"));
+}
+
+#[test]
+fn config_set_keeps_keys_that_yaml_can_round_trip() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    std::fs::write(&path, "future: {null: kept, 1.5: fraction}\n").unwrap();
+    set_user_config_value(home.path(), "max_turns", "32").unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    let value: serde_json::Value = serde_yaml::from_str(&text).unwrap();
+    assert_eq!(
+        value["future"],
+        serde_json::json!({"null": "kept", "1.5": "fraction"})
+    );
+    assert_eq!(value["max_turns"], 32);
+}
+
+#[test]
 fn config_set_handles_blank_files_and_preserves_bytes_on_validation_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.yaml");
@@ -81,6 +287,12 @@ fn config_set_handles_blank_files_and_preserves_bytes_on_validation_error() {
     assert!(
         matches!(blank, ConfigError::ValidationError(message) if message.contains("must not be empty"))
     );
+    for dotted in [".", ".."] {
+        let err = set_user_config_value(dir.path(), dotted, "1").unwrap_err();
+        assert!(
+            matches!(err, ConfigError::ValidationError(message) if message.contains("must not be empty"))
+        );
+    }
     let invalid = set_user_config_value(dir.path(), "max_turns", "-2").unwrap_err();
     assert!(matches!(invalid, ConfigError::ParseError(message) if message.contains("u32")));
     assert_eq!(std::fs::read(&path).unwrap(), before);

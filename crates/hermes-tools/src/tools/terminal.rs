@@ -43,32 +43,10 @@ fn non_local_terminal_cwd_from_env() -> Option<String> {
 }
 
 fn has_unquoted_trailing_background_operator(command: &str) -> bool {
-    let mut idx = command.len();
-    while idx > 0 {
-        let Some((prev, ch)) = command[..idx].char_indices().next_back() else {
-            return false;
-        };
-        if !ch.is_whitespace() {
-            idx = prev;
-            break;
-        }
-        idx = prev;
-    }
-    if !command[idx..].starts_with('&') {
+    let Some(before) = command.trim_end().strip_suffix('&') else {
         return false;
-    }
-    let mut slash_count = 0usize;
-    let mut pos = idx;
-    while pos > 0 {
-        let Some((prev, ch)) = command[..pos].char_indices().next_back() else {
-            break;
-        };
-        if ch != '\\' {
-            break;
-        }
-        slash_count += 1;
-        pos = prev;
-    }
+    };
+    let slash_count = before.chars().rev().take_while(|&ch| ch == '\\').count();
     slash_count.is_multiple_of(2)
 }
 
@@ -170,6 +148,18 @@ impl TerminalHandler {
         self
     }
 
+    /// Bind an explicit centralised execution authority (V1-1B) to command approval.
+    pub fn with_authority(mut self, authority: hermes_core::authority::ExecutionAuthority) -> Self {
+        self.approval = self.approval.with_authority(authority);
+        self
+    }
+
+    /// Attach a fail-closed authority decision sink (V1-1B / C2C-3) to command approval.
+    pub fn with_decision_sink(mut self, sink: hermes_core::authority::SharedDecisionSink) -> Self {
+        self.approval = self.approval.with_decision_sink(sink);
+        self
+    }
+
     /// Use the caller's working directory when the tool call omits `workdir`.
     pub fn with_session_workdir(mut self, workdir: String) -> Self {
         self.session_workdir = Some(workdir);
@@ -237,18 +227,45 @@ impl ToolHandler for TerminalHandler {
             }
         }
 
-        let decision = if let Some(binding) = &self.gateway_approval {
-            binding
+        let (decision, evaluated_authority) = if let Some(binding) = &self.gateway_approval {
+            let session_yolo = crate::approval::is_session_yolo_enabled(&binding.session_key);
+            let authority = self
+                .approval
+                .resolve_execution_authority(session_yolo, true);
+            let decision = binding
                 .generation
                 .while_current(|| {
-                    self.approval
-                        .check_gateway_approval(command, &binding.session_key)
+                    self.approval.check_approval_with_authority(
+                        command,
+                        "local",
+                        session_yolo,
+                        std::env::var("SUDO_PASSWORD")
+                            .map(|v| !v.trim().is_empty())
+                            .unwrap_or(false),
+                        &authority,
+                    )
                 })
                 .ok_or_else(|| {
                     ToolError::ExecutionFailed("The gateway conversation has ended.".into())
-                })?
+                })?;
+            (decision, authority)
         } else {
-            self.approval.check_approval_from_env(command, "local")
+            let session_yolo = std::env::var("HERMES_SESSION_KEY")
+                .ok()
+                .is_some_and(|k| crate::approval::is_session_yolo_enabled(&k));
+            let authority = self
+                .approval
+                .resolve_execution_authority(session_yolo, false);
+            let decision = self.approval.check_approval_with_authority(
+                command,
+                "local",
+                crate::approval::local_yolo_requested(session_yolo, &authority),
+                std::env::var("SUDO_PASSWORD")
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false),
+                &authority,
+            );
+            (decision, authority)
         };
         match decision {
             ApprovalDecision::Denied => {
@@ -261,6 +278,9 @@ impl ToolHandler for TerminalHandler {
                 if let Some(binding) = &self.gateway_approval {
                     crate::gateway_approval::authorise(binding, command, &params)
                         .await
+                        .map_err(ToolError::ExecutionFailed)?;
+                    self.approval
+                        .record_confirmed_execution(&evaluated_authority)
                         .map_err(ToolError::ExecutionFailed)?;
                 } else {
                     tracing::warn!(
@@ -313,7 +333,7 @@ impl ToolHandler for TerminalHandler {
             .await
         {
             Ok(output) => {
-                let rendered = format_command_output(&output);
+                let raw_rendered = format_command_output(&output);
                 if !background && terminal_verification_recording_enabled() {
                     let session_id = params
                         .get("session_id")
@@ -325,10 +345,10 @@ impl ToolHandler for TerminalHandler {
                         workdir.map(Path::new),
                         session_id.as_deref(),
                         output.exit_code,
-                        &rendered,
+                        &raw_rendered,
                     );
                 }
-                Ok(rendered)
+                Ok(format_command_output_for_command(command, &output))
             }
             Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
         }
@@ -399,7 +419,45 @@ impl ToolHandler for TerminalHandler {
     }
 }
 
-/// Format command output for display.
+/// Format command output for display with B4.1 presentation normalization.
+/// Preserves ANSI stripping, secret redaction, stdout/stderr provenance, and exit code,
+/// while skipping normalization when `command` already invokes `rtk`.
+fn format_command_output_for_command(command: &str, output: &CommandOutput) -> String {
+    let already_compressed =
+        crate::tools::terminal_normalizer::is_already_compressed_command(command);
+    let mut result = String::new();
+    if !output.stdout.is_empty() {
+        let clean = redact_terminal_output_text(&strip_ansi(&output.stdout));
+        result.push_str(
+            &crate::tools::terminal_normalizer::normalize_terminal_stream(
+                &clean,
+                output.exit_code,
+                already_compressed,
+            ),
+        );
+    }
+    if !output.stderr.is_empty() {
+        if !result.is_empty() {
+            result.push_str("\n--- STDERR ---\n");
+        }
+        let clean = redact_terminal_output_text(&strip_ansi(&output.stderr));
+        result.push_str(
+            &crate::tools::terminal_normalizer::normalize_terminal_stream(
+                &clean,
+                output.exit_code,
+                already_compressed,
+            ),
+        );
+    }
+    if output.exit_code != 0 {
+        result.push_str(&format!("\n[exit code: {}]", output.exit_code));
+    } else if result.is_empty() {
+        result = format!("[exit code: {}]", output.exit_code);
+    }
+    result
+}
+
+/// Format command output for display (raw redacted form, used for verification evidence).
 fn format_command_output(output: &CommandOutput) -> String {
     let mut result = String::new();
     if !output.stdout.is_empty() {
@@ -793,7 +851,7 @@ impl ToolHandler for ProcessHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::approval::TEST_ENV_LOCK;
+    use crate::test_env::lock_env;
     use hermes_core::AgentError;
 
     struct EnvGuard {
@@ -1008,7 +1066,7 @@ mod tests {
         ) -> Result<CommandOutput, AgentError> {
             self.calls
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .expect("recording calls lock")
                 .push(workdir.map(ToString::to_string));
             Ok(CommandOutput {
                 exit_code: 0,
@@ -1056,7 +1114,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_execute() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1067,7 +1125,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_records_verification_evidence_when_enabled_in_tests() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         let tmp = tempfile::tempdir().unwrap();
@@ -1107,7 +1165,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_surfaces_backend_stdout_as_user_visible_output() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1120,7 +1178,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_uses_registered_task_cwd_when_workdir_omitted() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _terminal_env = EnvGuard::set("TERMINAL_ENV", "ssh");
         let _terminal_cwd = EnvGuard::set("TERMINAL_CWD", "/remote/env");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
@@ -1144,7 +1202,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn terminal_reports_the_fallback_for_a_deleted_session_directory() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1182,7 +1240,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_uses_non_local_terminal_cwd_without_host_validation() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _terminal_env = EnvGuard::set("TERMINAL_ENV", "ssh");
         let _terminal_cwd = EnvGuard::set("TERMINAL_CWD", "/remote/worktree");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
@@ -1200,7 +1258,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_does_not_apply_terminal_cwd_for_local_backend() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _terminal_env = EnvGuard::set("TERMINAL_ENV", "local");
         let _terminal_cwd = EnvGuard::set("TERMINAL_CWD", "/host/worktree");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
@@ -1218,7 +1276,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_task_cwds_are_isolated_by_task_id() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _terminal_env = EnvGuard::set("TERMINAL_ENV", "local");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
@@ -1254,7 +1312,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_explicit_workdir_wins_over_task_cwd() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _terminal_env = EnvGuard::set("TERMINAL_ENV", "ssh");
         let _terminal_cwd = EnvGuard::set("TERMINAL_CWD", "/remote/worktree");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
@@ -1278,7 +1336,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_rejects_foreground_timeout_above_cap() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _max = EnvGuard::remove("TERMINAL_MAX_FOREGROUND_TIMEOUT");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
@@ -1295,7 +1353,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_allows_background_timeout_above_cap() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _max = EnvGuard::remove("TERMINAL_MAX_FOREGROUND_TIMEOUT");
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
@@ -1313,7 +1371,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_rejects_shell_background_wrappers_in_foreground() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1340,7 +1398,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_rejects_long_lived_server_foreground() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1354,7 +1412,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_allows_help_variant_for_server_command() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1366,7 +1424,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_execute_with_stdin_data() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1378,7 +1436,7 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_denies_confirmation_without_consent() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
@@ -1393,11 +1451,17 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_yolo_bypasses_recoverable_confirmation() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::set("HERMES_YOLO_MODE", "1");
+        let _interactive = EnvGuard::remove("HERMES_INTERACTIVE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         let handler = TerminalHandler::new(std::sync::Arc::new(MockBackend));
+        let err = block_on(handler.execute(json!({"command": "rm -rf /tmp/hermes-safe-test"})))
+            .unwrap_err();
+        assert!(err.to_string().contains("Silence is not consent"));
+
+        let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
         let result =
             block_on(handler.execute(json!({"command": "rm -rf /tmp/hermes-safe-test"}))).unwrap();
         assert!(result.contains("rm -rf /tmp/hermes-safe-test"));
@@ -1405,8 +1469,9 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_yolo_does_not_bypass_hardline() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::set("HERMES_YOLO_MODE", "1");
+        let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         let handler = TerminalHandler::new(std::sync::Arc::new(MockBackend));
@@ -1416,8 +1481,9 @@ mod tests {
 
     #[test]
     fn test_terminal_handler_session_yolo_bypasses_recoverable_confirmation() {
-        let _lock = TEST_ENV_LOCK.lock().unwrap();
+        let _lock = lock_env();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
+        let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
         let _session = EnvGuard::set("HERMES_SESSION_KEY", "terminal-session-yolo");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         crate::approval::clear_session("terminal-session-yolo");
@@ -1603,7 +1669,7 @@ mod tests {
 
     #[test]
     fn terminal_handler_nonzero_exit_code_is_output_not_tool_failure() {
-        let _env_lock = TEST_ENV_LOCK.lock().expect("test env lock");
+        let _env_lock = lock_env();
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         let handler = TerminalHandler::new(Arc::new(NonzeroExitBackend));
 
@@ -1613,5 +1679,96 @@ mod tests {
         assert!(rendered.contains("stdout from false"));
         assert!(rendered.contains("stderr from false"));
         assert!(rendered.contains("[exit code: 7]"));
+    }
+
+    #[test]
+    fn format_command_output_for_command_normalizes_and_skips_rtk_double_compression() {
+        let long_out = (1..=80)
+            .map(|i| format!("step {i} completed ok"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let output = CommandOutput {
+            exit_code: 0,
+            stdout: long_out.clone(),
+            stderr: "minor stderr\n".to_string(),
+        };
+        let norm = format_command_output_for_command("cargo build", &output);
+        assert!(norm.contains("showing 5 head, 10 tail"));
+        assert!(norm.contains("\n--- STDERR ---\nminor stderr\n"));
+
+        let bypass = format_command_output_for_command("rtk cargo build", &output);
+        assert_eq!(
+            bypass,
+            format!("{long_out}\n--- STDERR ---\nminor stderr\n")
+        );
+
+        let empty_ok = CommandOutput {
+            exit_code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        assert_eq!(
+            format_command_output_for_command("true", &empty_ok),
+            "[exit code: 0]"
+        );
+    }
+
+    #[test]
+    fn edge_cases_for_bg_operator_task_cwd_coercion_env_guard_and_mock_backends() {
+        assert!(!has_unquoted_trailing_background_operator("echo hi \\&"));
+        assert!(has_unquoted_trailing_background_operator("echo hi \\\\&"));
+
+        let handler = TerminalHandler::new(Arc::new(MockBackend));
+        handler.set_task_cwd("  ", "/tmp");
+        handler.set_task_cwd("t1", "  ");
+        assert!(handler.task_cwd("  ").is_none());
+
+        assert_eq!(
+            coerce_string_param(&json!({"k": true}), "k").as_deref(),
+            Some("true")
+        );
+        assert_eq!(
+            coerce_string_param(&json!({"k": [1, 2]}), "k").as_deref(),
+            Some("[1,2]")
+        );
+
+        block_on(async {
+            assert!(matches!(
+                handler.execute(json!({})).await,
+                Err(ToolError::InvalidParams(_))
+            ));
+            let out = handler
+                .execute(json!({"command": "echo ok", "pty": true}))
+                .await
+                .unwrap();
+            assert!(out.contains("echo ok"));
+
+            let rec = RecordingBackend::default();
+            let backends: [&dyn TerminalBackend; 3] = [&MockBackend, &NonzeroExitBackend, &rec];
+            for backend in backends {
+                let _ = backend
+                    .execute_command("echo hi", None, None, false, false)
+                    .await
+                    .unwrap();
+                assert_eq!(backend.read_file("a", None, None).await.unwrap(), "");
+                backend.write_file("a", "b").await.unwrap();
+                assert!(backend.file_exists("a").await.unwrap());
+            }
+        });
+
+        let _lock = lock_env();
+        let _outer = EnvGuard::set("HERMES_TERMINAL_TEST_VAR", "one");
+        {
+            let _inner = EnvGuard::set("HERMES_TERMINAL_TEST_VAR", "two");
+            assert_eq!(
+                std::env::var("HERMES_TERMINAL_TEST_VAR").as_deref(),
+                Ok("two")
+            );
+        }
+        assert_eq!(
+            std::env::var("HERMES_TERMINAL_TEST_VAR").as_deref(),
+            Ok("one")
+        );
     }
 }

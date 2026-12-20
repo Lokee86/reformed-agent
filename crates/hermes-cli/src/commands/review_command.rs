@@ -364,4 +364,40 @@ mod tests {
             "{task}"
         );
     }
+
+    #[tokio::test]
+    async fn handle_review_command_handles_empty_and_non_empty_history() {
+        use clap::Parser;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let cli = crate::cli::Cli::try_parse_from([
+            "hermes",
+            "-C",
+            &cfg.display().to_string(),
+            "--ignore-user-config",
+            "--ignore-rules",
+        ])
+        .unwrap();
+        let mut app = App::new(cli).await.unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(tx.into()));
+
+        let _env = crate::test_env_lock::lock_async().await;
+        let prev_home = std::env::var_os("HERMES_HOME");
+        std::env::set_var("HERMES_HOME", dir.path());
+
+        assert!(matches!(
+            handle_review_command(&mut app, &[]),
+            Ok(CommandResult::Handled)
+        ));
+        app.messages
+            .push(message(MessageRole::User, "Please check PR #1"));
+        assert!(matches!(
+            handle_review_command(&mut app, &["focus", "on", "tests"]),
+            Ok(CommandResult::Handled)
+        ));
+
+        crate::test_env_lock::restore_var("HERMES_HOME", prev_home);
+    }
 }

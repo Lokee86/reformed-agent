@@ -23,77 +23,40 @@ use serde_json::Value;
 /// 5. `message.reasoning` — nested inside a `message` object
 ///
 /// Returns `None` if no reasoning content is found.
-pub fn parse_reasoning(response: &Value) -> Option<String> {
-    // Check top-level reasoning_content
-    if let Some(s) = response.get("reasoning_content").and_then(|v| v.as_str()) {
-        if !s.is_empty() {
-            return Some(s.to_string());
+fn extract_reasoning_from_obj(obj: &Value) -> Option<String> {
+    for key in ["reasoning_content", "reasoning"] {
+        if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+            if !s.is_empty() {
+                return Some(s.to_string());
+            }
         }
     }
-
-    // Check top-level reasoning
-    if let Some(s) = response.get("reasoning").and_then(|v| v.as_str()) {
-        if !s.is_empty() {
-            return Some(s.to_string());
-        }
-    }
-
-    // Check top-level reasoning_details array
-    if let Some(details) = response.get("reasoning_details").and_then(|v| v.as_array()) {
+    if let Some(details) = obj.get("reasoning_details").and_then(|v| v.as_array()) {
         let text = extract_reasoning_details(details);
         if !text.is_empty() {
             return Some(text);
         }
     }
+    None
+}
 
-    // Check nested inside message object
+pub fn parse_reasoning(response: &Value) -> Option<String> {
+    if let Some(text) = extract_reasoning_from_obj(response) {
+        return Some(text);
+    }
     if let Some(message) = response.get("message") {
-        if let Some(s) = message.get("reasoning_content").and_then(|v| v.as_str()) {
-            if !s.is_empty() {
-                return Some(s.to_string());
-            }
-        }
-
-        if let Some(s) = message.get("reasoning").and_then(|v| v.as_str()) {
-            if !s.is_empty() {
-                return Some(s.to_string());
-            }
-        }
-
-        if let Some(details) = message.get("reasoning_details").and_then(|v| v.as_array()) {
-            let text = extract_reasoning_details(details);
-            if !text.is_empty() {
-                return Some(text);
-            }
+        if let Some(text) = extract_reasoning_from_obj(message) {
+            return Some(text);
         }
     }
-
-    // Check choices[0].message for OpenAI-style responses
-    if let Some(choices) = response.get("choices").and_then(|v| v.as_array()) {
-        if let Some(choice) = choices.first() {
-            if let Some(message) = choice.get("message") {
-                if let Some(s) = message.get("reasoning_content").and_then(|v| v.as_str()) {
-                    if !s.is_empty() {
-                        return Some(s.to_string());
-                    }
-                }
-
-                if let Some(s) = message.get("reasoning").and_then(|v| v.as_str()) {
-                    if !s.is_empty() {
-                        return Some(s.to_string());
-                    }
-                }
-
-                if let Some(details) = message.get("reasoning_details").and_then(|v| v.as_array()) {
-                    let text = extract_reasoning_details(details);
-                    if !text.is_empty() {
-                        return Some(text);
-                    }
-                }
-            }
-        }
+    if let Some(message) = response
+        .get("choices")
+        .and_then(|v| v.as_array())
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))
+    {
+        return extract_reasoning_from_obj(message);
     }
-
     None
 }
 
@@ -272,5 +235,11 @@ mod tests {
         });
         let reasoning = parse_reasoning(&response).unwrap();
         assert_eq!(reasoning, "Primary");
+
+        let empty_nested = json!({
+            "message": { "reasoning_details": [{ "text": "" }] },
+            "choices": [{ "message": { "reasoning_details": [{ "text": "" }] } }]
+        });
+        assert!(parse_reasoning(&empty_nested).is_none());
     }
 }

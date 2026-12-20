@@ -169,25 +169,7 @@ fn errors_keep_their_category_and_original_message() {
     }
 }
 
-pub(crate) fn run_exact_test_in_child(
-    test: &str,
-    configure: impl FnOnce(&mut std::process::Command),
-) {
-    let (_, test_name) = test.split_once("::").unwrap();
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command.arg("--exact").arg(test_name).arg("--nocapture");
-    configure(&mut command);
-    let output = command.output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success()
-            && stdout
-                .lines()
-                .any(|line| line.starts_with("test result: ok. 1 passed;")),
-        "isolated test {test} failed or did not run:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
+use super::run_exact_test_in_child;
 
 #[test]
 fn store_path_uses_explicit_then_environment_then_temporary_home() {
@@ -393,6 +375,8 @@ async fn summarizer_collects_metrics_and_targets_and_renders_markdown() {
          ## Key Decisions\n- None\n\n## Action Items\n- None\n\n\
          ## Risks\n- None\n\nConfidence: unknown"
     );
+    payload.confidence_notes = None;
+    assert!(render_summary_markdown(&payload).ends_with("Confidence: unknown"));
 
     let text = "é".repeat(18_001);
     assert_eq!(
@@ -550,7 +534,9 @@ impl TeamsGraphBackend for TranscriptFixture {
         &self,
         _: &TeamsMeetingRef,
     ) -> TeamsPipelineResult<Vec<MeetingArtifact>> {
-        panic!("the fixture must not request a recording fallback")
+        Err(TeamsPipelineError::Config(
+            "the fixture must not request a recording fallback".into(),
+        ))
     }
 
     async fn download_recording_artifact(
@@ -558,7 +544,9 @@ impl TeamsGraphBackend for TranscriptFixture {
         _: &TeamsMeetingRef,
         _: &MeetingArtifact,
     ) -> TeamsPipelineResult<Vec<u8>> {
-        panic!("the fixture must not download recordings")
+        Err(TeamsPipelineError::Config(
+            "the fixture must not download recordings".into(),
+        ))
     }
 
     async fn enrich_meeting_with_call_record(
@@ -765,4 +753,45 @@ async fn missing_transcripts_schedule_retries_without_downloading_recordings() {
         assert_eq!(stored["status"], "retry_scheduled");
         assert_eq!(stored["error_info"]["message"], expected);
     }
+}
+
+#[tokio::test]
+async fn teams_pipeline_helper_edge_cases_are_covered() {
+    let err = TeamsPipelineError::from(ToolError::ExecutionFailed("boom".into()));
+    assert!(matches!(err, TeamsPipelineError::Retryable(_)));
+
+    assert_eq!(strip_empty_object_keys(json!(42)), json!(42));
+    assert_eq!(extract_stt_transcript(&json!({"transcript": "hi"})), "hi");
+    assert!(parse_summary_json("}{").is_err());
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = TeamsPipelineStore::new(dir.path().join("store.json")).unwrap();
+    let non_obj = store
+        .upsert_subscription("sub-non-obj", Value::Null)
+        .unwrap();
+    assert_eq!(non_obj["subscription_id"], "sub-non-obj");
+
+    let synced = sync_graph_subscription_record(
+        &store,
+        json!({
+            "id": "sub-existing-status",
+            "resource": "/communications/onlineMeetings",
+            "changeType": "created",
+            "notificationUrl": "https://example.invalid/hook",
+            "expirationDateTime": "2030-01-01T00:00:00Z",
+            "status": "active"
+        }),
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(synced["status"], "active");
+
+    let fixture = TranscriptFixture::Missing;
+    let meeting = meeting_ref("meeting-42");
+    assert!(fixture.list_recording_artifacts(&meeting).await.is_err());
+    assert!(fixture
+        .download_recording_artifact(&meeting, &artifact("recording", "r1", json!({})))
+        .await
+        .is_err());
 }

@@ -513,3 +513,20 @@ fn copilot_catalog_requires_a_recognised_https_origin() {
         assert!(CopilotCatalog::for_base_url(base).is_some(), "{base}");
     }
 }
+
+#[tokio::test]
+async fn copilot_catalog_ignores_malformed_json_shapes() {
+    for body in [json!({"data": "not-an-array"}), json!("not-an-object")] {
+        let server = MockServer::start().await;
+        mock_chat(&server).await;
+        mock_models(&server, ResponseTemplate::new(200).set_body_json(body)).await;
+        one_shot(
+            &provider(&server),
+            Some("custom-model"),
+            &json!({"reasoning_effort": "high"}),
+        )
+        .await;
+        let chats = chat_requests(&server, 1).await;
+        assert_eq!(chats[0]["reasoning_effort"], "high");
+    }
+}

@@ -27,9 +27,13 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "alibaba-coding-plan",
     "arcee",
     "azure-foundry",
+    "bf16",
+    "coreweave",
     "deepinfra",
     "fireworks",
     "upstage",
+    "reka",
+    "together",
     "bedrock",
     "deepseek",
     "huggingface",
@@ -74,7 +78,6 @@ pub const MODELS_DEV_MERGED_PROVIDERS: &[&str] = &[
     "kilocode",
     "fireworks",
     "mistral",
-    "togetherai",
     "cohere",
     "perplexity",
     "groq",
@@ -109,6 +112,9 @@ pub const PROVIDER_ALIASES: &[(&str, &[&str])] = &[
     ("deepinfra", &["deep-infra", "deepinfra-ai"]),
     ("fireworks", &["fireworks-ai", "fw"]),
     ("upstage", &["solar"]),
+    ("together", &["together-ai", "togetherai"]),
+    ("reka", &["reka-ai"]),
+    ("bf16", &["bf16.ai", "bf16-ai"]),
 ];
 
 /// The canonical id of a lowercase alias listed in `PROVIDER_ALIASES`.
@@ -174,6 +180,58 @@ pub fn canonical_provider_id(provider: &str) -> String {
         }
         "tabby-api" | "tabby_api" | "exllama" | "exllamav2" => "tabbyapi".to_string(),
         _ => provider_for_alias(&normalized).map_or(normalized, str::to_string),
+    }
+}
+
+/// Whether `provider` names a built-in provider or one of its known aliases.
+pub fn is_known_provider(provider: &str) -> bool {
+    let trimmed = provider.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let canonical = canonical_provider_id(trimmed);
+    KNOWN_PROVIDERS
+        .iter()
+        .chain(MODELS_DEV_MERGED_PROVIDERS.iter())
+        .any(|known| known.eq_ignore_ascii_case(&canonical))
+}
+
+/// Whether `prefix` resolves to a known provider, one of `configured_providers`,
+/// or `explicit_provider`.
+pub fn is_provider_prefix<S: AsRef<str>>(
+    prefix: &str,
+    configured_providers: &[S],
+    explicit_provider: Option<&str>,
+) -> bool {
+    let trimmed = prefix.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if is_known_provider(trimmed) {
+        return true;
+    }
+    if explicit_provider.is_some_and(|explicit| trimmed.eq_ignore_ascii_case(explicit.trim())) {
+        return true;
+    }
+    configured_providers
+        .iter()
+        .any(|candidate| trimmed.eq_ignore_ascii_case(candidate.as_ref().trim()))
+}
+
+/// Split `spec` into `(provider, model)` only when the substring before the
+/// first `:` identifies a known, configured, or explicit provider.
+pub fn split_qualified_provider_model<'a, S: AsRef<str>>(
+    spec: &'a str,
+    configured_providers: &[S],
+    explicit_provider: Option<&str>,
+) -> Option<(&'a str, &'a str)> {
+    let trimmed = spec.trim();
+    let (left, right) = trimmed.split_once(':')?;
+    let left = left.trim();
+    if is_provider_prefix(left, configured_providers, explicit_provider) {
+        Some((left, right.trim()))
+    } else {
+        None
     }
 }
 
@@ -245,6 +303,10 @@ pub fn provider_api_key_env_vars(configured: &str, canonical: &str) -> &'static 
         "deepinfra" => &["DEEPINFRA_API_KEY"],
         "fireworks" => &["FIREWORKS_API_KEY"],
         "upstage" => &["UPSTAGE_API_KEY"],
+        "coreweave" => &["COREWEAVE_API_KEY"],
+        "together" => &["TOGETHER_API_KEY"],
+        "reka" => &["REKA_API_KEY"],
+        "bf16" => &["BF16_API_KEY"],
         "deepseek" => &["DEEPSEEK_API_KEY"],
         "huggingface" => &["HF_TOKEN"],
         "gmi" => &["GMI_API_KEY"],
@@ -303,6 +365,39 @@ mod tests {
         }
         assert_eq!(provider_for_alias("deepinfra"), None);
         assert!(provider_aliases("openai").is_empty());
+    }
+
+    #[test]
+    fn catalogue_plugin_providers_are_known_with_their_keys() {
+        for (configured, canonical, key) in [
+            ("coreweave", "coreweave", "COREWEAVE_API_KEY"),
+            ("together", "together", "TOGETHER_API_KEY"),
+            ("together-ai", "together", "TOGETHER_API_KEY"),
+            ("togetherai", "together", "TOGETHER_API_KEY"),
+            ("reka", "reka", "REKA_API_KEY"),
+            ("reka-ai", "reka", "REKA_API_KEY"),
+            ("bf16", "bf16", "BF16_API_KEY"),
+            ("bf16.ai", "bf16", "BF16_API_KEY"),
+            ("bf16-ai", "bf16", "BF16_API_KEY"),
+        ] {
+            assert_eq!(canonical_provider_id(configured), canonical, "{configured}");
+            assert_eq!(
+                super::provider_api_key_env_vars(configured, canonical),
+                &[key],
+                "{configured}"
+            );
+            assert!(known_providers().contains(&canonical), "{canonical}");
+        }
+        // Their pickers list each provider's own catalogue, not models.dev's.
+        for provider in ["coreweave", "togetherai", "reka", "bf16.ai"] {
+            let capability = provider_capability_for(provider).expect("capability");
+            assert!(!capability.models_dev_merged, "{provider}");
+        }
+        assert_eq!(
+            provider_capability_for("togetherai").unwrap().id,
+            "together"
+        );
+        assert_eq!(provider_capability_for("bf16.ai").unwrap().id, "bf16");
     }
 
     #[test]
@@ -382,18 +477,13 @@ mod tests {
 
     #[test]
     fn provider_capability_registry_marks_models_dev_merged_providers() {
-        let mut missing = Vec::new();
         for provider in MODELS_DEV_MERGED_PROVIDERS {
             let cap = provider_capability_for(provider).expect("capability");
-            if !cap.models_dev_merged {
-                missing.push(provider.to_string());
-            }
+            assert!(
+                cap.models_dev_merged,
+                "models.dev merged provider missing capability bit: {provider}"
+            );
         }
-        assert!(
-            missing.is_empty(),
-            "models.dev merged providers missing capability bit: {:?}",
-            missing
-        );
     }
 
     #[test]
@@ -501,13 +591,11 @@ mod tests {
             }
             assert!(
                 path.join("__init__.py").exists(),
-                "{} missing __init__.py",
-                path.display()
+                "{path:?} missing __init__.py"
             );
             assert!(
                 path.join("plugin.yaml").exists(),
-                "{} missing plugin.yaml",
-                path.display()
+                "{path:?} missing plugin.yaml"
             );
             plugin_dirs.push(
                 path.file_name()
@@ -516,10 +604,10 @@ mod tests {
                     .to_string(),
             );
         }
+        let plugin_count = plugin_dirs.len();
         assert!(
-            plugin_dirs.len() >= 28,
-            "expected at least 28 bundled provider plugins, got {}",
-            plugin_dirs.len()
+            plugin_count >= 28,
+            "expected at least 28 bundled provider plugins, got {plugin_count}"
         );
 
         let known: BTreeSet<String> = known_providers()
@@ -534,6 +622,74 @@ mod tests {
             missing.is_empty(),
             "bundled model-provider plugin dirs missing from Rust known_providers: {:?}",
             missing
+        );
+    }
+
+    #[test]
+    fn split_qualified_provider_model_preserves_colon_bearing_model_ids() {
+        let none: &[&str] = &[];
+        assert!(super::is_known_provider("bf16"));
+        assert!(super::is_known_provider("bf16.ai"));
+        assert!(super::is_known_provider("BF16-AI"));
+        assert!(super::is_known_provider("groq"));
+        assert!(!super::is_known_provider(""));
+        assert!(!super::is_known_provider("   "));
+        assert!(!super::is_known_provider("bf16/auto"));
+
+        assert!(!super::is_provider_prefix("", &[""], Some("")));
+        assert!(!super::is_provider_prefix("   ", &["   "], Some("   ")));
+        assert!(super::is_provider_prefix("bf16", none, None));
+        assert!(super::is_provider_prefix("bf16.ai", none, None));
+        assert!(super::is_provider_prefix(
+            " CUSTOM-GW ",
+            none,
+            Some(" custom-gw ")
+        ));
+        assert!(super::is_provider_prefix(
+            " CUSTOM-GW ",
+            &["other-gw", " custom-gw "],
+            None
+        ));
+        assert!(!super::is_provider_prefix(
+            "bf16/auto",
+            &["custom-gw", "  "],
+            Some("other-gw")
+        ));
+        assert!(!super::is_provider_prefix("unknown-gw", none, Some("  ")));
+
+        for model in [
+            "bf16/auto:fast",
+            "bf16/auto:coding",
+            "bf16/auto:reasoning",
+            "nvidia/nemotron-3.5-lightning:free",
+            ":gpt-4o",
+        ] {
+            assert_eq!(
+                super::split_qualified_provider_model(model, &["custom-gw"], Some("bf16")),
+                None,
+                "{model} must not be treated as provider-qualified"
+            );
+        }
+
+        assert_eq!(
+            super::split_qualified_provider_model("bf16:bf16/auto:fast", none, Some("bf16")),
+            Some(("bf16", "bf16/auto:fast"))
+        );
+        assert_eq!(
+            super::split_qualified_provider_model("bf16.ai:bf16/auto:coding", none, Some("bf16")),
+            Some(("bf16.ai", "bf16/auto:coding"))
+        );
+        assert_eq!(
+            super::split_qualified_provider_model("custom-gw:bf16/auto:fast", &["custom-gw"], None),
+            Some(("custom-gw", "bf16/auto:fast"))
+        );
+        assert_eq!(
+            super::split_qualified_provider_model(
+                "custom-gw:bf16/auto:fast",
+                none,
+                Some("custom-gw")
+            ),
+            Some(("custom-gw", "bf16/auto:fast"))
         );
     }
 }

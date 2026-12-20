@@ -2,38 +2,7 @@ use super::*;
 use reliquary_archive::{
     ProjectFileRef, ProjectRepositoryKind, ProjectRepositoryRef, ProjectRevisionRef,
 };
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Self {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".test-tmp")
-            .join(format!("git-history-{}-{suffix}", std::process::id()));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use std::{fs, path::Path, process::Command};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -80,7 +49,7 @@ fn initialize_repository(path: &Path) -> String {
 
 #[test]
 fn reads_exact_nested_project_file_at_historical_git_revision() {
-    let temp = TestDirectory::new();
+    let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo");
     fs::create_dir_all(&root).unwrap();
     let revision = initialize_repository(&root);
@@ -142,7 +111,7 @@ fn reads_exact_nested_project_file_at_historical_git_revision() {
 
 #[test]
 fn archive_project_reference_requires_git_authority_and_matching_identity() {
-    let temp = TestDirectory::new();
+    let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo");
     fs::create_dir_all(&root).unwrap();
     let revision = initialize_repository(&root);
@@ -162,6 +131,14 @@ fn archive_project_reference_requires_git_authority_and_matching_identity() {
         read_project_file_reference(&root, &reference)
             .unwrap_err()
             .contains("not backed by Git")
+    );
+    assert_eq!(
+        crate::read_lore_project_file(&root, &reference).unwrap_err(),
+        crate::NO_LORE
+    );
+    assert_eq!(
+        crate::checkpoint_lore_project(&root).unwrap_err(),
+        crate::NO_LORE
     );
 
     reference.revision.repository.kind = ProjectRepositoryKind::Git;
@@ -183,7 +160,7 @@ fn archive_project_reference_requires_git_authority_and_matching_identity() {
 
 #[test]
 fn rejects_missing_or_changed_repository_identity_without_assigning_one() {
-    let temp = TestDirectory::new();
+    let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo");
     fs::create_dir_all(&root).unwrap();
     let revision = initialize_repository(&root);
@@ -209,11 +186,40 @@ fn rejects_missing_or_changed_repository_identity_without_assigning_one() {
         .output()
         .unwrap();
     assert_eq!(config.status.code(), Some(1));
+    assert_eq!(
+        git_error("read repository ID", &config),
+        "read repository ID failed"
+    );
+    let missing = root.join("removed");
+    assert!(
+        local_repository_id(&missing)
+            .unwrap_err()
+            .contains("git config --local --get failed:")
+    );
+    git(&root, &["config", "--local", REPOSITORY_ID_KEY, " "]);
+    assert!(local_repository_id(&root).unwrap_err().contains("empty"));
+}
+
+#[test]
+fn historical_reads_require_a_project_and_an_exact_revision() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    let read = |revision: &str, path: &str| {
+        read_git_revision_file(&root, "git-test-owner", ".", revision, path, None).unwrap_err()
+    };
+    let path = "client/project/docs/history.bin";
+    assert!(read("HEAD", path).contains("does not exist"));
+    fs::create_dir_all(&root).unwrap();
+    let revision = initialize_repository(&root);
+    assert!(read("HEAD", path).contains("full object ID"));
+    assert!(read(&"0".repeat(40), path).contains("Git command failed"));
+    assert!(read(&revision, "/outside.txt").contains("not a normalized"));
+    assert!(read(&revision, "missing").contains("Git command failed"));
 }
 
 #[test]
 fn rejects_wrong_owner_bad_digest_and_paths_outside_nested_project() {
-    let temp = TestDirectory::new();
+    let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("repo");
     fs::create_dir_all(&root).unwrap();
     let revision = initialize_repository(&root);

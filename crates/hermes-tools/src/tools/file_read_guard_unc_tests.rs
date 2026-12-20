@@ -313,13 +313,27 @@ fn check_read_path_access_rejects_nt_and_remote_unc_before_mapping_and_maps_loop
         ("HERMES_HOME", Some(hermes_home.as_path())),
     ];
     crate::test_env::with_env(&unc_env, || {
-        let mapped_home =
-            check_read_path_access_for("~/notes.txt", true, true).expect("mapped unc home");
-        assert!(mapped_home.starts_with(r"C:\Users\me"), "{mapped_home}");
-        assert_eq!(
-            check_read_path_access_for("~/notes.txt", true, false).expect("unmapped non-win"),
-            "//localhost/C$/Users/me/notes.txt"
-        );
+        let mapped = check_read_path_access_for("~/notes.txt", true, true);
+        let unmapped = check_read_path_access_for("~/notes.txt", true, false);
+        #[cfg(windows)]
+        for result in [mapped, unmapped] {
+            // Native profile discovery refuses to enumerate even a loopback UNC home.
+            let err = result.unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("Cannot enumerate protected profiles"),
+                "{err}"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            let mapped_home = mapped.expect("mapped unc home");
+            assert!(mapped_home.starts_with(r"C:\Users\me"), "{mapped_home}");
+            assert_eq!(
+                unmapped.expect("unmapped non-win"),
+                "//localhost/C$/Users/me/notes.txt"
+            );
+        }
     });
 }
 
@@ -345,7 +359,7 @@ fn check_read_path_access_returns_expanded_local_and_tilde_paths() {
         );
         assert_eq!(
             check_read_path_access("sub/notes.txt", true).expect("local relative"),
-            cwd.join("sub/notes.txt").to_string_lossy()
+            cwd.join("sub").join("notes.txt").to_string_lossy()
         );
         assert_eq!(
             check_read_path_access("~/notes.txt", false).expect("non-local tilde"),

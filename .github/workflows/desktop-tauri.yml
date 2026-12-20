@@ -1,0 +1,272 @@
+name: Desktop (Tauri v2)
+
+on:
+  push:
+    branches: ["main", "master"]
+    paths:
+      - desktop/**
+      - .github/workflows/desktop-tauri.yml
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - desktop/**
+      - .github/workflows/desktop-tauri.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-tauri-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}
+
+jobs:
+  linux:
+    name: desktop-tauri (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install WebKitGTK and Xvfb dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            pkg-config \
+            xvfb
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd desktop
+            rustup toolchain install
+            rustup component add llvm-tools
+          )
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install coverage and supply-chain tools
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-llvm-cov@0.9.1,cargo-deny@0.22.3,cargo-audit@0.23.0
+          fallback: none
+      - name: Format check
+        shell: bash
+        run: cargo fmt --manifest-path desktop/Cargo.toml --all --check
+      - name: Verify zero zbus dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo tree --manifest-path desktop/Cargo.toml --locked --all-features --target all --color never --prefix none |
+            awk '$1 ~ /^(zbus|zbus_names|zvariant|zvariant_derive)$/ {
+              print "::error::Unexpected zbus family crate in desktop dependency graph: " $1
+              failed = 1
+            } END { exit failed }'
+      - name: Licence and ban check (cargo-deny)
+        shell: bash
+        run: cargo-deny --manifest-path desktop/Cargo.toml --locked check
+      - name: Advisory check (cargo-audit)
+        shell: bash
+        run: cargo-audit audit --file desktop/Cargo.lock --deny unsound --deny yanked
+      - name: Clippy
+        shell: bash
+        run: cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Unit and integration tests
+        shell: bash
+        run: cargo test --manifest-path desktop/Cargo.toml --locked
+      - name: Library line coverage gate (100%)
+        shell: bash
+        run: >-
+          cargo llvm-cov --manifest-path desktop/Cargo.toml --locked --lib
+          --fail-under-lines 100 --lcov --output-path desktop-coverage.lcov
+      - name: Print uncovered LCOV lines on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f desktop-coverage.lcov ]]; then
+            awk -F '[:,]' '
+              /^SF:/ { sf = substr($0, 4); printed = 0; next }
+              /^end_of_record$/ { sf = ""; printed = 0; next }
+              $1 == "DA" && $3 == "0" {
+                if (!printed && sf != "") {
+                  print "SF:" sf
+                  printed = 1
+                }
+                print $0
+                found = 1
+              }
+              END {
+                if (!found) {
+                  print "No DA:*,0 lines found in desktop-coverage.lcov."
+                }
+              }
+            ' desktop-coverage.lcov
+          fi
+      - name: Release build, glibc ceiling, smoke and telemetry
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path desktop/Cargo.toml --locked --release
+          bin="desktop/target/release/reformed-desktop-tauri"
+          test -x "${bin}"
+          ver_out="$("${bin}" --version)"
+          echo "Version output: ${ver_out}"
+          grep -Fq "reformed-desktop " <<< "${ver_out}"
+
+          glibc="$(LC_ALL=C readelf --version-info --wide "${bin}" |
+            awk '$2 == "Name:" && $3 ~ /^GLIBC_[0-9]/ { print substr($3, 7) }' | sort -V | tail -n 1)"
+          if [[ -z "${glibc}" ]] || ! dpkg --compare-versions "${glibc}" le 2.39; then
+            echo "::error::reformed-desktop-tauri requires glibc ${glibc:-unknown}, expected <= 2.39"
+            exit 1
+          fi
+
+          smoke_home="${RUNNER_TEMP}/desktop-tauri-smoke-home"
+          mkdir -p "${smoke_home}"
+          HERMES_HOME="${smoke_home}" timeout 60 xvfb-run -a "${bin}" --exit-after-first-frame
+
+          size_bytes="$(stat -c %s "${bin}")"
+          size_mib="$(awk -v b="${size_bytes}" 'BEGIN { printf "%.2f", b / 1048576 }')"
+          ldd_count="$(ldd "${bin}" | awk '/=>/ { count++ } END { print count + 0 }')"
+          {
+            echo "### Linux desktop-tauri telemetry (ubuntu-24.04)"
+            echo "- Stripped release binary: ${size_bytes} bytes (${size_mib} MiB)"
+            echo "- Shared libraries (ldd): ${ldd_count}"
+            echo "- Max GLIBC symbol version: ${glibc}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+  windows:
+    name: desktop-tauri (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location desktop
+          try {
+            rustup toolchain install
+            if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        shell: pwsh
+        run: cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Unit and integration tests
+        shell: pwsh
+        run: cargo test --manifest-path desktop/Cargo.toml --locked
+      - name: Static-CRT release build, dumpbin gate and size telemetry
+        shell: pwsh
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = 'x86_64-pc-windows-msvc'
+          cargo build --manifest-path desktop/Cargo.toml --locked --release --target $target
+          if ($LASTEXITCODE -ne 0) { throw "Windows release build failed ($LASTEXITCODE)" }
+
+          $exe = "desktop\target\$target\release\reformed-desktop-tauri.exe"
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Missing release binary: $exe"
+          }
+
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $tools = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe')
+          $dumpbin = $tools[0]
+          if ($LASTEXITCODE -ne 0 -or -not $dumpbin) { throw 'Cannot find MSVC dumpbin.exe' }
+
+          $imports = & $dumpbin /NOLOGO /DEPENDENTS $exe
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin failed ($LASTEXITCODE)" }
+          $runtime = @($imports | Where-Object { $_ -match '^\s*(?:vcruntime|msvcp|msvcr|concrt|vcomp)\d+\w*\.dll\s*$' })
+          if ($runtime.Count -gt 0) {
+            throw "reformed-desktop-tauri.exe requires VC++ runtime DLLs: $($runtime -join ', ')"
+          }
+
+          $verOut = (& $exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $verOut.StartsWith('reformed-desktop ')) {
+            throw "Unexpected --version output: $verOut"
+          }
+
+          $sizeBytes = (Get-Item -LiteralPath $exe).Length
+          $sizeMib = [math]::Round($sizeBytes / 1MB, 2)
+          @(
+            '### Windows desktop-tauri telemetry (x86_64-pc-windows-msvc, +crt-static)'
+            "- Stripped release binary: $sizeBytes bytes ($sizeMib MiB)"
+            "- Version smoke: $verOut"
+            '- VC++ runtime DLL imports: 0 (verified via dumpbin /DEPENDENTS)'
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+  macos:
+    name: desktop-tauri (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd desktop
+            rustup toolchain install
+          )
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        shell: bash
+        run: cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Unit and integration tests
+        shell: bash
+        run: cargo test --manifest-path desktop/Cargo.toml --locked
+      - name: Release build, smoke and size telemetry
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path desktop/Cargo.toml --locked --release
+          bin="desktop/target/release/reformed-desktop-tauri"
+          test -x "${bin}"
+          ver_out="$("${bin}" --version)"
+          echo "Version output: ${ver_out}"
+          grep -Fq "reformed-desktop " <<< "${ver_out}"
+          size_bytes="$(stat -f %z "${bin}")"
+          size_mib="$(awk -v b="${size_bytes}" 'BEGIN { printf "%.2f", b / 1048576 }')"
+          {
+            echo "### macOS desktop-tauri telemetry (macos-latest)"
+            echo "- Stripped release binary: ${size_bytes} bytes (${size_mib} MiB)"
+            echo "- Version smoke: ${ver_out}"
+          } >> "${GITHUB_STEP_SUMMARY}"

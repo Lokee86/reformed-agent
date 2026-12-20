@@ -119,26 +119,25 @@ impl SubdirectoryHintTracker {
         };
 
         // Use parent if it looks like a file path
-        let dir = if resolved.extension().is_some() || (resolved.exists() && resolved.is_file()) {
-            resolved.parent().map(|p| p.to_path_buf())
-        } else {
-            Some(resolved)
-        };
+        let mut current =
+            if resolved.extension().is_some() || (resolved.exists() && resolved.is_file()) {
+                resolved.parent().map(Path::to_path_buf).unwrap_or(resolved)
+            } else {
+                resolved
+            };
 
-        if let Some(mut current) = dir {
-            for _ in 0..MAX_ANCESTOR_WALK {
-                if self.loaded_dirs.contains(&current) {
-                    break;
+        for _ in 0..MAX_ANCESTOR_WALK {
+            if self.loaded_dirs.contains(&current) {
+                break;
+            }
+            if current.is_dir() {
+                candidates.insert(current.clone());
+            }
+            match current.parent() {
+                Some(parent) if parent != current => {
+                    current = parent.to_path_buf();
                 }
-                if current.is_dir() {
-                    candidates.insert(current.clone());
-                }
-                match current.parent() {
-                    Some(parent) if parent != current => {
-                        current = parent.to_path_buf();
-                    }
-                    _ => break,
-                }
+                _ => break,
             }
         }
     }
@@ -445,5 +444,39 @@ mod tests {
             !dirs.is_empty(),
             "Expected directories from command path extraction"
         );
+
+        let args_with_noise =
+            serde_json::json!({"command": "curl -s https://example.com/a.txt src/main.rs"});
+        assert!(!tracker
+            .extract_directories("terminal", &args_with_noise)
+            .is_empty());
+    }
+
+    #[test]
+    fn tracker_handles_empty_unreadable_and_root_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let empty_dir = tmp.path().join("empty_hint");
+        let bad_dir = tmp.path().join("bad_utf8");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        std::fs::create_dir_all(&bad_dir).unwrap();
+        std::fs::write(empty_dir.join("AGENTS.md"), "   \n").unwrap();
+        std::fs::write(bad_dir.join("AGENTS.md"), [0xff_u8, 0xfe]).unwrap();
+
+        let mut tracker = SubdirectoryHintTracker::new(tmp.path());
+        assert!(tracker
+            .check_tool_call("read_file", &serde_json::json!({"path": empty_dir}))
+            .is_none());
+        assert!(tracker
+            .check_tool_call("read_file", &serde_json::json!({"path": bad_dir}))
+            .is_none());
+
+        // Reach filesystem root in ancestor walk
+        let root = tmp.path().ancestors().last().unwrap();
+        let mut candidates = HashSet::new();
+        tracker.add_path_candidate(&root.to_string_lossy(), &mut candidates);
+
+        // Missing directory hits non-Ok read_dir branch
+        let missing = tmp.path().join("does-not-exist");
+        assert!(generate_project_hints(&missing).contains("Working directory:"));
     }
 }

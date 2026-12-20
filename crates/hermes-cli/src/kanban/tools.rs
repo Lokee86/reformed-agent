@@ -274,15 +274,21 @@ struct KanbanTool {
     ctx: Arc<KanbanToolContext>,
 }
 
+fn map_kanban_join_result(
+    tool: Tool,
+    joined: Result<Result<String, ToolError>, tokio::task::JoinError>,
+) -> Result<String, ToolError> {
+    joined.map_err(|e| ToolError::ExecutionFailed(format!("{} failed: {e}", tool.name())))?
+}
+
 #[async_trait]
 impl ToolHandler for KanbanTool {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
         // Read before leaving this task: the mark does not follow spawn_blocking.
         let depth = hermes_core::traits::tool_call_delegate_depth();
         let (tool, ctx) = (self.tool, Arc::clone(&self.ctx));
-        tokio::task::spawn_blocking(move || run(tool, &ctx, depth, &params))
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("{} failed: {e}", tool.name())))?
+        let joined = tokio::task::spawn_blocking(move || run(tool, &ctx, depth, &params)).await;
+        map_kanban_join_result(tool, joined)
     }
 
     fn schema(&self) -> ToolSchema {
@@ -914,7 +920,15 @@ fn run_is_live(jobs_dir: &Path, run: &str) -> bool {
 }
 
 fn task_json(board: &KanbanBoard, task: &KanbanTask) -> Value {
-    let mut value = serde_json::to_value(task).unwrap_or(Value::Null);
+    enrich_task_json(serde_json::to_value(task), board, task)
+}
+
+fn enrich_task_json(
+    serialized: serde_json::Result<Value>,
+    board: &KanbanBoard,
+    task: &KanbanTask,
+) -> Value {
+    let mut value = serialized.unwrap_or(Value::Null);
     if let Some(map) = value.as_object_mut() {
         map.insert("board".to_string(), json!(board.id));
         let open: Vec<Value> = unsatisfied_parents(board, task)

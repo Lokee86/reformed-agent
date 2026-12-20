@@ -1,7 +1,7 @@
 //! One-use tickets, the only credential of local mode's native path (upstream
 //! gateway/control_socket.py `session-ticket`: 30 seconds, one use, bound to a purpose).
-// Only local mode, which is Unix only, mints.
-#![cfg_attr(not(unix), allow(dead_code))]
+// Only local mode mints tickets.
+#![cfg_attr(not(any(unix, windows)), allow(dead_code))]
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,5 +60,22 @@ impl Tickets {
     pub(crate) fn consume(&self, ticket: &str, purpose: Purpose) -> bool {
         let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
         matches!(issued.remove(ticket), Some((p, at)) if p == purpose && at.elapsed() < TICKET_TTL)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mint_refuses_past_the_outstanding_cap() {
+        let tickets = Tickets::default();
+        for _ in 0..MAX_OUTSTANDING {
+            assert!(tickets.mint(Purpose::Interactive).is_ok());
+        }
+        assert_eq!(
+            tickets.mint(Purpose::Interactive),
+            Err("too many outstanding tickets")
+        );
     }
 }

@@ -1,38 +1,53 @@
 //! Google Vertex AI provider: Gemini through Vertex's OpenAI-compatible
 //! endpoint.
 //!
-//! Port of upstream `agent/vertex_adapter.py`, the `vertex` model-provider
-//! plugin and the Vertex branch of `hermes_cli/runtime_provider.py`. Vertex has
-//! no static API key: each request carries a short-lived OAuth2 access token
-//! minted from a service-account key or Application Default Credentials (ADC)
-//! (see [`credentials`]). Tokens are cached per credential source and re-minted
-//! when they are within 5 minutes of expiry, and once more after a 401.
-//!
-//! Settings, all optional:
-//! - `VERTEX_CREDENTIALS_PATH` selects a service-account key.
-//!   `GOOGLE_APPLICATION_CREDENTIALS` selects an ADC file.
-//! - `VERTEX_PROJECT_ID` and `VERTEX_REGION`: routing overrides. The
-//!   `vertex.project_id` and `vertex.region` keys in `config.yaml` are bridged
-//!   to these variables by `hermes-config`, so the environment wins.
+//! Vertex has no static API key: each request carries a short-lived OAuth2
+//! access token minted from a service-account key or Application Default
+//! Credentials (ADC) (see [`credentials`]). Tokens are cached per credential
+//! source with per-source single-flight refresh, atomic rotation commit,
+//! generation-scoped invalidation, and a single exact-401 retry before any
+//! streamed output.
 
 mod credentials;
+mod http_client;
+mod metadata;
+mod single_flight;
+mod validate;
+
+#[cfg(test)]
+mod concurrency_tests;
+#[cfg(test)]
+mod hardening_tests;
+#[cfg(test)]
+mod retry_reload_tests;
+#[cfg(test)]
+mod single_flight_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod validate_tests;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use futures::StreamExt;
 use hermes_core::{AgentError, LlmProvider, LlmResponse, Message, StreamChunk, ToolSchema};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
 use crate::provider::GenericProvider;
-use credentials::{GoogleCredentials, GOOGLE_OAUTH2_TOKEN_ENDPOINT};
+use credentials::{GoogleCredentials, MintError, GOOGLE_OAUTH2_TOKEN_ENDPOINT};
+use http_client::VertexHttpPolicy;
+use single_flight::{
+    await_in_flight, lock_unpoisoned, InFlightLeaderGuard, RefreshRole, SharedMintedToken,
+    SourceSlot,
+};
+use validate::{
+    build_base_url_for_origin, build_vertex_base_url, raw_env_value, validate_oauth_endpoint_url,
+    ValidatedEndpoint,
+};
 
 /// Canonical provider id, as upstream registers it.
 pub const VERTEX_PROVIDER_ID: &str = "vertex";
@@ -48,61 +63,6 @@ pub const VERTEX_CREDENTIALS_UNRESOLVED: &str = "Vertex AI credentials could not
      'gcloud auth application-default login' for ADC. Set the GCP project/region under vertex: \
      in config.yaml if they aren't embedded in the credentials.";
 
-const REFRESH_MARGIN: Duration = Duration::from_secs(300);
-
-/// Environment lookup, injectable so tests never touch the process
-/// environment.
-pub(crate) type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
-
-fn env_value(env: &EnvLookup, key: &str) -> Option<String> {
-    env(key)
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-/// OpenAI-compatible base URL for a project and region. The `global`
-/// location uses the bare `aiplatform.googleapis.com` host; other regions use
-/// `{region}-aiplatform.googleapis.com`.
-fn build_vertex_base_url(project_id: &str, region: &str) -> Result<String, String> {
-    build_base_url_for_origin(&vertex_origin(region), project_id, region)
-}
-
-fn vertex_origin(region: &str) -> String {
-    if region == VERTEX_DEFAULT_REGION {
-        "https://aiplatform.googleapis.com".to_string()
-    } else {
-        format!("https://{region}-aiplatform.googleapis.com")
-    }
-}
-
-fn build_base_url_for_origin(
-    origin: &str,
-    project_id: &str,
-    region: &str,
-) -> Result<String, String> {
-    if region.is_empty()
-        || region.len() > 63 - "-aiplatform".len()
-        || region.starts_with('-')
-        || region.ends_with('-')
-        || !region
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-    {
-        return Err("invalid Vertex region; expected a Google Cloud location name".to_string());
-    }
-    if project_id.is_empty()
-        || matches!(project_id, "." | "..")
-        || !project_id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b':'))
-    {
-        return Err("invalid Vertex project ID or project number".to_string());
-    }
-    Ok(format!(
-        "{origin}/v1beta1/projects/{project_id}/locations/{region}/endpoints/openapi"
-    ))
-}
-
 /// Fast check, with no network, for whether Vertex credentials appear
 /// configured: a resolvable service-account path or an explicit project ID
 /// (which implies ADC is intended).
@@ -115,13 +75,13 @@ pub fn has_vertex_credentials() -> bool {
 pub(crate) struct VertexAccess {
     token: String,
     base_url: String,
+    source: CredentialSource,
+    generation: u64,
 }
 
-struct CachedCredentials {
-    credentials: GoogleCredentials,
-    project_id: Option<String>,
-    token: Option<credentials::AccessToken>,
-}
+/// Environment lookup, injectable so tests never touch the process
+/// environment.
+pub(crate) type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 enum CredentialSource {
@@ -129,44 +89,25 @@ enum CredentialSource {
     ApplicationDefault(Option<PathBuf>),
 }
 
-impl CachedCredentials {
-    fn needs_refresh(&self) -> bool {
-        match &self.token {
-            None => true,
-            Some(token) => token
-                .expires_at
-                .is_some_and(|at| at.saturating_duration_since(Instant::now()) < REFRESH_MARGIN),
-        }
-    }
-}
-
 /// Resolves Vertex credentials and caches minted tokens per credential source
-/// (the service-account path, or ADC).
+/// without holding a global lock across network or subprocess I/O.
 pub(crate) struct VertexAuth {
     env: EnvLookup,
-    http: reqwest::Client,
-    metadata_http: reqwest::Client,
-    google_token_endpoint: String,
+    http_policy: VertexHttpPolicy,
+    google_token_endpoint: ValidatedEndpoint,
     api_origin_override: Option<String>,
-    cache: Mutex<HashMap<CredentialSource, CachedCredentials>>,
+    sources: std::sync::Mutex<HashMap<CredentialSource, Arc<SourceSlot>>>,
 }
 
 impl VertexAuth {
     fn with_env(env: EnvLookup) -> Self {
         Self {
             env,
-            http: reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("build Vertex OAuth client"),
-            metadata_http: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("build Vertex metadata client"),
-            google_token_endpoint: GOOGLE_OAUTH2_TOKEN_ENDPOINT.to_string(),
+            http_policy: VertexHttpPolicy::default(),
+            google_token_endpoint: validate_oauth_endpoint_url(GOOGLE_OAUTH2_TOKEN_ENDPOINT)
+                .expect("valid built-in Google OAuth2 token endpoint"),
             api_origin_override: None,
-            cache: Mutex::new(HashMap::new()),
+            sources: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -180,21 +121,22 @@ impl VertexAuth {
     }
 
     fn region(&self) -> String {
-        env_value(&self.env, "VERTEX_REGION").unwrap_or_else(|| VERTEX_DEFAULT_REGION.to_string())
+        raw_env_value(&self.env, "VERTEX_REGION")
+            .unwrap_or_else(|| VERTEX_DEFAULT_REGION.to_string())
     }
 
     fn project_override(&self) -> Option<String> {
-        env_value(&self.env, "VERTEX_PROJECT_ID")
+        raw_env_value(&self.env, "VERTEX_PROJECT_ID")
     }
 
     fn credential_source(&self) -> CredentialSource {
-        let service_account = env_value(&self.env, "VERTEX_CREDENTIALS_PATH")
+        let service_account = raw_env_value(&self.env, "VERTEX_CREDENTIALS_PATH")
             .map(PathBuf::from)
             .filter(|path| path.is_file());
         match service_account {
             Some(path) => CredentialSource::ServiceAccount(path),
             None => CredentialSource::ApplicationDefault(
-                env_value(&self.env, "GOOGLE_APPLICATION_CREDENTIALS").map(PathBuf::from),
+                raw_env_value(&self.env, "GOOGLE_APPLICATION_CREDENTIALS").map(PathBuf::from),
             ),
         }
     }
@@ -215,15 +157,47 @@ impl VertexAuth {
         }
     }
 
+    fn source_slot(&self, source: &CredentialSource) -> Arc<SourceSlot> {
+        let mut map = lock_unpoisoned(&self.sources);
+        Arc::clone(
+            map.entry(source.clone())
+                .or_insert_with(|| Arc::new(SourceSlot::default())),
+        )
+    }
+
+    fn build_access(
+        &self,
+        source: &CredentialSource,
+        shared: SharedMintedToken,
+    ) -> Result<VertexAccess, String> {
+        let project_id = self.resolve_project_id(shared.embedded_project.as_deref())?;
+        let base_url = self.base_url(&project_id, &self.region())?;
+        Ok(VertexAccess {
+            token: shared.token,
+            base_url,
+            source: source.clone(),
+            generation: shared.generation,
+        })
+    }
+
+    fn resolve_project_id(&self, embedded: Option<&str>) -> Result<String, String> {
+        self.project_override()
+            .or_else(|| embedded.map(str::to_string))
+            .ok_or_else(|| {
+                "no GCP project ID was found; set vertex.project_id in config.yaml or VERTEX_PROJECT_ID."
+                    .to_string()
+            })
+    }
+
     /// Return a token that is not within 5 minutes of expiry, and the base URL
     /// for the resolved project and region.
+    #[tracing::instrument(skip_all)]
     pub(crate) async fn access(&self) -> Result<VertexAccess, AgentError> {
         let source = self.credential_source();
-        let mut cache = self.cache.lock().await;
-        match self.fresh_access(&mut cache, &source).await {
+        let slot = self.source_slot(&source);
+        match self.fresh_access(&slot, &source).await {
             Ok(access) => Ok(access),
             Err(detail) => {
-                cache.remove(&source);
                 tracing::error!("Failed to resolve Vertex AI credentials: {detail}");
                 Err(AgentError::AuthFailed(format!(
                     "{VERTEX_CREDENTIALS_UNRESOLVED} Cause: {detail}"
@@ -232,69 +206,92 @@ impl VertexAuth {
         }
     }
 
-    async fn fresh_access(
+    async fn load_source_credentials(
         &self,
-        cache: &mut HashMap<CredentialSource, CachedCredentials>,
         source: &CredentialSource,
-    ) -> Result<VertexAccess, String> {
-        if !cache.contains_key(source) {
-            let (credentials, project_id) = match source {
-                CredentialSource::ServiceAccount(path) => {
-                    credentials::load_service_account_file(path)?
-                }
-                CredentialSource::ApplicationDefault(path) => {
-                    credentials::application_default(
-                        &self.env,
-                        &self.metadata_http,
-                        self.project_override().is_some(),
-                        path.as_deref(),
-                    )
-                    .await?
-                }
-            };
-            cache.insert(
-                source.clone(),
-                CachedCredentials {
-                    credentials,
-                    project_id,
-                    token: None,
-                },
-            );
+    ) -> Result<(GoogleCredentials, Option<String>), String> {
+        match source {
+            CredentialSource::ServiceAccount(path) => credentials::load_service_account_file(path),
+            CredentialSource::ApplicationDefault(path) => {
+                credentials::application_default(
+                    &self.env,
+                    &self.http_policy,
+                    self.project_override().is_some(),
+                    path.as_deref(),
+                )
+                .await
+            }
         }
-        let entry = cache
-            .get_mut(source)
-            .ok_or_else(|| "credential cache entry vanished".to_string())?;
-        let project_id = self.project_override().or_else(|| entry.project_id.clone()).ok_or_else(|| {
-            "no GCP project ID was found; set vertex.project_id in config.yaml or VERTEX_PROJECT_ID.".to_string()
-        })?;
-        let base_url = self.base_url(&project_id, &self.region())?;
-        if entry.needs_refresh() {
-            let token = entry
-                .credentials
-                .mint(&self.http, &self.metadata_http, &self.google_token_endpoint)
-                .await?;
-            tracing::debug!("minted a Vertex AI access token");
-            entry.token = Some(token);
-        }
-        let token = entry
-            .token
-            .as_ref()
-            .map(|token| token.value.clone())
-            .ok_or_else(|| "no access token after refresh".to_string())?;
-        Ok(VertexAccess { token, base_url })
     }
 
-    /// Drop cached tokens so the next [`Self::access`] mints a new one.
-    async fn invalidate_tokens(&self) {
-        for entry in self.cache.lock().await.values_mut() {
-            entry.token = None;
+    async fn mint_with_guard(
+        &self,
+        slot: &SourceSlot,
+        source: &CredentialSource,
+        guard: InFlightLeaderGuard<'_>,
+    ) -> Result<SharedMintedToken, String> {
+        let (creds, embedded_project) = match slot.cached_credentials() {
+            Some(pair) => pair,
+            None => match self.load_source_credentials(source).await {
+                Ok(pair) => pair,
+                Err(msg) => return Err(guard.fail_and_finish(MintError::transient(msg))),
+            },
+        };
+        let project_id = self.resolve_project_id(embedded_project.as_deref())?;
+        let _ = self.base_url(&project_id, &self.region())?;
+        match creds
+            .mint(&self.google_token_endpoint, &self.http_policy)
+            .await
+        {
+            Ok(minted) => {
+                tracing::debug!("minted a Vertex AI access token");
+                let final_creds = minted.updated_credentials.unwrap_or(creds);
+                Ok(guard.commit_and_finish(final_creds, embedded_project, minted.token))
+            }
+            Err(err) => Err(guard.fail_and_finish(err)),
         }
     }
+
+    async fn fresh_access(
+        &self,
+        slot: &SourceSlot,
+        source: &CredentialSource,
+    ) -> Result<VertexAccess, String> {
+        loop {
+            match slot.acquire_role(&self.http_policy) {
+                RefreshRole::Cached(shared) => return self.build_access(source, shared),
+                RefreshRole::Leader(flight) => {
+                    let guard = InFlightLeaderGuard::new(slot, flight);
+                    let shared = self.mint_with_guard(slot, source, guard).await?;
+                    return self.build_access(source, shared);
+                }
+                RefreshRole::Waiter(flight) => {
+                    if let Some(res) = await_in_flight(&flight).await {
+                        return self.build_access(source, res?);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Invalidate only the exact rejected token generation for `source`.
+    fn invalidate_token(&self, source: &CredentialSource, generation: u64) {
+        let Some(slot) = lock_unpoisoned(&self.sources).get(source).cloned() else {
+            return;
+        };
+        slot.invalidate_generation(generation);
+    }
+}
+
+struct AuthorizedProvider {
+    provider: GenericProvider,
+    source: CredentialSource,
+    generation: u64,
 }
 
 /// Gemini on Vertex AI. Each request mints or reuses a cached OAuth2 token,
 /// then sends an OpenAI-compatible chat completion to the project's Vertex
-/// endpoint. A 401 re-mints the token and retries once.
+/// endpoint. A single exact 401 re-mints the rejected generation and retries once.
 #[derive(Clone)]
 pub struct VertexProvider {
     auth: Arc<VertexAuth>,
@@ -318,18 +315,53 @@ impl VertexProvider {
         self
     }
 
-    async fn authorised(&self) -> Result<GenericProvider, AgentError> {
+    async fn authorised(&self) -> Result<AuthorizedProvider, AgentError> {
         let access = self.auth.access().await?;
         let mut provider = self.template.clone();
         provider.base_url = access.base_url;
         provider.api_key = access.token;
-        Ok(provider)
+        Ok(AuthorizedProvider {
+            provider,
+            source: access.source,
+            generation: access.generation,
+        })
     }
 }
 
-/// The OpenAI-compatible provider reports HTTP failures as `API error <status>`.
+/// Match exact HTTP 401 failures (`API error 401` not followed by another digit).
 fn is_unauthorized(err: &AgentError) -> bool {
-    matches!(err, AgentError::LlmApi(message) if message.starts_with("API error 401"))
+    matches!(
+        err,
+        AgentError::LlmApi(message)
+            if message
+                .strip_prefix("API error 401")
+                .is_some_and(|rest| rest.is_empty() || !rest.as_bytes()[0].is_ascii_digit())
+    )
+}
+
+struct StreamParams {
+    messages: Vec<Message>,
+    tools: Vec<ToolSchema>,
+    max_tokens: Option<u32>,
+    temperature: Option<f64>,
+    model: Option<String>,
+    extra_body: Option<Value>,
+}
+
+impl StreamParams {
+    fn open(
+        &self,
+        provider: GenericProvider,
+    ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+        provider.chat_completion_stream(
+            &self.messages,
+            &self.tools,
+            self.max_tokens,
+            self.temperature,
+            self.model.as_deref(),
+            self.extra_body.as_ref(),
+        )
+    }
 }
 
 #[async_trait]
@@ -343,18 +375,24 @@ impl LlmProvider for VertexProvider {
         model: Option<&str>,
         extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
-        let provider = self.authorised().await?;
-        let result = provider
+        let first = self.authorised().await?;
+        let result = first
+            .provider
             .chat_completion(messages, tools, max_tokens, temperature, model, extra_body)
             .await;
         match result {
             Err(err) if is_unauthorized(&err) => {
                 tracing::info!("Vertex AI returned 401; re-minting the OAuth2 token and retrying");
-                self.auth.invalidate_tokens().await;
-                self.authorised()
-                    .await?
+                self.auth.invalidate_token(&first.source, first.generation);
+                let retry = self.authorised().await?;
+                let retry_res = retry
+                    .provider
                     .chat_completion(messages, tools, max_tokens, temperature, model, extra_body)
-                    .await
+                    .await;
+                if retry_res.as_ref().is_err_and(is_unauthorized) {
+                    self.auth.invalidate_token(&retry.source, retry.generation);
+                }
+                retry_res
             }
             other => other,
         }
@@ -370,47 +408,36 @@ impl LlmProvider for VertexProvider {
         extra_body: Option<&Value>,
     ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
         let this = self.clone();
-        let messages = messages.to_vec();
-        let tools = tools.to_vec();
-        let model = model.map(str::to_string);
-        let extra_body = extra_body.cloned();
+        let params = StreamParams {
+            messages: messages.to_vec(),
+            tools: tools.to_vec(),
+            max_tokens,
+            temperature,
+            model: model.map(str::to_string),
+            extra_body: extra_body.cloned(),
+        };
         async_stream::stream! {
-            let open = |provider: GenericProvider| {
-                provider.chat_completion_stream(
-                    &messages,
-                    &tools,
-                    max_tokens,
-                    temperature,
-                    model.as_deref(),
-                    extra_body.as_ref(),
-                )
+            let first_auth = match this.authorised().await {
+                Ok(auth) => auth,
+                Err(err) => { yield Err(err); return; }
             };
-            let mut inner = match this.authorised().await {
-                Ok(provider) => open(provider),
-                Err(err) => {
-                    yield Err(err);
-                    return;
-                }
-            };
+            let mut inner = params.open(first_auth.provider);
             let mut first = inner.next().await;
             if matches!(&first, Some(Err(err)) if is_unauthorized(err)) {
                 tracing::info!("Vertex AI returned 401; re-minting the OAuth2 token and retrying");
-                this.auth.invalidate_tokens().await;
-                inner = match this.authorised().await {
-                    Ok(provider) => open(provider),
-                    Err(err) => {
-                        yield Err(err);
-                        return;
-                    }
+                this.auth.invalidate_token(&first_auth.source, first_auth.generation);
+                let retry_auth = match this.authorised().await {
+                    Ok(auth) => auth,
+                    Err(err) => { yield Err(err); return; }
                 };
+                inner = params.open(retry_auth.provider);
                 first = inner.next().await;
+                if matches!(&first, Some(Err(err)) if is_unauthorized(err)) {
+                    this.auth.invalidate_token(&retry_auth.source, retry_auth.generation);
+                }
             }
-            if let Some(item) = first {
-                yield item;
-            }
-            while let Some(item) = inner.next().await {
-                yield item;
-            }
+            if let Some(item) = first { yield item; }
+            while let Some(item) = inner.next().await { yield item; }
         }
         .boxed()
     }

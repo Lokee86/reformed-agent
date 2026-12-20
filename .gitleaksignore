@@ -75,3 +75,15 @@ fd76830cc553625030df46400f012575cf905d9e:hermes_cli/copilot_auth.py:generic-api-
 adc820354a9258a7242fb6ea1597b9def269f99d:crates/hermes-tools/src/backends/file/v4a_apply/tests/hardening.rs:generic-api-key:61
 adc820354a9258a7242fb6ea1597b9def269f99d:crates/hermes-tools/src/backends/file/v4a_apply/tests/hardening.rs:generic-api-key:73
 adc820354a9258a7242fb6ea1597b9def269f99d:crates/hermes-tools/src/backends/file/v4a_apply/tests/hardening.rs:generic-api-key:87
+
+# The cache meter test asserts the model name it recorded.
+b78a14835e26c006c247a27d1586bfe6a7071e8e:crates/hermes-agent/src/compaction_route_meter_tests.rs:generic-api-key:191
+
+# Multiplex tests check that dummy proxy credentials stay out of child processes.
+2652e93d9b619b6f0c6a095049b16ed75577b0a8:crates/hermes-gateway/src/multiplex/tests/child.rs:generic-credential-uri:53
+2652e93d9b619b6f0c6a095049b16ed75577b0a8:crates/hermes-gateway/src/multiplex/tests/supervisor.rs:generic-credential-uri:55
+
+# The credential guard tests moved these dummy keys from credential_guard.rs.
+08cca2b52a7b945bf48ff4e25819a1842d4ece19:crates/hermes-tools/src/credential_guard/tests.rs:generic-api-key:82
+08cca2b52a7b945bf48ff4e25819a1842d4ece19:crates/hermes-tools/src/credential_guard/tests.rs:private-key:89
+08cca2b52a7b945bf48ff4e25819a1842d4ece19:crates/hermes-tools/src/credential_guard/tests.rs:generic-api-key:114

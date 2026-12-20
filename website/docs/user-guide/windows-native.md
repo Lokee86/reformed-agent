@@ -28,7 +28,7 @@ profile rules. Use `reformed setup` when creating a new profile.
 
 From your Linux checkout run `bash scripts/install.sh`. The POSIX installer
 uses a published binary where available. The native and WSL2 installations
-have separate home directories. See the [WSL2 guide](./windows-wsl-quickstart.md).
+have separate home directories.
 
 ## Coexistence with upstream Hermes
 
@@ -53,6 +53,6 @@ Use `/mnt/c/...` only when you explicitly need to operate on Windows-side files.
 | Symptom | Action |
 |---|---|
 | `reformed: command not found` | Reload your WSL shell or ensure `~/.local/bin` is on `PATH`. |
-| Terminal tools behave differently from Linux/macOS | Reproduce inside WSL2 before treating it as an Ultra bug. |
+| Terminal tools behave differently from Linux/macOS | Reproduce inside WSL2 before reporting it as a Reformed Agent bug. |
 | Need to use Windows Chrome from WSL2 | Prefer an MCP bridge such as `chrome-devtools-mcp` launched through Windows. |
 | Native Windows build fails | Use WSL2 unless you are actively working on native Windows support. |

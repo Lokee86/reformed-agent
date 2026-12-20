@@ -106,10 +106,8 @@ async fn non_charge_redirects_are_followed() {
         .expect(1)
         .mount(&server)
         .await;
-    let client = match NousBillingClient::from_state(&sample_state("access", server.uri())) {
-        Ok(client) => client,
-        Err(err) => panic!("client: {err}"),
-    };
+    let client =
+        NousBillingClient::from_state(&sample_state("access", server.uri())).expect("client");
     let payload = client.get_charge_status("redir").await.expect("status");
     assert_eq!(payload, json!({"status": "pending"}));
 }
@@ -299,6 +297,45 @@ fn billing_scope_detection_handles_malformed_tokens_and_claims() {
     ));
 }
 
+#[tokio::test]
+async fn step_up_uses_saved_state_and_charge_rejects_missing_id() {
+    if run_isolated("step_up_uses_saved_state_and_charge_rejects_missing_id") {
+        return;
+    }
+
+    let _guard = test_env_lock::lock_async().await;
+    let server = MockServer::start().await;
+    let _env = store_env(&server.uri());
+    save_nous_auth_state(&sample_state("access", server.uri())).expect("save state");
+
+    // Charge response missing chargeId / charge_id hits lines 715-716.
+    Mock::given(method("POST"))
+        .and(path("/api/billing/charge"))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"ok": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let err = handle_billing_args(&[
+        "charge".to_string(),
+        "25".to_string(),
+        "--confirm".to_string(),
+    ])
+    .await
+    .expect_err("missing chargeId must fail");
+    assert!(err.to_string().contains("could not be confirmed"));
+
+    // Step-up copies portal_base_url, inference_base_url and client_id from saved state (lines 616-618).
+    let step_up_err = handle_billing_args(&["step-up".to_string()])
+        .await
+        .expect_err("unmocked device code endpoint fails");
+    assert!(!step_up_err.to_string().is_empty());
+
+    // Whitespace-only HERMES_PORTAL_BASE_URL falls through to state / default (line 1160).
+    std::env::set_var("HERMES_PORTAL_BASE_URL", "   ");
+    std::env::remove_var("NOUS_PORTAL_BASE_URL");
+    assert_eq!(resolve_portal_base_url(None), DEFAULT_PORTAL_BASE_URL);
+}
+
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,
 /// because these tests change process-wide state. Returns true in the parent (which then returns)
 /// once the child passed, and false inside the child, which runs the test body.
@@ -313,13 +350,14 @@ fn run_isolated(test: &str) -> bool {
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
+        .env("HERMES_NO_BROWSER", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
 }

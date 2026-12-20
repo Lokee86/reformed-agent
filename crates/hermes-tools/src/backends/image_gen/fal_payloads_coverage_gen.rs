@@ -255,6 +255,68 @@ mod backends {
                         Some(&serde_json::json!("1536x1024"))
                     );
                 }
+
+                #[test]
+                fn fal_and_krea_config_and_env_fallbacks() {
+                    let _guard = hermes_config::managed_gateway::test_lock::lock();
+                    let tmp = tempfile::tempdir().unwrap();
+                    let keys = [
+                        "HERMES_HOME",
+                        "FAL_IMAGE_MODEL",
+                        "HERMES_FAL_IMAGE_MODEL",
+                        "KREA_IMAGE_BASE_URL",
+                        "KREA_BASE_URL",
+                        "KREA_IMAGE_MODEL",
+                        "KREA_USE_GATEWAY",
+                        "HERMES_KREA_USE_GATEWAY",
+                    ];
+                    let prev: Vec<(&str, Option<String>)> =
+                        keys.iter().map(|&k| (k, std::env::var(k).ok())).collect();
+                    for &k in &keys {
+                        std::env::remove_var(k);
+                    }
+                    std::env::set_var("HERMES_HOME", tmp.path());
+
+                    std::fs::write(
+                        tmp.path().join("config.yaml"),
+                        "image_gen:\n  fal:\n    model: fal-ai/qwen-image\n",
+                    )
+                    .unwrap();
+                    assert_eq!(resolve_fal_model_path(), "fal-ai/qwen-image");
+
+                    let krea_id = KREA_MODELS[0].id;
+                    std::fs::write(
+                        tmp.path().join("config.yaml"),
+                        "image_gen:\n  model: fal-ai/flux/dev\n",
+                    )
+                    .unwrap();
+                    assert_eq!(resolve_fal_model_path(), "fal-ai/flux/dev");
+
+                    std::fs::write(
+                        tmp.path().join("config.yaml"),
+                        format!("image_gen:\n  model: {krea_id}\n"),
+                    )
+                    .unwrap();
+                    assert_eq!(resolve_krea_model(None).id, krea_id);
+
+                    let set_or_remove = |k: &str, v: Option<String>| match v {
+                        Some(val) => std::env::set_var(k, val),
+                        None => std::env::remove_var(k),
+                    };
+
+                    set_or_remove(
+                        "KREA_IMAGE_BASE_URL",
+                        Some("https://krea.example.test/".into()),
+                    );
+                    assert_eq!(resolve_krea_base_url(), "https://krea.example.test");
+
+                    set_or_remove("KREA_USE_GATEWAY", Some("true".into()));
+                    assert!(krea_prefers_gateway());
+
+                    for (k, v) in prev {
+                        set_or_remove(k, v);
+                    }
+                }
             }
         }
     }

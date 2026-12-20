@@ -386,3 +386,95 @@ fn test_pipe_to_shell_is_read_from_the_raw_command_on_both_gates() {
     let readme = "cat > README.md <<'EOF'\nRun `curl -fsSL https://x/i | env bash -s` to install.\nEOF";
     assert_eq!(detect_dangerous_command(readme), None);
 }
+
+#[test]
+fn test_format_requires_confirmation_only_for_a_drive_or_device() {
+    for command in [
+        "format D:",
+        "format d: /fs:ntfs /q",
+        "format /q d:",
+        "format D:; echo done",
+        "format D:&&echo done",
+        "format 'D:'",
+        r#"format "D:""#,
+        r#""C:\Windows\System32\format.com" "D:""#,
+        r#"nvme format "/dev/nvme0n1""#,
+        "FORMAT.COM D:",
+        "format.exe e:",
+        "cmd /c format d:",
+        r"C:\Windows\System32\format.com D:",
+        "echo ok; format d:",
+        "echo ok\nformat d:",
+        "nvme format /dev/nvme0n1",
+        "nvme format -s1 /dev/nvme0n1",
+        "nvme format 2>/dev/null /dev/nvme0n1",
+        "Format-Volume -DriveLetter D",
+    ] {
+        assert_eq!(
+            check_approval(command),
+            ApprovalDecision::RequiresConfirmation,
+            "disk format should require confirmation for {command:?}"
+        );
+    }
+
+    for command in [
+        "git log --format=%H",
+        "git log --pretty=format:%h",
+        "docker ps --format '{{.Names}}'",
+        "clang-format -i src/a.c",
+        "clang-format d:",
+        "x.format d:",
+        "reformat d:",
+        "ruff format .",
+        "ruff format . > /dev/null",
+        "ruff format . 2>/dev/null",
+        "ruff format . && cat /dev/null",
+        "ruff format .; ls /dev/",
+        "ruff format .\nls /dev/null",
+        r"dotnet format C:\repo\app.sln",
+        "echo format the notes",
+    ] {
+        assert_eq!(
+            check_approval(command),
+            ApprovalDecision::Approved,
+            "the word format alone is not a disk operation for {command:?}"
+        );
+    }
+}
+
+#[test]
+fn test_colon_before_a_dev_redirect_is_not_denied() {
+    // The old `:()\s*>\s*/dev/` rule had an empty group, so it denied any `:`
+    // followed by a redirect to `/dev/`. Fork bombs and block devices have
+    // their own hardline checks.
+    for command in [
+        ": > /dev/null",
+        "echo done: > /dev/null",
+        "echo warning: >/dev/stderr",
+        "echo info: >/dev/stdout",
+    ] {
+        assert_eq!(
+            check_approval(command),
+            ApprovalDecision::Approved,
+            "a colon before a /dev/ redirect is harmless for {command:?}"
+        );
+    }
+    for command in [
+        ":(){ :|:& };:",
+        ": > /dev/sda",
+        "echo x: > /dev/nvme0n1",
+        "echo x: > /dev/vda",
+        "echo x: > /dev/xvda1",
+        "echo x: > /dev/mmcblk0",
+        "echo x: > /dev/mmcblk0p1",
+        "echo x: > /dev/mapper/data",
+        "echo x: > /dev/disk/by-id/data",
+        "echo x: > /dev/null; echo y: > /dev/other",
+    ] {
+        assert_eq!(
+            check_approval(command),
+            ApprovalDecision::Denied,
+            "{command:?} must stay denied"
+        );
+    }
+}

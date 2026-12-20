@@ -499,3 +499,22 @@ pub(crate) fn repo_status(dir: &RepoDir, refused: &[RefusedEntry]) -> Option<Val
     let repo = open_repo_until(dir, refused, deadline)?;
     repo_status_pinned_until(&repo, &repo.refused, deadline)
 }
+
+#[test]
+fn post_read_verification_rejects_an_unchanged_snapshot_after_its_deadline() {
+    use super::tests::{at, commit_all, roots, run, tree};
+
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let roots = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &roots, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &roots.refused).unwrap();
+    let deadline = Instant::now() + GIT_TIMEOUT;
+    let snapshot = pinned
+        .snapshot_and_verify(&roots.refused, deadline)
+        .unwrap();
+    assert!(pinned.verify_unchanged(&snapshot, &roots.refused, deadline));
+    assert!(!pinned.verify_unchanged(&snapshot, &roots.refused, Instant::now()));
+}

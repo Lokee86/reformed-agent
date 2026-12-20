@@ -10,81 +10,12 @@ fn param_str_any<'a>(p: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Op
     keys.iter().find_map(|key| param_str(p, key))
 }
 
-fn session_meta_from_params(
-    p: &serde_json::Map<String, Value>,
-) -> Result<SessionMetaUpdate, String> {
-    let model = param_str_any(p, &["model", "modelId", "model_id"])
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .map(ToOwned::to_owned);
-    let provider = param_str(p, "provider")
-        .map(str::trim)
-        .filter(|provider| !provider.is_empty())
-        .map(ToOwned::to_owned);
-    let api_mode = param_str_any(p, &["apiMode", "api_mode"])
-        .map(str::trim)
-        .filter(|mode| !mode.is_empty())
-        .map(ToOwned::to_owned);
-    let base_url = param_str_any(p, &["baseUrl", "base_url"])
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-        .map(ToOwned::to_owned);
-    let profile = match param_str(p, "profile").map(str::trim) {
-        Some("") | None => None,
-        Some(profile) if valid_session_profile(profile) => Some(profile.to_string()),
-        Some(profile) => {
-            return Err(format!(
-                "invalid profile '{}': use letters, numbers, '-', '_' or '.'",
-                profile
-            ))
-        }
-    };
-    let home = param_str_any(
-        p,
-        &["home", "homeDir", "home_dir", "profileHome", "profile_home"],
-    )
-    .map(str::trim)
-    .filter(|home| !home.is_empty())
-    .map(ToOwned::to_owned);
-    let title = param_str(p, "title")
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .map(ToOwned::to_owned);
-    let mut config_options = HashMap::new();
-    for (key, aliases) in [
-        (
-            "reasoning_effort",
-            &["reasoningEffort", "reasoning_effort"][..],
-        ),
-        ("service_tier", &["serviceTier", "service_tier"][..]),
-    ] {
-        if let Some(value) = param_str_any(p, aliases)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            config_options.insert(key.to_string(), value.to_string());
-        }
+fn context_usage_percent(used: u64, size: u64) -> f64 {
+    if size == 0 {
+        0.0
+    } else {
+        (used as f64 / size as f64) * 100.0
     }
-    Ok(SessionMetaUpdate {
-        model,
-        provider,
-        api_mode,
-        base_url,
-        profile,
-        home,
-        title,
-        config_options,
-        ..SessionMetaUpdate::default()
-    })
-}
-
-fn valid_session_profile(profile: &str) -> bool {
-    !profile.is_empty()
-        && !profile.contains('/')
-        && !profile.contains('\\')
-        && profile
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
 }
 
 fn param_value_as_string(p: &serde_json::Map<String, Value>, key: &str) -> Option<String> {
@@ -307,4 +238,3 @@ fn session_info_value(session: &SessionState) -> Value {
         "title": session_display_title(session),
     })
 }
-

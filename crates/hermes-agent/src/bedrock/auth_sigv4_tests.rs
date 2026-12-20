@@ -100,3 +100,48 @@ fn bedrock_auth_prefers_bearer_then_environment_then_selected_profile() {
     std::env::set_var("AWS_REGION", " ap-northeast-1 ");
     assert_eq!(resolve_bedrock_region(), "ap-northeast-1");
 }
+
+#[test]
+fn bedrock_error_mapping_and_sigv4_helpers_cover_edge_cases() {
+    assert!(matches!(
+        map_bedrock_error(401, "denied"),
+        AgentError::AuthFailed(_)
+    ));
+    assert!(matches!(
+        map_bedrock_error(400, "Input is too long"),
+        AgentError::ContextTooLong
+    ));
+    assert!(matches!(
+        map_bedrock_error(400, "ThrottlingException"),
+        AgentError::RateLimited {
+            retry_after_secs: None
+        }
+    ));
+    assert!(matches!(
+        map_bedrock_error(503, "ServiceUnavailable"),
+        AgentError::LlmApi(msg) if msg.contains("overloaded")
+    ));
+    assert!(matches!(
+        map_bedrock_error(429, "slow down"),
+        AgentError::RateLimited {
+            retry_after_secs: None
+        }
+    ));
+    assert!(matches!(
+        map_bedrock_error(500, "boom"),
+        AgentError::LlmApi(msg) if msg.contains("500")
+    ));
+
+    let empty_path_url = reqwest::Url::parse("mailto:").unwrap();
+    assert_eq!(canonical_uri(&empty_path_url), "/");
+
+    let query_url = reqwest::Url::parse("https://example.com/p?b=hi~there&a=1%202").unwrap();
+    assert_eq!(canonical_query_string(&query_url), "a=1%202&b=hi%7Ethere");
+    assert_eq!(percent_encode_path_segment("a~b/c"), "a~b%2Fc");
+    assert_eq!(normalized_region_or_default("  "), BEDROCK_DEFAULT_REGION);
+    assert_eq!(anthropic_inference_profile_prefix("ap-northeast-1"), "jp");
+    assert_eq!(
+        truncate_json(&serde_json::json!({"k": "0123456789"}), 5),
+        "{\"k\":..."
+    );
+}

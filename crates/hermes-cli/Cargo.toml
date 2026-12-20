@@ -32,6 +32,30 @@ pkg-url = "{ repo }/releases/download/v{ version }/reformed-agent-macos-x86_64.t
 pkg-url = "{ repo }/releases/download/v{ version }/reformed-agent-windows-x86_64.zip"
 pkg-fmt = "zip"
 
+[package.metadata.binstall.overrides.aarch64-unknown-linux-musl]
+pkg-url = "{ repo }/releases/download/v{ version }/reformed-agent-linux-aarch64-musl.tar.gz"
+
+[package.metadata.binstall.overrides.armv7-unknown-linux-musleabihf]
+pkg-url = "{ repo }/releases/download/v{ version }/reformed-agent-linux-armv7-musl.tar.gz"
+
+[package.metadata.binstall.overrides.riscv64gc-unknown-linux-musl]
+pkg-url = "{ repo }/releases/download/v{ version }/reformed-agent-linux-riscv64-musl.tar.gz"
+
+[package.metadata.binstall.overrides.i686-unknown-linux-musl]
+pkg-url = "{ repo }/releases/download/v{ version }/reformed-agent-linux-i686-musl.tar.gz"
+
+[package.metadata.binstall.overrides.i686-pc-windows-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/reformed-agent-windows-i686.zip"
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.i686-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/reformed-agent-windows-i686.zip"
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/reformed-agent-windows-aarch64.zip"
+pkg-fmt = "zip"
+
 # Linux packages for the release workflow: `cargo deb --no-build` and
 # `cargo generate-rpm` wrap the release binary already built for the target.
 # Build-time tools only; nothing here reaches the binary or Cargo.lock.
@@ -73,6 +97,7 @@ pkg-url = "{ repo }/releases/download/v{ version }/reformed-agent-windows-x86_64
 pkg-fmt = "zip"
 
 [features]
+coverage-gen = []
 default = ["gateway-adapters-all"]
 legacy-cli = []
 reliquary = ["hermes-agent/reliquary", "hermes-app-runtime/reliquary"]
@@ -193,10 +218,12 @@ libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
+winsafe = { version = "0.0.19", features = ["kernel"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Power",
     "Win32_System_SystemServices",
 ] }
 
@@ -212,3 +239,6 @@ tracing-subscriber = { workspace = true }
 [[test]]
 name = "cli_mcp_servers"
 harness = false
+
+[lints]
+workspace = true

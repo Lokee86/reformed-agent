@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Agent evaluation harness for Hermes Agent (Terminal-Bench, SWE-bench, and more)"
 
 [features]
+coverage-gen = []
 default = ["agent-loop"]
 # `AgentLoopRollout` — see `src/agent_rollout.rs`
 agent-loop = ["dep:hermes-agent"]
@@ -34,6 +35,7 @@ reqwest = { workspace = true }
 toml = "0.8"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
 
 # The `session_memory` example signals processes through pidfds.
@@ -44,3 +46,6 @@ rustix = { version = "1", features = ["process"] }
 [[example]]
 name = "session_memory"
 test = true
+
+[lints]
+workspace = true

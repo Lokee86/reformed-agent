@@ -249,7 +249,7 @@ fn a_gateway_that_does_not_select_the_protocol_is_refused_and_a_refused_upgrade_
 #[test]
 fn the_first_frame_must_be_gateway_ready_on_the_canonical_wire() {
     // Only the silent gateway needs the short limit: the others answer at once.
-    let scripts: [(fake::Script, Options, Error); 4] = [
+    let scripts: [(fake::Script, Options, Error); 5] = [
         (
             fake::legacy_ready,
             Options::default(),
@@ -257,6 +257,11 @@ fn the_first_frame_must_be_gateway_ready_on_the_canonical_wire() {
         ),
         (
             fake::no_ready,
+            Options::default(),
+            Error::Protocol("the engine did not announce itself"),
+        ),
+        (
+            fake::binary_first,
             Options::default(),
             Error::Protocol("the engine did not announce itself"),
         ),

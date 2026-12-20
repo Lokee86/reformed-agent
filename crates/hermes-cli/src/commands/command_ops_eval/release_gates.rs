@@ -112,16 +112,12 @@ pub async fn run_elite_sync_gate_native(
         4000,
     )
     .await;
-    let (eval_report, eval_path) = run_eval_trend_gate_native(
-        repo_root,
-        None,
-        None,
-        None,
-        EvalTrendGateOptions {
-            allow_missing_baseline: true,
-            ..Default::default()
-        },
-    )?;
+    let eval_opts = EvalTrendGateOptions {
+        allow_missing_baseline: true,
+        ..Default::default()
+    };
+    let (eval_report, eval_path) =
+        run_eval_trend_gate_native(repo_root, None, None, None, eval_opts)?;
     let eval_trend = gate_section_from_report("native eval trend gate", &eval_report, &eval_path);
     let (autopilot_report, autopilot_json, _autopilot_md) =
         run_performance_autopilot_native(repo_root, None).await?;
@@ -249,6 +245,6 @@ fn build_self_evolution_recommendations_native(
 
 include!("evolve_and_ops.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "release_gates_coverage_gen.rs"]
 mod coverage_gen_commands_command_ops_eval_release_gates;

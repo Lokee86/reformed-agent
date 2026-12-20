@@ -69,7 +69,7 @@ impl CdpConnection {
         let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
             .max_message_size(Some(CDP_MAX_MESSAGE_BYTES))
             .max_frame_size(Some(CDP_MAX_MESSAGE_BYTES));
-        let (socket, _) = tokio_tungstenite::connect_async_with_config(ws_url, Some(config), false)
+        let (socket, _) = crate::tls::connect_ws_with_platform_tls(ws_url, Some(config))
             .await
             .map_err(|e| CdpFailure::Lost(format!("Failed to open the CDP WebSocket: {e}")))?;
         Ok(Self {
@@ -153,9 +153,10 @@ impl CdpConnection {
                 &[],
             )
             .await?;
-        target["targetId"].as_str().map(str::to_string).ok_or_else(|| {
-            CdpFailure::Lost("Target.createTarget returned no targetId".into())
-        })
+        target["targetId"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| CdpFailure::Lost("Target.createTarget returned no targetId".into()))
     }
 
     /// Dispose of a browser context, closing its pages.
@@ -174,13 +175,14 @@ impl CdpConnection {
         match self.dispose_context(context_id).await {
             Err(rejected @ CdpFailure::Rejected(_)) => {
                 let contexts = self.call("Target.getBrowserContexts", json!({}), &[]).await;
-                if let Ok((result, _)) = contexts {
-                    if result["browserContextIds"].as_array().is_some_and(|ids| {
+                let gone = contexts.ok().is_some_and(|(result, _)| {
+                    result["browserContextIds"].as_array().is_some_and(|ids| {
                         ids.iter().all(Value::is_string)
                             && !ids.iter().any(|id| id.as_str() == Some(context_id))
-                    }) {
-                        return Ok(());
-                    }
+                    })
+                });
+                if gone {
+                    return Ok(());
                 }
                 Err(rejected)
             }
@@ -284,9 +286,7 @@ impl CdpConnection {
     }
 
     async fn close(mut self) {
-        if let Err(e) = self.socket.close(None).await {
-            tracing::debug!("closing CDP WebSocket failed: {e}");
-        }
+        let _ = self.socket.close(None).await;
     }
 }
 
@@ -380,7 +380,9 @@ async fn resolve_cdp_ws_url(client: &reqwest::Client, cdp_url: &str) -> Result<S
     }
     let origin = discovery.origin().ascii_serialization();
     let failed = |detail: String| {
-        CdpFailure::Lost(format!("CDP discovery (/json/version) at {origin} failed: {detail}"))
+        CdpFailure::Lost(format!(
+            "CDP discovery (/json/version) at {origin} failed: {detail}"
+        ))
     };
     let response = client
         .get(discovery)
@@ -479,6 +481,16 @@ fn release_on_drop<F>(provider: &str, close: impl FnOnce(reqwest::Client) -> F +
 where
     F: std::future::Future<Output = Result<bool, ToolError>>,
 {
+    release_on_drop_with_timeout(provider, RELEASE_ON_DROP_TIMEOUT, close);
+}
+
+fn release_on_drop_with_timeout<F>(
+    provider: &str,
+    timeout: Duration,
+    close: impl FnOnce(reqwest::Client) -> F + Send,
+) where
+    F: std::future::Future<Output = Result<bool, ToolError>>,
+{
     let outcome = std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -487,12 +499,12 @@ where
                     .build()
                     .map_err(|e| ToolError::ExecutionFailed(format!("no runtime: {e}")))?;
                 runtime.block_on(async {
-                    tokio::time::timeout(RELEASE_ON_DROP_TIMEOUT, close(reqwest::Client::new()))
+                    tokio::time::timeout(timeout, close(reqwest::Client::new()))
                         .await
                         .unwrap_or_else(|_| {
                             Err(ToolError::ExecutionFailed(format!(
                                 "timed out after {}",
-                                duration_label(RELEASE_ON_DROP_TIMEOUT)
+                                duration_label(timeout)
                             )))
                         })
                 })

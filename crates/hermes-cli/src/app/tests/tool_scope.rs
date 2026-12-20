@@ -45,6 +45,45 @@
         }
     }
 
+    /// Trip the agent's rapid-refill watch, pausing automatic compaction.
+    fn pause_automatic_compaction(app: &App) {
+        let mut watch = app.agent.refill_watch();
+        for _ in 0..4 {
+            watch.note_compacted();
+            watch.note_reading(9_990, 10_000);
+            watch.gate(10_001, 10_000, 12_500);
+        }
+        assert_ne!(
+            watch.gate(10_001, 10_000, 12_500),
+            hermes_agent::context::refill_watch::RefillGate::Compact
+        );
+    }
+
+    #[test]
+    fn reset_lifts_an_automatic_compaction_pause() {
+        let _guard = env_test_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
+        pause_automatic_compaction(&app);
+        app.reset_session();
+        assert_eq!(*app.agent.refill_watch(), Default::default());
+    }
+
+    #[test]
+    fn manual_compress_lifts_an_automatic_compaction_pause() {
+        let _guard = env_test_lock();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut app = build_minimal_test_app_with_state_root(tmp.path().to_path_buf());
+        app.messages = (0..6)
+            .map(|i| hermes_core::Message::user(format!("message-{i} {}", "x".repeat(80))))
+            .collect();
+        pause_automatic_compaction(&app);
+        block_on_test(crate::commands::handle_slash_command(&mut app, "/compress", &[]))
+            .expect("compress command");
+        assert_eq!(app.messages.len(), 3, "compressed");
+        assert_eq!(*app.agent.refill_watch(), Default::default());
+    }
+
     /// A quorum pass run without tools (as after a provider rejects the tool
     /// schemas) offers the model no tools, not every tool the agent holds.
     #[test]

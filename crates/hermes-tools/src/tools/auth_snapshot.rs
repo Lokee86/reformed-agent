@@ -347,18 +347,11 @@ fn bedrock_credential_present(provider: &str) -> bool {
 }
 
 fn oauth_gate_snapshot(provider: &str) -> Value {
-    let Some(cap) = provider_capability_for(provider) else {
+    if provider_capability_for(provider).is_none() {
         return json!({
             "supported": false,
             "gate": null,
             "reason": "unknown_provider",
-        });
-    };
-    if !cap.oauth_supported {
-        return json!({
-            "supported": false,
-            "gate": null,
-            "reason": "provider_not_oauth_capable",
         });
     }
     let (manifest, source) = load_oauth_gate_manifest();
@@ -406,16 +399,9 @@ fn env_nonempty(key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, OnceLock};
-
     use tempfile::tempdir;
 
     use super::*;
-
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
-    }
 
     struct EnvGuard {
         key: &'static str,
@@ -454,7 +440,7 @@ mod tests {
 
     #[test]
     fn status_reports_credential_presence_without_secret_value() {
-        let _lock = env_lock();
+        let _lock = crate::test_env::lock_env();
         let _provider = EnvGuard::set("HERMES_AUTH_DEFAULT_PROVIDER", "openrouter");
         let _key = EnvGuard::set("OPENROUTER_API_KEY", "sk-secret-should-not-appear");
         let _pool = EnvGuard::remove("HERMES_AUTH_PROVIDER_POOL");
@@ -552,7 +538,7 @@ mod tests {
 
     #[test]
     fn credential_checks_the_variables_runs_read() {
-        let _lock = env_lock();
+        let _lock = crate::test_env::lock_env();
         let _cleared: Vec<EnvGuard> = [
             "GLM_API_KEY",
             "ZAI_API_KEY",
@@ -586,7 +572,7 @@ mod tests {
 
     #[test]
     fn model_hint_infers_provider_when_default_is_absent() {
-        let _lock = env_lock();
+        let _lock = crate::test_env::lock_env();
         let _provider = EnvGuard::remove("HERMES_AUTH_DEFAULT_PROVIDER");
         let _pool = EnvGuard::remove("HERMES_AUTH_PROVIDER_POOL");
         let _model = EnvGuard::set("HERMES_MODEL", "anthropic:claude-sonnet-4");
@@ -598,7 +584,7 @@ mod tests {
 
     #[test]
     fn gate_manifest_override_blocks_old_runtime() {
-        let _lock = env_lock();
+        let _lock = crate::test_env::lock_env();
         let temp = tempdir().expect("tempdir");
         let manifest = temp.path().join("oauth-manifest.json");
         std::fs::write(
@@ -627,7 +613,7 @@ mod tests {
     #[test]
     fn status_reports_oauth_state_presence_without_secret_value() {
         let _global_env = hermes_config::managed_gateway::test_lock::lock();
-        let _lock = env_lock();
+        let _lock = crate::test_env::lock_env();
         let temp = tempdir().expect("tempdir");
         let _home = EnvGuard::set("HERMES_HOME", temp.path().to_string_lossy().as_ref());
         let _provider = EnvGuard::set("HERMES_AUTH_DEFAULT_PROVIDER", "nous");
@@ -652,5 +638,85 @@ mod tests {
         assert_eq!(payload["auth_store"]["secret_values_emitted"], false);
         assert!(!raw.contains("secret-access-token"));
         assert!(!raw.contains("secret-refresh-token"));
+    }
+
+    #[test]
+    fn auth_snapshot_covers_model_param_config_fallback_and_gate_edges() {
+        let _global_env = hermes_config::managed_gateway::test_lock::lock();
+        let _lock = crate::test_env::lock_env();
+        let temp = tempdir().expect("tempdir");
+        let _home = EnvGuard::set("HERMES_HOME", temp.path().to_string_lossy().as_ref());
+        drop(EnvGuard::set(
+            "HERMES_HOME",
+            temp.path().to_string_lossy().as_ref(),
+        ));
+        let _pool = EnvGuard::remove("HERMES_AUTH_PROVIDER_POOL");
+        let _default = EnvGuard::remove("HERMES_AUTH_DEFAULT_PROVIDER");
+        let _model = EnvGuard::remove("HERMES_MODEL");
+
+        // Fallback to "nous" when no provider/model/config is present.
+        assert_eq!(resolve_auth_provider(None, None), "nous");
+
+        // Model hint read from config.yaml.
+        std::fs::write(
+            temp.path().join("config.yaml"),
+            "model: anthropic:claude-sonnet-4\n",
+        )
+        .expect("write config");
+        assert_eq!(
+            read_config_model_hint().as_deref(),
+            Some("anthropic:claude-sonnet-4")
+        );
+
+        // Execute with explicit model param.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let gate_raw = rt
+            .block_on(
+                AuthSnapshotHandler
+                    .execute(json!({"action": "gate", "model": "anthropic:claude-sonnet-4"})),
+            )
+            .expect("gate");
+        let gate: Value = serde_json::from_str(&gate_raw).expect("json");
+        assert_eq!(gate["provider"], "anthropic");
+
+        // Custom HERMES_AUTH_FILE + invalid JSON auth store.
+        let bad_store = temp.path().join("bad-auth.json");
+        std::fs::write(&bad_store, "{not json").expect("write bad store");
+        let _auth_file = EnvGuard::set("HERMES_AUTH_FILE", bad_store.to_str().expect("utf8"));
+        assert!(auth_store_discovery_paths().contains(&bad_store));
+        assert!(!read_provider_auth_state_from_store_path(
+            &bad_store, "nous"
+        ));
+
+        // Bedrock helper when all AWS env vars are unset.
+        let _aws: Vec<EnvGuard> = [
+            "AWS_ACCESS_KEY_ID",
+            "AWS_PROFILE",
+            "AWS_WEB_IDENTITY_TOKEN_FILE",
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+        ]
+        .into_iter()
+        .map(EnvGuard::remove)
+        .collect();
+        assert!(!bedrock_credential_present("bedrock"));
+
+        // Unknown provider + malformed manifest override falling back to builtin default.
+        assert_eq!(
+            oauth_gate_snapshot("unknown-provider-xyz")["reason"],
+            "provider_not_oauth_capable"
+        );
+        assert_eq!(oauth_gate_snapshot("")["reason"], "unknown_provider");
+        let bad_manifest = temp.path().join("bad-manifest.json");
+        std::fs::write(&bad_manifest, "{invalid").expect("write bad manifest");
+        let _manifest = EnvGuard::set(
+            "HERMES_OAUTH_GATE_MANIFEST_PATH",
+            bad_manifest.to_str().expect("utf8"),
+        );
+        let (_, source) = load_oauth_gate_manifest();
+        assert_eq!(source, "builtin-default");
     }
 }

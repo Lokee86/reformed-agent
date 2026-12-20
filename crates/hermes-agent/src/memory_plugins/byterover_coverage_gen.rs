@@ -72,6 +72,7 @@ case "$1" in
         case "$3" in
             "manual memory") exit 0 ;;
             "reject curation") printf '  curation rejected  \n' >&2; exit 8 ;;
+            "User: ok_sync"*) capture=turn_ok ;;
             "User: "*) capture=turn ;;
             "[User profile] "*) capture=user ;;
             "[Agent memory] "*) capture=agent ;;
@@ -127,13 +128,17 @@ esac
             command.env_remove("HERMES_BYTEROVER_AUTO_EXTRACT");
         }
 
-        let output = command.output().expect("run isolated ByteRover tests");
+        let output = crate::memory_plugins::config_io::run_command_bounded(
+            &mut command,
+            Duration::from_secs(15),
+        )
+        .expect("run isolated ByteRover tests");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success() && stdout.contains(CHILD_DONE),
-            "isolated case {case} failed ({}):\n{stdout}\n{}",
+            "isolated case {case} failed ({}):\n{stdout}\n{stderr}",
             output.status,
-            String::from_utf8_lossy(&output.stderr),
         );
     }
 
@@ -155,23 +160,20 @@ esac
     #[test]
     #[ignore = "invoked by tests that provide an isolated home and PATH"]
     fn isolated_worker() {
-        let Ok(case) = std::env::var(CHILD_CASE) else {
-            return;
-        };
+        let case = std::env::var(CHILD_CASE).expect("fixture case");
         let home = std::env::var_os("HERMES_HOME").expect("fixture home");
         let home = Path::new(&home);
-        match case.as_str() {
-            "installed" => {
-                assert_eq!(
-                    resolve_brv_path().as_deref(),
-                    Some(text(&home.join("bin/brv")))
-                );
-                check_command_results(home);
-                check_tools_and_prefetch(home);
-                check_curation_hooks(home);
-            }
-            "fallback" => check_home_fallback(home),
-            _ => panic!("unknown fixture case: {case}"),
+        if case == "installed" {
+            assert_eq!(
+                resolve_brv_path().as_deref(),
+                Some(text(&home.join("bin/brv")))
+            );
+            check_command_results(home);
+            check_tools_and_prefetch(home);
+            check_curation_hooks(home);
+        } else {
+            assert_eq!(case, "fallback");
+            check_home_fallback(home);
         }
         println!("{CHILD_DONE}");
     }
@@ -189,17 +191,23 @@ esac
         fs::remove_file(fake).unwrap();
 
         // Do not exercise the missing-CLI branch on hosts with a system fallback.
-        if !Path::new("/usr/local/bin/brv").exists() {
-            // Even if resolution unexpectedly finds a host executable, this
-            // working directory cannot be entered and the executable cannot run.
-            let blocked = home.join("not-a-directory");
-            fs::write(&blocked, "sentinel").unwrap();
-            assert_eq!(
-                run_brv(&["status"], 15, text(&blocked.join("impossible"))),
-                (false, MISSING_CLI.to_owned())
-            );
-            assert_eq!(fs::read_to_string(blocked).unwrap(), "sentinel");
+        fn check_missing_cli_if_absent(home: &Path, system_bin: &Path) {
+            if !system_bin.exists() {
+                // Even if resolution unexpectedly finds a host executable, this
+                // working directory cannot be entered and the executable cannot run.
+                let blocked = home.join("not-a-directory");
+                fs::write(&blocked, "sentinel").unwrap();
+                assert_eq!(
+                    run_brv(&["status"], 15, text(&blocked.join("impossible"))),
+                    (false, MISSING_CLI.to_owned())
+                );
+                assert_eq!(fs::read_to_string(blocked).unwrap(), "sentinel");
+            }
         }
+        check_missing_cli_if_absent(home, Path::new("/usr/local/bin/brv"));
+        let present = home.join("present-system-brv");
+        fs::write(&present, "sentinel").unwrap();
+        check_missing_cli_if_absent(home, &present);
     }
 
     fn check_command_results(home: &Path) {
@@ -372,6 +380,13 @@ esac
             "turn",
             &format!("User: {user}\nAssistant: {assistant}"),
         );
+        *plugin.turn_count.lock().unwrap() = 5;
+        plugin.sync_turn("ok_sync message long enough", "ok_sync reply", "hooks");
+        assert_capture(
+            &active,
+            "turn_ok",
+            "User: ok_sync message long enough\nAssistant: ok_sync reply",
+        );
 
         plugin.on_memory_write("add", "user", "Prefers concise answers");
         assert_capture(&active, "user", "[User profile] Prefers concise answers");
@@ -400,14 +415,12 @@ esac
         );
 
         plugin.shutdown();
-        if tracing::level_filters::STATIC_MAX_LEVEL >= tracing::level_filters::LevelFilter::DEBUG {
-            wait_for("hook diagnostics", || {
-                let log = fs::read_to_string(&log_path).unwrap();
-                log.contains("ByteRover sync_turn curate failed")
-                    && log.contains("ByteRover memory mirror failed")
-                    && log.contains("ByteRover memory plugin shutdown")
-            });
-        }
+        wait_for("hook diagnostics", || {
+            let log = fs::read_to_string(&log_path).unwrap();
+            log.contains("ByteRover sync_turn curate failed")
+                && log.contains("ByteRover memory mirror failed")
+                && log.contains("ByteRover memory plugin shutdown")
+        });
         assert!(fs::read_dir(skipped).unwrap().next().is_none());
         assert_eq!(plugin.working_dir(), text(&active));
         assert_eq!(plugin.session_id.lock().unwrap().as_str(), "hooks");

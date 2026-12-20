@@ -129,9 +129,9 @@ fn workspace_version_variants() {
 #[test]
 fn git_output_outside_repository_is_empty() {
     let dir = tempfile::tempdir().unwrap();
-    if let Ok(output) = git_output(dir.path(), &["rev-parse", "--verify", "no-such-ref-xyz"]) {
-        assert_eq!(output, "");
-    }
+    let output =
+        git_output(dir.path(), &["rev-parse", "--verify", "no-such-ref-xyz"]).expect("git");
+    assert_eq!(output, "");
 }
 
 #[test]
@@ -153,16 +153,12 @@ fn upstream_watch_statuses() {
     assert_eq!(text(&watch, "status", ""), "WATCH");
     assert!(truth(watch.get("pass")));
     assert!(truth(watch.get("ci_gate_pass")));
-    match watch.get("alerts") {
-        Some(Py::List(alerts)) => {
-            assert_eq!(alerts.len(), 1);
-            assert_eq!(text(&alerts[0], "metric", ""), "max_commits_behind");
-            assert_eq!(integer(alerts[0].get("actual")), Ok(10));
-            assert_eq!(integer(alerts[0].get("warn_threshold")), Ok(5));
-            assert_eq!(text(&alerts[0], "status", ""), "watch");
-        }
-        _ => panic!("alerts missing"),
-    }
+    let alerts = crate::report_io::py_list(watch.get("alerts")).expect("alerts");
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(text(&alerts[0], "metric", ""), "max_commits_behind");
+    assert_eq!(integer(alerts[0].get("actual")), Ok(10));
+    assert_eq!(integer(alerts[0].get("warn_threshold")), Ok(5));
+    assert_eq!(text(&alerts[0], "status", ""), "watch");
 
     let clean = json(r#"{"metrics": {}, "ci_gate": {"pass": true}}"#);
     let empty = Py::dict::<&str>([]);
@@ -199,9 +195,7 @@ fn gate_with_and_without_limit() {
 #[test]
 fn build_summary_empty_repository_fails() {
     let dir = tempfile::tempdir().unwrap();
-    let Ok((report, ok)) = build_summary(dir.path()) else {
-        return; // git unavailable
-    };
+    let (report, ok) = build_summary(dir.path()).expect("git");
     assert!(!ok);
     assert!(!truth(report.get("ok")));
     assert_eq!(text(&report, "workspace_version", ""), "unknown");
@@ -209,19 +203,15 @@ fn build_summary_empty_repository_fails() {
     assert!(!truth(summary.get("release_gate_pass")));
     assert_eq!(text(summary, "upstream_delta_watch_status", ""), "FAIL");
     assert_eq!(integer(summary.get("upstream_delta_watch_alerts")), Ok(0));
-    match report.get("checks") {
-        Some(Py::List(checks)) => assert_eq!(checks.len(), 9),
-        _ => panic!("checks missing"),
-    }
+    let checks = crate::report_io::py_list(report.get("checks")).expect("checks");
+    assert_eq!(checks.len(), 9);
 }
 
 #[test]
 fn build_summary_passing_repository() {
     let dir = tempfile::tempdir().unwrap();
     passing_repo(dir.path());
-    let Ok((report, ok)) = build_summary(dir.path()) else {
-        return; // git unavailable
-    };
+    let (report, ok) = build_summary(dir.path()).expect("git");
     assert!(ok);
     assert_eq!(text(&report, "workspace_version", ""), "1.2.3");
     let summary = report.get("summary").expect("summary");
@@ -323,9 +313,7 @@ fn run_writes_reports_and_honours_check() {
         output_md: "reports/out.md".into(),
         check: true,
     };
-    let Ok(code) = run(args) else {
-        return; // git unavailable
-    };
+    let code = run(args).expect("git");
     assert_eq!(code, 1);
     let json_text = fs::read_to_string(dir.path().join("reports/out.json")).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&json_text).unwrap();
@@ -352,9 +340,7 @@ fn run_passing_with_check_returns_zero() {
         output_md: "out/summary.md".into(),
         check: true,
     };
-    let Ok(code) = run(args) else {
-        return; // git unavailable
-    };
+    let code = run(args).expect("git");
     assert_eq!(code, 0);
     let md = fs::read_to_string(dir.path().join("out/summary.md")).unwrap();
     assert!(md.contains("Status: **PASS**"));

@@ -25,6 +25,9 @@ pub mod ssh;
 pub mod daytona;
 
 #[cfg(feature = "modal")]
+mod modal_http;
+
+#[cfg(feature = "modal")]
 pub mod modal;
 
 #[cfg(feature = "modal")]

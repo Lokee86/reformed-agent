@@ -211,15 +211,37 @@ impl ChatState {
     }
 
     fn apply_event_kind(&mut self, kind: GatewayEventKind, seq: Option<u64>) {
+        let (admission, turn) = match &kind {
+            GatewayEventKind::MessageStart {
+                admission_id,
+                turn_id,
+            }
+            | GatewayEventKind::MessageDelta {
+                admission_id,
+                turn_id,
+                ..
+            }
+            | GatewayEventKind::MessageComplete {
+                admission_id,
+                turn_id,
+                ..
+            } => (admission_id.as_deref(), turn_id.as_deref()),
+            GatewayEventKind::Other => return,
+        };
+        // Replay can give a late frame a new sequence number. Still advance
+        // the cursor, but never let it reopen a visible or recently closed row.
+        if admission.or(turn).is_some_and(|id| self.reply_finished(id)) {
+            return;
+        }
+        self.promote_pending_submission(admission);
+        if let Some(id) = admission {
+            push_bounded(&mut self.seen_admissions, id.to_owned());
+        }
         match kind {
             GatewayEventKind::MessageStart {
                 turn_id,
                 admission_id,
             } => {
-                self.promote_pending_submission(admission_id.as_deref());
-                if let Some(aid) = admission_id.as_ref() {
-                    push_bounded(&mut self.seen_admissions, aid.clone());
-                }
                 let msg_id = admission_id
                     .or(turn_id)
                     .unwrap_or_else(|| format!("assistant-{}", seq.unwrap_or(0)));
@@ -231,18 +253,11 @@ impl ChatState {
                 admission_id,
                 text,
             } => {
-                self.promote_pending_submission(admission_id.as_deref());
-                if let Some(aid) = admission_id.as_ref() {
-                    push_bounded(&mut self.seen_admissions, aid.clone());
-                }
                 let msg_id = admission_id
                     .or(turn_id)
                     .or_else(|| self.active_assistant_id.clone())
                     .unwrap_or_else(|| format!("assistant-{}", seq.unwrap_or(0)));
-                let limit = self.max_message_bytes;
-                let msg = self.ensure_assistant_message(&msg_id);
-                append_bounded(&mut msg.content, &text, limit);
-                self.active_assistant_id = Some(msg_id);
+                self.append_assistant(msg_id, &text, false);
             }
             GatewayEventKind::MessageComplete {
                 turn_id,
@@ -251,66 +266,82 @@ impl ChatState {
                 status,
                 error,
             } => {
-                let _ = self.promote_pending_submission(admission_id.as_deref());
-                let already_closed = admission_id.as_deref().is_some_and(|aid| {
-                    self.completed_admissions.iter().any(|c| c == aid)
-                        || self.dismissed_admissions.iter().any(|c| c == aid)
-                });
+                let dismissed = admission_id
+                    .as_deref()
+                    .is_some_and(|aid| self.dismissed_admissions.iter().any(|c| c == aid));
                 let settles_active =
-                    !already_closed && self.completion_owns_active(admission_id.as_deref());
-                if let Some(aid) = admission_id.as_ref() {
-                    push_bounded(&mut self.seen_admissions, aid.clone());
-                }
+                    !dismissed && self.completion_owns_active(admission_id.as_deref());
                 let msg_id = admission_id
-                    .clone()
                     .or(turn_id)
                     .or_else(|| self.active_assistant_id.clone())
                     .unwrap_or_else(|| format!("assistant-{}", seq.unwrap_or(0)));
-                if let Some(aid) = admission_id {
-                    push_bounded(&mut self.completed_admissions, aid);
+                push_bounded(&mut self.completed_admissions, msg_id.clone());
+                if self.active_assistant_id.as_deref() == Some(msg_id.as_str()) {
+                    self.active_assistant_id = None;
                 }
-                let limit = self.max_message_bytes;
                 if status == "complete" {
-                    let msg = self.ensure_assistant_message(&msg_id);
-                    if !text.is_empty() {
-                        msg.content = bound_text(&text, limit);
-                    }
-                    msg.status = MessageStatus::Complete;
-                    if self.active_assistant_id.as_deref() == Some(msg_id.as_str()) {
-                        self.active_assistant_id = None;
-                    }
-                    if settles_active {
-                        self.submit = SubmitState::Idle;
-                        self.last_error = None;
-                    }
+                    self.complete_reply(&msg_id, &text, error.as_deref(), settles_active);
                 } else {
-                    if let Some(msg) = self.transcript.iter_mut().find(|m| m.id == msg_id) {
-                        if !text.is_empty() {
-                            msg.content = bound_text(&text, limit);
-                        }
-                        msg.status = MessageStatus::Failed;
-                    }
                     let reason = error.unwrap_or_else(|| format!("Turn ended with {status}."));
-                    let err_id = self.alloc_id("err");
-                    self.push_message(ChatMessage {
-                        id: err_id,
-                        role: Role::Error,
-                        content: reason.clone(),
-                        status: MessageStatus::Failed,
-                    });
-                    if self.active_assistant_id.as_deref() == Some(msg_id.as_str()) {
-                        self.active_assistant_id = None;
-                    }
-                    if settles_active
-                        || (!already_closed && matches!(self.submit, SubmitState::Idle))
-                    {
-                        self.last_error = Some(reason.clone());
-                        self.submit = SubmitState::Failed { reason };
-                    }
+                    let show_failure =
+                        settles_active || (!dismissed && matches!(self.submit, SubmitState::Idle));
+                    self.fail_reply(&msg_id, &text, reason, show_failure);
                 }
             }
             GatewayEventKind::Other => {}
         }
+    }
+
+    fn complete_reply(&mut self, id: &str, text: &str, error: Option<&str>, settles_active: bool) {
+        let limit = self.max_message_bytes;
+        let message = self.ensure_assistant_message(id);
+        if !text.is_empty() {
+            message.content = bound_text(text, limit);
+        }
+        message.status = MessageStatus::Complete;
+        if settles_active {
+            self.submit = SubmitState::Idle;
+            self.last_error = None;
+            if error == Some("reply_not_saved") {
+                self.warn_unsaved_reply(!text.is_empty());
+            }
+        }
+    }
+
+    fn fail_reply(&mut self, id: &str, text: &str, reason: String, show_failure: bool) {
+        let limit = self.max_message_bytes;
+        let message = if text.is_empty() {
+            self.transcript
+                .iter_mut()
+                .find(|m| m.role == Role::Assistant && m.id == id)
+        } else {
+            let message = self.ensure_assistant_message(id);
+            message.content = bound_text(text, limit);
+            Some(message)
+        };
+        if let Some(message) = message {
+            message.status = MessageStatus::Failed;
+        }
+        let err_id = self.alloc_id("err");
+        self.push_message(ChatMessage {
+            id: err_id,
+            role: Role::Error,
+            content: reason.clone(),
+            status: MessageStatus::Failed,
+        });
+        if show_failure {
+            self.last_error = Some(reason.clone());
+            self.submit = SubmitState::Failed { reason };
+        }
+    }
+
+    fn reply_finished(&self, id: &str) -> bool {
+        self.completed_admissions.iter().any(|done| done == id)
+            || self.transcript.iter().rev().any(|row| {
+                row.role == Role::Assistant
+                    && row.id == id
+                    && row.status != MessageStatus::Streaming
+            })
     }
 
     fn is_non_promotable(&self, aid: &str) -> bool {
@@ -319,43 +350,27 @@ impl ChatState {
             || self.prior_admissions.iter().any(|c| c == aid)
     }
 
-    fn completion_owns_active(&self, event_admission_id: Option<&str>) -> bool {
-        match &self.submit {
-            SubmitState::Streaming {
-                admission_id: Some(bound),
-                ..
-            } => event_admission_id == Some(bound.as_str()),
-            SubmitState::Streaming {
-                admission_id: None, ..
-            } => event_admission_id.is_none_or(|aid| !self.is_non_promotable(aid)),
-            SubmitState::Idle
-            | SubmitState::Submitting { .. }
-            | SubmitState::Uncertain { .. }
-            | SubmitState::Failed { .. } => false,
+    fn admission_matches(&self, bound: Option<&str>, event_id: Option<&str>) -> bool {
+        match bound {
+            Some(id) => event_id == Some(id),
+            None => event_id.is_none_or(|id| !self.is_non_promotable(id)),
         }
     }
 
-    fn promote_pending_submission(&mut self, event_admission_id: Option<&str>) -> bool {
-        let promoted = match &self.submit {
+    fn completion_owns_active(&self, event_id: Option<&str>) -> bool {
+        matches!(&self.submit, SubmitState::Streaming { admission_id, .. }
+            if self.admission_matches(admission_id.as_deref(), event_id))
+    }
+
+    fn promote_pending_submission(&mut self, event_id: Option<&str>) -> bool {
+        let (op_id, session_id, epoch, prompt, bound) = match &self.submit {
             SubmitState::Submitting {
                 op_id,
                 session_id,
                 epoch,
                 prompt,
                 ..
-            } => {
-                if event_admission_id.is_some_and(|aid| self.is_non_promotable(aid)) {
-                    None
-                } else {
-                    Some((
-                        op_id.clone(),
-                        session_id.clone(),
-                        epoch.clone(),
-                        prompt.clone(),
-                        event_admission_id.map(str::to_owned),
-                    ))
-                }
-            }
+            } => (op_id, session_id, epoch, prompt, None),
             SubmitState::Uncertain {
                 op_id,
                 session_id,
@@ -364,38 +379,32 @@ impl ChatState {
                 admission_id,
                 ..
             } => {
-                let matches_bound = match admission_id.as_deref() {
-                    Some(bound) => event_admission_id == Some(bound),
-                    None => event_admission_id.is_none_or(|aid| !self.is_non_promotable(aid)),
-                };
-                matches_bound.then(|| {
-                    (
-                        op_id.clone(),
-                        session_id.clone(),
-                        epoch.clone(),
-                        prompt.clone(),
-                        admission_id
-                            .clone()
-                            .or_else(|| event_admission_id.map(str::to_owned)),
-                    )
-                })
+                // A missing recovery record cannot be resolved by an unrelated event.
+                if admission_id.is_none() && prompt.is_empty() {
+                    return false;
+                }
+                (op_id, session_id, epoch, prompt, admission_id.as_deref())
             }
-            _ => None,
+            _ => return false,
         };
-        if let Some((op_id, session_id, epoch, prompt, admission_id)) = promoted {
-            self.confirm_submitted_prompt(&op_id, &prompt);
-            self.submit = SubmitState::Streaming {
-                op_id,
-                run: self.active_run,
-                session_id,
-                epoch,
-                prompt,
-                admission_id,
-            };
-            true
-        } else {
-            false
+        if !self.admission_matches(bound, event_id) {
+            return false;
         }
+        let op_id = op_id.clone();
+        let session_id = session_id.clone();
+        let epoch = epoch.clone();
+        let prompt = prompt.clone();
+        let admission_id = bound.or(event_id).map(str::to_owned);
+        self.confirm_submitted_prompt(&op_id, &prompt);
+        self.submit = SubmitState::Streaming {
+            op_id,
+            run: self.active_run,
+            session_id,
+            epoch,
+            prompt,
+            admission_id,
+        };
+        true
     }
 
     fn confirm_submitted_prompt(&mut self, op_id: &str, prompt: &str) {
@@ -420,7 +429,11 @@ impl ChatState {
     }
 
     fn ensure_assistant_message(&mut self, id: &str) -> &mut ChatMessage {
-        if let Some(pos) = self.transcript.iter().position(|m| m.id == id) {
+        if let Some(pos) = self
+            .transcript
+            .iter()
+            .position(|m| m.role == Role::Assistant && m.id == id)
+        {
             return &mut self.transcript[pos];
         }
         self.push_message(ChatMessage {
@@ -430,6 +443,76 @@ impl ChatState {
             status: MessageStatus::Streaming,
         });
         self.transcript.back_mut().expect("message was just pushed")
+    }
+
+    pub(crate) fn warn_unsaved_reply(&mut self, visible: bool) {
+        self.last_error = Some(if visible {
+            "The turn finished but the reply was not saved. Copy it before closing this window."
+        } else {
+            "The turn finished but its reply could not be recovered. A tool may already have run."
+        }.into());
+    }
+
+    pub(crate) fn restore_message(&mut self, role: Role, content: String) {
+        let id = self.alloc_id("saved");
+        self.push_message(ChatMessage {
+            id,
+            role,
+            content: bound_text(&content, self.max_message_bytes),
+            status: MessageStatus::Complete,
+        });
+    }
+
+    pub(crate) fn resume_running_turn(
+        &mut self,
+        admission: &str,
+        prefix: Option<&str>,
+        clipped: bool,
+    ) {
+        self.promote_pending_submission(Some(admission));
+        if let Some(text) = prefix.filter(|text| !text.is_empty()) {
+            self.append_assistant(admission.to_owned(), text, clipped);
+        }
+    }
+
+    fn append_assistant(&mut self, id: String, text: &str, clipped: bool) {
+        // Once a character does not fit, later text cannot fill the spare
+        // bytes without making a gap in the displayed prefix.
+        if self.clipped_assistant_id.as_deref() != Some(&id) {
+            let limit = self.max_message_bytes;
+            let content = &mut self.ensure_assistant_message(&id).content;
+            let end = text.floor_char_boundary(limit.saturating_sub(content.len()));
+            content.push_str(&text[..end]);
+            if clipped || end < text.len() {
+                self.clipped_assistant_id = Some(id.clone());
+            }
+        }
+        self.active_assistant_id = Some(id);
+    }
+
+    pub(crate) fn restore_interruption(
+        &mut self,
+        op_id: String,
+        admission_id: Option<String>,
+        prompt: String,
+        reason: &str,
+    ) {
+        let Some((session_id, epoch)) = self.known_session.clone() else {
+            return;
+        };
+        if !prompt.is_empty() {
+            // Do not treat a restored prompt as a new composer confirmation.
+            push_bounded(&mut self.confirmed_ops, op_id.clone());
+            self.restore_message(Role::User, prompt.clone());
+        }
+        self.submit = SubmitState::Uncertain {
+            op_id,
+            session_id,
+            epoch,
+            prompt,
+            admission_id,
+            reason: reason.to_owned(),
+        };
     }
 
     pub(super) fn push_message(&mut self, message: ChatMessage) {
@@ -448,15 +531,6 @@ fn push_bounded(queue: &mut std::collections::VecDeque<String>, value: String) {
         queue.pop_front();
     }
     queue.push_back(value);
-}
-
-fn append_bounded(dst: &mut String, chunk: &str, max_bytes: usize) {
-    let remaining = max_bytes.saturating_sub(dst.len());
-    if remaining == 0 || chunk.is_empty() {
-        return;
-    }
-    let end = chunk.floor_char_boundary(remaining.min(chunk.len()));
-    dst.push_str(&chunk[..end]);
 }
 
 fn bound_text(text: &str, max_bytes: usize) -> String {

@@ -2,17 +2,17 @@ use super::*;
 use serde_json::{json, Value};
 
 fn assert_config_error(error: hermes_core::AgentError, expected: &str) {
-    let hermes_core::AgentError::Config(message) = error else {
-        panic!("expected a configuration error, got {error:?}");
-    };
-    assert!(message.contains(expected), "{message}");
+    assert!(
+        matches!(&error, hermes_core::AgentError::Config(message) if message.contains(expected)),
+        "expected a configuration error containing {expected:?}, got {error:?}"
+    );
 }
 
 fn assert_io_error(error: hermes_core::AgentError, expected: &str) {
-    let hermes_core::AgentError::Io(message) = error else {
-        panic!("expected an I/O error, got {error:?}");
-    };
-    assert!(message.contains(expected), "{message}");
+    assert!(
+        matches!(&error, hermes_core::AgentError::Io(message) if message.contains(expected)),
+        "expected an I/O error containing {expected:?}, got {error:?}"
+    );
 }
 
 fn write_snapshot(dir: &Path, id: &str, data: &Value) -> PathBuf {
@@ -148,6 +148,8 @@ fn export_read_reports_io_and_parse_failures_separately() {
     let root = tempfile::tempdir().unwrap();
     let entry = SessionSnapshotEntry {
         id: "broken".into(),
+        linked_ids: None,
+        content_hash: None,
         path: root.path().join("broken.json"),
         modified: SystemTime::UNIX_EPOCH,
         source: None,
@@ -363,7 +365,10 @@ mod isolated_cli {
             .current_dir(root)
             .stdin(stdin);
         if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-            command.env("LLVM_PROFILE_FILE", std::env::current_dir().unwrap().join(profile));
+            command.env(
+                "LLVM_PROFILE_FILE",
+                std::env::current_dir().unwrap().join(profile),
+            );
         }
         for name in [
             "LD_LIBRARY_PATH",
@@ -376,11 +381,11 @@ mod isolated_cli {
         }
         let output = command.output().unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success() && stdout.contains("test result: ok. 1 passed"),
-            "{scenario}: {}\n{stdout}\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+            "{scenario}: {}\n{stdout}\n{stderr}",
+            output.status
         );
         stdout
     }

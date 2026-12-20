@@ -2,6 +2,8 @@
 
 Reformed Agent continues Shea Winkler’s Rust port of `NousResearch/hermes-agent`. Port upstream behaviour intentionally, document fork-specific extensions and avoid placeholder runtime paths.
 
+Questions and ideas belong in [Discussions](https://github.com/yungSNAT/reformed-agent/discussions); use issues for bugs and concrete feature requests.
+
 ## Getting Started
 
 ```bash
@@ -15,8 +17,8 @@ Install the local CLI while testing end-to-end behavior:
 
 ```bash
 cargo install --path crates/hermes-cli --force
-hermes --version
-hermes doctor --deep --snapshot
+reformed --version
+reformed doctor --deep --snapshot
 ```
 
 A debug build (`cargo build`, `cargo run`, `cargo test`) keeps the OAuth token store's sealing key in `tokens.key` beside the store unless `HERMES_TOKEN_STORE_CREDENTIAL_STORE=on`, so tests never write to your credential store. A release build (the `cargo install` above) follows the platform default and keeps the key in Credential Manager on Windows. Using both on one Windows home moves the key between the two places each time you switch builds, and the store keeps opening; set the setting to `on` for the debug build to share the credential store instead.
@@ -63,7 +65,7 @@ If your change touches parity governance artifacts, regenerate and commit the af
 
 ## Mutation testing
 
-Pull requests that change Rust under `crates/` get an advisory `Mutants` job. It runs `cargo mutants --in-diff` over the changed lines only and lists every missed mutant (a code change no test noticed) and every timeout in the job summary. It never blocks a merge on a missed mutant; it fails only if the baseline tests fail or the tool errors. To run the same check locally, with `cargo-mutants` 27.1.0 installed:
+Every pull request gets a `mutants` check once it is ready for review (drafts skip until then). For Rust changed under `crates/`, it runs `cargo mutants --in-diff` over the changed lines only, in one shard per 12 mutants (at most 32), and lists every missed mutant (a code change no test noticed) and every timeout in the job summary. It fails on any missed mutant or timeout, if the baseline tests fail, if the tool errors or if a shard stops at its 340-minute limit before testing every mutant (reported as incomplete, not missed). A change with more than 2048 mutants fails at once, before any shard runs; split it or add exclusions in `.cargo/mutants.toml`. Mutants that do not build (unviable) pass. Fix a missed mutant by adding a test that fails when that code changes. If no test can tell a mutant from the original, exclude it by name with `exclude_re` in `.cargo/mutants.toml` and say why in the pull request. To run the same check locally, with `cargo-mutants` 27.1.0 installed (exit code 0 passes):
 
 ```bash
 git diff origin/main...HEAD -- 'crates/*.rs' > /tmp/pr.diff
@@ -88,6 +90,6 @@ Release PRs should update release notes under `docs/releases/`, keep `Cargo.toml
 
 ## Crate layers
 
-`.github/crate-layers` lists the workspace crates in layers, from the foundation (`hermes-core`) up to the programs, and the `Crate layers` step of the `test` job fails when a crate depends on one in the same or a higher layer (normal and build dependencies; dev-dependencies are only noted). The layers keep low-level crates free of the agent, gateway and CLI code, and keep the direction of dependencies a decision: Cargo refuses a cycle, but not a crate reaching sideways or up. The step also fails on a normal or build dependency on a path crate that is not a workspace member, since its own dependencies are not checked.
+`.github/crate-layers` lists the workspace crates in layers, from the foundation (`hermes-core`) up to the programs, and the `Crate layers` step of the `test` job fails when a crate depends on one in the same or a higher layer (normal and build dependencies; dev-dependencies are only noted). The layers keep low-level crates free of the agent, gateway and CLI code, and keep the direction of dependencies a decision: Cargo refuses a cycle, but not a crate reaching sideways or up. The step also fails on a normal or build dependency on a directly declared path crate that is not a workspace member, since its own dependencies are not checked. The check reads declarations from `cargo metadata --no-deps`. It cannot see local substitutions applied through `[patch.crates-io]` during resolution. Review those overrides separately.
 
 To add a crate, list it in the lowest layer above all its dependencies; the step also fails on a workspace crate the file does not list and on a listed crate that no longer exists. If a dependency really must point up or sideways, prefer moving a crate. Otherwise add `allow <crate> -> <dependency> # reason` to the file, which needs the owner's review; an exception that matches no dependency fails, so remove it when the dependency goes. Run it locally with `cargo run -q -p hermes-parity-tools -- check-crate-layers`.

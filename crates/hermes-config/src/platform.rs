@@ -225,6 +225,7 @@ mod tests {
             "admin_users": "different",
             "extra": []
         }));
+        pc.merge_with_json(&serde_json::json!(null));
         assert_eq!(serde_json::to_value(&pc).unwrap(), valid);
     }
 

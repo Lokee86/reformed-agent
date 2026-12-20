@@ -310,6 +310,15 @@ mod tests {
         let props = schema.parameters.properties.as_ref().unwrap();
         assert!(props.contains_key("image_url"));
         assert!(props.contains_key("reference_image_urls"));
+
+        let single_ref = image_schema_description(&ImageGenCapabilities {
+            provider: Some("FAL.ai".to_string()),
+            model: None,
+            modalities: vec!["text".to_string(), "image".to_string()],
+            max_reference_images: 1,
+        });
+        assert!(single_ref.contains("pass image_url"));
+        assert!(!single_ref.contains("reference_image_urls"));
     }
 
     struct TextOnlyFixture;

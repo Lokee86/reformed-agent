@@ -417,7 +417,14 @@ fn handle_about_command(app: &mut App) -> Result<CommandResult, AgentError> {
         yes_no(has_contextlattice_mcp)
     );
 
-    if let Some(repo_root) = discover_repo_root_for_about() {
+    render_about_parity_snapshot(&mut out, discover_repo_root_for_about().as_deref());
+
+    emit_command_output(app, out.trim_end());
+    Ok(CommandResult::Handled)
+}
+
+fn render_about_parity_snapshot(out: &mut String, repo_root: Option<&Path>) {
+    if let Some(repo_root) = repo_root {
         let report_dir = repo_root.join(".sync-reports");
         let workstream_path = repo_root.join("docs/parity/workstream-status.json");
         let queue_path = repo_root.join("docs/parity/upstream-missing-queue.json");
@@ -528,11 +535,8 @@ fn handle_about_command(app: &mut App) -> Result<CommandResult, AgentError> {
             "Parity Snapshot: unavailable (run from a source checkout to load docs/parity + .sync-reports)."
         );
     }
-
-    emit_command_output(app, out.trim_end());
-    Ok(CommandResult::Handled)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "governance_status_about_coverage_gen.rs"]
 mod coverage_gen_commands_command_dispatch_model_skills_config_compress_governance_status_about;

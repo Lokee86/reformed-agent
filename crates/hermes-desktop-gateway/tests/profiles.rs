@@ -300,6 +300,30 @@ async fn roster_sync_keeps_valid_rows_once_and_replaces_the_last_roster() {
     assert_eq!(stored["agents"], json!([]));
 }
 
+/// A gateway on a named profile keeps the roster in that profile's own folder, where its relay
+/// mailbox is, not the default profile's.
+#[tokio::test]
+async fn roster_sync_on_a_named_profile_writes_that_profiles_roster() {
+    let root = tempfile::tempdir().unwrap();
+    seed_root(root.path());
+    let home = root.path().join("profiles").join("research");
+    let addr = start(&home).await;
+    let mut socket = connect(addr).await;
+    let agents = json!([{"profile": "inbox", "connection_id": "laptop"}]);
+    let reply = call(
+        &mut socket,
+        1,
+        "bot_relay.roster.sync",
+        json!({"agents": agents}),
+    )
+    .await;
+    assert_eq!(reply["result"], json!({"count": 1}));
+    let file = home.join("bot_relay").join("roster.json");
+    let stored: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(stored["agents"][0]["profile"], "inbox");
+    assert!(!root.path().join("bot_relay").exists());
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn roster_sync_makes_an_existing_roster_owner_only_again() {

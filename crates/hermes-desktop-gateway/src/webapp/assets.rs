@@ -41,10 +41,20 @@ const MAX_FILE: u64 = 64 << 20;
 
 /// The bundle folder `HERMES_WEBAPP_DIST` names (a leading `~/` is the home folder), if set.
 pub fn dist_from_env() -> Option<PathBuf> {
-    let value = std::env::var_os(DIST_ENV).filter(|v| !v.is_empty())?;
+    expand_dist(std::env::var_os(DIST_ENV).filter(|v| !v.is_empty())?)
+}
+
+fn expand_dist(value: std::ffi::OsString) -> Option<PathBuf> {
+    expand_dist_with_home(value, std::env::var_os("HOME"))
+}
+
+fn expand_dist_with_home(
+    value: std::ffi::OsString,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
     let text = value.to_string_lossy();
     match text.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME").map(|home| Path::new(&home).join(rest)),
+        Some(rest) => home.map(|home| Path::new(&home).join(rest)),
         None => Some(PathBuf::from(value)),
     }
 }
@@ -644,5 +654,47 @@ mod tests {
         assert!(missing_reason(Some(&dist)).unwrap().contains(STALE_MARKER));
         let unset = resolve(None, "/", &boot).err().unwrap();
         assert_eq!(unset, (StatusCode::NOT_FOUND, MISSING_DETAIL.to_string()));
+    }
+
+    #[test]
+    fn edge_cases_oversized_unreadable_tilde_and_unclosed_scripts() {
+        assert_eq!(
+            expand_dist(std::ffi::OsString::from("/abs/dist")),
+            Some(PathBuf::from("/abs/dist"))
+        );
+        assert_eq!(
+            expand_dist_with_home(
+                std::ffi::OsString::from("~/dist"),
+                Some(std::ffi::OsString::from("/fixture/home")),
+            ),
+            Some(PathBuf::from("/fixture/home/dist"))
+        );
+        assert_eq!(
+            expand_dist_with_home(std::ffi::OsString::from("~/dist"), None),
+            None
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let boot = Bootstrap { profile: "default" };
+        // Invalid UTF-8 in index.html triggers the unreadable path.
+        std::fs::write(dir.path().join("index.html"), [0xffu8, 0xfe]).unwrap();
+        assert_eq!(
+            resolve(Some(dir.path()), "/", &boot).err().unwrap(),
+            (StatusCode::NOT_FOUND, UNREADABLE_DETAIL.to_string())
+        );
+
+        // Sparse file larger than MAX_FILE is refused as not found.
+        let huge = std::fs::File::create(dir.path().join("huge.js")).unwrap();
+        huge.set_len(MAX_FILE + 1).unwrap();
+        assert_eq!(
+            resolve(Some(dir.path()), "/huge.js", &boot)
+                .err()
+                .unwrap()
+                .0,
+            StatusCode::NOT_FOUND
+        );
+
+        assert!(script_hashes("<script").is_empty());
+        assert!(script_hashes("<script>unclosed").is_empty());
     }
 }

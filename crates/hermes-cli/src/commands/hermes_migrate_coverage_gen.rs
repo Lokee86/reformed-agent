@@ -128,18 +128,21 @@ fn cron_jobs_folder_is_skipped() {
 }
 
 #[test]
-fn oversized_cron_jobs_is_an_error() {
+fn cron_size_limit_includes_exactly_64_mib() {
     let (_root, from, to) = homes();
     fs::create_dir(from.join("cron")).unwrap();
     let file = File::create(from.join("cron").join("jobs.json")).unwrap();
-    file.set_len(MAX_JOBS_BYTES + 1).unwrap();
-    drop(file);
-    let report = dry_run(&from, &to);
-    assert!(report.failed);
-    assert!(report
-        .lines
-        .iter()
-        .any(|line| line == "error: cron/jobs.json: larger than 64 MiB"));
+    for (size, reason) in [
+        (64 << 20, "not valid JSON"),
+        ((64 << 20) + 1, "larger than 64 MiB"),
+    ] {
+        file.set_len(size).unwrap();
+        let report = dry_run(&from, &to);
+        assert!(report.failed);
+        assert!(report
+            .lines
+            .contains(&format!("error: cron/jobs.json: {reason}")));
+    }
 }
 
 #[test]
@@ -155,7 +158,7 @@ fn unparsable_cron_jobs_is_an_error() {
         .any(|line| line.starts_with("error: cron/jobs.json: ")));
     assert_eq!(
         report.lines.last().map(String::as_str),
-        Some("Dry run: nothing was written. Run again with --apply to migrate.")
+        Some("Nothing was written: fix the errors above, then run again.")
     );
 }
 
@@ -188,4 +191,28 @@ fn cron_skipped_when_target_cron_cannot_be_inspected() {
         .lines
         .iter()
         .any(|line| line == "cron/jobs.json: skipped, cron in the Reformed home is not a folder"));
+}
+
+#[test]
+fn cron_resume_hint_follows_only_written_jobs() {
+    let hint = "  Check each job, then start it with `reformed cron resume <id>`.";
+    for (jobs, summary, hinted) in [
+        (
+            r#"[{"id": "CON", "prompt": "x", "schedule": {"kind": "cron", "expr": "* * * * *"}}]"#,
+            "cron/jobs.json: 0 jobs to write paused, 1 skipped",
+            false,
+        ),
+        (
+            r#"[{"id": "a1b2c3", "prompt": "x", "schedule": {"kind": "cron", "expr": "0 9 * * 1"}}]"#,
+            "cron/jobs.json: 1 jobs to write paused, 0 skipped",
+            true,
+        ),
+    ] {
+        let (_root, from, to) = homes();
+        fs::create_dir(from.join("cron")).unwrap();
+        fs::write(from.join("cron").join("jobs.json"), jobs).unwrap();
+        let lines = dry_run(&from, &to).lines;
+        assert!(lines.iter().any(|line| line == summary), "{lines:?}");
+        assert_eq!(lines.iter().any(|line| line == hint), hinted, "{lines:?}");
+    }
 }

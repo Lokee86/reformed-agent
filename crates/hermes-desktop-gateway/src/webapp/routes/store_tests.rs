@@ -223,3 +223,33 @@ fn a_lock_error_names_the_store_without_os_text() {
         Some("preferences store is unreadable")
     );
 }
+
+#[tokio::test]
+async fn blocking_turns_a_panic_into_500() {
+    let err = blocking(|| -> Result<(), ApiError> { panic!("boom") })
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[test]
+fn owner_write_failure_and_missing_stale_dir_are_handled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.json");
+    let lock_path = lock_dir(&path);
+    // Remove the freshly created lock dir before writing `owner` so write fails.
+    SEAMS.with(|s| {
+        s.borrow_mut().push((
+            "created",
+            Box::new(move || {
+                let _ = std::fs::remove_dir(&lock_path);
+            }),
+        ));
+    });
+    assert_eq!(
+        StoreLock::take(&path, "store").err().as_deref(),
+        Some("store is busy")
+    );
+    // Renaming a missing lock dir in break_stale is a no-op.
+    break_stale(&dir.path().join("absent.lock"), b"x");
+}

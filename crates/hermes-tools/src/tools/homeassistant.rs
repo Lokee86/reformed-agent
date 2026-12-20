@@ -272,6 +272,19 @@ mod tests {
             .await
             .unwrap();
         assert!(result.contains("turn_on"));
+        assert!(matches!(
+            handler
+                .execute(json!({"entity_id": "light.living_room"}))
+                .await,
+            Err(ToolError::InvalidParams(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_ha_list_services() {
+        let handler = HaListServicesHandler::new(backend());
+        let result = handler.execute(json!({"domain": "light"})).await.unwrap();
+        assert!(result.contains("light"));
     }
 
     #[tokio::test]

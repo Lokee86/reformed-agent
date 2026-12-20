@@ -1,3 +1,25 @@
+#[test]
+fn reliquary_git_sources_match_reviewed_revisions() {
+    use std::collections::BTreeSet;
+
+    // cargo-deny matches repository URLs and requires rev, but does not check its value.
+    let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+    let lock: toml::Table = toml::from_str(lock).unwrap();
+    let sources: BTreeSet<_> = lock["package"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|package| package.get("source")?.as_str())
+        .filter(|source| source.starts_with("git+"))
+        .collect();
+    let pinned = |repo: &str, rev: &str| {
+        format!("git+https://github.com/Lokee86/{repo}.git?rev={rev}#{rev}")
+    };
+    let core = pinned("Reliquary", "421953348dc879e7a4cdf9b46f31caaf69bf18f9");
+    let lodestone = pinned("lodestone", "ba67b28a463b63c65e9dbe1120bd8205f1784cdd");
+    assert_eq!(sources, BTreeSet::from([core.as_str(), lodestone.as_str()]));
+}
+
 #[cfg(feature = "reliquary")]
 #[tokio::test]
 async fn reliquary_cli_enrolls_paired_owners_and_dispatches_memory_actions() {
@@ -31,6 +53,10 @@ async fn reliquary_cli_enrolls_paired_owners_and_dispatches_memory_actions() {
         phy: Some(phy.clone()),
         ..Default::default()
     };
+    for (action, provider) in [("setup", None), ("setup", Some("mem0")), ("reset", None)] {
+        let error = call(action, provider, options.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("require memory setup reliquary"));
+    }
     call(
         "setup",
         Some("reliquary"),

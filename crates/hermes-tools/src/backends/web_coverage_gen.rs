@@ -9,11 +9,13 @@ const TEST_KEY: &str = "unit-test-key";
 const DOCUMENT_URL: &str = "https://docs.rs/example";
 
 fn execution_message<T>(result: Result<T, ToolError>) -> String {
-    match result {
-        Err(ToolError::ExecutionFailed(message)) => message,
-        Err(error) => panic!("expected an execution failure, got {error}"),
-        Ok(_) => panic!("expected an execution failure, got success"),
-    }
+    let error = result.err().expect("expected an execution failure");
+    assert!(matches!(error, ToolError::ExecutionFailed(_)), "{error}");
+    error
+        .to_string()
+        .strip_prefix("Tool execution failed: ")
+        .expect("ToolError::ExecutionFailed display prefix")
+        .to_string()
 }
 
 fn parse_output(result: Result<String, ToolError>) -> Value {
@@ -218,13 +220,15 @@ fn provider_env_fixture() {
             "https://alternate.invalid/root",
             "https://api.search.brave.com/res/v1/web/search",
         ),
-        "overrides" => (
-            "https://exa.invalid/root",
-            "https://tavily.invalid/root",
-            "https://searxng.invalid/root",
-            "https://brave.invalid/custom",
-        ),
-        _ => panic!("unexpected environment test case: {case}"),
+        other => {
+            assert_eq!(other, "overrides");
+            (
+                "https://exa.invalid/root",
+                "https://tavily.invalid/root",
+                "https://searxng.invalid/root",
+                "https://brave.invalid/custom",
+            )
+        }
     };
 
     let exa_search = ExaSearchBackend::from_env().unwrap();
@@ -297,10 +301,10 @@ fn provider_environment_cases() {
         }
         let output = command.output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success() && stdout.contains("test result: ok. 1 passed"),
-            "environment case {case} did not pass:\n{stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
+            "environment case {case} did not pass:\n{stdout}\n{stderr}",
         );
     }
 }
@@ -701,4 +705,118 @@ async fn checked_redirects_distinguish_missing_and_invalid_locations() {
         )),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn read_extract_response_handles_content_type_timeout_and_body_read_error() {
+    let server_timeout = std::time::Duration::from_secs(5);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        // 1. Stalled body with Content-Type header (triggers timeout).
+        let (mut sock1, _) = tokio::time::timeout(server_timeout, listener.accept())
+            .await
+            .expect("listener accept 1 timed out")
+            .unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = tokio::time::timeout(server_timeout, sock1.read(&mut buf)).await;
+        let _ = tokio::time::timeout(
+            server_timeout,
+            sock1.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\n",
+            ),
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        drop(sock1);
+
+        // 2. Truncated body (triggers read error).
+        let (mut sock2, _) = tokio::time::timeout(server_timeout, listener.accept())
+            .await
+            .expect("listener accept 2 timed out")
+            .unwrap();
+        let _ = tokio::time::timeout(server_timeout, sock2.read(&mut buf)).await;
+        let _ = tokio::time::timeout(
+            server_timeout,
+            sock2.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhi",
+            ),
+        )
+        .await;
+    });
+
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/page");
+    let resp1 = client.get(&url).send().await.unwrap();
+    let err1 = read_extract_response(
+        resp1,
+        &url,
+        tokio::time::Instant::now() + std::time::Duration::from_millis(15),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err1, ToolError::Timeout(_)));
+
+    let resp2 = client.get(&url).send().await.unwrap();
+    let err2 = read_extract_response(
+        resp2,
+        &url,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(2),
+    )
+    .await
+    .unwrap_err();
+    assert!(err2.to_string().contains("Failed to read response body"));
+    tokio::time::timeout(server_timeout, server)
+        .await
+        .expect("test server timed out")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn read_extract_response_handles_http_error_html_and_truncation() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/err"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/ok"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/html")
+                .set_body_string("<html><body><p>Hello</p></body></html>"),
+        )
+        .mount(&server)
+        .await;
+    let oversized = "a".repeat(MAX_EXTRACT_BYTES + 16);
+    Mock::given(method("GET"))
+        .and(path("/big"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/plain")
+                .set_body_string(oversized),
+        )
+        .mount(&server)
+        .await;
+
+    let client = reqwest::Client::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+
+    let err_url = format!("{}/err", server.uri());
+    let err_resp = client.get(&err_url).send().await.unwrap();
+    let err = execution_message(read_extract_response(err_resp, &err_url, deadline).await);
+    assert!(err.contains("HTTP 500"), "{err}");
+
+    let ok_url = format!("{}/ok", server.uri());
+    let ok_resp = client.get(&ok_url).send().await.unwrap();
+    let ok_json = parse_output(read_extract_response(ok_resp, &ok_url, deadline).await);
+    assert_eq!(ok_json["truncated"], false);
+    assert_eq!(ok_json["content"], "Hello");
+
+    let big_url = format!("{}/big", server.uri());
+    let big_resp = client.get(&big_url).send().await.unwrap();
+    let big_json = parse_output(read_extract_response(big_resp, &big_url, deadline).await);
+    assert_eq!(big_json["truncated"], true);
+    assert_eq!(big_json["original_size"], MAX_EXTRACT_BYTES + 16);
 }

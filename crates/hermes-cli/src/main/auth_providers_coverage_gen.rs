@@ -35,10 +35,11 @@ fn pool_entry(id: &str, label: &str) -> AuthPoolEntry {
 }
 
 fn config_msg(err: AgentError) -> String {
-    match err {
-        AgentError::Config(m) => m,
-        other => panic!("expected Config error, got {other:?}"),
-    }
+    assert!(
+        matches!(err, AgentError::Config(_)),
+        "expected Config error, got {err:?}"
+    );
+    err.to_string()
 }
 
 #[cfg(unix)]
@@ -704,8 +705,171 @@ async fn weixin_qr_fetch_invalid_json() {
     let err = weixin_qr_login_flow(&server.uri(), "start", "poll", None)
         .await
         .unwrap_err();
-    match err {
-        AgentError::Io(m) => assert!(m.contains("get_bot_qrcode parse")),
-        other => panic!("expected Io error, got {other:?}"),
+    assert!(
+        matches!(&err, AgentError::Io(m) if m.contains("get_bot_qrcode parse")),
+        "expected Io error, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn qqbot_create_missing_task_id_and_poll_error_retry() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let client = reqwest::Client::new();
+
+    Mock::given(method("POST"))
+        .and(path("/create-missing"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "retcode": 0,
+            "data": {}
+        })))
+        .mount(&server)
+        .await;
+    let err = qqbot_create_bind_task(&client, &format!("{}/create-missing", server.uri()), "k")
+        .await
+        .unwrap_err();
+    assert!(config_msg(err).contains("missing data.task_id"));
+
+    Mock::given(method("POST"))
+        .and(path("/create-ok"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "retcode": 0,
+            "data": { "task_id": "t-1" }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/poll"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("transient"))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/poll"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "retcode": 0,
+            "data": { "status": 2, "bot_appid": "", "bot_encrypt_secret": "" }
+        })))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+
+    let err = qqbot_qr_login_with_client_interval(
+        &client,
+        &format!("{}/create-ok", server.uri()),
+        &format!("{}/poll", server.uri()),
+        5,
+        std::time::Duration::from_millis(10),
+    )
+    .await
+    .unwrap_err();
+    assert!(config_msg(err).contains("missing app_id/encrypted_secret"));
+}
+
+#[tokio::test]
+async fn weixin_qr_redirect_transport_error_timeout_and_refresh_missing_qrcode() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/start-redir"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"qrcode": "qr-1"})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/poll-redir"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": "scaned_but_redirect",
+            "redirect_host": "127.0.0.1:1"
+        })))
+        .mount(&server)
+        .await;
+
+    let err = weixin_qr_login_flow_with_timing(
+        &server.uri(),
+        "start-redir",
+        "poll-redir",
+        None,
+        std::time::Duration::from_millis(10),
+        std::time::Duration::from_millis(80),
+    )
+    .await
+    .unwrap_err();
+    assert!(config_msg(err).contains("timed out"));
+
+    Mock::given(method("GET"))
+        .and(path("/start-exp"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"qrcode": "qr-1"})),
+        )
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/start-exp"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/poll-exp"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"status": "expired"})),
+        )
+        .mount(&server)
+        .await;
+
+    let err = weixin_qr_login_flow_with_timing(
+        &server.uri(),
+        "start-exp",
+        "poll-exp",
+        None,
+        std::time::Duration::from_millis(10),
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert!(config_msg(err).contains("refresh missing qrcode"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn hydrate_env_skips_matching_or_absent_oauth_vault_secret() {
+    if !crate::isolated_test_profile::enter(
+        "coverage_gen_main_auth_providers::hydrate_env_skips_matching_or_absent_oauth_vault_secret",
+    ) {
+        return;
     }
+    let home = PathBuf::from(std::env::var_os("HERMES_HOME").unwrap());
+    let cli =
+        <Cli as clap::Parser>::try_parse_from(["reformed", "--config-dir", home.to_str().unwrap()])
+            .unwrap();
+    let store = FileTokenStore::new(&secret_vault_path_for_cli(&cli))
+        .await
+        .unwrap();
+    AuthManager::new(store)
+        .save_credential(OAuthCredential {
+            provider: "openai".to_string(),
+            access_token: "same-tok".to_string(),
+            refresh_token: None,
+            token_type: "bearer".to_string(),
+            scope: None,
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+    std::env::set_var("OPENAI_API_KEY", "same-tok");
+    std::env::set_var("ANTHROPIC_API_KEY", "env-only-tok");
+    hydrate_provider_env_from_vault_for_cli_with_options(&cli, true)
+        .await
+        .unwrap();
+    assert_eq!(std::env::var("OPENAI_API_KEY").unwrap(), "same-tok");
+    assert_eq!(std::env::var("ANTHROPIC_API_KEY").unwrap(), "env-only-tok");
 }

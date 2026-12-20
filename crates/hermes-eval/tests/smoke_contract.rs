@@ -8,7 +8,7 @@ use tokio::{
     time::timeout,
 };
 
-fn smoke_command(home: &Path) -> Command {
+fn bench_command(home: &Path, rollout: &str) -> Command {
     let dataset = home.join("fixture.json");
     fs::write(
         &dataset,
@@ -39,7 +39,7 @@ fn smoke_command(home: &Path) -> Command {
         .arg(dataset)
         .args([
             "--rollout",
-            "smoke",
+            rollout,
             "--model",
             "fixture-rollout",
             "--seed",
@@ -58,6 +58,10 @@ fn smoke_command(home: &Path) -> Command {
         cmd.env("LLVM_PROFILE_FILE", profile);
     }
     cmd
+}
+
+fn smoke_command(home: &Path) -> Command {
+    bench_command(home, "smoke")
 }
 
 async fn bench_output(cmd: &mut Command) -> Output {
@@ -91,20 +95,26 @@ async fn smoke_run_writes_the_default_report_and_rejects_an_empty_filter() {
     assert_eq!(record.tasks[0].task_id, "fixture-task");
     assert_eq!(record.tasks[0].status, TaskStatus::Passed);
 
-    let failed = bench_output(smoke_command(home.path()).args([
-        "--task-filter",
-        "unmatched",
-        "--output",
-        "rejected.json",
-    ]))
-    .await;
-    assert_eq!(failed.status.code(), Some(1));
-    let error = String::from_utf8_lossy(&failed.stderr);
-    assert!(
-        error.contains("hermes-bench error") && error.contains("no tasks"),
-        "{error}"
-    );
-    assert!(!home.path().join("rejected.json").exists());
+    #[cfg(feature = "agent-loop")]
+    const REJECTED_ROLLOUTS: &[&str] = &["smoke", "agent"];
+    #[cfg(not(feature = "agent-loop"))]
+    const REJECTED_ROLLOUTS: &[&str] = &["smoke"];
+    for rollout in REJECTED_ROLLOUTS {
+        let failed = bench_output(bench_command(home.path(), rollout).args([
+            "--task-filter",
+            "unmatched",
+            "--output",
+            "rejected.json",
+        ]))
+        .await;
+        assert_eq!(failed.status.code(), Some(1));
+        let error = String::from_utf8_lossy(&failed.stderr);
+        assert!(
+            error.contains("hermes-bench error") && error.contains("no tasks"),
+            "{error}"
+        );
+        assert!(!home.path().join("rejected.json").exists());
+    }
 }
 
 async fn serve_one_judge_request(listener: &TcpListener, status: &str, response: &Value) {

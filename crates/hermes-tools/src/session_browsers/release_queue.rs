@@ -173,6 +173,10 @@ mod tests {
             .unwrap();
         assert!(busy.lock().await.is_err());
         assert!(retirer.retire("active").await.is_err());
+        assert_eq!(
+            retirer.try_reserve().err(),
+            Some("Browser release worker has stopped")
+        );
         assert!(active.lock().await.is_ok());
         browsers.close_all().await;
         assert!(active.lock().await.is_err());

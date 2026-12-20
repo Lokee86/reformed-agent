@@ -269,32 +269,47 @@ fn switch_request_whitespace_only_picks_provider() {
 }
 
 #[test]
-fn nested_model_block_detection_variants() {
+fn model_switch_updates_only_the_selection_in_each_profile_shape() {
     let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    for (input, nested) in [
+        ("   \n\n", false),
+        ("model: openai:first\n", false),
+        ("model: {default: first, provider: openai}\n", true),
+    ] {
+        std::fs::write(&path, input).unwrap();
+        hermes_config::persist_model_selection(&path, "openai:second").unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&saved).unwrap();
+        assert_eq!(doc["model"].is_mapping(), nested);
+        let config = hermes_config::load_user_config_file(&path).unwrap();
+        assert_eq!(config.model.as_deref(), Some("openai:second"));
+    }
 
-    let blank = dir.path().join("blank.yaml");
-    std::fs::write(&blank, "   \n\n").unwrap();
-    assert!(!config_uses_nested_model_block(&blank).unwrap());
-
-    let seq = dir.path().join("seq.yaml");
-    std::fs::write(&seq, "- a\n- b\n").unwrap();
-    assert!(!config_uses_nested_model_block(&seq).unwrap());
-
-    let flat = dir.path().join("flat.yaml");
-    std::fs::write(&flat, "model: openai:gpt-4o\n").unwrap();
-    assert!(!config_uses_nested_model_block(&flat).unwrap());
-
-    let nested = dir.path().join("nested.yaml");
-    std::fs::write(&nested, "model:\n  default: gpt-4o\n  provider: openai\n").unwrap();
-    assert!(config_uses_nested_model_block(&nested).unwrap());
+    std::fs::write(&path, "- a\n- b\n").unwrap();
+    assert!(hermes_config::persist_model_selection(&path, "openai:third").is_err());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "- a\n- b\n");
 }
 
 #[test]
 fn parse_failover_chain_dedupes_and_skips_empty() {
-    let chain = parse_failover_chain("openai:gpt-4o, ,openai:gpt-4o,").unwrap();
+    let chain =
+        parse_failover_chain_for_providers("openai:gpt-4o, ,openai:gpt-4o,", &[] as &[&str])
+            .unwrap();
     assert_eq!(chain.len(), 1);
     assert!(chain[0].contains("gpt-4o"));
 
-    let empty = parse_failover_chain(" , ,").unwrap();
+    let empty = parse_failover_chain_for_providers(" , ,", &[] as &[&str]).unwrap();
     assert!(empty.is_empty());
+
+    let caps = ResolvedModelCapabilities {
+        supports_tools: true,
+        supports_vision: true,
+        supports_reasoning: true,
+        context_window: 8_192,
+    };
+    assert!(model_meets_requirements(
+        caps,
+        ModelCapabilityRequirements::default()
+    ));
 }

@@ -5,35 +5,54 @@
 /// every platform runs the runtime on a thread with the Linux and macOS size.
 const MAIN_RUNTIME_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-fn main() {
+/// Fast-path version output for bare `--version` / `-V` invocations so they
+/// return immediately without spawning the 8 MiB runtime thread, building the
+/// Clap command tree, or starting the multi-threaded Tokio runtime.
+fn fast_version_output(args: &[std::ffi::OsString]) -> Option<String> {
+    if args.len() == 2 && matches!(args[1].to_str(), Some("--version" | "-V")) {
+        return Some(format!("Reformed Agent {}\n", env!("CARGO_PKG_VERSION")));
+    }
+    None
+}
+
+fn main() -> ExitCode {
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(version) = fast_version_output(&raw_args) {
+        print!("{version}");
+        return ExitCode::SUCCESS;
+    }
     let runtime_thread = std::thread::Builder::new()
         .name("hermes-main".to_string())
         .stack_size(MAIN_RUNTIME_STACK_BYTES)
-        .spawn(|| {
+        .spawn(move || {
+            let cli = Cli::parse_from(raw_args);
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .expect("Failed building the Runtime")
-                .block_on(run_main())
+                .block_on(run_main_with_cli(cli))
         })
         .expect("failed to spawn the main runtime thread");
-    if let Err(panic) = runtime_thread.join() {
-        std::panic::resume_unwind(panic);
+    join_main(runtime_thread)
+}
+
+/// A panic on the runtime thread ends the process as one on the main thread would.
+fn join_main(runtime_thread: std::thread::JoinHandle<ExitCode>) -> ExitCode {
+    match runtime_thread.join() {
+        Ok(code) => code,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 
-async fn run_main() {
-    let mut cli = Cli::parse();
+async fn run_main_with_cli(mut cli: Cli) -> ExitCode {
     let effective_command = cli.effective_command();
-    // These run before the one-shot branch below, so `-z` does not make them a query run.
-    let runs_before_oneshot = matches!(
-        effective_command,
-        CliCommand::ImportHermesSessions(_)
-            | CliCommand::Migrate(_)
-            | CliCommand::ImportAgent(_)
-            | CliCommand::SloRollback(_)
-            | CliCommand::SessionEval(_)
-    );
+    if matches!(&effective_command, CliCommand::Gateway(args) if args.multiplex && args.action.as_deref() != Some("migrate"))
+    {
+        eprintln!("Error: --multiplex is only valid with 'gateway migrate'.");
+        return ExitCode::FAILURE;
+    }
+    let runs_before_oneshot = runs_before_oneshot(&effective_command)
+        || matches!(effective_command, CliCommand::Storage(_));
     if (cli.oneshot.is_none() || runs_before_oneshot)
         && !matches!(
             &effective_command,
@@ -52,311 +71,216 @@ async fn run_main() {
         );
         std::process::exit(1);
     }
-    if let CliCommand::ImportHermesSessions(ImportHermesSessionsArgs {
-        export,
-        profile_dir,
-    }) = &effective_command
-    {
-        // The import writes to the new folder --profile-dir names; a named profile's home
-        // already exists, so --profile or --config-dir would be silently ignored here.
-        if cli.profile.is_some() || cli.config_dir.is_some() {
-            eprintln!(
-                "Error: --profile and --config-dir do not apply to import-hermes-sessions, which writes to --profile-dir."
-            );
-            std::process::exit(1);
-        }
-        match hermes_cli::commands::import_hermes_sessions(export, profile_dir) {
-            Ok(summary) => println!(
-                "Imported {} sessions with {} active messages into {}. Excluded {} inactive or metadata rows.",
-                summary.sessions, summary.messages, profile_dir.display(), summary.excluded_rows,
-            ),
-            Err(error) => {
-                eprintln!("Error: {error}");
-                std::process::exit(1);
-            }
-        }
-        return;
+    if cli.oneshot.is_some() && matches!(effective_command, CliCommand::Policy(_)) {
+        eprintln!("Error: `policy` cannot be combined with -z/--oneshot.");
+        std::process::exit(1);
     }
+    let is_pre_home = matches!(
+        effective_command,
+        CliCommand::Policy(_) | CliCommand::Audit(_) | CliCommand::ImportHermesSessions(_)
+    );
     // Before --profile, which names a folder under the home this selects, and
     // before anything writes to it. --config-dir names the home itself.
-    if cli.config_dir.is_none() {
-        match hermes_config::select_home_at_start() {
-            Ok(notice) => notice.into_iter().for_each(|notice| eprintln!("{notice}")),
-            Err(refusal) => {
-                eprintln!("{refusal}");
-                std::process::exit(1);
-            }
-        }
-    }
-    if let Some(name) = cli.profile.as_deref() {
-        if cli.config_dir.is_some() {
-            eprintln!("Error: --profile and --config-dir each choose the home; give one of them.");
-            std::process::exit(1);
-        }
-        match hermes_cli::profiles::profile_home(name) {
-            Ok(home) => std::env::set_var("HERMES_HOME", home),
-            Err(error) => {
-                eprintln!("Error: {error}");
-                std::process::exit(1);
-            }
-        }
-    }
-    if let Some(config_dir) = cli.config_dir.as_deref() {
-        std::env::set_var("HERMES_HOME", config_dir);
-    }
-    hermes_config::normalize_hermes_home_env();
-    // The flag's later readers get the folder the environment now names, so a
-    // quoted `~/x` is one folder for the configuration and for the state.
-    if let (Some(config_dir), Ok(home)) = (cli.config_dir.as_mut(), std::env::var("HERMES_HOME")) {
-        *config_dir = home;
-    }
-    // Before configuration, secrets or tracing touch either home.
-    if let CliCommand::Migrate(MigrateArgs {
-        from,
-        to,
-        apply,
-        into_existing,
-    }) = &effective_command
-    {
-        let from = from
-            .clone()
-            .unwrap_or_else(hermes_cli::commands::default_hermes_home);
-        let to = to.clone().unwrap_or_else(hermes_config::hermes_home);
-        let request = hermes_cli::commands::MigrateRequest {
-            from: &from,
-            to: &to,
-            apply: *apply,
-            into_existing: *into_existing,
-        };
-        match hermes_cli::commands::migrate_hermes(&request) {
-            Ok(report) => {
-                for line in &report.lines {
-                    println!("{line}");
-                }
-                if report.failed {
+    if !is_pre_home {
+        if cli.config_dir.is_none() {
+            match hermes_config::select_home_at_start() {
+                Ok(notice) => notice.into_iter().for_each(|notice| eprintln!("{notice}")),
+                Err(refusal) => {
+                    eprintln!("{refusal}");
                     std::process::exit(1);
                 }
             }
-            Err(error) => {
-                eprintln!("Error: {error}");
+        }
+        if let Some(name) = cli.profile.as_deref() {
+            if cli.config_dir.is_some() {
+                eprintln!(
+                    "Error: --profile and --config-dir each choose the home; give one of them."
+                );
                 std::process::exit(1);
             }
-        }
-        return;
-    }
-    if let CliCommand::ImportAgent(ImportAgentArgs {
-        agent,
-        source,
-        apply,
-    }) = &effective_command
-    {
-        use hermes_cli::agent_import::{default_source_dir, import_agent, AgentImportRequest};
-        let Some(source) = source.clone().or_else(|| default_source_dir(*agent)) else {
-            eprintln!("Error: no home folder found; name the agent's folder with --source.");
-            std::process::exit(1);
-        };
-        let home = hermes_config::hermes_home();
-        let report = import_agent(&AgentImportRequest {
-            agent: *agent,
-            source: &source,
-            home: &home,
-            apply: *apply,
-        });
-        for line in &report.lines {
-            println!("{line}");
-        }
-        if report.failed {
-            std::process::exit(1);
-        }
-        return;
-    }
-    if let CliCommand::SloRollback(args) = &effective_command {
-        let options = hermes_cli::commands::SloRollbackOptions {
-            repo_root: args.repo_root.clone(),
-            check_cmd: args.check_cmd.clone(),
-            rollback_cmd: args.rollback_cmd.clone(),
-            dry_run: args.dry_run,
-            report_path: args.report_path.clone(),
-            json: args.json,
-        };
-        match hermes_cli::commands::run_slo_rollback_cli(options).await {
-            Ok(false) => return,
-            Ok(true) => std::process::exit(1),
-            Err(error) => {
-                eprintln!("Error: {error}");
-                std::process::exit(1);
+            match hermes_cli::profiles::profile_home(name) {
+                Ok(home) => std::env::set_var("HERMES_HOME", home),
+                Err(error) => {
+                    eprintln!("Error: {error}");
+                    std::process::exit(1);
+                }
             }
         }
-    }
-    if let CliCommand::SessionEval(args) = &effective_command {
-        let options = hermes_cli::commands::SessionEvalOptions {
-            sessions_dir: args.sessions_dir.clone(),
-            max_sessions: args.max_sessions,
-            out_json: args.out_json.clone(),
-            json: args.json,
-        };
-        if let Err(error) = hermes_cli::commands::run_session_eval_cli(options) {
-            eprintln!("Error: {error}");
-            std::process::exit(1);
+        if let Some(config_dir) = cli.config_dir.as_deref() {
+            std::env::set_var("HERMES_HOME", config_dir);
         }
-        return;
+        hermes_config::normalize_hermes_home_env();
+        // The flag's later readers get the folder the environment now names, so a
+        // quoted `~/x` is one folder for the configuration and for the state.
+        if let (Some(config_dir), Ok(home)) =
+            (cli.config_dir.as_mut(), std::env::var("HERMES_HOME"))
+        {
+            *config_dir = home;
+        }
     }
-    let starts_session = cli.oneshot.is_some()
-        || matches!(
-            &effective_command,
-            CliCommand::Hermes
-                | CliCommand::Chat(_)
-                | CliCommand::Resume(_)
-                | CliCommand::Up(_)
-                | CliCommand::Dashboard(_)
-                | CliCommand::Serve(_)
-                | CliCommand::DesktopGateway(_)
-        )
-        || matches!(&effective_command, CliCommand::Mcp(args) if args.action.as_deref() == Some("serve"))
-        || matches!(&effective_command, CliCommand::Acp(args) if matches!(
-            acp_action_from_flags(args.action.clone(), args.check, args.setup, args.setup_browser, args.version).as_deref(), Some("start" | "restart")))
-        || matches!(&effective_command, CliCommand::Gateway(args) if matches!(args.action.as_deref(), None | Some("run" | "start" | "restart" | "ensure" | "install")));
-    if starts_session && hermes_config::paths::needs_profile_choice() {
-        eprintln!("{}", hermes_config::paths::profile_choice_message());
-        std::process::exit(2);
-    }
-    if cli.ignore_user_config {
-        std::env::set_var("HERMES_IGNORE_USER_CONFIG", "1");
-    }
-    if cli.ignore_rules {
-        std::env::set_var("HERMES_IGNORE_RULES", "1");
-        std::env::set_var("HERMES_AGENT_SKIP_CONTEXT_FILES", "1");
-    }
+
     let global_model_override = cli.model.clone();
     let global_provider_override = cli.provider.clone();
     let global_allow_tools_override = cli.allow_tools;
-    let run_limits = cli.run_limits;
-    run_limits.install();
-    let oneshot_auth_model_hint = global_model_override.clone().or_else(|| {
-        load_config(cli.config_dir.as_deref())
-            .ok()
-            .and_then(|config| config.model)
-    });
 
-    // Initialize tracing
-    init_tracing(
-        cli.verbose,
-        matches!(
-            effective_command,
-            CliCommand::Hermes | CliCommand::Resume(_)
-        ),
-    );
-    if let Err(err) = hydrate_provider_env_from_vault_for_cli(&cli).await {
-        tracing::warn!("Secret-vault hydration skipped: {}", err);
-    }
-    if let Ok(cfg) = load_config(cli.config_dir.as_deref()) {
-        let applied = hydrate_env_from_config(&cfg);
-        tracing::debug!(
-            applied_env_vars = applied,
-            "Hydrated environment from config.yaml"
-        );
-    }
-    let route_autotune_applied = apply_route_autotune_env_overrides(&cli);
-    if !route_autotune_applied.is_empty() {
-        tracing::debug!(
-            applied_env_vars = ?route_autotune_applied,
-            "Hydrated environment from route-autotune overrides"
-        );
-    }
-    if let Err(err) = scrub_unusable_nous_api_key_for_oauth_state() {
-        tracing::warn!("Nous API-key scrub skipped: {}", err);
-    }
-
-    tracing::debug!("Hermes Agent starting");
-
-    if let Some(prompt) = cli.oneshot.clone() {
-        match handle_local_slash_query(cli.clone(), &prompt).await {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(err) => {
-                eprintln!("Error: {}", err);
-                std::process::exit(1);
-            }
+    if !runs_before_oneshot {
+        let starts_session = cli.oneshot.is_some()
+            || matches!(
+                &effective_command,
+                CliCommand::Hermes
+                    | CliCommand::Chat(_)
+                    | CliCommand::Resume(_)
+                    | CliCommand::Up(_)
+                    | CliCommand::Dashboard(_)
+                    | CliCommand::Serve(_)
+                    | CliCommand::DesktopGateway(_)
+            )
+            || matches!(&effective_command, CliCommand::Mcp(args) if args.action.as_deref() == Some("serve"))
+            || matches!(&effective_command, CliCommand::Acp(args) if matches!(
+                acp_action_from_flags(args.action.clone(), args.check, args.setup, args.setup_browser, args.version).as_deref(), Some("start" | "restart")))
+            || matches!(&effective_command, CliCommand::Gateway(args) if matches!(args.action.as_deref(), None | Some("run" | "start" | "restart" | "ensure" | "install")));
+        if starts_session && hermes_config::paths::needs_profile_choice() {
+            eprintln!("{}", hermes_config::paths::profile_choice_message());
+            std::process::exit(2);
         }
-        if oneshot_should_use_app_runtime(&prompt) {
-            refuse_run_limits(
-                run_limits,
-                "do not apply to one-shot runs that HERMES_ONESHOT_APP_RUNTIME or HERMES_QUORUM_AUTO_ARM sends to the app runtime. Unset them to use the flags",
+        if cli.ignore_user_config {
+            std::env::set_var("HERMES_IGNORE_USER_CONFIG", "1");
+        }
+        if cli.ignore_rules {
+            std::env::set_var("HERMES_IGNORE_RULES", "1");
+            std::env::set_var("HERMES_AGENT_SKIP_CONTEXT_FILES", "1");
+        }
+        let run_limits = cli.run_limits;
+        run_limits.install();
+        let oneshot_auth_model_hint = global_model_override.clone().or_else(|| {
+            load_config(cli.config_dir.as_deref())
+                .ok()
+                .and_then(|config| config.model)
+        });
+
+        // Initialize tracing
+        init_tracing(
+            cli.verbose,
+            matches!(
+                effective_command,
+                CliCommand::Hermes | CliCommand::Resume(_)
+            ),
+        );
+        if let Err(err) = hydrate_provider_env_from_vault_for_cli(&cli).await {
+            tracing::warn!("Secret-vault hydration skipped: {}", err);
+        }
+        if let Ok(cfg) = load_config(cli.config_dir.as_deref()) {
+            let applied = hydrate_env_from_config(&cfg);
+            tracing::debug!(
+                applied_env_vars = applied,
+                "Hydrated environment from config.yaml"
             );
-            let mut app = match App::new(cli.clone()).await {
-                Ok(app) => app,
+        }
+        let route_autotune_applied = apply_route_autotune_env_overrides(&cli);
+        if !route_autotune_applied.is_empty() {
+            tracing::debug!(
+                applied_env_vars = ?route_autotune_applied,
+                "Hydrated environment from route-autotune overrides"
+            );
+        }
+        if let Err(err) = scrub_unusable_nous_api_key_for_oauth_state() {
+            tracing::warn!("Nous API-key scrub skipped: {}", err);
+        }
+
+        tracing::debug!("Hermes Agent starting");
+
+        if let Some(prompt) = cli.oneshot.clone() {
+            match handle_local_slash_query(cli.clone(), &prompt).await {
+                Ok(true) => return ExitCode::SUCCESS,
+                Ok(false) => {}
                 Err(err) => {
                     eprintln!("Error: {}", err);
                     std::process::exit(1);
                 }
-            };
-            if let Err(err) = app.handle_input(&prompt).await {
-                eprintln!("Error: {}", err);
-                // `exit` skips destructors; dropping the app releases any
-                // cloud browser session its tools hold.
-                drop(app);
-                std::process::exit(1);
             }
-            print_app_oneshot_result(&app);
-            return;
-        }
-        let mut result = hermes_cli::commands::handle_cli_chat(
-            Some(prompt),
-            None,
-            false,
-            global_model_override.clone(),
-            global_provider_override.clone(),
-            global_allow_tools_override,
-        )
-        .await;
-        if let Err(err) = &result {
-            if let Some(provider) = oneshot_auto_verify_oauth_provider(
-                err,
-                global_provider_override.as_deref(),
-                oneshot_auth_model_hint.as_deref(),
-            ) {
-                eprintln!(
-                    "Detected OAuth auth failure for provider '{}' in one-shot mode; running `reformed auth verify {}` and retrying once...",
-                    provider, provider
+            if oneshot_should_use_app_runtime(&prompt) {
+                refuse_run_limits(
+                    run_limits,
+                    "do not apply to one-shot runs that HERMES_ONESHOT_APP_RUNTIME or HERMES_QUORUM_AUTO_ARM sends to the app runtime. Unset them to use the flags",
                 );
-                if let Err(verify_err) = run_auth(
-                    cli.clone(),
-                    Some("verify".to_string()),
-                    Some(provider.clone()),
-                    None,
-                    None,
-                    None,
-                    None,
-                    false,
-                )
-                .await
-                {
-                    eprintln!(
-                        "Warning: automatic `auth verify {}` failed: {}",
-                        provider, verify_err
-                    );
+                let mut app = match App::new(cli.clone()).await {
+                    Ok(app) => app,
+                    Err(err) => {
+                        eprintln!("Error: {}", err);
+                        std::process::exit(1);
+                    }
+                };
+                if let Err(err) = app.handle_input(&prompt).await {
+                    eprintln!("Error: {}", err);
+                    // `exit` skips destructors; dropping the app releases any
+                    // cloud browser session its tools hold.
+                    drop(app);
+                    std::process::exit(1);
                 }
-                if let Err(hydrate_err) = hydrate_provider_env_from_vault_for_cli(&cli).await {
+                print_app_oneshot_result(&app);
+                return ExitCode::SUCCESS;
+            }
+            let mut result = hermes_cli::commands::handle_cli_chat(
+                Some(prompt),
+                None,
+                false,
+                global_model_override.clone(),
+                global_provider_override.clone(),
+                global_allow_tools_override,
+            )
+            .await;
+            if let Err(err) = &result {
+                if let Some(provider) = oneshot_auto_verify_oauth_provider(
+                    err,
+                    global_provider_override.as_deref(),
+                    oneshot_auth_model_hint.as_deref(),
+                ) {
                     eprintln!(
-                        "Warning: automatic credential hydration after `auth verify {}` failed: {}",
-                        provider, hydrate_err
+                        "Detected OAuth auth failure for provider '{}' in one-shot mode; running `reformed auth verify {}` and retrying once...",
+                        provider, provider
                     );
-                }
-                result = hermes_cli::commands::handle_cli_chat(
-                    Some(cli.oneshot.clone().unwrap_or_default()),
-                    None,
-                    false,
-                    global_model_override.clone(),
-                    global_provider_override.clone(),
-                    global_allow_tools_override,
-                )
-                .await;
-                if let Err(retry_err) = &result {
-                    if let Some(login_provider) = oneshot_auto_verify_oauth_provider(
-                        retry_err,
-                        Some(provider.as_str()),
-                        oneshot_auth_model_hint.as_deref(),
-                    ) {
+                    if let Err(verify_err) = run_auth(
+                        cli.clone(),
+                        Some("verify".to_string()),
+                        Some(provider.clone()),
+                        None,
+                        None,
+                        None,
+                        None,
+                        false,
+                    )
+                    .await
+                    {
+                        eprintln!(
+                            "Warning: automatic `auth verify {}` failed: {}",
+                            provider, verify_err
+                        );
+                    }
+                    if let Err(hydrate_err) = hydrate_provider_env_from_vault_for_cli(&cli).await {
+                        eprintln!(
+                            "Warning: automatic credential hydration after `auth verify {}` failed: {}",
+                            provider, hydrate_err
+                        );
+                    }
+                    result = hermes_cli::commands::handle_cli_chat(
+                        Some(cli.oneshot.clone().unwrap_or_default()),
+                        None,
+                        false,
+                        global_model_override.clone(),
+                        global_provider_override.clone(),
+                        global_allow_tools_override,
+                    )
+                    .await;
+                    if let Some((login_provider, force_fresh)) =
+                        result.as_ref().err().and_then(|retry_err| {
+                            oneshot_auto_verify_oauth_provider(
+                                retry_err,
+                                Some(provider.as_str()),
+                                oneshot_auth_model_hint.as_deref(),
+                            )
+                            .map(|p| (p, oneshot_auth_requires_fresh_login(retry_err)))
+                        })
+                    {
                         // Every provider that reaches here supports `auth login`.
                         if !oneshot_login_prompt_available() {
                             eprintln!(
@@ -364,65 +288,54 @@ async fn run_main() {
                                 login_provider, login_provider
                             );
                         } else {
-                            let force_fresh = oneshot_auth_requires_fresh_login(retry_err);
                             let freshness = if force_fresh { "fresh " } else { "" };
                             eprintln!(
                                 "OAuth still invalid for provider '{}'; launching `reformed auth login {}` for a {}login and retrying once...",
                                 login_provider, login_provider, freshness
                             );
-                            if let Err(login_err) = run_oneshot_oauth_login_repair(
+                            let login_result = run_oneshot_oauth_login_repair(
                                 cli.clone(),
                                 &login_provider,
                                 force_fresh,
                             )
-                            .await
-                            {
-                                eprintln!(
-                                    "Warning: automatic `auth login {}` failed: {}",
-                                    login_provider, login_err
-                                );
-                                eprintln!(
-                                    "Action required: run `reformed auth login {}` in a real terminal, then retry this command.",
-                                    login_provider
-                                );
-                            } else {
-                                if let Err(hydrate_err) =
-                                    hydrate_provider_env_from_vault_for_cli(&cli).await
-                                {
-                                    eprintln!(
-                                        "Warning: automatic credential hydration after `auth login {}` failed: {}",
-                                        login_provider, hydrate_err
-                                    );
-                                }
-                                result = hermes_cli::commands::handle_cli_chat(
-                                    Some(cli.oneshot.clone().unwrap_or_default()),
-                                    None,
-                                    false,
-                                    global_model_override.clone(),
-                                    global_provider_override.clone(),
-                                    global_allow_tools_override,
-                                )
-                                .await;
-                            }
+                            .await;
+                            let retry_fut = hermes_cli::commands::handle_cli_chat(
+                                Some(cli.oneshot.clone().unwrap_or_default()),
+                                None,
+                                false,
+                                global_model_override.clone(),
+                                global_provider_override.clone(),
+                                global_allow_tools_override,
+                            );
+                            result = finish_oneshot_oauth_login_repair(
+                                &cli,
+                                &login_provider,
+                                login_result,
+                                result,
+                                retry_fut,
+                            )
+                            .await;
                         }
                     }
                 }
             }
+            if let Err(e) = result.map(exit_on_run_limit) {
+                eprintln!("Error: {}", e);
+                std::process::exit(1);
+            }
+            return ExitCode::SUCCESS;
         }
-        if let Err(e) = result.map(exit_on_run_limit) {
-            eprintln!("Error: {}", e);
-            std::process::exit(1);
-        }
-        return;
     }
 
     let effective_command = match effective_command {
         CliCommand::Chat(mut args) => {
             let stdin = std::io::stdin().lock();
-            let reads_stdin = args.query_file.as_deref().map_or(
-                args.query.as_deref() == Some("-"),
-                |path| path.as_os_str() == "-",
-            );
+            let reads_stdin = args
+                .query_file
+                .as_deref()
+                .map_or(args.query.as_deref() == Some("-"), |path| {
+                    path.as_os_str() == "-"
+                });
             hermes_cli::commands::announce_stdin_prompt(
                 reads_stdin && stdin.is_terminal(),
                 std::io::stderr(),
@@ -512,7 +425,10 @@ async fn run_main() {
         }
         CliCommand::Gateway(GatewayArgs {
             action, timeout, ..
-        }) if action.as_deref() == Some("ensure") => run_gateway_ensure(&timeout),
+        }) if action.as_deref() == Some("ensure") => return run_gateway_ensure(&timeout),
+        CliCommand::Gateway(args) if args.action.as_deref() == Some("migrate") => {
+            return run_gateway_migrate_here(&args)
+        }
         CliCommand::Gateway(GatewayArgs {
             action,
             platform,
@@ -522,6 +438,7 @@ async fn run_main() {
             run_as_user,
             replace,
             dry_run,
+            multiplex: _,
             yes,
             deep,
             json: _,
@@ -714,7 +631,9 @@ async fn run_main() {
             host,
             api_key,
             dry_run,
+            #[cfg(feature = "reliquary")]
             rel,
+            #[cfg(feature = "reliquary")]
             phy,
         }) => {
             hermes_cli::commands::handle_cli_memory(
@@ -726,7 +645,9 @@ async fn run_main() {
                     host,
                     api_key,
                     dry_run,
+                    #[cfg(feature = "reliquary")]
                     rel,
+                    #[cfg(feature = "reliquary")]
                     phy,
                 },
             )
@@ -853,14 +774,164 @@ async fn run_main() {
         CliCommand::Backup(BackupArgs { output }) => {
             hermes_cli::commands::handle_cli_backup(output).await
         }
+        CliCommand::Storage(hermes_cli::cli::StorageArgs { json }) => {
+            println!("{}", hermes_cli::commands::handle_cli_storage(json));
+            Ok(())
+        }
         CliCommand::Import(ImportArgs { path }) => {
             hermes_cli::commands::handle_cli_import(path).await
         }
-        CliCommand::ImportHermesSessions(_) => unreachable!("offline import already handled"),
-        CliCommand::Migrate(_) => unreachable!("migration already handled"),
-        CliCommand::ImportAgent(_) => unreachable!("agent import already handled"),
-        CliCommand::SloRollback(_) | CliCommand::SessionEval(_) => {
-            unreachable!("headless report command already handled")
+        CliCommand::Policy(PolicyArgs {
+            action,
+            file,
+            mode,
+            json,
+        }) => {
+            if let Err(error) = hermes_cli::policy_cli::handle_cli_policy(
+                hermes_cli::policy_cli::PolicyCliOptions {
+                    action,
+                    file,
+                    mode,
+                    provider: cli.provider.clone(),
+                    json,
+                },
+            ) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+            return ExitCode::SUCCESS;
+        }
+        CliCommand::Audit(AuditArgs {
+            command:
+                AuditSubcommand::VerifyLedger {
+                    path,
+                    expected_checkpoint,
+                    json,
+                },
+        }) => {
+            let (code, output) = hermes_cli::commands::run_verify_ledger(
+                &path,
+                expected_checkpoint.as_deref(),
+                json,
+            );
+            println!("{output}");
+            if code != 0 {
+                std::process::exit(code);
+            }
+            return ExitCode::SUCCESS;
+        }
+        CliCommand::ImportHermesSessions(ImportHermesSessionsArgs {
+            export,
+            profile_dir,
+        }) => {
+            // The import writes to the new folder --profile-dir names; a named profile's home
+            // already exists, so --profile or --config-dir would be silently ignored here.
+            if cli.profile.is_some() || cli.config_dir.is_some() {
+                eprintln!(
+                    "Error: --profile and --config-dir do not apply to import-hermes-sessions, which writes to --profile-dir."
+                );
+                std::process::exit(1);
+            }
+            match hermes_cli::commands::import_hermes_sessions(&export, &profile_dir) {
+                Ok(summary) => println!(
+                    "Imported {} sessions with {} active messages into {}. Excluded {} inactive or metadata rows.",
+                    summary.sessions, summary.messages, profile_dir.display(), summary.excluded_rows,
+                ),
+                Err(error) => {
+                    eprintln!("Error: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return ExitCode::SUCCESS;
+        }
+        CliCommand::Migrate(MigrateArgs {
+            from,
+            to,
+            apply,
+            into_existing,
+        }) => {
+            let from = from.unwrap_or_else(hermes_cli::commands::default_hermes_home);
+            let to = to.unwrap_or_else(hermes_config::hermes_home);
+            let request = hermes_cli::commands::MigrateRequest {
+                from: &from,
+                to: &to,
+                apply,
+                into_existing,
+            };
+            match hermes_cli::commands::migrate_hermes(&request) {
+                Ok(report) => {
+                    for line in &report.lines {
+                        println!("{line}");
+                    }
+                    if report.failed {
+                        std::process::exit(1);
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Error: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return ExitCode::SUCCESS;
+        }
+        CliCommand::ImportAgent(ImportAgentArgs {
+            agent,
+            source,
+            apply,
+        }) => {
+            let code = run_import_agent_with(
+                agent,
+                source,
+                apply,
+                hermes_cli::agent_import::default_source_dir,
+            );
+            if code != 0 {
+                std::process::exit(code);
+            }
+            return ExitCode::SUCCESS;
+        }
+        CliCommand::Bench(BenchArgs { iterations, json }) => {
+            match hermes_cli::commands::run_offline_bench(iterations)
+                .and_then(|r| hermes_cli::commands::format_bench_report(&r, json))
+            {
+                Ok(rendered) => println!("{rendered}"),
+                Err(err) => {
+                    eprintln!("Error: {err}");
+                    std::process::exit(2);
+                }
+            }
+            return ExitCode::SUCCESS;
+        }
+        CliCommand::SloRollback(args) => {
+            let options = hermes_cli::commands::SloRollbackOptions {
+                repo_root: args.repo_root,
+                check_cmd: args.check_cmd,
+                rollback_cmd: args.rollback_cmd,
+                dry_run: args.dry_run,
+                report_path: args.report_path,
+                json: args.json,
+            };
+            match hermes_cli::commands::run_slo_rollback_cli(options).await {
+                Ok(false) => return ExitCode::SUCCESS,
+                Ok(true) => std::process::exit(1),
+                Err(error) => {
+                    eprintln!("Error: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        CliCommand::SessionEval(args) => {
+            let options = hermes_cli::commands::SessionEvalOptions {
+                sessions_dir: args.sessions_dir,
+                max_sessions: args.max_sessions,
+                out_json: args.out_json,
+                json: args.json,
+            };
+            if let Err(error) = hermes_cli::commands::run_session_eval_cli(options) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+            return ExitCode::SUCCESS;
         }
         CliCommand::Version => hermes_cli::commands::handle_cli_version(),
         CliCommand::Cron(CronArgs {
@@ -997,7 +1068,18 @@ async fn run_main() {
         }
         CliCommand::Dump(DumpArgs { session, output }) => run_dump(cli, session, output),
         CliCommand::Completion(CompletionArgs { shell }) => run_completion(shell),
-        CliCommand::Uninstall(UninstallArgs { yes }) => run_uninstall(yes).await,
+        CliCommand::Uninstall(UninstallArgs {
+            yes,
+            force,
+            purge_data,
+        }) => {
+            run_uninstall(hermes_cli::uninstall::UninstallOptions {
+                yes,
+                force,
+                purge_data,
+            })
+            .await
+        }
         CliCommand::Lumio(LumioArgs { action, model }) => run_lumio(action, model).await,
         CliCommand::PluginExternal(raw) => {
             hermes_cli::commands::handle_cli_external_plugin_subcommand(raw).await
@@ -1008,6 +1090,34 @@ async fn run_main() {
         eprintln!("Error: {}", e);
         std::process::exit(1);
     }
+    ExitCode::SUCCESS
+}
+
+async fn finish_oneshot_oauth_login_repair<T>(
+    cli: &Cli,
+    login_provider: &str,
+    login_result: Result<(), AgentError>,
+    previous: Result<T, AgentError>,
+    retry_fut: impl std::future::Future<Output = Result<T, AgentError>>,
+) -> Result<T, AgentError> {
+    if let Err(login_err) = login_result {
+        eprintln!(
+            "Warning: automatic `auth login {}` failed: {}",
+            login_provider, login_err
+        );
+        eprintln!(
+            "Action required: run `reformed auth login {}` in a real terminal, then retry this command.",
+            login_provider
+        );
+        return previous;
+    }
+    if let Err(hydrate_err) = hydrate_provider_env_from_vault_for_cli(cli).await {
+        eprintln!(
+            "Warning: automatic credential hydration after `auth login {}` failed: {}",
+            login_provider, hydrate_err
+        );
+    }
+    retry_fut.await
 }
 
 /// Initialize the tracing subscriber with env filter.
@@ -1034,6 +1144,30 @@ fn init_tracing(verbose: bool, interactive_tui: bool) {
     init_telemetry_from_env("hermes-cli", default);
 }
 
-#[cfg(test)]
+fn run_import_agent_with(
+    agent: hermes_cli::agent_import::SourceAgent,
+    source: Option<std::path::PathBuf>,
+    apply: bool,
+    default_dir: impl FnOnce(hermes_cli::agent_import::SourceAgent) -> Option<std::path::PathBuf>,
+) -> i32 {
+    use hermes_cli::agent_import::{import_agent, AgentImportRequest};
+    let Some(source) = source.or_else(|| default_dir(agent)) else {
+        eprintln!("Error: no home folder found; name the agent's folder with --source.");
+        return 1;
+    };
+    let home = hermes_config::hermes_home();
+    let report = import_agent(&AgentImportRequest {
+        agent,
+        source: &source,
+        home: &home,
+        apply,
+    });
+    for line in &report.lines {
+        println!("{line}");
+    }
+    i32::from(report.failed)
+}
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "entrypoint_coverage_gen.rs"]
 mod coverage_gen_main_entrypoint;

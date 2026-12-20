@@ -1,3 +1,5 @@
+use super::*;
+
 impl TelegramAdapter {
     /// Parse a Telegram Update into an IncomingMessage.
     ///
@@ -8,14 +10,11 @@ impl TelegramAdapter {
         }
 
         let msg = update.message.as_ref()?;
-        Self::parse_telegram_message(msg, None)
+        Self::parse_telegram_message(msg)
     }
 
     /// Parse a regular `TelegramMessage` into `IncomingMessage`.
-    fn parse_telegram_message(
-        msg: &TelegramMessage,
-        callback: Option<(&str, &str)>,
-    ) -> Option<IncomingMessage> {
+    fn parse_telegram_message(msg: &TelegramMessage) -> Option<IncomingMessage> {
         let text = msg
             .text
             .clone()
@@ -76,11 +75,6 @@ impl TelegramAdapter {
         let chat_type = ChatKind::from_telegram_type(&msg.chat.chat_type);
         let is_group = chat_type.is_group_like();
 
-        let (cb_id, cb_data) = match callback {
-            Some((id, data)) => (Some(id.to_string()), Some(data.to_string())),
-            None => (None, None),
-        };
-
         Some(IncomingMessage {
             chat_id: msg.chat.id,
             user_id,
@@ -107,8 +101,8 @@ impl TelegramAdapter {
             message_thread_id: msg.message_thread_id,
             chat_type,
             is_group,
-            callback_query_id: cb_id,
-            callback_data: cb_data,
+            callback_query_id: None,
+            callback_data: None,
         })
     }
 
@@ -157,5 +151,4 @@ impl TelegramAdapter {
     // -----------------------------------------------------------------------
     // File downloads
     // -----------------------------------------------------------------------
-
 }

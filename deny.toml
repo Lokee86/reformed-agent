@@ -1,15 +1,14 @@
 # Policy for `cargo deny check` (.github/workflows/audit.yml, job `deny`).
 # Scope: the Rust workspace in Cargo.lock. The ui-tui and website npm trees are
-# audited separately by the `npm` job. Advisories are checked by `cargo audit`
-# (.cargo/audit.toml, which has no exceptions), so this file does not repeat
-# them; the `advisories` section below only keeps the two tools in agreement.
+# audited separately by the `npm` job. See .cargo/audit.toml for the 3 transitive
+# maintenance advisories and .github/workflows/audit.yml for their scope.
 
 [graph]
 all-features = true
 
 [advisories]
-# No exceptions today, matching .cargo/audit.toml. A new ignore goes in both
-# files with its reason and what removes it.
+# Only workspace crates are checked for maintenance here. Keep both tools'
+# policies aligned and document the reason and removal condition for any exception.
 ignore = []
 unmaintained = "workspace"
 yanked = "deny"
@@ -35,8 +34,37 @@ allow = [
     "0BSD",                      # adler2 (alternative)
     "CDLA-Permissive-2.0",       # webpki-roots (Mozilla root certificate data)
 ]
-# Weak copyleft: file-level only, and these crates are linked unmodified.
 exceptions = [
+    # Only the opt-in memory packages at these versions. Recheck against
+    # RELIQUARY-NOTICE when changing the pins. Remove with the feature.
+    { crate = "reliquary-application@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-archive@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-chronos@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-container@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-context-engine@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-dream@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-ego@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-ego-store@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-entity-resolution@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-freshness@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-freshness-store@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-governance@0.2.3", allow = ["MPL-2.0"] },
+    { crate = "reliquary-graph@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-insomnia@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-insomnia-store@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-memory@0.3.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-memory-audit@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-memory-core@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-owner-session@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-perception@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-perception-store@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-project-environment@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-retrieval@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-runtime-gateway@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-switchboard@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-vector-store@0.1.0", allow = ["MPL-2.0"] },
+    { crate = "reliquary-vectors@0.1.0", allow = ["MPL-2.0"] },
+    # These crates are linked unmodified.
     { crate = "as_variant", allow = ["MPL-2.0"] },
     { crate = "eyeball", allow = ["MPL-2.0"] },
     { crate = "eyeball-im", allow = ["MPL-2.0"] },
@@ -55,7 +83,10 @@ highlight = "all"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-# The workspace has no git dependencies. Its one non-registry source is the
-# patched tungstenite under third_party/rustsec-patches (a path dependency,
-# which cargo-deny does not treat as an external source).
-allow-git = []
+# The optional memory backend needs these two Git sources until they are
+# published. The stock CLI tests also check the exact locked revisions.
+required-git-spec = "rev"
+allow-git = [
+    "https://github.com/Lokee86/Reliquary.git",
+    "https://github.com/Lokee86/lodestone.git",
+]

@@ -103,13 +103,16 @@ async fn x_search_retries_server_errors_and_timeouts_within_the_bound() {
         .local_addr()
         .unwrap()
         .port();
+    // A refused loopback connection can take more than 2 seconds on Windows.
+    let mut refused = settings("x_search: {retries: 1}");
+    refused.timeout = Duration::from_secs(5);
     let gone = XSearchHandler::new(
         Ok(XaiVideoCredentials {
             api_key: KEY.into(),
             base_url: format!("http://127.0.0.1:{port}/{KEY}"),
             source: "env".into(),
         }),
-        settings("x_search: {retries: 1}"),
+        refused,
     );
     let message = expect_failure(gone, json!({"query": "q"})).await;
     assert!(message.contains("xAI x_search request failed"), "{message}");

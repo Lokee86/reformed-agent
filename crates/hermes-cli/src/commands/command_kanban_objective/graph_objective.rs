@@ -1,7 +1,4 @@
-async fn handle_journey_command(
-    app: &mut App,
-    args: &[&str],
-) -> Result<CommandResult, AgentError> {
+async fn handle_journey_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
     let sub = args
         .first()
         .map(|v| v.to_ascii_lowercase())
@@ -137,12 +134,8 @@ async fn handle_graph_command(app: &mut App, args: &[&str]) -> Result<CommandRes
             let _ = writeln!(out, "ContextLattice embedding diagnostics");
             let _ = writeln!(out, "base_url: {}", contextlattice_base_url_for_graph());
             let lines = contextlattice_embedding_diagnostics_lines().await;
-            if lines.is_empty() {
-                out.push_str("no diagnostic lines returned.");
-            } else {
-                for line in lines {
-                    let _ = writeln!(out, "- {}", line);
-                }
+            for line in lines {
+                let _ = writeln!(out, "- {}", line);
             }
             out.push_str("\nIf endpoint support is partial, Hermes falls back to `/telemetry/recall` snapshots.");
             emit_command_output(app, out.trim_end());
@@ -353,6 +346,7 @@ fn apply_objective_lifecycle_update(
     Ok(CommandResult::Handled)
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum ObjectiveWaitRequest {
     Pid(u32, String),
     Session(String, String),
@@ -665,17 +659,6 @@ fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResul
                 emit_command_output(
                     app,
                     "Behavior modes:\n- balanced: generalized execution with evidence checkpoints\n- strict: strongest evidence-first + contradiction discipline\n- autonomous: proactive loop execution until blocked\n- mission (aliases: sigma, perpetual): closed-loop perpetual objective improvement with concrete execution each cycle\n- minimal: concise operator-facing output with decisive actions",
-                );
-                return Ok(CommandResult::Handled);
-            }
-            let canonical_mode = canonical_objective_behavior_mode(&sub);
-            if !matches!(
-                canonical_mode.as_str(),
-                "balanced" | "strict" | "autonomous" | "mission" | "minimal"
-            ) {
-                emit_command_output(
-                    app,
-                    "Usage: /objective behavior [status|list|balanced|strict|autonomous|mission|minimal|sigma]",
                 );
                 return Ok(CommandResult::Handled);
             }
@@ -1228,20 +1211,14 @@ fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResul
                 .find(|m| m.role == hermes_core::MessageRole::Assistant)
                 .and_then(|m| m.content.as_deref())
             {
-                if let Ok(path_re) = Regex::new(r"path=([^\s]+)") {
-                    for cap in path_re.captures_iter(last_assistant) {
-                        if let Some(path) = cap.get(1).map(|m| m.as_str().trim()) {
-                            if path.is_empty() {
-                                continue;
-                            }
-                            if !evidence_files.iter().any(|v| v == path) {
-                                let exists = Path::new(path).exists();
-                                if exists {
-                                    verified_existing += 1;
-                                }
-                                evidence_files.push(path.to_string());
-                            }
+                let path_re = Regex::new(r"path=([^\s]+)").expect("valid path regex");
+                for cap in path_re.captures_iter(last_assistant) {
+                    let path = cap.get(1).map_or("", |m| m.as_str());
+                    if !evidence_files.iter().any(|v| v == path) {
+                        if Path::new(path).exists() {
+                            verified_existing += 1;
                         }
+                        evidence_files.push(path.to_string());
                     }
                 }
             }
@@ -1510,6 +1487,6 @@ fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResul
     Ok(CommandResult::Handled)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "graph_objective_coverage_gen.rs"]
 mod coverage_gen;

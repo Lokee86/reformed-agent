@@ -196,4 +196,23 @@ mod tests {
             Err(ToolError::InvalidParams(message)) if message == "Missing 'task' parameter"
         ));
     }
+
+    #[tokio::test]
+    async fn test_delegate_task_forwards_optional_numeric_and_toolset_fields() {
+        let handler = DelegateTaskHandler::new(Arc::new(SignalDelegationBackend::default()));
+        let result = handler
+            .execute(json!({
+                "task": "Check depth",
+                "toolset": "core",
+                "child_depth": 2,
+                "max_depth": 5,
+                "parent_budget_remaining_usd": 0.75,
+            }))
+            .await
+            .unwrap();
+        let request: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(request["child_depth"], 2);
+        assert_eq!(request["max_depth"], 5);
+        assert_eq!(request["parent_budget_remaining_usd"], 0.75);
+    }
 }

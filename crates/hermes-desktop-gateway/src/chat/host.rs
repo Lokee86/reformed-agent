@@ -57,38 +57,38 @@ fn text<'a>(params: &'a Map<String, Value>, key: &str, max: usize) -> Result<&'a
 }
 
 async fn shell_exec(req: Request) -> Result<Value, RpcError> {
-    admit(&req.conn, HOST_SERVES)?;
     #[cfg(unix)]
     {
+        admit(&req.conn, HOST_SERVES)?;
         unix::shell_exec(req).await
     }
     #[cfg(not(unix))]
     {
-        Err((NOT_AVAILABLE, NOT_ON_THIS_HOST.into()))
+        Err(admit(&req.conn, HOST_SERVES).unwrap_err())
     }
 }
 
 async fn cli_exec(req: Request) -> Result<Value, RpcError> {
-    admit(&req.conn, HOST_SERVES)?;
     #[cfg(unix)]
     {
+        admit(&req.conn, HOST_SERVES)?;
         unix::cli_exec(req).await
     }
     #[cfg(not(unix))]
     {
-        Err((NOT_AVAILABLE, NOT_ON_THIS_HOST.into()))
+        Err(admit(&req.conn, HOST_SERVES).unwrap_err())
     }
 }
 
 async fn complete_path(req: Request) -> Result<Value, RpcError> {
-    admit(&req.conn, HOST_SERVES)?;
     #[cfg(unix)]
     {
+        admit(&req.conn, HOST_SERVES)?;
         unix::complete_path(req).await
     }
     #[cfg(not(unix))]
     {
-        Err((NOT_AVAILABLE, NOT_ON_THIS_HOST.into()))
+        Err(admit(&req.conn, HOST_SERVES).unwrap_err())
     }
 }
 
@@ -132,6 +132,31 @@ mod tests {
         assert_eq!(
             admit(&conn, false).unwrap_err(),
             (NOT_AVAILABLE, NOT_ON_THIS_HOST.to_string())
+        );
+    }
+
+    #[cfg(not(unix))]
+    #[tokio::test]
+    async fn host_rpcs_refuse_off_unix() {
+        let chat = std::sync::Arc::new(super::super::Chat::new(
+            hermes_config::GatewayConfig::default(),
+        ));
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let make_req = || {
+            let mut conn = Conn::new(1, outbox.clone(), false);
+            conn.host_input = true;
+            conn.origin = Origin::Local;
+            Request {
+                chat: chat.clone(),
+                conn,
+                params: serde_json::Map::new(),
+            }
+        };
+        assert_eq!(shell_exec(make_req()).await.unwrap_err().0, NOT_AVAILABLE);
+        assert_eq!(cli_exec(make_req()).await.unwrap_err().0, NOT_AVAILABLE);
+        assert_eq!(
+            complete_path(make_req()).await.unwrap_err().0,
+            NOT_AVAILABLE
         );
     }
 }

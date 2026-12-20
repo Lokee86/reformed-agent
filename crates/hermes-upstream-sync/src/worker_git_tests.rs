@@ -119,6 +119,24 @@ impl Work {
     }
 }
 
+// Open the executable only in the child. Otherwise a concurrent fork in
+// another test can inherit the writer and make exec fail with ETXTBSY.
+pub(crate) fn write_script(path: &Path, body: &str) {
+    let mut child = Command::new("sh")
+        .args(["-c", r#"umask 077 && cat > "$1" && chmod 700 "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 pub(crate) fn work(root: &Path, case: &Py) -> Work {
     let dir = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
@@ -132,8 +150,7 @@ pub(crate) fn work(root: &Path, case: &Py) -> Work {
         panic!("no scripts")
     };
     for (name, text) in scripts {
-        fs::write(bin.join(name), str_of(text)).unwrap();
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+        write_script(&bin.join(name), &str_of(text));
     }
     let gh = case.get("gh");
     if let Some(gh) = gh {
@@ -355,8 +372,7 @@ fn a_failed_command_is_a_named_error_not_an_empty_answer() {
 
     git_in(root.path(), &["symbolic-ref", "HEAD", "refs/heads/local"]);
     let slow = work.bin().join("slow");
-    fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    fs::set_permissions(&slow, fs::Permissions::from_mode(0o700)).unwrap();
+    write_script(&slow, "#!/bin/sh\nexec sleep 30\n");
     work.tools.gh = Some(slow.clone());
     work.tools.timeout = Duration::from_millis(300);
     let started = Instant::now();
@@ -466,8 +482,7 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
         "do printf '%s=%s\\n' \"$v\" \"$(printenv \"$v\")\"\n",
         "done > \"${0%/*}/env\"\n"
     );
-    fs::write(&gh, script).unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    write_script(&gh, script);
     let tools = Tools {
         git: dir.path().join("no-such-git"),
         gh: Some(gh),
@@ -500,8 +515,7 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
     let message = "no-such-git show: not started: ";
     assert!(error.to_string().starts_with(message), "{error}");
     let slow = dir.path().join("slow");
-    fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    fs::set_permissions(&slow, fs::Permissions::from_mode(0o700)).unwrap();
+    write_script(&slow, "#!/bin/sh\nexec sleep 30\n");
     let error = run(
         &slow,
         &["x", secret],

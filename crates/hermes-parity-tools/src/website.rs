@@ -1,6 +1,4 @@
-//! The documentation site's build-time generators: `extract-skills` writes
-//! the Skills Hub data and `generate-llms-txt` writes `llms.txt` and
-//! `llms-full.txt`. Both run from `website/scripts/prebuild.mjs`.
+//! Shared site generator helpers and the standalone `extract-skills` command.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -373,10 +371,7 @@ fn skill_dirs(base: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let mut subdirs = Vec::new();
     for entry in entries {
         let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             subdirs.push(path);
         } else if entry.file_name() == "SKILL.md" && path.is_file() {
             has_skill = true;
@@ -564,7 +559,7 @@ fn extract_cached_index_skills(root: &Path) -> Vec<Py> {
                     ("name", name),
                     ("description", description.into()),
                     ("category", guess_category(&tags).into()),
-                    ("categoryLabel", "".into()),
+                    ("categoryLabel", get_or(agent, "categoryLabel", "".into())),
                     ("source", source.into()),
                     ("tags", tags),
                     ("platforms", Py::List(Vec::new())),
@@ -585,7 +580,7 @@ fn extract_cached_index_skills(root: &Path) -> Vec<Py> {
                 ("name", get_or(entry, "name", "".into())),
                 ("description", get_or(entry, "description", "".into())),
                 ("category", "uncategorized".into()),
-                ("categoryLabel", "".into()),
+                ("categoryLabel", get_or(entry, "categoryLabel", "".into())),
                 ("source", source.into()),
                 ("tags", get_or(entry, "tags", Py::List(Vec::new()))),
                 ("platforms", Py::List(Vec::new())),

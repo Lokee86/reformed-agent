@@ -14,7 +14,7 @@ Pixel art w/ era palettes (NES, Game Boy, PICO-8).
 
 | | |
 |---|---|
-| Source | Bundled (installed by default) |
+| Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/creative/pixel-art` |
 | Version | `2.0.0` |
 | Author | dodo-reach |
@@ -25,10 +25,10 @@ Pixel art w/ era palettes (NES, Game Boy, PICO-8).
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
 
-# Pixel Art
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 Convert any image into retro pixel art, then optionally animate it into a short
 MP4 or GIF with era-appropriate effects (rain, fireflies, snow, embers).
@@ -138,7 +138,7 @@ pixel_art("in.png", "out.png", preset="snes", palette="PICO_8", block=6)
 | `indoor` | Dust motes |
 | `urban` | Rain + neon pulse |
 | `nature` | Leaves + fireflies |
-| `sparkle` | Sparkles + fireflies |
+| `magic` | Sparkles + fireflies |
 | `storm` | Rain + lightning |
 | `underwater` | Bubbles + light sparkles |
 | `fire` | Embers + sparkles |

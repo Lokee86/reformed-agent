@@ -93,18 +93,20 @@ fn delegation_reports_roles_errors_and_omitted_trace_entries() {
                 "_child_role": "reviewer", "duration_seconds": 3,
                 "error": " incomplete ", "tool_trace": trace
             },
-            {"task_index": 1, "status": "completed", "tool_trace": [{}, null]}
+            {"task_index": 1, "status": "completed", "tool_trace": [{}, null]},
+            {"task_index": 2, "status": "completed"}
         ]
     });
     assert_result(
         "delegate_task",
         &input.to_string(),
         concat!(
-            "Delegation results: 4 tasks\n- external result\n\n",
+            "Delegation results: 5 tasks\n- external result\n\n",
             "Task 1: failed (fixture, role=reviewer, 3s)\nError: incomplete\n",
             "Tools: check-01, check-02, check-03, check-04, check-05, check-06, ",
             "check-07, check-08, check-09, check-10, check-11, check-12 (+1)\n\n",
-            "Task 2: completed"
+            "Task 2: completed\n\n",
+            "Task 3: completed"
         ),
     );
     assert_result(

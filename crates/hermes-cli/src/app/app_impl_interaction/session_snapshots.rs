@@ -80,7 +80,7 @@ impl App {
         let compressed = std::mem::take(&mut result.compressed_transcripts);
         let memory = result.native_memory.take();
         self.apply_agent_result(result);
-        self.save_session(None, &compressed, memory.as_ref())
+        self.save_session(None, &compressed, memory.as_deref())
             .map(|_| ())
     }
 
@@ -285,6 +285,8 @@ impl App {
                 "Session names of the form '{ONESHOT_SESSION_ID_PREFIX}<uuid>' are reserved for one-shot runs."
             )));
         }
+        let store = SessionPersistence::new(&self.state_root);
+        let _saving = store.lock_for_snapshot_save()?;
         let path = write_session_snapshot(
             &self.state_root,
             stem,
@@ -293,7 +295,7 @@ impl App {
             &self.messages,
         )?;
         if name_override.is_none() && !self.messages.is_empty() {
-            if let Err(err) = SessionPersistence::new(&self.state_root).persist_session_with_memory(
+            if let Err(err) = store.persist_session_with_memory(
                 &self.session_id,
                 compressed,
                 &self.messages,
@@ -410,6 +412,7 @@ pub fn save_oneshot_session(
     )
 }
 
+/// Keep the runtime's one-shot identifier when saving a memory capture.
 pub fn save_oneshot_result(
     state_root: &Path,
     session_id: &str,
@@ -419,7 +422,12 @@ pub fn save_oneshot_result(
     compressed: &[Vec<hermes_core::Message>],
     capture: Option<&hermes_core::NativeMemoryCapture>,
 ) -> Result<bool, AgentError> {
-    SessionPersistence::new(state_root).persist_session_with_memory(
+    if !is_oneshot_session_id(session_id) {
+        return Err(AgentError::Config("Invalid one-shot session ID".to_owned()));
+    }
+    let store = SessionPersistence::new(state_root);
+    let _saving = store.lock_for_snapshot_save()?;
+    store.persist_session_with_memory(
         session_id,
         compressed,
         messages,
@@ -437,7 +445,7 @@ pub fn save_oneshot_result(
     };
     let path = write_session_snapshot(
         state_root,
-        &session_id,
+        session_id,
         &session_info,
         Some("oneshot"),
         messages,
@@ -445,6 +453,6 @@ pub fn save_oneshot_result(
     Ok(path.exists())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "session_snapshots_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_interaction_session_snapshots;

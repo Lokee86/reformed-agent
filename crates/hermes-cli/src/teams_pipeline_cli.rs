@@ -446,10 +446,7 @@ fn validate_configuration_snapshot(
         {
             issues.push("TEAMS_INCOMING_WEBHOOK_URL is required for incoming_webhook mode.");
         }
-    } else if teams_mode.as_deref() == Some("graph") {
-        let Some(platform) = teams_config else {
-            unreachable!();
-        };
+    } else if let (Some(platform), Some("graph")) = (teams_config, teams_mode.as_deref()) {
         let has_token = platform
             .token
             .as_ref()
@@ -669,6 +666,111 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "teams_pipeline_cli_coverage_gen.rs"]
 mod coverage_gen_teams_pipeline_cli;
+
+#[cfg(test)]
+mod extra_coverage_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl EnvRestore {
+        fn capture(keys: &[&'static str]) -> Self {
+            Self(keys.iter().map(|&k| (k, std::env::var_os(k))).collect())
+        }
+    }
+    impl Drop for EnvRestore {
+        fn drop(&mut self) {
+            for (k, v) in self.0.drain(..) {
+                crate::test_env_lock::restore_var(k, v);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn run_subscriptions_token_health_and_validate_graph_creds() {
+        let _lock = crate::test_env_lock::lock_async().await;
+        let _env = EnvRestore::capture(&[
+            "MSGRAPH_BASE_URL",
+            "MSGRAPH_AUTHORITY_URL",
+            "MSGRAPH_ACCESS_TOKEN",
+            "MSGRAPH_TENANT_ID",
+            "MSGRAPH_CLIENT_ID",
+            "MSGRAPH_CLIENT_SECRET",
+            "TEAMS_GRAPH_ACCESS_TOKEN",
+        ]);
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/subscriptions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": []})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/tenant-1/oauth2/v2.0/token"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("store.json");
+        let store = TeamsPipelineStore::new(store_path.clone()).unwrap();
+        store
+            .upsert_job(
+                "job-1",
+                json!({
+                    "job_id": "job-1",
+                    "event_id": "evt-1",
+                    "source_event_type": "callTranscript",
+                    "dedupe_key": "dedupe-1",
+                    "status": "queued"
+                }),
+            )
+            .unwrap();
+
+        std::env::set_var("MSGRAPH_BASE_URL", format!("{}/v1.0", server.uri()));
+        std::env::set_var("MSGRAPH_ACCESS_TOKEN", "fixture-tok");
+        let mut opts = TeamsPipelineCliOptions {
+            store_path: Some(store_path.to_string_lossy().into_owned()),
+            action: Some("run".into()),
+            id: Some("job-1".into()),
+            ..TeamsPipelineCliOptions::default()
+        };
+        handle_cli_teams_pipeline(opts.clone()).await.unwrap();
+
+        opts.action = Some("subscriptions".into());
+        handle_cli_teams_pipeline(opts.clone()).await.unwrap();
+
+        std::env::remove_var("MSGRAPH_ACCESS_TOKEN");
+        std::env::remove_var("TEAMS_GRAPH_ACCESS_TOKEN");
+        std::env::set_var("MSGRAPH_AUTHORITY_URL", server.uri());
+        std::env::set_var("MSGRAPH_TENANT_ID", "tenant-1");
+        std::env::remove_var("MSGRAPH_CLIENT_ID");
+        std::env::remove_var("MSGRAPH_CLIENT_SECRET");
+
+        let mut cfg = GatewayConfig::default();
+        let mut teams = PlatformConfig {
+            enabled: true,
+            ..PlatformConfig::default()
+        };
+        teams.extra.insert("delivery_mode".into(), json!("graph"));
+        cfg.platforms.insert("teams".into(), teams);
+        let _ = validate_configuration_snapshot(&cfg, &store).unwrap();
+        std::env::set_var("MSGRAPH_CLIENT_ID", "client-1");
+        let _ = validate_configuration_snapshot(&cfg, &store).unwrap();
+        std::env::set_var("MSGRAPH_CLIENT_SECRET", "secret-1");
+        let snap = validate_configuration_snapshot(&cfg, &store).unwrap();
+        assert!(!snap["issues"].to_string().contains("app-only credentials"));
+
+        opts.action = Some("token-health".into());
+        opts.force_refresh = false;
+        handle_cli_teams_pipeline(opts.clone()).await.unwrap();
+        opts.force_refresh = true;
+        handle_cli_teams_pipeline(opts).await.unwrap();
+        server.verify().await;
+    }
+}

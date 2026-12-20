@@ -20,6 +20,7 @@ pub const ANTHROPIC_OAUTH_REDIRECT_URI: &str = "https://console.anthropic.com/oa
 pub const ANTHROPIC_OAUTH_SCOPE: &str = "org:create_api_key user:profile user:inference";
 pub const ANTHROPIC_OAUTH_ACCESS_TOKEN_REFRESH_SKEW_SECONDS: i64 = 60;
 const ANTHROPIC_CLAUDE_CODE_KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
+#[cfg(target_os = "macos")]
 const ANTHROPIC_CLAUDE_CODE_KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEFAULT_QWEN_BASE_URL: &str = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 pub const QWEN_OAUTH_CLIENT_ID: &str = "f0304373b74a44d2b584a3fb70ca9e56";
@@ -316,7 +317,6 @@ where
         return Ok(None);
     };
     match value {
-        Value::Null => Ok(None),
         Value::Number(number) => number
             .as_i64()
             .map(Some)

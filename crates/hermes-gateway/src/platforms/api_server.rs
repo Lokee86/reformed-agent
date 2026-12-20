@@ -98,8 +98,41 @@ fn is_network_accessible(host: &str) -> bool {
     })
 }
 
-fn requires_auth_token_for_bind(host: &str, auth_token: Option<&str>) -> bool {
-    is_network_accessible(host) && auth_token.unwrap_or_default().trim().is_empty()
+const MIN_NETWORK_AUTH_TOKEN_LEN: usize = 32;
+const MAX_NETWORK_AUTH_TOKEN_LEN: usize = 512;
+
+fn validate_bind_auth_token(host: &str, auth_token: Option<&str>) -> Result<(), String> {
+    let raw = auth_token.unwrap_or_default();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return if is_network_accessible(host) {
+            Err(format!(
+                "Refusing to bind API server to '{host}' without auth token. Set api_server.auth_token (or API_SERVER_KEY) or bind to loopback."
+            ))
+        } else {
+            Ok(())
+        };
+    }
+    if trimmed
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(
+            "API server auth token must not contain control characters or embedded whitespace."
+                .to_string(),
+        );
+    }
+    if trimmed.len() > MAX_NETWORK_AUTH_TOKEN_LEN {
+        return Err(format!(
+            "API server auth token exceeds maximum length of {MAX_NETWORK_AUTH_TOKEN_LEN} bytes."
+        ));
+    }
+    if is_network_accessible(host) && trimmed.len() < MIN_NETWORK_AUTH_TOKEN_LEN {
+        return Err(format!(
+            "Refusing to bind API server to '{host}' with an auth token shorter than {MIN_NETWORK_AUTH_TOKEN_LEN} bytes."
+        ));
+    }
+    Ok(())
 }
 
 impl Default for ApiServerConfig {
@@ -503,12 +536,8 @@ impl PlatformAdapter for ApiServerAdapter {
             self.config.host, self.config.port
         );
 
-        if requires_auth_token_for_bind(&self.config.host, self.config.auth_token.as_deref()) {
-            return Err(GatewayError::Auth(format!(
-                "Refusing to bind API server to '{}' without auth token. Set api_server.auth_token (or API_SERVER_KEY) or bind to loopback.",
-                self.config.host
-            )));
-        }
+        validate_bind_auth_token(&self.config.host, self.config.auth_token.as_deref())
+            .map_err(GatewayError::Auth)?;
 
         let addr: SocketAddr = format!("{}:{}", self.config.host, self.config.port)
             .parse()
@@ -553,26 +582,7 @@ impl PlatformAdapter for ApiServerAdapter {
             loop {
                 tokio::select! {
                     accept = listener.accept() => {
-                        match accept {
-                            Ok((stream, peer)) => {
-                                let runtime = runtime.clone();
-                                tokio::spawn(async move {
-                                    if let Err(e) =
-                                        handle_connection(
-                                            stream,
-                                            peer,
-                                            runtime,
-                                        )
-                                        .await
-                                    {
-                                        debug!("API connection error from {peer}: {e}");
-                                    }
-                                });
-                            }
-                            Err(e) => {
-                                warn!("API server accept error: {e}");
-                            }
-                        }
+                        handle_api_accept_result(accept, &runtime);
                     }
                     _ = &mut shutdown_rx => {
                         info!("API server shutting down");
@@ -753,31 +763,56 @@ async fn wait_for_run_event_snapshot(
     run_store: Arc<RwLock<RunStore>>,
     run_id: &str,
 ) -> Option<RunRecord> {
+    wait_for_run_event_snapshot_with_timeout(run_store, run_id, Duration::from_secs(120)).await
+}
+
+async fn wait_for_run_event_snapshot_with_timeout(
+    run_store: Arc<RwLock<RunStore>>,
+    run_id: &str,
+    timeout: Duration,
+) -> Option<RunRecord> {
     loop {
-        let (record, notifier) = {
-            let guard = run_store.read().await;
-            (guard.get(run_id)?, guard.notifier(run_id))
+        let notifier = run_store.read().await.notifier(run_id);
+        let Some(notifier) = notifier else {
+            return run_store.read().await.get(run_id);
         };
+        let notified = notifier.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let record = run_store.read().await.get(run_id)?;
         if record.is_terminal() {
             return Some(record);
         }
 
-        let Some(notifier) = notifier else {
-            return Some(record);
-        };
-        let notified = notifier.notified();
-        tokio::pin!(notified);
-
-        let latest = run_store.read().await.get(run_id)?;
-        if latest.is_terminal() {
-            return Some(latest);
-        }
-
-        if tokio::time::timeout(Duration::from_secs(120), &mut notified)
-            .await
-            .is_err()
-        {
+        if tokio::time::timeout(timeout, &mut notified).await.is_err() {
             return run_store.read().await.get(run_id);
+        }
+    }
+}
+
+fn log_connection_result(
+    peer: SocketAddr,
+    res: Result<(), Box<dyn std::error::Error + Send + Sync>>,
+) {
+    if let Err(e) = res {
+        debug!("API connection error from {peer}: {e}");
+    }
+}
+
+fn handle_api_accept_result(
+    accept: std::io::Result<(tokio::net::TcpStream, SocketAddr)>,
+    runtime: &ApiServerRuntime,
+) {
+    match accept {
+        Ok((stream, peer)) => {
+            let runtime = runtime.clone();
+            tokio::spawn(async move {
+                log_connection_result(peer, handle_connection(stream, peer, runtime).await);
+            });
+        }
+        Err(e) => {
+            warn!("API server accept error: {e}");
         }
     }
 }
@@ -843,6 +878,25 @@ async fn run_api_request(
     inbound: ApiInboundRequest,
     mailbox_key: String,
 ) -> Result<String, (HttpStatus, serde_json::Value)> {
+    run_api_request_with_timeout(
+        mailbox,
+        run_cancels,
+        inbound_tx,
+        inbound,
+        mailbox_key,
+        Duration::from_secs(120),
+    )
+    .await
+}
+
+async fn run_api_request_with_timeout(
+    mailbox: Arc<RwLock<ResponseMailbox>>,
+    run_cancels: Arc<RwLock<RunCancelRegistry>>,
+    inbound_tx: Arc<RwLock<Option<mpsc::Sender<ApiInboundRequest>>>>,
+    inbound: ApiInboundRequest,
+    mailbox_key: String,
+    timeout: Duration,
+) -> Result<String, (HttpStatus, serde_json::Value)> {
     let request_id = inbound.request_id.clone();
     let (reply_tx, mut reply_rx) = mpsc::channel::<String>(1);
     let cancel_waiter = Arc::new(Notify::new());
@@ -894,7 +948,7 @@ async fn run_api_request(
                 api_error("Run stopped", "cancelled_error", 409),
             ))
         }
-        timeout_result = tokio::time::timeout(Duration::from_secs(120), reply_rx.recv()) => {
+        timeout_result = tokio::time::timeout(timeout, reply_rx.recv()) => {
             match timeout_result {
                 Ok(Some(msg)) => Ok(msg),
                 Ok(None) => Err((
@@ -1003,6 +1057,25 @@ async fn api_jobs_list_response(
     (HTTP_OK, serde_json::json!({ "jobs": jobs }))
 }
 
+async fn load_cron_job_response(
+    cron_scheduler: &CronScheduler,
+    job_id: &str,
+    missing_status: HttpStatus,
+    missing_message: &str,
+    missing_type: &str,
+) -> (HttpStatus, serde_json::Value) {
+    match cron_scheduler.get_job(job_id).await {
+        Some(job) => (
+            HTTP_OK,
+            serde_json::json!({ "job": api_cron_job_body(&job) }),
+        ),
+        None => (
+            missing_status,
+            api_error(missing_message, missing_type, missing_status.code),
+        ),
+    }
+}
+
 async fn api_jobs_create_response(
     cron_scheduler: Arc<CronScheduler>,
     body_bytes: &[u8],
@@ -1030,16 +1103,14 @@ async fn api_jobs_create_response(
         Ok(job_id) => job_id,
         Err(err) => return cron_error_to_http(err),
     };
-    let Some(job) = cron_scheduler.get_job(&job_id).await else {
-        return (
-            HTTP_BAD_GATEWAY,
-            api_error("Created job could not be loaded", "internal_error", 502),
-        );
-    };
-    (
-        HTTP_OK,
-        serde_json::json!({ "job": api_cron_job_body(&job) }),
+    load_cron_job_response(
+        &cron_scheduler,
+        &job_id,
+        HTTP_BAD_GATEWAY,
+        "Created job could not be loaded",
+        "internal_error",
     )
+    .await
 }
 
 async fn api_jobs_get_response(
@@ -1050,13 +1121,14 @@ async fn api_jobs_get_response(
     if let Some(response) = invalid_api_job_id_response(job_id, request_context) {
         return response;
     }
-    match cron_scheduler.get_job(job_id).await {
-        Some(job) => (
-            HTTP_OK,
-            serde_json::json!({ "job": api_cron_job_body(&job) }),
-        ),
-        None => (HTTP_NOT_FOUND, api_error("Job not found", "not_found", 404)),
-    }
+    load_cron_job_response(
+        &cron_scheduler,
+        job_id,
+        HTTP_NOT_FOUND,
+        "Job not found",
+        "not_found",
+    )
+    .await
 }
 
 async fn api_jobs_update_response(
@@ -1108,16 +1180,14 @@ async fn api_jobs_update_response(
     if let Err(err) = cron_scheduler.update_job(job_id, updated).await {
         return cron_error_to_http(err);
     }
-    let Some(job) = cron_scheduler.get_job(job_id).await else {
-        return (
-            HTTP_BAD_GATEWAY,
-            api_error("Updated job could not be loaded", "internal_error", 502),
-        );
-    };
-    (
-        HTTP_OK,
-        serde_json::json!({ "job": api_cron_job_body(&job) }),
+    load_cron_job_response(
+        &cron_scheduler,
+        job_id,
+        HTTP_BAD_GATEWAY,
+        "Updated job could not be loaded",
+        "internal_error",
     )
+    .await
 }
 
 async fn api_jobs_delete_response(
@@ -1154,13 +1224,14 @@ async fn api_jobs_action_response(
     if let Err(err) = result {
         return cron_error_to_http(err);
     }
-    let Some(job) = cron_scheduler.get_job(job_id).await else {
-        return (HTTP_NOT_FOUND, api_error("Job not found", "not_found", 404));
-    };
-    (
-        HTTP_OK,
-        serde_json::json!({ "job": api_cron_job_body(&job) }),
+    load_cron_job_response(
+        &cron_scheduler,
+        job_id,
+        HTTP_NOT_FOUND,
+        "Job not found",
+        "not_found",
     )
+    .await
 }
 
 async fn api_cron_fire_response(
@@ -1232,7 +1303,17 @@ async fn api_cron_fire_response(
         None => None,
     };
 
-    match cron_scheduler.fire_managed_job(job_id, fire_at).await {
+    map_cron_fire_result(
+        job_id,
+        cron_scheduler.fire_managed_job(job_id, fire_at).await,
+    )
+}
+
+fn map_cron_fire_result(
+    job_id: &str,
+    result: Result<bool, CronError>,
+) -> (HttpStatus, serde_json::Value) {
+    match result {
         Ok(accepted) => (
             HTTP_ACCEPTED,
             serde_json::json!({
@@ -1252,6 +1333,330 @@ async fn api_cron_fire_response(
 }
 
 include!("api_server/http_runtime.rs");
+include!("api_server/http_runtime_handlers.rs");
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn test_runtime(dir: &Path) -> ApiServerRuntime {
+        ApiServerRuntime {
+            mailbox: Arc::new(RwLock::new(ResponseMailbox::default())),
+            response_store: Arc::new(RwLock::new(ResponseStore::default())),
+            run_cancels: Arc::new(RwLock::new(RunCancelRegistry::default())),
+            run_store: Arc::new(RwLock::new(RunStore::default())),
+            cron_scheduler: Arc::new(hermes_cron::cron_scheduler_for_data_dir(dir.to_path_buf())),
+            inbound_tx: Arc::new(RwLock::new(None)),
+            auth_token: None,
+        }
+    }
+
+    async fn roundtrip_http(runtime: ApiServerRuntime, request: &[u8]) -> String {
+        let timeout_dur = Duration::from_secs(5);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut server = tokio::spawn(async move {
+            let (stream, peer) = tokio::time::timeout(timeout_dur, listener.accept())
+                .await
+                .expect("roundtrip_http accept timed out")
+                .unwrap();
+            handle_connection(stream, peer, runtime).await.unwrap();
+        });
+        let resp = tokio::time::timeout(timeout_dur, async {
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            client.write_all(request).await.unwrap();
+            let mut resp = Vec::new();
+            client.read_to_end(&mut resp).await.unwrap();
+            resp
+        })
+        .await
+        .expect("roundtrip_http client I/O timed out");
+        tokio::time::timeout(timeout_dur, &mut server)
+            .await
+            .expect("roundtrip_http server task timed out")
+            .unwrap();
+        String::from_utf8_lossy(&resp).into_owned()
+    }
+
+    #[test]
+    fn api_server_helpers_and_state_edge_cases() {
+        assert!(is_network_accessible_with_lookup("  ", |_| Ok(vec![])));
+        assert!(is_network_accessible_with_lookup("empty.local", |_| Ok(
+            vec![]
+        )));
+
+        let adapter = ApiServerAdapter::new(ApiServerConfig::default());
+        assert_eq!(adapter.config().port, 8090);
+        assert_eq!(adapter.platform_name(), "api-server");
+
+        // ResponseStore stale conversation pointer cleanup + RunRecord non-object extra
+        let mut store = ResponseStore::new(2);
+        store.set_conversation("conv-stale", "missing-id");
+        assert!(store.get_conversation("conv-stale").is_none());
+        let mut rec = RunRecord::new("r1".into(), "s1".into(), "u1".into(), None, None, None);
+        rec.push_event("run.note", Some(serde_json::json!(42)));
+        assert_eq!(rec.events.len(), 2);
+
+        // http_catalog missing dir & missing file
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("nonexistent");
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        collect_skill_entries(&missing, &missing, &mut seen, &mut out);
+        assert!(out.is_empty());
+        assert_eq!(skill_description(&missing.join("SKILL.md")), "");
+
+        // job_helpers edge cases
+        let ctx = ApiJobRequestContext {
+            method: "GET",
+            raw_path: "/api/jobs/..%2Fbad",
+            headers: "Host: localhost",
+        };
+        assert!(invalid_api_job_id_response("../bad", Some(ctx)).is_some());
+        assert!(parse_api_deliver_config(None).unwrap().is_none());
+        assert!(parse_api_deliver_config(Some(&serde_json::Value::Null))
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            cron_error_to_http(CronError::JobAlreadyExists("j1".into()))
+                .0
+                .code,
+            409
+        );
+        let job = CronJob::new("every 10m", "hi");
+        let mut updates = serde_json::Map::new();
+        updates.insert("enabled".into(), serde_json::json!("not-a-bool"));
+        assert!(apply_api_cron_updates(job, &updates).unwrap().is_none());
+        let msgs = vec![ChatMessage {
+            role: "user".into(),
+            content: "hello".into(),
+        }];
+        assert_eq!(
+            response_input_messages(ResponseInput::Messages(msgs.clone())).len(),
+            1
+        );
+
+        // http_runtime pure parsers
+        assert!(build_prompt_from_messages(&[]).is_none());
+        let mixed = vec![
+            ChatMessage {
+                role: " ".into(),
+                content: "sys".into(),
+            },
+            ChatMessage {
+                role: "user".into(),
+                content: "hi".into(),
+            },
+        ];
+        assert!(build_prompt_from_messages(&mixed)
+            .unwrap()
+            .contains("[MESSAGE]"));
+        assert!(parse_run_events_path("/v1/runs//events").is_none());
+        assert!(parse_run_approval_path("/v1/runs//approval").is_none());
+        assert!(parse_api_job_action_path("/api/jobs//pause").is_none());
+        assert!(parse_api_job_path("/api/jobs/").is_none());
+        assert!(find_bytes(b"a", b"ab").is_none());
+
+        // map_cron_fire_result error arm
+        assert_eq!(
+            map_cron_fire_result("j1", Err(CronError::InvalidJob("bad".into())))
+                .0
+                .code,
+            502
+        );
+    }
+
+    #[tokio::test]
+    async fn api_server_runtime_routes_timeouts_and_error_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = ApiServerAdapter::new(ApiServerConfig::default());
+        adapter
+            .send_image_url("chat", "https://example.invalid/a.png", Some("cap"))
+            .await
+            .unwrap();
+
+        // Bind failure path in start() + accept/connection error helpers
+        let blocker = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = blocker.local_addr().unwrap().port();
+        let conflict_adapter = ApiServerAdapter::new(ApiServerConfig {
+            host: "127.0.0.1".into(),
+            port,
+            auth_token: None,
+        });
+        conflict_adapter.start().await.unwrap();
+        {
+            let mut tx_guard = conflict_adapter.shutdown_tx.write().await;
+            let tx = tx_guard.as_mut().expect("shutdown_tx installed by start()");
+            tokio::time::timeout(Duration::from_secs(5), tx.closed())
+                .await
+                .expect("bind-failure task did not exit in time");
+            assert!(tx.is_closed());
+        }
+        conflict_adapter.stop().await.unwrap();
+        drop(blocker);
+
+        let rt = test_runtime(dir.path());
+        handle_api_accept_result(Err(std::io::Error::other("accept err")), &rt);
+        log_connection_result(
+            "127.0.0.1:1".parse().unwrap(),
+            Err(std::io::Error::other("conn err").into()),
+        );
+
+        // /v1/skills and /v1/toolsets
+        let skills = roundtrip_http(
+            rt.clone(),
+            b"GET /v1/skills?category=general HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(skills.starts_with("HTTP/1.1 200 OK"));
+        let toolsets = roundtrip_http(
+            rt.clone(),
+            b"GET /v1/toolsets?enabled=true HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(toolsets.starts_with("HTTP/1.1 200 OK"));
+
+        // /v1/responses with existing previous_response_id
+        rt.response_store.write().await.put(
+            "resp_prev",
+            StoredApiResponse {
+                response: serde_json::json!({"id": "resp_prev"}),
+                conversation_history: vec![ChatMessage {
+                    role: "user".into(),
+                    content: "first".into(),
+                }],
+            },
+        );
+        let (tx, mut rx) = mpsc::channel(4);
+        *rt.inbound_tx.write().await = Some(tx);
+        let mb = rt.mailbox.clone();
+        let responder = tokio::spawn(async move {
+            let req = rx.recv().await.unwrap();
+            let sender = mb
+                .read()
+                .await
+                .pending
+                .get(&req.session_id)
+                .cloned()
+                .unwrap();
+            sender.send("second reply".into()).await.unwrap();
+        });
+        let body = r#"{"input":"follow up","previous_response_id":"resp_prev"}"#;
+        let req = format!(
+            "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let resp = roundtrip_http(rt.clone(), req.as_bytes()).await;
+        responder.await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+
+        // wait_for_run_event_snapshot missing notifier + timeout
+        let store = Arc::new(RwLock::new(RunStore::default()));
+        store.write().await.records.insert(
+            "no-notifier".into(),
+            RunRecord::new(
+                "no-notifier".into(),
+                "s".into(),
+                "u".into(),
+                None,
+                None,
+                None,
+            ),
+        );
+        assert!(wait_for_run_event_snapshot(store.clone(), "no-notifier")
+            .await
+            .is_some());
+        store.write().await.insert(RunRecord::new(
+            "slow".into(),
+            "s".into(),
+            "u".into(),
+            None,
+            None,
+            None,
+        ));
+        assert!(
+            wait_for_run_event_snapshot_with_timeout(store, "slow", Duration::from_millis(1))
+                .await
+                .is_some()
+        );
+
+        // run_api_request timeout
+        let (slow_tx, _slow_rx) = mpsc::channel(1);
+        let err = run_api_request_with_timeout(
+            Arc::new(RwLock::new(ResponseMailbox::default())),
+            Arc::new(RwLock::new(RunCancelRegistry::default())),
+            Arc::new(RwLock::new(Some(slow_tx))),
+            ApiInboundRequest {
+                request_id: "req1".into(),
+                session_id: "sess1".into(),
+                user_id: "u1".into(),
+                model: None,
+                provider: None,
+                personality: None,
+                prompt: "hi".into(),
+            },
+            "sess1".into(),
+            Duration::from_millis(1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0.code, 504);
+
+        // api_jobs invalid id and unknown action paths
+        let sched = rt.cron_scheduler.clone();
+        assert_eq!(
+            api_jobs_update_response(sched.clone(), "../bad", b"{}", None)
+                .await
+                .0
+                .code,
+            400
+        );
+        assert_eq!(
+            api_jobs_delete_response(sched.clone(), "../bad", None)
+                .await
+                .0
+                .code,
+            400
+        );
+        assert_eq!(
+            api_jobs_action_response(sched.clone(), "../bad", "pause", None)
+                .await
+                .0
+                .code,
+            400
+        );
+        assert_eq!(
+            api_jobs_action_response(sched.clone(), "valid-id", "unknown", None)
+                .await
+                .0
+                .code,
+            400
+        );
+        assert_eq!(
+            api_jobs_action_response(sched, "01234567-89ab", "unknown", None)
+                .await
+                .0
+                .code,
+            404
+        );
+
+        // read_http_request > 2 MiB guard
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let writer_task = tokio::spawn(async move {
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let big = vec![b'a'; 2 * 1024 * 1024 + 32];
+            let _ = client.write_all(&big).await;
+        });
+        let (stream, _) = listener.accept().await.unwrap();
+        let (mut reader, _) = stream.into_split();
+        let buf = read_http_request(&mut reader).await.unwrap();
+        assert!(buf.len() > 2 * 1024 * 1024);
+        writer_task.await.unwrap();
+    }
+}

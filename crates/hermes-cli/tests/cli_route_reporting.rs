@@ -3,7 +3,7 @@ mod support;
 
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 
@@ -66,19 +66,24 @@ async fn cli_route_health_reports_the_worst_remaining_tier() {
     }
 }
 
-#[tokio::test]
-async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
-    let sandbox = tempfile::tempdir().unwrap();
-    let home = sandbox.path();
-    let logs = home.join("hermes/logs");
-    let learning = logs.join("route-learning.json");
-    let health = logs.join("route-health.json");
-    let autotune = logs.join("route-autotune.json");
-    let overrides = logs.join("route-autotune.env");
+/// The route artefacts under one isolated CLI home.
+struct RouteFiles<'a> {
+    home: &'a Path,
+    learning: PathBuf,
+    health: PathBuf,
+    autotune: PathBuf,
+    overrides: PathBuf,
+}
+
+/// Strict autotuning refuses 4 usable routes; then a fifth is learned.
+async fn assert_autotune_needs_five_routes(files: &RouteFiles<'_>) {
+    let home = files.home;
     assert!(stdout(&run(home, &["route-learning"]).await).contains("(no learned routes yet)"));
 
     let now_ms = jiff::Timestamp::now().as_millisecond();
-    fs::create_dir_all(&logs).unwrap();
+    tokio::fs::create_dir_all(files.learning.parent().unwrap())
+        .await
+        .unwrap();
     let mut evidence = json!({
         "schema_version": 1,
         "saved_at_unix_ms": now_ms,
@@ -91,15 +96,22 @@ async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
             "fixture-empty": stats(0, 0.0, 0, 0, 0),
         },
     });
-    fs::write(&learning, evidence.to_string()).unwrap();
+    tokio::fs::write(&files.learning, evidence.to_string())
+        .await
+        .unwrap();
     let denied = run(home, &["route-autotune", "apply", "--strict"]).await;
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("requires at least 5 learned routes"));
-    assert!(!autotune.exists());
-    assert!(!overrides.exists());
+    assert!(!files.autotune.exists());
+    assert!(!files.overrides.exists());
     evidence["entries"]["fixture-fast"] = stats(20, 0.99, 300, 0, 0);
-    fs::write(&learning, evidence.to_string()).unwrap();
+    tokio::fs::write(&files.learning, evidence.to_string())
+        .await
+        .unwrap();
+}
 
+/// Lists the usable routes and returns the learned settings before autotuning.
+async fn learned_baseline(home: &Path) -> Value {
     let list = run(home, &["route-learning", "list"]).await;
     let text = stdout(&list);
     assert!(text.contains("entries=5"));
@@ -107,9 +119,12 @@ async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
     assert!(!text.contains("fixture-expired"));
     assert!(!text.contains("fixture-empty"));
     let baseline = run(home, &["route-learning", "show", "--json"]).await;
-    let baseline: Value = serde_json::from_str(stdout(&baseline)).unwrap();
+    serde_json::from_str(stdout(&baseline)).unwrap()
+}
 
-    let report = run(home, &["route-health", "show", "--json"]).await;
+/// Ranks the routes by health, saves the report and returns it.
+async fn assert_route_health_report(files: &RouteFiles<'_>) -> Value {
+    let report = run(files.home, &["route-health", "show", "--json"]).await;
     let report: Value = serde_json::from_str(stdout(&report)).unwrap();
     assert_eq!(report["summary"]["overall"], "critical");
     for (tier, count) in [
@@ -143,34 +158,44 @@ async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
             "high_latency"
         ])
     );
-    let saved: Value = serde_json::from_slice(&fs::read(&health).unwrap()).unwrap();
+    let saved: Value =
+        serde_json::from_slice(&tokio::fs::read(&files.health).await.unwrap()).unwrap();
     assert_eq!(saved, report);
-    let text = run(home, &["route-health", "show"]).await;
+    let text = run(files.home, &["route-health", "show"]).await;
     assert!(stdout(&text).contains("Overall=critical entries=5"));
+    report
+}
 
-    let slash = run(home, &["--oneshot", "/qos health"]).await;
+/// The `/qos` slash commands report the same health and only plan autotuning.
+async fn assert_qos_reports(files: &RouteFiles<'_>, report: &Value) {
+    let slash = run(files.home, &["--oneshot", "/qos health"]).await;
     let slash_health: Value = serde_json::from_str(stdout(&slash)).unwrap();
     assert_eq!(slash_health["summary"], report["summary"]);
     assert_eq!(slash_health["entries"], report["entries"]);
 
-    let slash = run(home, &["--oneshot", "/qos autotune"]).await;
+    let slash = run(files.home, &["--oneshot", "/qos autotune"]).await;
     let slash_plan: Value = serde_json::from_str(stdout(&slash)).unwrap();
     assert_eq!(slash_plan["action"], "plan");
     assert_eq!(slash_plan["applied"], false);
     assert_eq!(slash_plan["plan"]["confidence"], "medium");
-    assert!(!overrides.exists());
+    assert!(!files.overrides.exists());
+}
 
+/// Plans, then applies, an autotune whose overrides the learned settings load; returns it.
+async fn assert_autotune_applies(files: &RouteFiles<'_>, baseline: &Value) -> Value {
+    let home = files.home;
     let plan = run(home, &["route-autotune", "plan"]).await;
     assert!(stdout(&plan).contains("confidence=medium applied=no"));
-    assert!(autotune.is_file());
-    assert!(!overrides.exists());
+    assert!(files.autotune.is_file());
+    assert!(!files.overrides.exists());
     let apply = run(home, &["route-autotune", "apply", "--strict", "--json"]).await;
     let apply: Value = serde_json::from_str(stdout(&apply)).unwrap();
     assert_eq!(apply["applied"], true);
     assert_eq!(apply["plan"]["reasons"][0], "critical_routes_detected");
-    let saved_plan: Value = serde_json::from_slice(&fs::read(&autotune).unwrap()).unwrap();
+    let saved_plan: Value =
+        serde_json::from_slice(&tokio::fs::read(&files.autotune).await.unwrap()).unwrap();
     assert_eq!(saved_plan, apply["plan"]);
-    assert!(overrides.is_file());
+    assert!(files.overrides.is_file());
     let settings = apply["plan"]["overrides"].as_object().unwrap();
     assert_eq!(settings.len(), 5);
     let loaded = run(home, &["route-learning", "show", "--json"]).await;
@@ -184,12 +209,21 @@ async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
         assert_eq!(loaded[field], value, "{field}");
         assert_ne!(loaded[field], baseline[field], "{field}");
     }
+    apply
+}
 
+/// Clearing the autotune restores the baseline, and `/qos autotune apply` reapplies it.
+async fn assert_autotune_clears_and_reapplies(
+    files: &RouteFiles<'_>,
+    baseline: &Value,
+    apply: &Value,
+) {
+    let home = files.home;
     let removed = run(home, &["route-autotune", "clear", "--json"]).await;
     let removed: Value = serde_json::from_str(stdout(&removed)).unwrap();
     assert_eq!(removed["ok"], true);
-    assert!(!autotune.exists());
-    assert!(!overrides.exists());
+    assert!(!files.autotune.exists());
+    assert!(!files.overrides.exists());
     let restored = run(home, &["route-learning", "show", "--json"]).await;
     let restored: Value = serde_json::from_str(stdout(&restored)).unwrap();
     for field in ["ttl_secs", "half_life_secs"] {
@@ -198,27 +232,47 @@ async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
 
     let slash = run(home, &["--oneshot", "/qos autotune wrong"]).await;
     assert!(stdout(&slash).contains("Usage: /qos autotune [plan|apply]"));
-    assert!(!autotune.exists());
+    assert!(!files.autotune.exists());
     let slash = run(home, &["--oneshot", "/qos autotune apply"]).await;
     let slash_apply: Value = serde_json::from_str(stdout(&slash)).unwrap();
     assert_eq!(slash_apply["action"], "apply");
     assert_eq!(slash_apply["applied"], true);
     assert_eq!(slash_apply["plan"]["overrides"], apply["plan"]["overrides"]);
-    assert!(overrides.is_file());
+    assert!(files.overrides.is_file());
+}
+
+#[tokio::test]
+async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path();
+    let logs = home.join("hermes").join("logs");
+    let files = RouteFiles {
+        home,
+        learning: logs.join("route-learning.json"),
+        health: logs.join("route-health.json"),
+        autotune: logs.join("route-autotune.json"),
+        overrides: logs.join("route-autotune.env"),
+    };
+    assert_autotune_needs_five_routes(&files).await;
+    let baseline = learned_baseline(home).await;
+    let report = assert_route_health_report(&files).await;
+    assert_qos_reports(&files, &report).await;
+    let apply = assert_autotune_applies(&files, &baseline).await;
+    assert_autotune_clears_and_reapplies(&files, &baseline, &apply).await;
 
     assert!(stdout(&run(home, &["route-health", "reset"]).await).contains("report cleared"));
-    assert!(!health.exists());
+    assert!(!files.health.exists());
     let cleared = run(home, &["route-learning", "clear", "--json"]).await;
     let cleared: Value = serde_json::from_str(stdout(&cleared)).unwrap();
     assert_eq!(cleared["ok"], true);
-    assert!(!learning.exists());
+    assert!(!files.learning.exists());
 }
 
 #[tokio::test]
 async fn cli_reports_empty_routes_and_clears_only_the_requested_artifacts() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path();
-    let logs = home.join("hermes/logs");
+    let logs = home.join("hermes").join("logs");
     let health = logs.join("route-health.json");
     let autotune = logs.join("route-autotune.json");
     let overrides = logs.join("route-autotune.env");
@@ -259,7 +313,7 @@ async fn cli_reports_empty_routes_and_clears_only_the_requested_artifacts() {
 async fn cli_reports_route_artifact_collisions_and_preserves_the_directory() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path();
-    let logs = home.join("hermes/logs");
+    let logs = home.join("hermes").join("logs");
 
     for (command, action, file, operation) in [
         ("route-health", "show", "route-health.json", "write"),

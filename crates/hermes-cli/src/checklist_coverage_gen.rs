@@ -114,3 +114,114 @@ fn select_result_and_checklist_result_are_cloneable() {
     assert!(!cloned.confirmed);
     assert!(format!("{:?}", cloned).contains("ChecklistResult"));
 }
+
+#[test]
+fn adjust_scroll_and_key_steppers_cover_all_branches() {
+    let mut offset = 3;
+    adjust_scroll(1, &mut offset, 4);
+    assert_eq!(offset, 1);
+    adjust_scroll(6, &mut offset, 4);
+    assert_eq!(offset, 3);
+
+    let initial = HashSet::from([0]);
+    let mut chosen = initial.clone();
+    let mut cursor = 1;
+    assert!(step_checklist_key(None, 3, &mut cursor, &mut chosen, &initial).is_none());
+    assert!(step_checklist_key(
+        Some(KeyCode::Char('x')),
+        3,
+        &mut cursor,
+        &mut chosen,
+        &initial
+    )
+    .is_none());
+    assert!(step_checklist_key(Some(KeyCode::Up), 3, &mut cursor, &mut chosen, &initial).is_none());
+    assert_eq!(cursor, 0);
+    assert!(step_checklist_key(Some(KeyCode::Up), 3, &mut cursor, &mut chosen, &initial).is_none());
+    assert_eq!(cursor, 2);
+    assert!(
+        step_checklist_key(Some(KeyCode::Down), 3, &mut cursor, &mut chosen, &initial).is_none()
+    );
+    assert_eq!(cursor, 0);
+    assert!(step_checklist_key(
+        Some(KeyCode::Char(' ')),
+        3,
+        &mut cursor,
+        &mut chosen,
+        &initial
+    )
+    .is_none());
+    assert!(chosen.is_empty());
+    assert!(step_checklist_key(
+        Some(KeyCode::Char(' ')),
+        3,
+        &mut cursor,
+        &mut chosen,
+        &initial
+    )
+    .is_none());
+    assert!(chosen.contains(&0));
+    assert!(
+        step_checklist_key(Some(KeyCode::Enter), 3, &mut cursor, &mut chosen, &initial)
+            .unwrap()
+            .confirmed
+    );
+    assert!(
+        !step_checklist_key(Some(KeyCode::Esc), 3, &mut cursor, &mut chosen, &initial)
+            .unwrap()
+            .confirmed
+    );
+
+    let mut sel_cursor = 1;
+    assert!(step_select_key(None, 3, &mut sel_cursor, 0).is_none());
+    assert!(step_select_key(Some(KeyCode::Char('x')), 3, &mut sel_cursor, 0).is_none());
+    assert!(step_select_key(Some(KeyCode::Up), 3, &mut sel_cursor, 0).is_none());
+    assert_eq!(sel_cursor, 0);
+    assert!(step_select_key(Some(KeyCode::Up), 3, &mut sel_cursor, 0).is_none());
+    assert_eq!(sel_cursor, 2);
+    assert!(step_select_key(Some(KeyCode::Down), 3, &mut sel_cursor, 0).is_none());
+    assert!(
+        step_select_key(Some(KeyCode::Enter), 3, &mut sel_cursor, 0)
+            .unwrap()
+            .confirmed
+    );
+    assert!(
+        !step_select_key(Some(KeyCode::Esc), 3, &mut sel_cursor, 0)
+            .unwrap()
+            .confirmed
+    );
+}
+
+#[test]
+fn poisoned_terminal_input_recovers_in_tui_event_reader() {
+    let _lock = PICKER_TEST_LOCK.lock().expect("picker test lock");
+    let _ = std::thread::spawn(|| {
+        let _guard = TERMINAL_INPUT.lock();
+        panic!("poison terminal input mutex");
+    })
+    .join();
+    assert!(tui_event_reader().is_some());
+}
+
+#[test]
+fn numbered_fallbacks_handle_empty_status_and_invalid_utf8_stdin() {
+    if !crate::isolated_test_profile::enter_with_input(
+        "checklist::coverage_gen_checklist::numbered_fallbacks_handle_empty_status_and_invalid_utf8_stdin",
+        b"\xff\n\xff\n\xff\n",
+    ) {
+        return;
+    }
+    let items = ["Alpha".to_string(), "Beta".to_string()];
+    let empty_status = |_: &HashSet<usize>| String::new();
+    let cl = curses_checklist("Pick", &items, &HashSet::from([0]), Some(&empty_status));
+    assert!(!cl.confirmed);
+    assert_eq!(cl.selected, HashSet::from([0]));
+
+    let cl_none = curses_checklist("Pick", &items, &HashSet::from([0]), None);
+    assert!(!cl_none.confirmed);
+    assert_eq!(cl_none.selected, HashSet::from([0]));
+
+    let sel = curses_select("Pick", &items, 1);
+    assert!(!sel.confirmed);
+    assert_eq!(sel.index, 1);
+}

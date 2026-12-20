@@ -49,6 +49,17 @@ async fn frame_sampling_orders_frames_and_cleans_the_work_directory() {
                     )
                 );
             }
+            let short = base.join("short.mp4");
+            let output = backend
+                .analyze_video(short.to_str().unwrap(), "Describe the survey", 2)
+                .await
+                .unwrap();
+            let output: serde_json::Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(output["frames_analyzed"], 1);
+            assert_eq!(
+                output["frame_analyses"][0]["analysis"],
+                "short | Describe the survey\n\nFrame 1/1: describe key visual events and entities."
+            );
             for (name, question, expected) in [
                 ("failed.mp4", "Describe the survey", "ffmpeg failed"),
                 (
@@ -82,17 +93,21 @@ async fn frame_sampling_orders_frames_and_cleans_the_work_directory() {
     for directory in [&bin, &empty_bin, &scratch] {
         std::fs::create_dir(directory).unwrap();
     }
-    for input in ["clip.mp4", "failed.mp4", "empty.mp4"] {
+    for input in ["clip.mp4", "failed.mp4", "empty.mp4", "short.mp4"] {
         std::fs::write(home.path().join(input), b"fixture video").unwrap();
     }
     let stub = bin.join("ffmpeg");
     std::fs::write(
         &stub,
         r#"#!/bin/sh
+[ /dev/stdin -ef /dev/null ] || exit 4
+[ -z "$OPENAI_API_KEY" ] || exit 5
+vf=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -i) input="$2"; shift ;;
         -frames:v) frames="$2"; shift ;;
+        -vf) vf="$2"; shift ;;
     esac
     output="$1"
     shift
@@ -100,6 +115,7 @@ done
 case "$input" in
     */failed.mp4) exit 1 ;;
     */empty.mp4) exit 0 ;;
+    */short.mp4) [ -z "$vf" ] && [ "$frames" = 1 ] && printf short > "$output"; exit 0 ;;
     */clip.mp4) [ "$frames" = 2 ] || exit 2 ;;
     *) exit 3 ;;
 esac
@@ -122,9 +138,10 @@ printf ignored > "$dir/metadata"
             .env("HOME", home.path())
             .env("TMPDIR", &scratch)
             .env("PATH", search_path)
+            .env("OPENAI_API_KEY", "fixture-secret")
             .current_dir(home.path())
             .kill_on_drop(true)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .args(["--exact", "backends::video::sampling_tests::frame_sampling_orders_frames_and_cleans_the_work_directory", "--nocapture"]);
         if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
             child.env("LLVM_PROFILE_FILE", cwd.join(profile));

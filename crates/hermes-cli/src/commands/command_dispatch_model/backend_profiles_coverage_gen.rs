@@ -103,12 +103,12 @@ fn backend_profile_persistence_with_isolated_home() {
         .output()
         .expect("run persistence checks in a subprocess");
 
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "persistence subprocess failed ({})\nstdout:\n{}\nstderr:\n{}",
+        "persistence subprocess failed ({})\nstdout:\n{stdout}\nstderr:\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
     );
     assert_eq!(
         fs::read_to_string(home.join("runtime/backend_profiles/vllm-throughput.env"))
@@ -162,12 +162,15 @@ fn check_backend_profile_persistence(home: &Path) {
 }
 
 fn assert_profile_io_error(error: AgentError, operation: &str, path: &Path) {
-    let AgentError::Io(message) = error else {
-        panic!("expected an I/O error, got {error:?}");
-    };
     let prefix = format!("{operation} {}: ", path.display());
-    let cause = message
-        .strip_prefix(&prefix)
-        .unwrap_or_else(|| panic!("expected error prefix {prefix:?}, got {message:?}"));
-    assert!(!cause.trim().is_empty(), "missing filesystem error cause");
+    assert!(
+        matches!(
+            &error,
+            AgentError::Io(message)
+                if message
+                    .strip_prefix(&prefix)
+                    .is_some_and(|cause| !cause.trim().is_empty())
+        ),
+        "expected I/O error with prefix {prefix:?}, got {error:?}"
+    );
 }

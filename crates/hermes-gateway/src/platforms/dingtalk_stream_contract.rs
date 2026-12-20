@@ -84,9 +84,7 @@ async fn websocket_ignores_bad_frames_acks_duplicates_and_closes_on_disconnect()
     adapter.start().await.unwrap();
     assert!(adapter.is_running());
     let handshake = tokio::time::timeout(Duration::from_secs(10), &mut peer).await;
-    if handshake.is_err() {
-        peer.abort();
-    }
+    peer.abort();
     adapter.stop().await.unwrap();
     handshake
         .expect("complete loopback DingTalk callback and ACK")

@@ -24,6 +24,7 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, Request, Response, StatusCode};
 use axum::middleware::Next;
 use axum::response::IntoResponse;
+use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
 use crate::dashboard_oidc::{self, DashboardAuthConfig};
@@ -106,11 +107,11 @@ impl PolicyGuardConfig {
         if self.require_admin && self.admin_key.is_none() {
             return Err("HERMES_HTTP_POLICY_REQUIRE_ADMIN is set but HERMES_POLICY_ADMIN_TOKEN (or HERMES_HTTP_POLICY_ADMIN_KEY) is empty");
         }
-        if let Some(ref key) = self.admin_key {
-            let got = header_policy_admin(headers);
-            if got != Some(key.as_ref()) {
-                return Err("missing or invalid X-Hermes-Policy-Admin");
-            }
+        let Some(ref key) = self.admin_key else {
+            return Ok(());
+        };
+        if header_policy_admin(headers) != Some(key.as_ref()) {
+            return Err("missing or invalid X-Hermes-Policy-Admin");
         }
         Ok(())
     }
@@ -288,7 +289,7 @@ fn bearer_authorized(security: &HttpSecurity, headers: &HeaderMap) -> bool {
             .get(AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.strip_prefix("Bearer ").map(str::trim))
-            == Some(key.as_ref())
+            .is_some_and(|token| bool::from(token.as_bytes().ct_eq(key.as_bytes())))
     })
 }
 
@@ -398,8 +399,40 @@ mod tests {
         assert!(request_auth_rejection(&security, "/v1/rpc", &bearer_headers).is_none());
         assert!(request_auth_rejection(&security, "/auth/status", &empty_headers).is_none());
     }
+
+    #[test]
+    fn bearer_key_must_match_exactly() {
+        let security = HttpSecurity {
+            api_key: Some(Arc::from("machine-secret")),
+            metrics_require_auth: false,
+            rate_limit_per_minute: 0,
+            allowed_ips: None,
+            dashboard_auth: DashboardAuthConfig {
+                mode: DashboardAuthMode::Bearer,
+                oidc: None,
+                config_error: None,
+            },
+        };
+        let with = |value: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(AUTHORIZATION, HeaderValue::from_static(value));
+            bearer_authorized(&security, &headers)
+        };
+        assert!(with("Bearer machine-secret"));
+        assert!(with("Bearer  machine-secret "));
+        for wrong in [
+            "Bearer machine-secre",
+            "Bearer machine-secretx",
+            "Bearer machine-secreT",
+            "Bearer ",
+            "machine-secret",
+        ] {
+            assert!(!with(wrong), "{wrong:?} must be refused");
+        }
+        assert!(!bearer_authorized(&security, &HeaderMap::new()));
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "security_coverage_gen.rs"]
 mod coverage_gen;

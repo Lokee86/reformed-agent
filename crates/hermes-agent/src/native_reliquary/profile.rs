@@ -11,7 +11,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Condvar, Mutex, Weak},
 };
 use uuid::Uuid;
 
@@ -236,9 +236,23 @@ pub(super) struct Profile {
     _ego: Vec<EgoWorkerHandle>,
     _phy_perception: Vec<PhyPerceptionWorker>,
     _gateway: Gateway,
+    // Last so a new mount waits for the gateway and all its file leases.
+    _registration: Registration,
 }
 
-static PROFILES: OnceLock<Mutex<BTreeMap<PathBuf, Weak<Profile>>>> = OnceLock::new();
+static PROFILES: Mutex<BTreeMap<PathBuf, Weak<Profile>>> = Mutex::new(BTreeMap::new());
+static UNMOUNTED: Condvar = Condvar::new();
+
+struct Registration(PathBuf);
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Ok(mut profiles) = PROFILES.lock() {
+            profiles.remove(&self.0);
+        }
+        UNMOUNTED.notify_all();
+    }
+}
 
 impl Profile {
     pub(super) fn load(
@@ -253,18 +267,27 @@ impl Profile {
         capture_enabled: bool,
         runtime: Option<Arc<ConfiguredRuntime>>,
     ) -> Result<Option<Arc<Self>>, AgentError> {
-        let Some((settings, stamp)) = read_settings(home)? else {
-            return Ok(None);
-        };
-        if capture_enabled && (!settings.enabled || home.join(DISABLED_MARKER).try_exists()?) {
-            return Ok(None);
-        }
-        let home = home.canonicalize()?;
-        let mut profiles = PROFILES
-            .get_or_init(|| Mutex::new(BTreeMap::new()))
-            .lock()
-            .map_err(|_| config_error("profile runtime is unavailable"))?;
-        if let Some(existing) = profiles.get(&home).and_then(Weak::upgrade) {
+        loop {
+            let Some((settings, stamp)) = read_settings(home)? else {
+                return Ok(None);
+            };
+            if capture_enabled && (!settings.enabled || home.join(DISABLED_MARKER).try_exists()?) {
+                return Ok(None);
+            }
+            let home = home.canonicalize()?;
+            let unavailable = |_| config_error("profile runtime is unavailable");
+            let mut profiles = PROFILES.lock().map_err(unavailable)?;
+            let Some(mounted) = profiles.get(&home) else {
+                let opened = Arc::new(Self::open(home.clone(), settings, stamp, runtime)?);
+                profiles.insert(home, Arc::downgrade(&opened));
+                return Ok(Some(opened));
+            };
+            let Some(existing) = mounted.upgrade() else {
+                // The final Arc is gone, but its destructor may still own the files.
+                drop(UNMOUNTED.wait(profiles).map_err(unavailable)?);
+                continue;
+            };
+            drop(profiles);
             if existing.stamp != stamp {
                 for scope in existing.scopes.values() {
                     scope.active_phy.invalidate();
@@ -273,10 +296,6 @@ impl Profile {
             }
             return Ok(Some(existing));
         }
-        let opened = Arc::new(Self::open(home.clone(), settings, stamp, runtime)?);
-        profiles.retain(|_, profile| profile.strong_count() > 0);
-        profiles.insert(home, Arc::downgrade(&opened));
-        Ok(Some(opened))
     }
 
     fn open(
@@ -429,6 +448,7 @@ impl Profile {
             }
         }
         Ok(Self {
+            _registration: Registration(home.clone()),
             home,
             settings,
             stamp,
@@ -484,4 +504,26 @@ fn absolute_owner(home: &Path, path: &Path) -> Result<PathBuf, AgentError> {
 
 pub(super) fn principal(profile: &str, scope: &str) -> String {
     format!("reformed:{profile}:{:x}", Sha256::digest(scope.as_bytes()))
+}
+
+#[test]
+fn native_reliquary_starts_optional_workers_once_per_shared_phy() {
+    use serde_json::{json, Value};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    let path = home.join("reliquary.json");
+    let mut settings: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    settings["scopes"] = json!({"workspace:shared": settings["local"].clone()});
+    settings["ego_enabled"] = json!(true);
+    settings["phy_perception_enabled"] = json!(true);
+    std::fs::write(path, settings.to_string()).unwrap();
+    let profile = Profile::load_with_runtime(home, true, Some(super::tests::runtime()))
+        .unwrap()
+        .unwrap();
+    let local = profile.scope("local").unwrap();
+    assert_eq!(profile.scope("workspace:shared").unwrap().phy, local.phy);
+    assert_eq!(profile._ego.len(), 1);
+    assert_eq!(profile._phy_perception.len(), 1);
 }

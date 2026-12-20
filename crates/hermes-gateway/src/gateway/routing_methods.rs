@@ -1,44 +1,13 @@
+use super::*;
+
 impl Gateway {
-    /// DM check → session lookup → agent loop → response.
-    pub async fn route_message(&self, incoming: &IncomingMessage) -> Result<(), GatewayError> {
-        self.route_message_from_sender(incoming, IncomingSender::human())
-            .await
-    }
-
-    /// Route an incoming message with platform-provided sender metadata.
-    pub async fn route_message_from_sender(
+    pub(super) async fn route_message_once_from_sender(
         &self,
         incoming: &IncomingMessage,
         sender: IncomingSender,
-    ) -> Result<(), GatewayError> {
-        let mut current = incoming.clone();
-        for drain_depth in 0..32 {
-            match self
-                .route_message_once_from_sender(&current, sender, drain_depth > 0)
-                .await?
-            {
-                Some(next) => {
-                    current = next;
-                }
-                None => return Ok(()),
-            }
-            if drain_depth == 31 {
-                warn!(
-                    platform = current.platform,
-                    chat_id = current.chat_id,
-                    "busy-session drain depth reached safety cap"
-                );
-            }
-        }
-        Ok(())
-    }
-
-    async fn route_message_once_from_sender(
-        &self,
-        incoming: &IncomingMessage,
-        sender: IncomingSender,
-        replayed: bool,
-    ) -> Result<Option<IncomingMessage>, GatewayError> {
+        drain: &mut DrainState,
+    ) -> Result<RouteStep, GatewayError> {
+        let replayed = drain.active_reservation.is_some();
         let access_policy = self.platform_access_policy(&incoming.platform).await;
         let is_slash_command = incoming.text.trim_start().starts_with('/');
         if let Some(policy) = access_policy.as_ref() {
@@ -60,7 +29,7 @@ impl Gateway {
                         chat_id = incoming.chat_id,
                         "Group message denied: channel is ignored by platform policy"
                     );
-                    return Ok(None);
+                    return Ok(RouteStep::Done);
                 }
                 if !policy.is_channel_allowed(&incoming.chat_id) {
                     debug!(
@@ -68,7 +37,7 @@ impl Gateway {
                         chat_id = incoming.chat_id,
                         "Group message denied: channel not in platform allowlist"
                     );
-                    return Ok(None);
+                    return Ok(RouteStep::Done);
                 }
                 match policy.group_mode {
                     GroupAccessMode::Disabled => {
@@ -77,7 +46,7 @@ impl Gateway {
                             user_id = incoming.user_id,
                             "Group traffic denied by platform policy"
                         );
-                        return Ok(None);
+                        return Ok(RouteStep::Done);
                     }
                     GroupAccessMode::Allowlist => {
                         if !bypasses_user_allowlist
@@ -91,7 +60,7 @@ impl Gateway {
                                 user_id = incoming.user_id,
                                 "Group message denied: user not in allowlist"
                             );
-                            return Ok(None);
+                            return Ok(RouteStep::Done);
                         }
                     }
                     GroupAccessMode::Open => {}
@@ -110,13 +79,14 @@ impl Gateway {
                     user_id = incoming.user_id,
                     "Slash command denied: user not in platform allowlist"
                 );
-                return Ok(None);
+                return Ok(RouteStep::Done);
             }
         }
 
         // Recorded before the mute check, so a message dropped whilst muted is
         // still suppressed if the platform redelivers it after the unmute.
-        if self.should_suppress_duplicate(incoming).await {
+        // Replayed messages from the busy queue were already accepted once.
+        if !replayed && self.should_suppress_duplicate(incoming).await {
             // Outside the macro, which evaluates fields only when logging.
             let message_id = incoming.message_id.as_deref().unwrap_or_default();
             debug!(
@@ -125,7 +95,7 @@ impl Gateway {
                 message_id,
                 "Duplicate platform message redelivery suppressed"
             );
-            return Ok(None);
+            return Ok(RouteStep::Done);
         }
 
         // A muted chat drops fresh ordinary messages before any reply (the DM
@@ -141,7 +111,7 @@ impl Gateway {
             )
         {
             debug!(chat = %mute_key, "Message dropped: chat is muted");
-            return Ok(None);
+            return Ok(RouteStep::Done);
         }
 
         // 1. Check DM authorization if this is a direct message
@@ -151,26 +121,8 @@ impl Gateway {
                 .handle_dm(&incoming.user_id, &incoming.platform)
                 .await;
 
-            match decision {
-                DmDecision::Allow => {
-                    // Proceed
-                }
-                DmDecision::Pair { message } => {
-                    // Send pairing message and return
-                    if let Some(msg) = message {
-                        self.send_message(&incoming.platform, &incoming.chat_id, &msg, None)
-                            .await?;
-                    }
-                    return Ok(None);
-                }
-                DmDecision::Deny => {
-                    debug!(
-                        user_id = incoming.user_id,
-                        platform = incoming.platform,
-                        "DM denied for unauthorized user"
-                    );
-                    return Ok(None);
-                }
+            if let Some(step) = self.apply_dm_decision(incoming, decision).await? {
+                return Ok(step);
             }
         }
 
@@ -179,6 +131,9 @@ impl Gateway {
             &incoming.chat_id,
             &incoming.user_id,
         );
+        if self.reservation_invalidated(&session_key, drain).await {
+            return Ok(RouteStep::Done);
+        }
         let slash_command = is_slash_command.then(|| {
             let text = Self::normalize_slash_command_text(&incoming.text);
             let result = handle_command(&text);
@@ -195,72 +150,25 @@ impl Gateway {
                 // policy admission first can discard the same session twice.
                 self.execute_slash_command(incoming, &session_key, &text, result, None, None)
                     .await?;
-                return Ok(None);
+                return Ok(RouteStep::Done);
             }
             command => command,
         };
 
         // 2. Get or create session
-        let registry = self.hook_registry.read().await.clone();
-        let admission = self
-            .session_manager
-            .admit_session(
-                &incoming.platform,
-                &incoming.chat_id,
-                &incoming.user_id,
-                self.browser_retirer.as_ref(),
-            )
-            .await
-            .map_err(|error| GatewayError::Platform(error.to_owned()))?;
-        if let Some(registry) = registry {
-            let transition = admission.transition;
-            if !matches!(transition, SessionTransition::Existing) {
-                let incoming = incoming.clone();
-                let session_key = session_key.clone();
-                // Once admission commits, the full hook sequence survives a cancelled route.
-                if let Err(error) = tokio::spawn(async move {
-                    Self::run_admission_lifecycle(&registry, &incoming, &session_key, transition)
-                        .await;
-                })
-                .await
-                {
-                    tracing::warn!(%error, "Gateway admission lifecycle task failed");
-                }
-            }
+        let mut admission = self
+            .admit_session_with_lifecycle(incoming, &session_key)
+            .await?;
+        if Self::replay_origin_mismatched(&admission, drain) {
+            return Ok(RouteStep::Done);
         }
 
         let mut agent_text_override: Option<String> = None;
+        let mut approval_request_id: Option<u64> = None;
 
-        if !is_slash_command {
-            let decision = {
-                let mut busy = self.busy_sessions.write().await;
-                busy.handle_busy_message(
-                    &session_key,
-                    Self::incoming_to_busy_event(incoming, incoming.text.clone()),
-                    self.busy_input_mode(),
-                )
-            };
-            if decision.handled {
-                if self.config.display.busy_ack_enabled() {
-                    if let Some(ack) = decision.ack {
-                        self.send_message_threaded(
-                            &incoming.platform,
-                            &incoming.chat_id,
-                            &ack,
-                            None,
-                            Self::reply_thread_id(incoming),
-                        )
-                        .await?;
-                    }
-                }
-                return Ok(None);
-            }
-        }
-
-        // Slash commands are executed directly by the gateway command runtime.
-        // Installed skill commands are the exception: after built-ins and quick
-        // commands decline them, they are converted into a normal agent turn
-        // containing the resolved SKILL.md content.
+        // Direct slash commands are executed without acquiring a turn permit.
+        // Forwarded prompts fall through to the unified turn-claim gate;
+        // `/approve` claims an exclusive turn before resolving its bound request.
         if let Some((text, result)) = slash_command {
             match self
                 .execute_slash_command(
@@ -273,14 +181,37 @@ impl Gateway {
                 )
                 .await?
             {
-                SlashCommandOutcome::Handled => return Ok(None),
+                SlashCommandOutcome::Handled => return Ok(RouteStep::Done),
                 SlashCommandOutcome::ForwardToAgent { message } => {
                     agent_text_override = Some(message);
+                }
+                SlashCommandOutcome::ApproveAndRetry { request_id } => {
+                    approval_request_id = Some(request_id);
                 }
             }
         }
 
-        let agent_text = agent_text_override.as_deref().unwrap_or(&incoming.text);
+        let agent_text = if approval_request_id.is_some() {
+            hermes_tools::gateway_approval::APPROVED_RETRY_MESSAGE
+        } else {
+            agent_text_override.as_deref().unwrap_or(&incoming.text)
+        };
+        let req = TurnClaimRequest {
+            incoming,
+            session_key: &session_key,
+            turn_text: agent_text,
+            sender,
+            approval_request_id,
+        };
+        let mut turn_guard = match self
+            .claim_turn_or_approval(req, drain, &mut admission)
+            .await?
+        {
+            ClaimedTurn::Handled => return Ok(RouteStep::Done),
+            ClaimedTurn::SwapReplay(next) => return Ok(RouteStep::SwapReplay(next)),
+            ClaimedTurn::Active(guard) => guard,
+        };
+
         let enriched_text =
             self.enrich_message_with_transcription(&self.enrich_message_with_vision(agent_text));
         self.maybe_apply_smart_model_routing(&session_key, &enriched_text)
@@ -296,9 +227,12 @@ impl Gateway {
             })
             .await
         else {
-            return Ok(None);
+            let permit = turn_guard.complete(ProcessingOutcome::Cancelled).await;
+            let _ = drain.owned_permit.get_or_insert(permit);
+            return Ok(RouteStep::Done);
         };
-        self.bump_input_usage(&session_key, agent_text.chars().count()).await;
+        self.bump_input_usage(&session_key, agent_text.chars().count())
+            .await;
 
         let reaction_plan = Self::reaction_lifecycle_plan(incoming, access_policy.as_ref());
         let reaction_adapter = if reaction_plan.is_some() {
@@ -325,23 +259,16 @@ impl Gateway {
             }
         }
 
-        let turn_started = std::time::Instant::now();
-        {
-            let mut busy = self.busy_sessions.write().await;
-            busy.mark_active(&session_key, None);
-        }
-        let processing_result = if self.config.streaming_enabled {
-            self.route_streaming(incoming, messages, &session_key, admission.browser, &admission.generation)
-                .await
-        } else {
-            self.route_non_streaming(incoming, messages, &session_key, admission.browser, &admission.generation)
-                .await
+        let turn_delivery = TurnDeliveryContext {
+            incoming,
+            messages,
+            session_key: &session_key,
+            browser: admission.browser,
+            generation: &admission.generation,
+            fence: Some(turn_guard.permit_lease()),
         };
-        // A command approval is good only for the turn that retries it.
-        self.session_manager
-            .with_current_generation(&session_key, Some(admission.generation), || {
-                hermes_tools::gateway_approval::end_turn(&session_key, turn_started);
-            })
+        let processing_result = self
+            .deliver_fenced_turn(turn_delivery, &mut turn_guard)
             .await;
 
         if let (Some(adapter), Some(message_id), Some(plan)) = (
@@ -380,27 +307,27 @@ impl Gateway {
             }
         }
 
-        let pending = {
-            let mut busy = self.busy_sessions.write().await;
-            busy.finish(
-                &session_key,
-                if processing_result.is_ok() {
-                    ProcessingOutcome::Success
-                } else {
-                    ProcessingOutcome::Failure
-                },
-            )
-            .map(Self::busy_event_to_incoming)
+        let outcome = if processing_result.is_ok() {
+            ProcessingOutcome::Success
+        } else {
+            ProcessingOutcome::Failure
         };
+        let permit = turn_guard.complete(outcome).await;
+        let _ = drain.owned_permit.get_or_insert(permit);
         if let Err(error) = &processing_result {
             self.send_processing_error_notification(incoming, error)
                 .await;
         }
-        processing_result?;
-        Ok(pending)
+        Ok(RouteStep::CompletedTurn {
+            error: processing_result.err(),
+        })
     }
 
-    async fn warn_fail_closed_default_once(&self, platform: &str, policy: &PlatformAccessPolicy) {
+    pub(super) async fn warn_fail_closed_default_once(
+        &self,
+        platform: &str,
+        policy: &PlatformAccessPolicy,
+    ) {
         let Some(message) = policy.fail_closed_default_warning(platform) else {
             return;
         };
@@ -416,10 +343,7 @@ impl Gateway {
         incoming: &IncomingMessage,
         original_error: &GatewayError,
     ) -> bool {
-        let mut detail: String = original_error.to_string().chars().take(300).collect();
-        if detail.trim().is_empty() {
-            detail = "no details available".to_string();
-        }
+        let detail: String = original_error.to_string().chars().take(300).collect();
         let notice = format!(
             "Sorry, I encountered an error ({}).\n{}\nTry again or use /reset to start a fresh session.",
             Self::gateway_error_variant_name(original_error),
@@ -471,34 +395,29 @@ impl Gateway {
             .replace('-', "_")
     }
 
-    fn split_slash_command(input: &str) -> (String, String) {
-        let trimmed = input.trim();
-        let mut parts = trimmed.splitn(2, char::is_whitespace);
-        let cmd = parts.next().unwrap_or(trimmed).to_string();
-        let args = Self::normalize_slash_command_arg_dashes(parts.next().unwrap_or_default())
-            .trim()
-            .to_string();
-        (cmd, args)
-    }
-
-    fn normalize_slash_command_text(input: &str) -> String {
-        let (cmd, args) = Self::split_slash_command(input);
-        if args.is_empty() {
-            cmd
-        } else {
-            format!("{cmd} {args}")
+    pub(super) async fn apply_dm_decision(
+        &self,
+        incoming: &IncomingMessage,
+        decision: DmDecision,
+    ) -> Result<Option<RouteStep>, GatewayError> {
+        match decision {
+            DmDecision::Allow => Ok(None),
+            DmDecision::Pair { message } => {
+                if let Some(msg) = message {
+                    self.send_message(&incoming.platform, &incoming.chat_id, &msg, None)
+                        .await?;
+                }
+                Ok(Some(RouteStep::Done))
+            }
+            DmDecision::Deny => {
+                debug!(
+                    user_id = incoming.user_id,
+                    platform = incoming.platform,
+                    "DM denied for unauthorized user"
+                );
+                Ok(Some(RouteStep::Done))
+            }
         }
-    }
-
-    fn normalize_slash_command_arg_dashes(args: &str) -> String {
-        let mut normalized = args.to_string();
-        for dash in ['\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}'] {
-            normalized = normalized.replace(&format!("{dash}{dash}"), "--");
-        }
-        for dash in ['\u{2012}', '\u{2013}', '\u{2015}', '\u{2212}'] {
-            normalized = normalized.replace(dash, "-");
-        }
-        normalized.replace('\u{2014}', "--")
     }
 
     async fn run_quick_exec(
@@ -506,7 +425,16 @@ impl Gateway {
         command: &str,
         timeout_secs: u64,
     ) -> Result<String, GatewayError> {
-        let child = tokio::process::Command::new("sh")
+        Self::run_quick_exec_with_shell("sh", name, command, timeout_secs).await
+    }
+
+    pub(super) async fn run_quick_exec_with_shell(
+        shell: &str,
+        name: &str,
+        command: &str,
+        timeout_secs: u64,
+    ) -> Result<String, GatewayError> {
+        let child = tokio::process::Command::new(shell)
             .env_clear()
             .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
             .arg("-c")
@@ -542,7 +470,10 @@ impl Gateway {
         Ok("Quick command completed with no output.".to_string())
     }
 
-    async fn resolve_quick_command(&self, input: &str) -> Result<Option<String>, GatewayError> {
+    pub(super) async fn resolve_quick_command(
+        &self,
+        input: &str,
+    ) -> Result<Option<String>, GatewayError> {
         let (cmd, args) = Self::split_slash_command(input);
         let key = Self::quick_command_key(&cmd);
         let Some(quick) = self.config.quick_commands.get(&key).cloned() else {

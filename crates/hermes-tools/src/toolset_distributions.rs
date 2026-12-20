@@ -518,6 +518,7 @@ mod tests {
     fn test_sample_always_includes_weight_1() {
         let dist = ToolsetDistribution::new("test", "test")
             .with_weight("file", 1.0)
+            .with_weight("maybe", 0.5)
             .with_weight("never", 0.0);
 
         for _ in 0..10 {

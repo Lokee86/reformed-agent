@@ -56,7 +56,9 @@ pub struct MemorySetupCliOptions {
     pub host: Option<String>,
     pub api_key: Option<String>,
     pub dry_run: bool,
+    #[cfg(feature = "reliquary")]
     pub rel: Option<PathBuf>,
+    #[cfg(feature = "reliquary")]
     pub phy: Option<PathBuf>,
 }
 
@@ -186,6 +188,7 @@ fn probe_mem0_self_hosted_reachability(base_url: &str, api_key: &str) -> Result<
         .timeout(timeout)
         .build()
         .map_err(|e| e.to_string())?;
+    let mut last_error = String::new();
     for path in ["/health", "/v1/health", "/"] {
         let url = format!("{root}{path}");
         let mut request = client.get(&url);
@@ -193,17 +196,14 @@ fn probe_mem0_self_hosted_reachability(base_url: &str, api_key: &str) -> Result<
             request = request.bearer_auth(api_key.trim());
         }
         match request.send() {
-            Ok(response) => {
-                if response.status().is_server_error() {
-                    return Err(format!("{} returned {}", url, response.status()));
-                }
-                return Ok(());
+            Ok(response) if response.status().is_server_error() => {
+                return Err(format!("{} returned {}", url, response.status()));
             }
-            Err(last_error) if path == "/" => return Err(last_error.to_string()),
-            Err(_) => continue,
+            Ok(_) => return Ok(()),
+            Err(error) => last_error = error.to_string(),
         }
     }
-    Ok(())
+    Err(last_error)
 }
 
 fn active_honcho_host_key_for_cli() -> String {
@@ -429,16 +429,11 @@ fn setup_mem0_provider(options: &MemorySetupCliOptions) -> Result<MemorySetupRes
     let mode_input = if let Some(mode) = options.mode.clone() {
         mode
     } else {
-        prompt_memory_setup_value(
-            "Mem0 mode (platform|selfhosted|oss)",
-            Some(default_mode.prompt_default()),
-            options.yes,
-        )?
+        let prompt = "Mem0 mode (platform|selfhosted|oss)";
+        prompt_memory_setup_value(prompt, Some(default_mode.prompt_default()), options.yes)?
     };
     let mode = normalize_mem0_setup_mode(&mode_input).ok_or_else(|| {
-        AgentError::Config(
-            "Mem0 setup mode must be one of: platform, selfhosted, oss.".into(),
-        )
+        AgentError::Config("Mem0 setup mode must be one of: platform, selfhosted, oss.".into())
     })?;
 
     let api_key_default = options
@@ -456,7 +451,8 @@ fn setup_mem0_provider(options: &MemorySetupCliOptions) -> Result<MemorySetupRes
     let agent_id =
         prompt_memory_setup_value("Mem0 agent_id", Some(&agent_id_default), options.yes)?;
     let base_url = if mode.uses_host() {
-        prompt_memory_setup_value("Mem0 self-hosted host", Some(&base_url_default), options.yes)?
+        let prompt = "Mem0 self-hosted host";
+        prompt_memory_setup_value(prompt, Some(&base_url_default), options.yes)?
     } else {
         prompt_memory_setup_value("Mem0 base_url", Some(MEM0_CLOUD_BASE_URL), options.yes)?
     };
@@ -540,14 +536,14 @@ fn setup_supermemory_provider(yes: bool) -> Result<MemorySetupResult, AgentError
     if !yes {
         println!("Get your Supermemory API key at {API_KEY_URL}");
     }
-    let api_key =
-        prompt_memory_setup_value("Supermemory API key", Some(&api_key_default), yes)?;
+    let api_key = prompt_memory_setup_value("Supermemory API key", Some(&api_key_default), yes)?;
     if api_key.trim().is_empty() {
         return Err(AgentError::Config(format!(
             "Supermemory setup requires SUPERMEMORY_API_KEY or an API key from {API_KEY_URL}."
         )));
     }
-    let base_url = prompt_memory_setup_value("Supermemory API base URL", Some(&base_url_default), yes)?;
+    let base_url =
+        prompt_memory_setup_value("Supermemory API base URL", Some(&base_url_default), yes)?;
     let container_tag =
         prompt_memory_setup_value("Supermemory container tag", Some(&container_default), yes)?;
     let auto_recall = memory_setup_bool_value(
@@ -614,12 +610,9 @@ fn setup_honcho_provider(yes: bool) -> Result<MemorySetupResult, AgentError> {
         } else {
             "local"
         };
-    let deployment = prompt_memory_setup_value(
-        "Honcho deployment (cloud|local)",
-        Some(default_deployment),
-        yes,
-    )?
-    .to_ascii_lowercase();
+    let deploy_prompt = "Honcho deployment (cloud|local)";
+    let deployment = prompt_memory_setup_value(deploy_prompt, Some(default_deployment), yes)?
+        .to_ascii_lowercase();
     let deployment = if deployment == "local" {
         "local"
     } else {
@@ -658,12 +651,9 @@ fn setup_honcho_provider(yes: bool) -> Result<MemorySetupResult, AgentError> {
 
     let peer_default = std::env::var("HERMES_USER").unwrap_or_default();
     let peer_name = prompt_memory_setup_value("Honcho peerName", Some(&peer_default), yes)?;
-    let shape_input = prompt_memory_setup_value(
-        "Deployment shape (single|multi|hybrid)",
-        Some("single"),
-        yes,
-    )?
-    .to_ascii_lowercase();
+    let shape_prompt = "Deployment shape (single|multi|hybrid)";
+    let shape_input =
+        prompt_memory_setup_value(shape_prompt, Some("single"), yes)?.to_ascii_lowercase();
     let shape = match shape_input.as_str() {
         "single" | "hybrid" => shape_input,
         _ => "multi".to_string(),
@@ -674,11 +664,8 @@ fn setup_honcho_provider(yes: bool) -> Result<MemorySetupResult, AgentError> {
         String::new()
     };
     let alias_raw = if shape == "hybrid" {
-        prompt_memory_setup_value(
-            "Runtime aliases (comma key=peer, blank for none)",
-            Some(""),
-            yes,
-        )?
+        let alias_prompt = "Runtime aliases (comma key=peer, blank for none)";
+        prompt_memory_setup_value(alias_prompt, Some(""), yes)?
     } else {
         String::new()
     };
@@ -787,11 +774,9 @@ fn build_openviking_setup_config(
 fn setup_openviking_provider(yes: bool) -> Result<MemorySetupResult, AgentError> {
     let endpoint_default = std::env::var("OPENVIKING_ENDPOINT")
         .unwrap_or_else(|_| "http://127.0.0.1:1933".to_string());
-    let endpoint = normalize_openviking_setup_endpoint(&prompt_memory_setup_value(
-        "OpenViking server URL",
-        Some(&endpoint_default),
-        yes,
-    )?);
+    let raw_endpoint =
+        prompt_memory_setup_value("OpenViking server URL", Some(&endpoint_default), yes)?;
+    let endpoint = normalize_openviking_setup_endpoint(&raw_endpoint);
     let api_key_default = std::env::var("OPENVIKING_API_KEY").unwrap_or_default();
     let key_type_default = std::env::var("OPENVIKING_API_KEY_TYPE").unwrap_or_else(|_| {
         if openviking_setup_endpoint_is_local(&endpoint) && api_key_default.trim().is_empty() {
@@ -800,15 +785,9 @@ fn setup_openviking_provider(yes: bool) -> Result<MemorySetupResult, AgentError>
             "user".to_string()
         }
     });
-    let key_type = normalize_openviking_setup_key_type(
-        &prompt_memory_setup_value(
-            "OpenViking API key type (none|user|root)",
-            Some(&key_type_default),
-            yes,
-        )?,
-        &endpoint,
-        &api_key_default,
-    );
+    let kt_prompt = "OpenViking API key type (none|user|root)";
+    let raw_key_type = prompt_memory_setup_value(kt_prompt, Some(&key_type_default), yes)?;
+    let key_type = normalize_openviking_setup_key_type(&raw_key_type, &endpoint, &api_key_default);
     let api_key = if key_type == "none" {
         String::new()
     } else {
@@ -881,7 +860,8 @@ fn setup_memory_provider_target(
         },
         "openviking" | "ov" => setup_openviking_provider(options.yes),
         other => Err(AgentError::Config(format!(
-            "Unsupported memory provider setup target '{other}'. Supported: byterover, honcho, mem0, openviking, reliquary, supermemory"
+            "Unsupported memory provider setup target '{other}'. Supported: byterover, honcho, mem0, openviking, {}supermemory",
+            if cfg!(feature = "reliquary") { "reliquary, " } else { "" }
         ))),
     }
 }
@@ -890,6 +870,18 @@ fn setup_memory_provider_target(
 mod mem0_setup_tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn memory_setup_reports_only_available_targets() {
+        let options = MemorySetupCliOptions::default();
+        let error = setup_memory_provider_target("unknown", &options).unwrap_err();
+        assert_eq!(error.to_string().contains("reliquary"), cfg!(feature = "reliquary"));
+        #[cfg(not(feature = "reliquary"))]
+        assert!(setup_memory_provider_target("reliquary", &options)
+            .unwrap_err()
+            .to_string()
+            .contains("does not include Reliquary"));
+    }
 
     struct EnvGuard {
         key: &'static str,
@@ -927,6 +919,9 @@ mod mem0_setup_tests {
         let _api = EnvGuard::remove("MEM0_API_KEY");
         let _base = EnvGuard::remove("MEM0_BASE_URL");
         let _host = EnvGuard::set("MEM0_HOST", "http://127.0.0.1:24220");
+        {
+            let _nested_host = EnvGuard::set("MEM0_HOST", "http://127.0.0.1:24221");
+        }
         let _reachability = EnvGuard::set("HERMES_MEM0_SETUP_REACHABILITY_TIMEOUT_MS", "0");
 
         let path = setup_mem0_provider(&MemorySetupCliOptions::yes_only(true))
@@ -953,12 +948,11 @@ mod mem0_setup_tests {
         let _reachability = EnvGuard::set("HERMES_MEM0_SETUP_REACHABILITY_TIMEOUT_MS", "0");
 
         let result = setup_mem0_provider(&MemorySetupCliOptions {
-            yes: true,
             mode: Some("selfhosted".to_string()),
             host: Some("http://127.0.0.1:24220/".to_string()),
             api_key: Some("local-secret".to_string()),
             dry_run: false,
-            ..Default::default()
+            ..MemorySetupCliOptions::yes_only(true)
         })
         .expect("setup mem0");
         let value: Value = serde_json::from_str(
@@ -985,12 +979,11 @@ mod mem0_setup_tests {
         let _base = EnvGuard::remove("MEM0_BASE_URL");
 
         let result = setup_mem0_provider(&MemorySetupCliOptions {
-            yes: true,
             mode: Some("selfhosted".to_string()),
             host: Some("http://127.0.0.1:24220".to_string()),
             api_key: Some("local-secret".to_string()),
             dry_run: true,
-            ..Default::default()
+            ..MemorySetupCliOptions::yes_only(true)
         })
         .expect("dry-run mem0 setup");
 
@@ -1012,6 +1005,6 @@ mod mem0_setup_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "memory_setup_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_plugins_memory_mcp_memory_setup;

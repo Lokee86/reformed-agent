@@ -8,13 +8,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
+use hermes_core::sync::{MutexExt, RwLockExt};
 use hermes_core::{ToolError, ToolHandler, ToolSchema};
 use serde_json::Value;
 use tracing::warn;
 
-use crate::circuit_breaker::CircuitBreaker;
+use crate::circuit_breaker::{AdmissionGuard, CircuitBreaker};
 use crate::rtk_filter::{RawModeState, RtkFilterEngine};
 use crate::tool_policy::{
     annotate_policy_audit, annotate_policy_simulation, default_tool_policy_counters_path,
@@ -48,6 +50,20 @@ pub struct ToolEntry {
     pub emoji: String,
     /// Per-tool max result size override (characters).
     pub max_result_size_chars: Option<usize>,
+}
+
+impl ToolEntry {
+    fn to_info(&self) -> ToolEntryInfo {
+        ToolEntryInfo {
+            name: self.name.clone(),
+            toolset: self.toolset.clone(),
+            description: self.description.clone(),
+            emoji: self.emoji.clone(),
+            is_async: self.is_async,
+            env_deps: self.env_deps.clone(),
+            max_result_size_chars: self.max_result_size_chars,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -88,6 +104,55 @@ fn is_operational_tool_error(err: &ToolError) -> bool {
     matches!(err, ToolError::ExecutionFailed(_) | ToolError::Timeout(_))
 }
 
+/// Policy outcome counters behind their own small lock, so one decision's
+/// increments and every snapshot are consistent without the registry write lock.
+#[derive(Default)]
+struct PolicyCounters(Mutex<ToolPolicyCounters>);
+
+impl PolicyCounters {
+    fn record(&self, decision: &ToolPolicyDecision) -> ToolPolicyCounters {
+        let mut counters = self.0.lock_or_recover();
+        if decision.allow {
+            counters.allow += 1;
+        } else {
+            counters.deny += 1;
+        }
+        if decision.audited_only {
+            counters.audit_only += 1;
+        }
+        if decision.simulated {
+            counters.simulate += 1;
+        }
+        if decision.would_block {
+            counters.would_block += 1;
+        }
+        counters.clone()
+    }
+
+    fn snapshot(&self) -> ToolPolicyCounters {
+        self.0.lock_or_recover().clone()
+    }
+}
+
+fn take_raw_once(flag: &AtomicBool, passthrough: bool) -> bool {
+    if passthrough || !flag.load(Ordering::Acquire) {
+        return false;
+    }
+    flag.swap(false, Ordering::AcqRel)
+}
+
+struct PreparedDispatch {
+    handler: Arc<dyn ToolHandler>,
+    max_chars: usize,
+    policy_decision: ToolPolicyDecision,
+    counters_snapshot: ToolPolicyCounters,
+    effective_params: Value,
+    raw_bypassed: bool,
+    rewrite_applied: bool,
+    rtk_filter: RtkFilterEngine,
+    circuit_breaker: CircuitBreaker,
+}
+
 /// Thread-safe registry of all available tools.
 pub struct ToolRegistryInner {
     /// Registered tools keyed by name.
@@ -102,13 +167,13 @@ pub struct ToolRegistryInner {
     /// BeforeToolCall operational circuit breaker.
     pub circuit_breaker: CircuitBreaker,
     /// Runtime counters for policy outcomes (allow/deny/audit/simulate).
-    pub policy_counters: ToolPolicyCounters,
+    policy_counters: PolicyCounters,
     /// RTK-style filter engine for rewrite/filter/log handling.
     pub rtk_filter: RtkFilterEngine,
     /// Session-wide raw pass-through mode for tool output.
     pub rtk_raw_mode: bool,
     /// One-shot raw pass-through for the next tool call only.
-    pub rtk_raw_once: bool,
+    rtk_raw_once: AtomicBool,
     /// The handler whose dispatch passes its result through untouched (the
     /// MCP gateway's); see [`ToolRegistry::set_passthrough_handler`]. Weak,
     /// so a dropped gateway's allocation stays reserved and cannot match a
@@ -119,7 +184,7 @@ pub struct ToolRegistryInner {
 /// Thread-safe wrapper around `ToolRegistryInner`.
 #[derive(Clone)]
 pub struct ToolRegistry {
-    inner: Arc<Mutex<ToolRegistryInner>>,
+    inner: Arc<RwLock<ToolRegistryInner>>,
     disk_cleanup_auto: DiskCleanupAutoTracker,
 }
 
@@ -132,7 +197,7 @@ pub struct ToolRegistry {
 /// never be freed.
 #[derive(Clone)]
 pub struct WeakToolRegistry {
-    inner: Weak<Mutex<ToolRegistryInner>>,
+    inner: Weak<RwLock<ToolRegistryInner>>,
     disk_cleanup_auto: DiskCleanupAutoTracker,
 }
 
@@ -165,36 +230,22 @@ impl ToolRegistry {
 
     /// Create a new empty registry with default global max result size.
     pub fn new() -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(ToolRegistryInner {
-                tools: HashMap::new(),
-                toolset_aliases: HashMap::new(),
-                global_max_result_size_chars: 50_000,
-                policy: ToolPolicyEngine::from_env(),
-                circuit_breaker: CircuitBreaker::from_env(),
-                policy_counters: ToolPolicyCounters::default(),
-                rtk_filter: RtkFilterEngine::from_env(),
-                rtk_raw_mode: false,
-                rtk_raw_once: false,
-                passthrough_handler: None,
-            })),
-            disk_cleanup_auto: DiskCleanupAutoTracker::default(),
-        }
+        Self::with_max_result_size(50_000)
     }
 
     /// Create a new registry with a custom global max result size.
     pub fn with_max_result_size(max: usize) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(ToolRegistryInner {
+            inner: Arc::new(RwLock::new(ToolRegistryInner {
                 tools: HashMap::new(),
                 toolset_aliases: HashMap::new(),
                 global_max_result_size_chars: max,
                 policy: ToolPolicyEngine::from_env(),
                 circuit_breaker: CircuitBreaker::from_env(),
-                policy_counters: ToolPolicyCounters::default(),
+                policy_counters: PolicyCounters::default(),
                 rtk_filter: RtkFilterEngine::from_env(),
                 rtk_raw_mode: false,
-                rtk_raw_once: false,
+                rtk_raw_once: AtomicBool::new(false),
                 passthrough_handler: None,
             })),
             disk_cleanup_auto: DiskCleanupAutoTracker::default(),
@@ -209,19 +260,19 @@ impl ToolRegistry {
 
     /// Override active tool policy engine (used by tests/runtime tuning).
     pub fn set_policy(&self, policy: ToolPolicyEngine) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.write_or_recover();
         inner.policy = policy;
     }
 
     /// Override active `BeforeToolCall` circuit breaker.
     pub fn set_circuit_breaker(&self, circuit_breaker: CircuitBreaker) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.write_or_recover();
         inner.circuit_breaker = circuit_breaker;
     }
 
     /// Return a handle to the active `BeforeToolCall` circuit breaker.
     pub fn circuit_breaker(&self) -> CircuitBreaker {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.read_or_recover();
         inner.circuit_breaker.clone()
     }
 
@@ -237,41 +288,41 @@ impl ToolRegistry {
 
     /// Snapshot current policy counters.
     pub fn policy_counters(&self) -> ToolPolicyCounters {
-        let inner = self.inner.lock().unwrap();
-        inner.policy_counters.clone()
+        let inner = self.inner.read_or_recover();
+        inner.policy_counters.snapshot()
     }
 
     /// Preview the current policy decision for a tool call without executing it.
     pub fn evaluate_policy_preview(&self, name: &str, params: &Value) -> ToolPolicyDecision {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.read_or_recover();
         inner.policy.evaluate(name, params)
     }
 
     /// Enable or disable session-wide raw pass-through mode.
     pub fn set_raw_mode(&self, enabled: bool) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.write_or_recover();
         inner.rtk_raw_mode = enabled;
-        inner.rtk_raw_once = false;
+        inner.rtk_raw_once.store(false, Ordering::Release);
     }
 
     /// Enable one-shot raw pass-through for the next tool dispatch.
     pub fn set_raw_mode_once(&self) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.rtk_raw_once = true;
+        let inner = self.inner.write_or_recover();
+        inner.rtk_raw_once.store(true, Ordering::Release);
     }
 
     /// Current raw-mode state.
     pub fn raw_mode_state(&self) -> RawModeState {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.read_or_recover();
         RawModeState {
             enabled: inner.rtk_raw_mode,
-            once_pending: inner.rtk_raw_once,
+            once_pending: inner.rtk_raw_once.load(Ordering::Acquire),
         }
     }
 
     /// RTK dual-log directory.
     pub fn rtk_log_dir(&self) -> PathBuf {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.read_or_recover();
         inner.rtk_filter.log_dir().to_path_buf()
     }
 
@@ -295,52 +346,59 @@ impl ToolRegistry {
         max_result_size_chars: Option<usize>,
     ) {
         let name = name.into();
-        let mut inner = self.inner.lock().unwrap();
-        if inner.tools.contains_key(&name) {
-            warn!("Tool '{}' already registered; overwriting", name);
+        let entry = ToolEntry {
+            name: name.clone(),
+            toolset: toolset.into(),
+            schema,
+            handler,
+            check_fn,
+            env_deps,
+            is_async,
+            description: description.into(),
+            emoji: emoji.into(),
+            max_result_size_chars,
+        };
+        let replaced = {
+            let mut inner = self.inner.write_or_recover();
+            inner.tools.insert(name, entry)
+        };
+        if let Some(previous) = replaced {
+            warn!("Tool '{}' already registered; overwriting", previous.name);
         }
-        inner.tools.insert(
-            name.clone(),
-            ToolEntry {
-                name: name.clone(),
-                toolset: toolset.into(),
-                schema,
-                handler,
-                check_fn,
-                env_deps,
-                is_async,
-                description: description.into(),
-                emoji: emoji.into(),
-                max_result_size_chars,
-            },
-        );
     }
 
     /// Let `handler`'s dispatch pass its result through: no raw-mode use,
     /// rewriting or filtering. Only the MCP gateway uses this.
     pub(crate) fn set_passthrough_handler(&self, handler: &Arc<dyn ToolHandler>) {
-        self.inner.lock().unwrap().passthrough_handler = Some(Arc::downgrade(handler));
+        self.inner.write_or_recover().passthrough_handler = Some(Arc::downgrade(handler));
     }
 
     /// Deregister a tool by name.
     ///
     /// Returns `true` if the tool was present and removed.
     pub fn deregister(&self, name: &str) -> bool {
-        let mut inner = self.inner.lock().unwrap();
-        let Some(removed) = inner.tools.remove(name) else {
-            return false;
+        let removed = {
+            let mut inner = self.inner.write_or_recover();
+            let Some(removed) = inner.tools.remove(name) else {
+                return false;
+            };
+            let target_toolset = removed.toolset.as_str();
+            if !inner
+                .tools
+                .values()
+                .any(|entry| entry.toolset == target_toolset)
+            {
+                inner
+                    .toolset_aliases
+                    .retain(|_, target| target != target_toolset);
+            }
+            // Reset while the write guard still excludes re-registration, so a
+            // replacement tool's fresh breaker state cannot be cleared.
+            inner.circuit_breaker.reset_tool(name);
+            removed
         };
-        inner.circuit_breaker.reset_tool(name);
-        let target_toolset = removed.toolset;
-        if !inner
-            .tools
-            .values()
-            .any(|entry| entry.toolset == target_toolset)
-        {
-            inner
-                .toolset_aliases
-                .retain(|_, target| target != &target_toolset);
-        }
+        // Drop the entry (and possibly its handler) outside the registry lock.
+        drop(removed);
         true
     }
 
@@ -348,7 +406,7 @@ impl ToolRegistry {
     ///
     /// This is used to build the tool list sent to the LLM.
     pub fn get_definitions(&self) -> Vec<ToolSchema> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.read_or_recover();
         inner
             .tools
             .values()
@@ -381,119 +439,23 @@ impl ToolRegistry {
         params: Value,
         overrides: &ToolOverrides,
     ) -> ToolExecutionOutcome {
-        let (
-            handler,
-            max_chars,
-            policy_decision,
-            effective_params,
-            raw_bypassed,
-            rewrite_applied,
-            rtk_filter,
-            circuit_breaker,
-        ) = {
-            let mut inner = self.inner.lock().unwrap();
-            let decision = evaluate_dispatch_policy(&inner.policy, name, &params);
-            let passthrough = passes_through(&inner, name);
-            let raw_bypassed = passthrough || inner.rtk_raw_mode || inner.rtk_raw_once;
-            if inner.rtk_raw_once && !passthrough {
-                inner.rtk_raw_once = false;
-            }
-            let (effective_params, rewrite_applied) =
-                inner.rtk_filter.rewrite_params(name, &params, raw_bypassed);
-            let entry = match inner.tools.get(name) {
-                Some(e) => e,
-                None => {
-                    return ToolExecutionOutcome::Error(Self::tool_error(&format!(
-                        "Tool not found: {}",
-                        name
-                    )))
-                }
-            };
-            (
-                Arc::clone(overrides.get(name).unwrap_or(&entry.handler)),
-                entry
-                    .max_result_size_chars
-                    .unwrap_or(inner.global_max_result_size_chars),
-                decision,
-                effective_params,
-                raw_bypassed,
-                rewrite_applied,
-                inner.rtk_filter.clone(),
-                inner.circuit_breaker.clone(),
-            )
+        let name = hermes_core::tool_schema::canonical_tool_name(name);
+        let mut prepared = match self.prepare_dispatch(name, &params, Some(overrides)) {
+            Ok(prepared) => prepared,
+            Err(outcome) => return outcome,
         };
-        self.record_policy_decision(&policy_decision);
-        if !policy_decision.allow {
-            return ToolExecutionOutcome::Error(Self::tool_policy_error(name, &policy_decision));
-        }
-        maybe_log_audit(name, &policy_decision);
-        if let Some(refusal) = redacted_secret_refusal(&effective_params) {
-            return ToolExecutionOutcome::Error(refusal);
-        }
-        let guard = match circuit_breaker.before_call(name, &effective_params) {
+        let guard = match Self::admit_dispatch(name, &prepared) {
             Ok(guard) => guard,
-            Err(tripped) => return ToolExecutionOutcome::Error(tripped.to_error_json()),
+            Err(outcome) => return outcome,
         };
-        let mut effective_params = effective_params;
-        let deferred = crate::file_state::prepare_call(name, &mut effective_params);
-
-        // Use tokio to run the async handler
+        let deferred = crate::file_state::prepare_call(name, &mut prepared.effective_params);
+        let handler = Arc::clone(&prepared.handler);
+        let exec_params = prepared.effective_params.clone();
+        // Use tokio to run the async handler.
         let result = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current()
-                .block_on(async { handler.execute(effective_params.clone()).await })
+            tokio::runtime::Handle::current().block_on(async { handler.execute(exec_params).await })
         });
-
-        let (output, is_err) = match result {
-            Ok(raw) => {
-                guard.complete_success();
-                let output = hermes_core::secret_values::mask(&raw);
-                self.disk_cleanup_auto
-                    .post_tool_call_success(name, &effective_params, &output);
-                let filtered = rtk_filter.filter_and_log(
-                    name,
-                    &effective_params,
-                    &output,
-                    raw_bypassed,
-                    rewrite_applied,
-                );
-                let shown = truncate_to_chars(&filtered, max_chars);
-                let returned = Self::tool_result(&shown);
-                crate::file_state::delivered(
-                    name,
-                    &effective_params,
-                    shown == raw,
-                    &returned,
-                    deferred,
-                );
-                (returned, false)
-            }
-            Err(e) => {
-                if is_operational_tool_error(&e) {
-                    guard.complete_failure();
-                } else {
-                    guard.complete_non_operational();
-                }
-                crate::file_state::delivered(name, &effective_params, false, "", deferred);
-                let err_text = hermes_core::secret_values::mask(&e.to_string()).into_owned();
-                let filtered = rtk_filter.filter_and_log(
-                    name,
-                    &effective_params,
-                    &err_text,
-                    raw_bypassed,
-                    rewrite_applied,
-                );
-                (
-                    Self::tool_error(&truncate_to_chars(&filtered, max_chars)),
-                    true,
-                )
-            }
-        };
-        let annotated = maybe_annotate_audit(output, &policy_decision);
-        if is_err {
-            ToolExecutionOutcome::Error(annotated)
-        } else {
-            ToolExecutionOutcome::Success(annotated)
-        }
+        self.complete_dispatch(name, prepared, guard, deferred, result)
     }
 
     /// Dispatch a tool call asynchronously.
@@ -505,106 +467,112 @@ impl ToolRegistry {
 
     /// Typed-outcome variant of [`Self::dispatch_async`].
     pub async fn dispatch_async_outcome(&self, name: &str, params: Value) -> ToolExecutionOutcome {
-        let (
+        let name = hermes_core::tool_schema::canonical_tool_name(name);
+        let mut prepared = match self.prepare_dispatch(name, &params, None) {
+            Ok(prepared) => prepared,
+            Err(outcome) => return outcome,
+        };
+        let guard = match Self::admit_dispatch(name, &prepared) {
+            Ok(guard) => guard,
+            Err(outcome) => return outcome,
+        };
+        let deferred = crate::file_state::prepare_call(name, &mut prepared.effective_params);
+        let result = prepared
+            .handler
+            .execute(prepared.effective_params.clone())
+            .await;
+        self.complete_dispatch(name, prepared, guard, deferred, result)
+    }
+
+    fn prepare_dispatch(
+        &self,
+        name: &str,
+        params: &Value,
+        overrides: Option<&ToolOverrides>,
+    ) -> Result<PreparedDispatch, ToolExecutionOutcome> {
+        let inner = self.inner.read_or_recover();
+        // Consume the one-shot raw flag before the lookup, so a miss uses it up too.
+        let passthrough = passes_through(&inner, name);
+        let raw_once = take_raw_once(&inner.rtk_raw_once, passthrough);
+        let Some(entry) = inner.tools.get(name) else {
+            return Err(ToolExecutionOutcome::Error(Self::tool_error(&format!(
+                "Tool not found: {}",
+                name
+            ))));
+        };
+        let policy_decision = evaluate_dispatch_policy(&inner.policy, name, params);
+        let raw_bypassed = passthrough || inner.rtk_raw_mode || raw_once;
+        let handler = Arc::clone(
+            overrides
+                .and_then(|map| map.get(name))
+                .unwrap_or(&entry.handler),
+        );
+        let max_chars = entry
+            .max_result_size_chars
+            .unwrap_or(inner.global_max_result_size_chars);
+        let counters_snapshot = inner.policy_counters.record(&policy_decision);
+        let rtk_filter = inner.rtk_filter.clone();
+        let circuit_breaker = inner.circuit_breaker.clone();
+        drop(inner);
+
+        let (effective_params, rewrite_applied) =
+            rtk_filter.rewrite_params(name, params, raw_bypassed);
+        Ok(PreparedDispatch {
             handler,
             max_chars,
             policy_decision,
+            counters_snapshot,
             effective_params,
             raw_bypassed,
             rewrite_applied,
             rtk_filter,
             circuit_breaker,
-        ) = {
-            let mut inner = self.inner.lock().unwrap();
-            let passthrough = passes_through(&inner, name);
-            let raw_bypassed = passthrough || inner.rtk_raw_mode || inner.rtk_raw_once;
-            if inner.rtk_raw_once && !passthrough {
-                inner.rtk_raw_once = false;
-            }
-            let (effective_params, rewrite_applied) =
-                inner.rtk_filter.rewrite_params(name, &params, raw_bypassed);
-            let decision = evaluate_dispatch_policy(&inner.policy, name, &params);
-            match inner.tools.get(name) {
-                Some(e) => (
-                    Arc::clone(&e.handler),
-                    e.max_result_size_chars
-                        .unwrap_or(inner.global_max_result_size_chars),
-                    decision,
-                    effective_params,
-                    raw_bypassed,
-                    rewrite_applied,
-                    inner.rtk_filter.clone(),
-                    inner.circuit_breaker.clone(),
-                ),
-                None => {
-                    return ToolExecutionOutcome::Error(Self::tool_error(&format!(
-                        "Tool not found: {}",
-                        name
-                    )))
-                }
-            }
-        };
-        self.record_policy_decision(&policy_decision);
-        if !policy_decision.allow {
-            return ToolExecutionOutcome::Error(Self::tool_policy_error(name, &policy_decision));
-        }
-        maybe_log_audit(name, &policy_decision);
-        if let Some(refusal) = redacted_secret_refusal(&effective_params) {
-            return ToolExecutionOutcome::Error(refusal);
-        }
-        let guard = match circuit_breaker.before_call(name, &effective_params) {
-            Ok(guard) => guard,
-            Err(tripped) => return ToolExecutionOutcome::Error(tripped.to_error_json()),
-        };
-        let mut effective_params = effective_params;
-        let deferred = crate::file_state::prepare_call(name, &mut effective_params);
+        })
+    }
 
-        let (output, is_err) = match handler.execute(effective_params.clone()).await {
-            Ok(raw) => {
-                guard.complete_success();
-                let output = hermes_core::secret_values::mask(&raw);
-                self.disk_cleanup_auto
-                    .post_tool_call_success(name, &effective_params, &output);
-                let filtered = rtk_filter.filter_and_log(
-                    name,
-                    &effective_params,
-                    &output,
-                    raw_bypassed,
-                    rewrite_applied,
-                );
-                let shown = truncate_to_chars(&filtered, max_chars);
-                let returned = Self::tool_result(&shown);
-                crate::file_state::delivered(
-                    name,
-                    &effective_params,
-                    shown == raw,
-                    &returned,
-                    deferred,
-                );
-                (returned, false)
-            }
-            Err(e) => {
-                if is_operational_tool_error(&e) {
-                    guard.complete_failure();
-                } else {
-                    guard.complete_non_operational();
-                }
-                crate::file_state::delivered(name, &effective_params, false, "", deferred);
-                let err_text = hermes_core::secret_values::mask(&e.to_string()).into_owned();
-                let filtered = rtk_filter.filter_and_log(
-                    name,
-                    &effective_params,
-                    &err_text,
-                    raw_bypassed,
-                    rewrite_applied,
-                );
-                (
-                    Self::tool_error(&truncate_to_chars(&filtered, max_chars)),
-                    true,
-                )
-            }
+    fn admit_dispatch(
+        name: &str,
+        prepared: &PreparedDispatch,
+    ) -> Result<AdmissionGuard, ToolExecutionOutcome> {
+        let _ = persist_tool_policy_counters(
+            &default_tool_policy_counters_path(),
+            &prepared.counters_snapshot,
+        );
+        if !prepared.policy_decision.allow {
+            return Err(ToolExecutionOutcome::Error(Self::tool_policy_error(
+                name,
+                &prepared.policy_decision,
+            )));
+        }
+        maybe_log_audit(name, &prepared.policy_decision);
+        if let Some(refusal) = redacted_secret_refusal(&prepared.effective_params) {
+            return Err(ToolExecutionOutcome::Error(refusal));
+        }
+        prepared
+            .circuit_breaker
+            .before_call(name, &prepared.effective_params)
+            .map_err(|tripped| ToolExecutionOutcome::Error(tripped.to_error_json()))
+    }
+
+    fn complete_dispatch(
+        &self,
+        name: &str,
+        prepared: PreparedDispatch,
+        guard: AdmissionGuard,
+        deferred: bool,
+        result: Result<String, ToolError>,
+    ) -> ToolExecutionOutcome {
+        let (output, is_err) = match result {
+            Ok(raw) => (
+                self.finish_ok_dispatch(name, &prepared, guard, deferred, raw),
+                false,
+            ),
+            Err(err) => (
+                Self::finish_err_dispatch(name, &prepared, guard, deferred, err),
+                true,
+            ),
         };
-        let annotated = maybe_annotate_audit(output, &policy_decision);
+        let annotated = maybe_annotate_audit(output, &prepared.policy_decision);
         if is_err {
             ToolExecutionOutcome::Error(annotated)
         } else {
@@ -612,54 +580,90 @@ impl ToolRegistry {
         }
     }
 
-    /// Get a reference to a tool entry by name.
-    ///
-    /// Note: This returns a cloned `Arc<ToolEntry>` because we cannot return
-    /// a reference to data behind a Mutex lock. Returns `None` if not found.
+    fn finish_ok_dispatch(
+        &self,
+        name: &str,
+        prepared: &PreparedDispatch,
+        guard: AdmissionGuard,
+        deferred: bool,
+        raw: String,
+    ) -> String {
+        guard.complete_success();
+        let output = hermes_core::secret_values::mask(&raw);
+        self.disk_cleanup_auto
+            .post_tool_call_success(name, &prepared.effective_params, &output);
+        let filtered = prepared.rtk_filter.filter_and_log(
+            name,
+            &prepared.effective_params,
+            &output,
+            prepared.raw_bypassed,
+            prepared.rewrite_applied,
+        );
+        let shown = truncate_to_chars(&filtered, prepared.max_chars);
+        let returned = Self::tool_result(&shown);
+        crate::file_state::delivered(
+            name,
+            &prepared.effective_params,
+            shown == raw,
+            &returned,
+            deferred,
+        );
+        returned
+    }
+
+    fn finish_err_dispatch(
+        name: &str,
+        prepared: &PreparedDispatch,
+        guard: AdmissionGuard,
+        deferred: bool,
+        err: ToolError,
+    ) -> String {
+        if is_operational_tool_error(&err) {
+            guard.complete_failure();
+        } else {
+            guard.complete_non_operational();
+        }
+        crate::file_state::delivered(name, &prepared.effective_params, false, "", deferred);
+        let err_text = hermes_core::secret_values::mask(&err.to_string()).into_owned();
+        let filtered = prepared.rtk_filter.filter_and_log(
+            name,
+            &prepared.effective_params,
+            &err_text,
+            prepared.raw_bypassed,
+            prepared.rewrite_applied,
+        );
+        Self::tool_error(&truncate_to_chars(&filtered, prepared.max_chars))
+    }
+
+    /// Get metadata for a registered tool entry by name, or `None` if absent.
     pub fn get_tool(&self, name: &str) -> Option<ToolEntryInfo> {
-        let inner = self.inner.lock().unwrap();
-        inner.tools.get(name).map(|e| ToolEntryInfo {
-            name: e.name.clone(),
-            toolset: e.toolset.clone(),
-            description: e.description.clone(),
-            emoji: e.emoji.clone(),
-            is_async: e.is_async,
-            env_deps: e.env_deps.clone(),
-            max_result_size_chars: e.max_result_size_chars,
-        })
+        let inner = self.inner.read_or_recover();
+        inner.tools.get(name).map(ToolEntry::to_info)
     }
 
     /// List all registered tool entries.
     pub fn list_tools(&self) -> Vec<ToolEntryInfo> {
-        let inner = self.inner.lock().unwrap();
-        inner
-            .tools
-            .values()
-            .map(|e| ToolEntryInfo {
-                name: e.name.clone(),
-                toolset: e.toolset.clone(),
-                description: e.description.clone(),
-                emoji: e.emoji.clone(),
-                is_async: e.is_async,
-                env_deps: e.env_deps.clone(),
-                max_result_size_chars: e.max_result_size_chars,
-            })
-            .collect()
+        let inner = self.inner.read_or_recover();
+        inner.tools.values().map(ToolEntry::to_info).collect()
     }
 
     /// List distinct toolset names.
     pub fn list_toolsets(&self) -> Vec<String> {
-        let inner = self.inner.lock().unwrap();
-        let mut sets: Vec<String> = inner.tools.values().map(|e| e.toolset.clone()).collect();
-        // 'all' and '*' mean every toolset in selection, so an MCP server with
-        // either name is listed only by its canonical 'mcp-<name>' toolset.
-        sets.extend(
-            inner
-                .toolset_aliases
-                .keys()
-                .filter(|a| !matches!(a.as_str(), "all" | "*"))
-                .cloned(),
-        );
+        let mut sets: Vec<String> = {
+            let inner = self.inner.read_or_recover();
+            let mut collected: Vec<String> =
+                inner.tools.values().map(|e| e.toolset.clone()).collect();
+            // 'all' and '*' mean every toolset in selection, so an MCP server with
+            // either name is listed only by its canonical 'mcp-<name>' toolset.
+            collected.extend(
+                inner
+                    .toolset_aliases
+                    .keys()
+                    .filter(|a| !matches!(a.as_str(), "all" | "*"))
+                    .cloned(),
+            );
+            collected
+        };
         sets.sort();
         sets.dedup();
         sets
@@ -673,19 +677,19 @@ impl ToolRegistry {
         if alias.is_empty() || target.is_empty() {
             return;
         }
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.write_or_recover();
         inner.toolset_aliases.insert(alias, target);
     }
 
     /// Return the canonical target for a registered toolset alias.
     pub fn get_toolset_alias_target(&self, alias: &str) -> Option<String> {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.read_or_recover();
         inner.toolset_aliases.get(alias).cloned()
     }
 
     /// Check whether the registry owns this live toolset or alias.
     pub fn has_toolset(&self, toolset: &str) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.inner.read_or_recover();
         let resolved = resolve_toolset_alias_locked(&inner, toolset);
         inner.tools.values().any(|entry| entry.toolset == resolved)
             || inner.toolset_aliases.contains_key(toolset)
@@ -693,26 +697,28 @@ impl ToolRegistry {
 
     /// Return tool names belonging to a live registry-owned toolset or alias.
     pub fn tool_names_for_toolset(&self, toolset: &str, available_only: bool) -> Vec<String> {
-        let inner = self.inner.lock().unwrap();
-        let resolved = resolve_toolset_alias_locked(&inner, toolset);
-        let mut names: Vec<String> = inner
-            .tools
-            .values()
-            .filter(|entry| entry.toolset == resolved)
-            .filter(|entry| !available_only || (entry.check_fn)())
-            .map(|entry| entry.name.clone())
-            .collect();
+        let mut names: Vec<String> = {
+            let inner = self.inner.read_or_recover();
+            let resolved = resolve_toolset_alias_locked(&inner, toolset);
+            inner
+                .tools
+                .values()
+                .filter(|entry| entry.toolset == resolved)
+                .filter(|entry| !available_only || (entry.check_fn)())
+                .map(|entry| entry.name.clone())
+                .collect()
+        };
         names.sort();
         names
     }
 
     /// Check whether a tool is available (exists and check_fn passes).
     pub fn is_available(&self, name: &str) -> bool {
-        let inner = self.inner.lock().unwrap();
-        match inner.tools.get(name) {
-            Some(e) => (e.check_fn)(),
-            None => false,
-        }
+        let check_fn = {
+            let inner = self.inner.read_or_recover();
+            inner.tools.get(name).map(|e| Arc::clone(&e.check_fn))
+        };
+        check_fn.is_some_and(|check| check())
     }
 
     /// Format an error as JSON: `{"error": "msg"}`.
@@ -747,31 +753,6 @@ impl ToolRegistry {
             serde_json::json!({ "result": data }).to_string()
         }
     }
-
-    fn record_policy_decision(&self, decision: &ToolPolicyDecision) {
-        let counters_snapshot = {
-            let mut inner = self.inner.lock().unwrap();
-            if decision.allow {
-                inner.policy_counters.allow = inner.policy_counters.allow.saturating_add(1);
-            } else {
-                inner.policy_counters.deny = inner.policy_counters.deny.saturating_add(1);
-            }
-            if decision.audited_only {
-                inner.policy_counters.audit_only =
-                    inner.policy_counters.audit_only.saturating_add(1);
-            }
-            if decision.simulated {
-                inner.policy_counters.simulate = inner.policy_counters.simulate.saturating_add(1);
-            }
-            if decision.would_block {
-                inner.policy_counters.would_block =
-                    inner.policy_counters.would_block.saturating_add(1);
-            }
-            inner.policy_counters.clone()
-        };
-        let _ =
-            persist_tool_policy_counters(&default_tool_policy_counters_path(), &counters_snapshot);
-    }
 }
 
 /// Whether `name` is the MCP gateway the crate registered. Its inner
@@ -804,17 +785,11 @@ fn evaluate_dispatch_policy(
 
 fn maybe_log_audit(tool_name: &str, decision: &ToolPolicyDecision) {
     if decision.audited_only {
-        warn!(
-            "Tool policy audit-only violation for '{}': {}",
-            tool_name,
-            decision.reason.as_deref().unwrap_or("no reason supplied")
-        );
+        let reason = decision.reason.as_deref().unwrap_or("no reason supplied");
+        warn!("Tool policy audit-only violation for '{tool_name}': {reason}");
     } else if decision.simulated {
-        warn!(
-            "Tool policy simulation for '{}': {}",
-            tool_name,
-            decision.reason.as_deref().unwrap_or("simulation"),
-        );
+        let reason = decision.reason.as_deref().unwrap_or("simulation");
+        warn!("Tool policy simulation for '{tool_name}': {reason}");
     }
 }
 
@@ -927,6 +902,7 @@ mod tests {
     use async_trait::async_trait;
     use hermes_core::{tool_schema, JsonSchema, ToolError};
     use serde_json::json;
+    use std::sync::Mutex;
     use std::time::Instant;
 
     use crate::tool_policy::{ToolPolicyEngine, ToolPolicyMode};
@@ -1175,6 +1151,50 @@ mod tests {
         assert_eq!(parsed["policy"]["tool"], "echo");
         assert_eq!(parsed["policy"]["decision"], "deny");
         assert_eq!(parsed["policy"]["mode"], "enforce");
+    }
+
+    fn register_echo_as(registry: &ToolRegistry, name: &str) {
+        registry.register(
+            name,
+            "test",
+            EchoHandler.schema(),
+            Arc::new(EchoHandler),
+            Arc::new(|| true),
+            vec![],
+            false,
+            "Echo",
+            "🔊",
+            None,
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn v1_tool_names_dispatch_to_the_registered_tool_under_its_policy() {
+        let registry = ToolRegistry::new();
+        for name in ["process", "todo", "cronjob"] {
+            register_echo_as(&registry, name);
+        }
+        for alias in ["process_manage", "todo_list", "cronjob_manage"] {
+            let sync: Value = serde_json::from_str(&registry.dispatch(alias, json!({"k": alias})))
+                .expect("json output");
+            assert_eq!(sync["k"], alias);
+            let asynchronous: Value =
+                serde_json::from_str(&registry.dispatch_async(alias, json!({"k": alias})).await)
+                    .expect("json output");
+            assert_eq!(asynchronous["k"], alias);
+        }
+
+        // A rule written for the registered name holds for its v1.0 name.
+        registry
+            .set_policy(ToolPolicyEngine::new(ToolPolicyMode::Enforce).with_denylist(&["process"]));
+        for result in [
+            registry.dispatch("process_manage", json!({})),
+            registry.dispatch_async("process_manage", json!({})).await,
+        ] {
+            let parsed: Value = serde_json::from_str(&result).expect("json output");
+            assert_eq!(parsed["policy"]["tool"], "process");
+            assert_eq!(parsed["policy"]["decision"], "deny");
+        }
     }
 
     #[test]
@@ -1512,10 +1532,10 @@ mod tests {
         let elapsed = start.elapsed();
         let ns_per_op = elapsed.as_nanos() / (iters as u128 * 2);
         println!("registry_tool_result_ns_per_op={}", ns_per_op);
+        // Coverage instrumentation (`cfg(coverage)`) slows every call, so it skips the speed gate.
         assert!(
-            ns_per_op < 300_000,
-            "registry tool_result fast-path regressed: {} ns/op",
-            ns_per_op
+            cfg!(coverage) || ns_per_op < 300_000,
+            "registry tool_result fast-path regressed: {ns_per_op} ns/op"
         );
     }
 
@@ -1543,13 +1563,12 @@ mod tests {
         let gateway: Arc<dyn ToolHandler> = Arc::new(EchoHandler);
         register(gateway.clone());
         registry.set_passthrough_handler(&gateway);
-        assert!(passes_through(&registry.inner.lock().unwrap(), "mcp"));
+        assert!(passes_through(&registry.inner.read_or_recover(), "mcp"));
 
         assert!(registry.deregister("mcp"));
         let marker = registry
             .inner
-            .lock()
-            .unwrap()
+            .read_or_recover()
             .passthrough_handler
             .clone()
             .expect("marker kept");
@@ -1567,7 +1586,7 @@ mod tests {
             "allocation still held"
         );
         register(later);
-        assert!(!passes_through(&registry.inner.lock().unwrap(), "mcp"));
+        assert!(!passes_through(&registry.inner.read_or_recover(), "mcp"));
     }
 
     type FlakyMode = Arc<Mutex<Result<String, fn() -> ToolError>>>;
@@ -1887,4 +1906,68 @@ mod tests {
         assert!(ok.content().contains("recovered"));
         registry.reset_circuit_breaker();
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn covers_weak_dropped_default_alias_cycle_and_audit_helpers() {
+        let reg = ToolRegistry::default();
+        let weak = reg.downgrade();
+        drop(reg);
+        assert!(weak.upgrade_for_call().is_err());
+
+        let reg = ToolRegistry::new();
+        let handler = Arc::new(EchoHandler);
+        reg.register(
+            "echo",
+            "test",
+            handler.schema(),
+            handler,
+            Arc::new(|| true),
+            vec![],
+            false,
+            "echo",
+            "t",
+            None,
+        );
+        reg.set_raw_mode_once();
+        let _ = reg.dispatch("echo", serde_json::json!({"text": "hi"}));
+
+        reg.register_toolset_alias("", "test");
+        reg.register_toolset_alias("cycle_a", "cycle_b");
+        reg.register_toolset_alias("cycle_b", "cycle_a");
+        assert!(reg.has_toolset("cycle_a"));
+
+        let audit_no_reason = ToolPolicyDecision {
+            allow: true,
+            reason: None,
+            audited_only: true,
+            mode: ToolPolicyMode::Audit,
+            code: None,
+            simulated: false,
+            would_block: false,
+        };
+        maybe_log_audit("echo", &audit_no_reason);
+
+        let sim_allow = ToolPolicyDecision {
+            allow: true,
+            reason: None,
+            audited_only: false,
+            mode: ToolPolicyMode::Simulate,
+            code: None,
+            simulated: true,
+            would_block: false,
+        };
+        maybe_log_audit("echo", &sim_allow);
+        let annotated = maybe_annotate_audit("{\"ok\":true}".to_string(), &sim_allow);
+        assert!(annotated.contains("simulation: would allow"), "{annotated}");
+
+        assert_eq!(EchoOverride::default().schema().name, "echo");
+    }
 }
+
+#[cfg(test)]
+#[path = "registry_tests.rs"]
+mod rwlock_tests;
+
+#[cfg(test)]
+#[path = "registry_race_tests.rs"]
+mod race_tests;

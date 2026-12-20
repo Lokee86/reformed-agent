@@ -6,14 +6,12 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use base64::Engine;
-use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Notify, RwLock};
 use tracing::{debug, error, info, warn};
@@ -22,6 +20,13 @@ use hermes_core::errors::GatewayError;
 use hermes_core::traits::{ParseMode, PlatformAdapter};
 
 use crate::adapter::BasePlatformAdapter;
+use crate::platforms::webhook_auth::{is_rejected_secret, verify_pinned_auth, ParsedHeaders};
+pub use crate::platforms::webhook_auth::{
+    system_clock, WebhookClock, WebhookSignatureScheme, REPLAY_WINDOW_SECS,
+};
+pub use crate::platforms::webhook_replay::{
+    WebhookReplayStore, MAX_REPLAY_ENTRIES, REPLAY_TTL_SECS,
+};
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -36,6 +41,14 @@ pub struct WebhookConfig {
     #[serde(default = "default_webhook_path")]
     pub path: String,
     pub secret: String,
+    #[serde(default)]
+    pub signature_scheme: WebhookSignatureScheme,
+    #[serde(default = "default_webhook_profile")]
+    pub profile: String,
+    #[serde(default)]
+    pub replay_store_path: Option<PathBuf>,
+    #[serde(skip)]
+    pub invalid_config_error: Option<String>,
     #[serde(default = "default_webhook_rate_limit")]
     pub rate_limit: u32,
     #[serde(default = "default_webhook_max_body_bytes")]
@@ -53,6 +66,8 @@ pub struct WebhookRouteConfig {
     #[serde(default)]
     pub secret: Option<String>,
     #[serde(default)]
+    pub signature_scheme: WebhookSignatureScheme,
+    #[serde(default)]
     pub deliver: Option<String>,
     #[serde(default)]
     pub deliver_only: bool,
@@ -68,9 +83,14 @@ pub struct WebhookRouteConfig {
     pub rate_limit: Option<u32>,
 }
 
-const INSECURE_NO_AUTH: &str = "INSECURE_NO_AUTH";
 const DELIVERY_TTL: Duration = Duration::from_secs(60 * 60);
 const RATE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_HEADER_BYTES: usize = 16_384;
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn default_webhook_profile() -> String {
+    "default".to_string()
+}
 
 fn default_webhook_host() -> String {
     "0.0.0.0".to_string()
@@ -132,11 +152,19 @@ pub struct WebhookAdapter {
     inbound_tx: Arc<RwLock<Option<tokio::sync::mpsc::Sender<WebhookPayload>>>>,
     seen_deliveries: Arc<RwLock<HashMap<String, Instant>>>,
     rate_windows: Arc<RwLock<HashMap<String, RateWindow>>>,
+    replay_store: Result<Arc<WebhookReplayStore>, String>,
+    clock: WebhookClock,
 }
 
 impl WebhookAdapter {
     pub fn new(config: WebhookConfig) -> Self {
         let base = BasePlatformAdapter::new(&config.secret);
+        let replay_store = match config.replay_store_path.clone() {
+            Some(path) => WebhookReplayStore::open(path).map(Arc::new),
+            None => {
+                Err("webhook replay_store_path is required for durable replay protection".into())
+            }
+        };
         Self {
             base,
             config,
@@ -146,40 +174,47 @@ impl WebhookAdapter {
             inbound_tx: Arc::new(RwLock::new(None)),
             seen_deliveries: Arc::new(RwLock::new(HashMap::new())),
             rate_windows: Arc::new(RwLock::new(HashMap::new())),
+            replay_store,
+            clock: system_clock(),
         }
+    }
+
+    pub fn with_clock(mut self, clock: WebhookClock) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    pub fn with_replay_store(mut self, replay_store: Arc<WebhookReplayStore>) -> Self {
+        self.replay_store = Ok(replay_store);
+        self
     }
 
     pub fn config(&self) -> &WebhookConfig {
         &self.config
     }
 
-    /// Checks the global secret and each route's effective secret before the server starts.
-    /// `addrs` are the addresses the bind host resolves to. INSECURE_NO_AUTH needs every one
-    /// of them on loopback: the decision is made on addresses, not the host name, because a
-    /// name such as `localhost` can resolve off loopback.
+    /// Checks config validity, secrets, and mandatory durable replay storage before start.
     fn validate_auth_safety(
         config: &WebhookConfig,
-        addrs: &[SocketAddr],
+        replay_store: &Result<Arc<WebhookReplayStore>, String>,
     ) -> Result<(), GatewayError> {
-        let loopback =
-            !addrs.is_empty() && addrs.iter().all(|a| a.ip().to_canonical().is_loopback());
+        if let Some(err) = &config.invalid_config_error {
+            return Err(GatewayError::Auth(err.clone()));
+        }
         let routes = config.routes.iter().map(|(name, route)| {
             let secret = route.secret.as_deref().unwrap_or(&config.secret);
             (format!("route '{name}'"), secret)
         });
         let secrets = std::iter::once(("global".to_string(), config.secret.as_str())).chain(routes);
         for (owner, secret) in secrets {
-            if is_blank_secret(secret) {
+            if is_rejected_secret(secret) {
                 return Err(GatewayError::Auth(format!(
-                    "webhook {owner} secret is blank or encodes a blank key; set a secret, or INSECURE_NO_AUTH for a loopback test bind"
+                    "webhook {owner} secret is blank, encodes a blank key, or uses retired INSECURE_NO_AUTH; configure a non-empty signing secret"
                 )));
             }
-            if secret.trim() == INSECURE_NO_AUTH && !loopback {
-                return Err(GatewayError::Auth(format!(
-                    "webhook {owner} secret INSECURE_NO_AUTH is refused on non-loopback binds (host '{}' must resolve only to loopback addresses); unauthenticated webhook routes are only safe on loopback test binds",
-                    config.host
-                )));
-            }
+        }
+        if let Err(err) = replay_store {
+            return Err(GatewayError::Auth(err.clone()));
         }
         Ok(())
     }
@@ -194,118 +229,6 @@ impl WebhookAdapter {
         let mut queue = self.outbound_queue.write().await;
         queue.drain(..).collect()
     }
-
-    /// Verify HMAC-SHA256 signature.
-    fn verify_hmac_signature(secret: &str, body: &[u8], signature: &str) -> bool {
-        if secret == INSECURE_NO_AUTH {
-            return true;
-        }
-
-        type HmacSha256 = Hmac<Sha256>;
-
-        let sig_clean = signature
-            .trim()
-            .strip_prefix("sha256=")
-            .unwrap_or(signature.trim());
-        let expected_sig = match decode_hex(sig_clean) {
-            Some(bytes) => bytes,
-            None => return false,
-        };
-
-        let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
-            Ok(mac) => mac,
-            Err(_) => return false,
-        };
-        mac.update(body);
-        mac.verify_slice(&expected_sig).is_ok()
-    }
-
-    fn validate_signature(headers: &HashMap<String, String>, body: &[u8], secret: &str) -> bool {
-        if secret == INSECURE_NO_AUTH {
-            return true;
-        }
-
-        if let Some(token) = headers.get("x-gitlab-token") {
-            return constant_time_eq(token.as_bytes(), secret.as_bytes());
-        }
-
-        for key in ["x-hub-signature-256", "x-webhook-signature", "x-signature"] {
-            if let Some(sig) = headers.get(key) {
-                return Self::verify_hmac_signature(secret, body, sig);
-            }
-        }
-
-        if let (Some(msg_id), Some(timestamp), Some(signature)) = (
-            headers.get("svix-id"),
-            headers.get("svix-timestamp"),
-            headers.get("svix-signature"),
-        ) {
-            return verify_svix_signature(secret, body, msg_id, timestamp, signature);
-        }
-
-        false
-    }
-}
-
-/// True for a secret that gives a key anyone can guess: blank, or a Svix `whsec_` secret
-/// whose base64 key (decoded as `verify_svix_signature` does) is blank. HMAC pads a short
-/// key with zero bytes, so NUL counts as blank.
-fn is_blank_secret(secret: &str) -> bool {
-    let blank = |key: &[u8]| key.iter().all(|&b| b == 0 || b.is_ascii_whitespace());
-    let svix_key = secret.strip_prefix("whsec_").and_then(|encoded| {
-        base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .ok()
-    });
-    secret.trim().is_empty() || blank(secret.as_bytes()) || svix_key.is_some_and(|key| blank(&key))
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter()
-        .zip(b.iter())
-        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-        == 0
-}
-
-fn verify_svix_signature(
-    secret: &str,
-    body: &[u8],
-    msg_id: &str,
-    timestamp: &str,
-    signature: &str,
-) -> bool {
-    type HmacSha256 = Hmac<Sha256>;
-    let key = if let Some(encoded) = secret.strip_prefix("whsec_") {
-        match base64::engine::general_purpose::STANDARD.decode(encoded) {
-            Ok(bytes) => bytes,
-            Err(_) => return false,
-        }
-    } else {
-        secret.as_bytes().to_vec()
-    };
-
-    let signed = [msg_id.as_bytes(), b".", timestamp.as_bytes(), b".", body].concat();
-    let mut mac = match HmacSha256::new_from_slice(&key) {
-        Ok(mac) => mac,
-        Err(_) => return false,
-    };
-    mac.update(&signed);
-    let digest = mac.finalize().into_bytes();
-
-    signature.split_whitespace().any(|part| {
-        part.strip_prefix("v1,")
-            .or_else(|| part.strip_prefix("v1="))
-            .map(|encoded| {
-                base64::engine::general_purpose::STANDARD
-                    .decode(encoded.trim())
-                    .map(|candidate| constant_time_eq(&candidate, &digest))
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false)
-    })
 }
 
 fn lookup_payload_template_value(payload: &serde_json::Value, key: &str) -> Option<String> {
@@ -314,20 +237,6 @@ fn lookup_payload_template_value(payload: &serde_json::Value, key: &str) -> Opti
     }
     key.strip_prefix("payload.")
         .and_then(|stripped| lookup_string(payload, stripped))
-}
-
-fn decode_hex(input: &str) -> Option<Vec<u8>> {
-    if input.is_empty() || !input.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(input.len() / 2);
-    let mut chars = input.chars();
-    while let (Some(hi), Some(lo)) = (chars.next(), chars.next()) {
-        let hi = hi.to_digit(16)?;
-        let lo = lo.to_digit(16)?;
-        out.push(((hi << 4) | lo) as u8);
-    }
-    Some(out)
 }
 
 impl WebhookAdapter {
@@ -345,10 +254,8 @@ impl WebhookAdapter {
             .await
             .map_err(|e| GatewayError::ConnectionFailed(format!("Invalid address {host}: {e}")))?
             .collect();
-        Self::validate_auth_safety(&self.config, &addrs)?;
-        let addr = *addrs.first().ok_or_else(|| {
-            GatewayError::ConnectionFailed(format!("Invalid address {host}: no address"))
-        })?;
+        Self::validate_auth_safety(&self.config, &self.replay_store)?;
+        let addr = first_bind_addr(host, &addrs)?;
 
         info!(
             "Webhook adapter starting on port {} at path {}",
@@ -360,6 +267,8 @@ impl WebhookAdapter {
         let inbound_tx = self.inbound_tx.clone();
         let seen_deliveries = self.seen_deliveries.clone();
         let rate_windows = self.rate_windows.clone();
+        let replay_store = self.replay_store.clone();
+        let clock = self.clock.clone();
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         *self.shutdown_tx.write().await = Some(shutdown_tx);
@@ -374,36 +283,38 @@ impl WebhookAdapter {
             };
 
             info!("Webhook server listening on {addr}");
-            let mut shutdown_rx = shutdown_rx;
 
-            loop {
-                tokio::select! {
-                    accept = listener.accept() => {
-                        match accept {
-                            Ok((stream, peer)) => {
-                                let config = config.clone();
-                                let outbound_queue = outbound_queue.clone();
-                                let inbound_tx = inbound_tx.clone();
-                                let seen_deliveries = seen_deliveries.clone();
-                                let rate_windows = rate_windows.clone();
-                                tokio::spawn(async move {
-                                    if let Err(e) = handle_webhook_request(
-                                        stream, peer, config,
-                                        outbound_queue, inbound_tx, seen_deliveries, rate_windows,
-                                    ).await {
-                                        debug!("Webhook connection error from {peer}: {e}");
-                                    }
-                                });
-                            }
-                            Err(e) => warn!("Webhook accept error: {e}"),
-                        }
-                    }
-                    _ = &mut shutdown_rx => {
-                        info!("Webhook server shutting down");
-                        break;
-                    }
-                }
-            }
+            super::listener::serve_connections(
+                shutdown_rx,
+                || listener.accept(),
+                |stream, peer| {
+                    let config = config.clone();
+                    let outbound_queue = outbound_queue.clone();
+                    let inbound_tx = inbound_tx.clone();
+                    let seen_deliveries = seen_deliveries.clone();
+                    let rate_windows = rate_windows.clone();
+                    let replay_store = replay_store.clone();
+                    let clock = clock.clone();
+                    tokio::spawn(async move {
+                        let res = handle_webhook_request(
+                            stream,
+                            peer,
+                            config,
+                            outbound_queue,
+                            inbound_tx,
+                            seen_deliveries,
+                            rate_windows,
+                            replay_store,
+                            clock,
+                        )
+                        .await;
+                        log_webhook_connection_result(peer, res);
+                    });
+                },
+                log_webhook_accept_error,
+            )
+            .await;
+            info!("Webhook server shutting down");
         });
 
         self.base.mark_running();
@@ -497,6 +408,7 @@ fn image_marker_message(image_url: &str, caption: Option<&str>) -> String {
 // HTTP request handler
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_webhook_request(
     stream: tokio::net::TcpStream,
     _peer: SocketAddr,
@@ -505,41 +417,112 @@ async fn handle_webhook_request(
     inbound_tx: Arc<RwLock<Option<tokio::sync::mpsc::Sender<WebhookPayload>>>>,
     seen_deliveries: Arc<RwLock<HashMap<String, Instant>>>,
     rate_windows: Arc<RwLock<HashMap<String, RateWindow>>>,
+    replay_store: Result<Arc<WebhookReplayStore>, String>,
+    clock: WebhookClock,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use tokio::io::AsyncReadExt;
 
-    let mut buf = vec![0u8; 8192];
+    let mut buf = Vec::with_capacity(4096);
     let (mut reader, mut writer) = stream.into_split();
-    let n = reader.read(&mut buf).await?;
-    if n == 0 {
+    let deadline = tokio::time::Instant::now() + REQUEST_READ_TIMEOUT;
+    let header_end = loop {
+        if let Some(pos) = find_header_end(&buf) {
+            break pos;
+        }
+        if buf.len() > MAX_HEADER_BYTES {
+            write_json_response(&mut writer, 400, r#"{"error":"request head too large"}"#).await?;
+            return Ok(());
+        }
+        let mut chunk = [0u8; 4096];
+        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
+            Ok(res) => res?,
+            Err(_) => {
+                write_json_response(&mut writer, 400, r#"{"error":"request head timeout"}"#)
+                    .await?;
+                return Ok(());
+            }
+        };
+        if read == 0 {
+            if buf.is_empty() {
+                return Ok(());
+            }
+            write_json_response(&mut writer, 400, r#"{"error":"malformed request head"}"#).await?;
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..read]);
+    };
+    if header_end > MAX_HEADER_BYTES {
+        write_json_response(&mut writer, 400, r#"{"error":"request head too large"}"#).await?;
         return Ok(());
     }
-    buf.truncate(n);
-
-    let header_end = find_header_end(&buf).unwrap_or(buf.len());
-    let headers = parse_headers(&buf[..header_end]);
-    let content_len = content_length(&headers, buf.len(), header_end);
+    let (method, path, headers) = match ParsedHeaders::parse_strict(&buf[..header_end]) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            write_json_response(&mut writer, 400, r#"{"error":"malformed headers"}"#).await?;
+            return Ok(());
+        }
+    };
+    let declared_len = match headers.strict_content_length() {
+        Ok(len) => len,
+        Err(_) => {
+            write_json_response(&mut writer, 400, r#"{"error":"invalid content-length"}"#).await?;
+            return Ok(());
+        }
+    };
+    let body_start = header_end + 4;
+    let content_len = match declared_len {
+        Some(len) => len,
+        None => {
+            if buf.len() > body_start {
+                write_json_response(&mut writer, 400, r#"{"error":"missing content-length"}"#)
+                    .await?;
+                return Ok(());
+            }
+            0
+        }
+    };
     if content_len > config.max_body_bytes {
         write_json_response(&mut writer, 413, r#"{"error":"body too large"}"#).await?;
         return Ok(());
     }
-    let body_start = (header_end + 4).min(buf.len());
     while buf.len().saturating_sub(body_start) < content_len {
         let remaining = content_len - buf.len().saturating_sub(body_start);
         let mut chunk = vec![0u8; remaining.min(8192)];
-        let read = reader.read(&mut chunk).await?;
+        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
+            Ok(res) => res?,
+            Err(_) => {
+                write_json_response(&mut writer, 400, r#"{"error":"body read timeout"}"#).await?;
+                return Ok(());
+            }
+        };
         if read == 0 {
             break;
         }
         buf.extend_from_slice(&chunk[..read]);
     }
+    let received_body_len = buf.len().saturating_sub(body_start);
+    if received_body_len != content_len {
+        write_json_response(&mut writer, 400, r#"{"error":"body length mismatch"}"#).await?;
+        return Ok(());
+    }
 
-    let (method, path, body_bytes) = request_parts(&buf, header_end, body_start, content_len);
+    let body_bytes = &buf[body_start..body_start + content_len];
     let (method, path) = (method.as_str(), path.as_str());
 
     if method == "POST" && path == config.path {
-        if !WebhookAdapter::validate_signature(&headers, body_bytes, &config.secret) {
-            write_json_response(&mut writer, 403, r#"{"error":"bad signature"}"#).await?;
+        if !admit_authenticated(
+            config.signature_scheme,
+            &headers,
+            body_bytes,
+            &config.secret,
+            &config.profile,
+            "__root__",
+            &replay_store,
+            &clock,
+        )
+        .await
+        {
+            write_empty_response(&mut writer, 404).await?;
             return Ok(());
         }
         handle_simple_payload(&mut writer, body_bytes, inbound_tx).await?;
@@ -552,6 +535,8 @@ async fn handle_webhook_request(
                     inbound_tx: inbound_tx.clone(),
                     seen_deliveries: seen_deliveries.clone(),
                     rate_windows: rate_windows.clone(),
+                    replay_store: replay_store.clone(),
+                    clock: clock.clone(),
                 };
                 handle_route_payload(&mut writer, route_name, &headers, body_bytes, route_ctx)
                     .await?;
@@ -559,9 +544,22 @@ async fn handle_webhook_request(
             None => write_empty_response(&mut writer, 404).await?,
         }
     } else if method == "GET" && path == format!("{}/outbound", config.path).as_str() {
-        // A poll drains the queue, so it needs the global secret as a POST does.
-        if !WebhookAdapter::validate_signature(&headers, body_bytes, &config.secret) {
-            write_json_response(&mut writer, 403, r#"{"error":"bad signature"}"#).await?;
+        // Outbound polling is a Hermes-owned endpoint and always requires timestamped
+        // Generic V2 HMAC with the global secret so non-timestamped inbound schemes
+        // (GitHub, Linear, GitLab) can poll repeatedly whilst retaining replay protection.
+        if !admit_authenticated(
+            WebhookSignatureScheme::Generic,
+            &headers,
+            body_bytes,
+            &config.secret,
+            &config.profile,
+            "__outbound__",
+            &replay_store,
+            &clock,
+        )
+        .await
+        {
+            write_empty_response(&mut writer, 404).await?;
             return Ok(());
         }
         let messages = outbound_queue.write().await.drain(..).collect::<Vec<_>>();
@@ -572,6 +570,102 @@ async fn handle_webhook_request(
     }
 
     Ok(())
+}
+
+enum AdmissionOutcome {
+    Admitted,
+    Rejected,
+    DuplicateDeliveryHeader,
+}
+
+struct AdmissionRequest<'a> {
+    scheme: WebhookSignatureScheme,
+    headers: &'a ParsedHeaders,
+    body_bytes: &'a [u8],
+    secret: &'a str,
+    profile: &'a str,
+    route_scope: &'a str,
+    custom_id_header: Option<&'a str>,
+    replay_store: &'a Result<Arc<WebhookReplayStore>, String>,
+    clock: &'a WebhookClock,
+}
+
+async fn admit_authenticated_with_idempotency(req: AdmissionRequest<'_>) -> AdmissionOutcome {
+    let store = match req.replay_store {
+        Ok(store) => Arc::clone(store),
+        Err(err) => {
+            warn!("webhook admission failed closed: replay store unavailable ({err})");
+            return AdmissionOutcome::Rejected;
+        }
+    };
+    let scheme = req.scheme;
+    let headers_owned = req.headers.clone();
+    let body_owned = req.body_bytes.to_vec();
+    let secret_owned = req.secret.to_string();
+    let profile_owned = req.profile.to_string();
+    let route_owned = req.route_scope.to_string();
+    let custom_id_owned = req.custom_id_header.map(|h| h.to_ascii_lowercase());
+    let clock_owned = Arc::clone(req.clock);
+
+    match tokio::task::spawn_blocking(move || {
+        store.admit_with_clock(
+            &profile_owned,
+            &route_owned,
+            || clock_owned(),
+            |now| {
+                let Some(digest) =
+                    verify_pinned_auth(scheme, &headers_owned, &body_owned, &secret_owned, now)
+                else {
+                    return Ok(None);
+                };
+                if let Some(ref id_hdr) = custom_id_owned {
+                    if headers_owned.unique(id_hdr).is_err() {
+                        return Err(());
+                    }
+                }
+                Ok(Some(digest))
+            },
+        )
+    })
+    .await
+    .unwrap_or_else(|err| Err(format!("replay task failed: {err}")))
+    {
+        Ok(Ok(true)) => AdmissionOutcome::Admitted,
+        Ok(Ok(false)) => AdmissionOutcome::Rejected,
+        Ok(Err(())) => AdmissionOutcome::DuplicateDeliveryHeader,
+        Err(err) => {
+            warn!("webhook admission failed closed: {err}");
+            AdmissionOutcome::Rejected
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit_authenticated(
+    scheme: WebhookSignatureScheme,
+    headers: &ParsedHeaders,
+    body_bytes: &[u8],
+    secret: &str,
+    profile: &str,
+    route_scope: &str,
+    replay_store: &Result<Arc<WebhookReplayStore>, String>,
+    clock: &WebhookClock,
+) -> bool {
+    matches!(
+        admit_authenticated_with_idempotency(AdmissionRequest {
+            scheme,
+            headers,
+            body_bytes,
+            secret,
+            profile,
+            route_scope,
+            custom_id_header: None,
+            replay_store,
+            clock,
+        })
+        .await,
+        AdmissionOutcome::Admitted
+    )
 }
 
 async fn handle_simple_payload(
@@ -600,12 +694,14 @@ struct RoutePayloadContext<'a> {
     inbound_tx: Arc<RwLock<Option<tokio::sync::mpsc::Sender<WebhookPayload>>>>,
     seen_deliveries: Arc<RwLock<HashMap<String, Instant>>>,
     rate_windows: Arc<RwLock<HashMap<String, RateWindow>>>,
+    replay_store: Result<Arc<WebhookReplayStore>, String>,
+    clock: WebhookClock,
 }
 
 async fn handle_route_payload(
     writer: &mut tokio::net::tcp::OwnedWriteHalf,
     route_name: &str,
-    headers: &HashMap<String, String>,
+    headers: &ParsedHeaders,
     body_bytes: &[u8],
     ctx: RoutePayloadContext<'_>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -615,12 +711,29 @@ async fn handle_route_payload(
         return Ok(());
     };
     let secret = route.secret.as_deref().unwrap_or(&config.secret);
-    if secret.trim() != INSECURE_NO_AUTH
-        && !WebhookAdapter::validate_signature(headers, body_bytes, secret)
+    match admit_authenticated_with_idempotency(AdmissionRequest {
+        scheme: route.signature_scheme,
+        headers,
+        body_bytes,
+        secret,
+        profile: &config.profile,
+        route_scope: route_name,
+        custom_id_header: route.idempotency_header.as_deref(),
+        replay_store: &ctx.replay_store,
+        clock: &ctx.clock,
+    })
+    .await
     {
-        // The unknown-route reply, so a probe cannot tell which route names exist.
-        write_empty_response(writer, 404).await?;
-        return Ok(());
+        AdmissionOutcome::Admitted => {}
+        AdmissionOutcome::Rejected => {
+            // The unknown-route reply, so a probe cannot tell which route names exist.
+            write_empty_response(writer, 404).await?;
+            return Ok(());
+        }
+        AdmissionOutcome::DuplicateDeliveryHeader => {
+            write_json_response(writer, 400, r#"{"error":"duplicate delivery header"}"#).await?;
+            return Ok(());
+        }
     }
 
     let payload: serde_json::Value = match serde_json::from_slice(body_bytes) {
@@ -643,7 +756,8 @@ async fn handle_route_payload(
         return Ok(());
     }
 
-    if let Some(delivery_id) = delivery_id(headers, route) {
+    let delivery_id_opt = delivery_id(headers, route);
+    if let Some(delivery_id) = delivery_id_opt {
         let key = format!("{route_name}:{delivery_id}");
         let mut seen = ctx.seen_deliveries.write().await;
         prune_seen(&mut seen);
@@ -721,43 +835,6 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
-fn parse_headers(header_bytes: &[u8]) -> HashMap<String, String> {
-    let header_text = String::from_utf8_lossy(header_bytes);
-    header_text
-        .lines()
-        .skip(1)
-        .filter_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            Some((name.trim().to_ascii_lowercase(), value.trim().to_string()))
-        })
-        .collect()
-}
-
-/// The body length a request declares, or else what follows its headers in `buf`.
-fn content_length(headers: &HashMap<String, String>, buf_len: usize, header_end: usize) -> usize {
-    headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or_else(|| buf_len.saturating_sub(header_end.saturating_add(4)))
-}
-
-/// The method, path and body of a request whose bytes have all been read into `buf`.
-/// `body_start` is where the body began in the first read, before `buf` grew.
-fn request_parts(
-    buf: &[u8],
-    header_end: usize,
-    body_start: usize,
-    content_len: usize,
-) -> (String, String, &[u8]) {
-    let request = String::from_utf8_lossy(&buf[..header_end]);
-    let mut parts = request.lines().next().unwrap_or("").split_whitespace();
-    let method = parts.next().unwrap_or("GET").to_string();
-    let path = parts.next().unwrap_or("/").to_string();
-    let body_start = body_start.min(buf.len());
-    let body_end = buf.len().min(body_start.saturating_add(content_len));
-    (method, path, &buf[body_start..body_end])
-}
-
 fn route_name_for_path<'a>(path: &'a str, base_path: &str) -> Option<&'a str> {
     if let Some(rest) = path.strip_prefix("/webhooks/") {
         return rest.split('/').next().filter(|s| !s.is_empty());
@@ -768,9 +845,14 @@ fn route_name_for_path<'a>(path: &'a str, base_path: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-fn event_type(headers: &HashMap<String, String>, payload: &serde_json::Value) -> String {
+fn event_type(headers: &ParsedHeaders, payload: &serde_json::Value) -> String {
     for key in ["x-github-event", "x-gitlab-event", "x-webhook-event"] {
-        if let Some(value) = headers.get(key).filter(|v| !v.trim().is_empty()) {
+        if let Some(value) = headers
+            .unique(key)
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+        {
             return value.trim().to_string();
         }
     }
@@ -782,10 +864,12 @@ fn event_type(headers: &HashMap<String, String>, payload: &serde_json::Value) ->
     "webhook".to_string()
 }
 
-fn delivery_id(headers: &HashMap<String, String>, route: &WebhookRouteConfig) -> Option<String> {
+fn delivery_id(headers: &ParsedHeaders, route: &WebhookRouteConfig) -> Option<String> {
     if let Some(header) = route.idempotency_header.as_deref() {
         if let Some(value) = headers
-            .get(&header.to_ascii_lowercase())
+            .unique(&header.to_ascii_lowercase())
+            .ok()
+            .flatten()
             .filter(|v| !v.trim().is_empty())
         {
             return Some(value.trim().to_string());
@@ -798,7 +882,12 @@ fn delivery_id(headers: &HashMap<String, String>, route: &WebhookRouteConfig) ->
         "svix-id",
         "idempotency-key",
     ] {
-        if let Some(value) = headers.get(key).filter(|v| !v.trim().is_empty()) {
+        if let Some(value) = headers
+            .unique(key)
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+        {
             return Some(value.trim().to_string());
         }
     }
@@ -962,43 +1051,78 @@ fn reason_phrase(status: u16) -> &'static str {
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_request(request: &[u8], template: &str) {
+    use base64::Engine;
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
     const SECRET: &str = "fuzz-secret";
-    let header_end = find_header_end(request).unwrap_or(request.len());
-    let headers = parse_headers(&request[..header_end]);
-    let content_len = content_length(&headers, request.len(), header_end);
-    if content_len > default_webhook_max_body_bytes() {
+    const FIXED_NOW: i64 = 1_700_000_000;
+    let Some(header_end) = find_header_end(request) else {
+        return;
+    };
+    let Ok((_method, path, headers)) = ParsedHeaders::parse_strict(&request[..header_end]) else {
+        return;
+    };
+    let Ok(declared) = headers.strict_content_length() else {
+        return;
+    };
+    let body_start = header_end + 4;
+    let content_len = declared.unwrap_or(0);
+    if content_len > default_webhook_max_body_bytes()
+        || request.len().saturating_sub(body_start) != content_len
+    {
         return;
     }
-    let body_start = header_end.saturating_add(4).min(request.len());
-    let (_method, path, body) = request_parts(request, header_end, body_start, content_len);
+    let body = &request[body_start..body_start + content_len];
     if let Some(route) = route_name_for_path(&path, &default_webhook_path()) {
         assert!(!route.is_empty() && !route.contains('/'), "{route:?}");
     }
 
-    // Whatever the body, a signature made with the secret passes, in both forms.
     let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).expect("HMAC takes any key");
+    mac.update(b"1700000000.");
     mac.update(body);
-    let hex: String = mac
+    let v2_hex: String = mac
         .finalize()
         .into_bytes()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let hub = HashMap::from([("x-hub-signature-256".to_string(), format!("sha256={hex}"))]);
-    assert!(WebhookAdapter::validate_signature(&hub, body, SECRET));
+    let v2_raw = format!(
+        "POST /webhook HTTP/1.1\r\nX-Webhook-Timestamp: 1700000000\r\nX-Webhook-Signature-V2: {v2_hex}"
+    );
+    let (_, _, v2_headers) = ParsedHeaders::parse_strict(v2_raw.as_bytes()).unwrap();
+    assert!(verify_pinned_auth(
+        WebhookSignatureScheme::Generic,
+        &v2_headers,
+        body,
+        SECRET,
+        FIXED_NOW
+    )
+    .is_some());
     let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).expect("HMAC takes any key");
     mac.update(&[b"msg_1.1700000000.", body].concat());
     let svix_signature =
         base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
-    let svix = HashMap::from([
-        ("svix-id".to_string(), "msg_1".to_string()),
-        ("svix-timestamp".to_string(), "1700000000".to_string()),
-        ("svix-signature".to_string(), format!("v1,{svix_signature}")),
-    ]);
-    assert!(WebhookAdapter::validate_signature(&svix, body, SECRET));
-    let _ = WebhookAdapter::validate_signature(&headers, body, SECRET);
-    // The template line doubles as a secret here, to reach the `whsec_` base64 decode.
-    let _ = is_blank_secret(template);
+    let svix_raw = format!(
+        "POST /webhook HTTP/1.1\r\nsvix-id: msg_1\r\nsvix-timestamp: 1700000000\r\nsvix-signature: v1,{svix_signature}"
+    );
+    let (_, _, svix_headers) = ParsedHeaders::parse_strict(svix_raw.as_bytes()).unwrap();
+    assert!(verify_pinned_auth(
+        WebhookSignatureScheme::Svix,
+        &svix_headers,
+        body,
+        SECRET,
+        FIXED_NOW
+    )
+    .is_some());
+    let _ = verify_pinned_auth(
+        WebhookSignatureScheme::Generic,
+        &headers,
+        body,
+        SECRET,
+        FIXED_NOW,
+    );
+    let _ = is_rejected_secret(template);
 
     let _ = serde_json::from_slice::<WebhookPayload>(body);
     let Ok(payload) = serde_json::from_slice::<serde_json::Value>(body) else {
@@ -1013,9 +1137,36 @@ pub fn fuzz_request(request: &[u8], template: &str) {
     }
 }
 
+fn first_bind_addr(host: &str, addrs: &[SocketAddr]) -> Result<SocketAddr, GatewayError> {
+    addrs.first().copied().ok_or_else(|| {
+        GatewayError::ConnectionFailed(format!("Invalid address {host}: no address"))
+    })
+}
+
+fn log_webhook_connection_result(
+    peer: SocketAddr,
+    result: Result<(), Box<dyn std::error::Error + Send + Sync>>,
+) {
+    if let Err(e) = result {
+        debug!("Webhook connection error from {peer}: {e}");
+    }
+}
+
+fn log_webhook_accept_error(e: &std::io::Error) {
+    warn!("Webhook accept error: {e}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    const TEST_NOW: i64 = 1_760_000_000;
+
+    fn test_clock() -> WebhookClock {
+        Arc::new(|| Some(TEST_NOW))
+    }
 
     fn sign(secret: &str, body: &[u8]) -> String {
         type HmacSha256 = Hmac<Sha256>;
@@ -1025,121 +1176,100 @@ mod tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
     }
 
-    #[test]
-    fn request_parts_reads_the_request_line_and_bounds_the_body() {
-        let buf = b"POST /webhook HTTP/1.1\r\nContent-Length: 99\r\n\r\n{\"a\":1}";
-        let header_end = find_header_end(buf).unwrap();
-        let headers = parse_headers(&buf[..header_end]);
-        assert_eq!(content_length(&headers, buf.len(), header_end), 99);
-        let (method, path, body) = request_parts(buf, header_end, header_end + 4, usize::MAX);
-        assert_eq!((method.as_str(), path.as_str()), ("POST", "/webhook"));
-        assert_eq!(body, b"{\"a\":1}");
-        let (method, path, body) = request_parts(b"", 0, 4, 5);
-        assert_eq!(
-            (method.as_str(), path.as_str(), body),
-            ("GET", "/", &b""[..])
-        );
+    fn sign_v2(secret: &str, ts: i64, body: &[u8]) -> String {
+        let mut msg = format!("{ts}.").into_bytes();
+        msg.extend_from_slice(body);
+        sign(secret, &msg)
+    }
+
+    fn make_adapter(mut config: WebhookConfig) -> (tempfile::TempDir, WebhookAdapter) {
+        let dir = tempfile::tempdir().unwrap();
+        config.replay_store_path = Some(dir.path().join("replay.sqlite3"));
+        (dir, WebhookAdapter::new(config).with_clock(test_clock()))
     }
 
     #[test]
-    fn request_parts_keeps_the_body_start_of_the_first_read() {
-        // The first read ended before the blank line, so the body starts where it ended.
-        let first = b"POST /webhook HTTP/1.1\r\nContent-Length: 3";
-        let header_end = find_header_end(first).unwrap_or(first.len());
-        let body_start = (header_end + 4).min(first.len());
-        let buf = [&first[..], b"abc"].concat();
-        let (_, _, body) = request_parts(&buf, header_end, body_start, 3);
-        assert_eq!(body, b"abc");
-    }
-
-    #[test]
-    fn content_length_defaults_to_the_bytes_after_the_headers() {
-        let buf = b"POST /webhook HTTP/1.1\r\nX: y\r\n\r\nabc";
-        let header_end = find_header_end(buf).unwrap();
-        assert_eq!(
-            content_length(&parse_headers(&buf[..header_end]), buf.len(), header_end),
-            3
-        );
-    }
-
-    #[test]
-    fn verify_signature_accepts_prefixed_sha256_digest() {
-        let secret = "s3cr3t";
-        let body = br#"{"chat_id":"c1","text":"hello"}"#;
-        let sig = format!("sha256={}", sign(secret, body));
-        assert!(WebhookAdapter::verify_hmac_signature(secret, body, &sig));
-    }
-
-    #[test]
-    fn verify_signature_accepts_raw_hex_digest() {
-        let secret = "s3cr3t";
-        let body = br#"{"chat_id":"c1","text":"hello"}"#;
-        let sig = sign(secret, body);
-        assert!(WebhookAdapter::verify_hmac_signature(secret, body, &sig));
-    }
-
-    #[test]
-    fn verify_signature_rejects_malformed_signature() {
-        let secret = "s3cr3t";
-        let body = br#"{"chat_id":"c1","text":"hello"}"#;
-        assert!(!WebhookAdapter::verify_hmac_signature(
-            secret,
-            body,
-            "sha256=xyz"
-        ));
-        assert!(!WebhookAdapter::verify_hmac_signature(secret, body, ""));
-    }
-
-    #[test]
-    fn verify_signature_rejects_tampered_payload() {
-        let secret = "s3cr3t";
-        let body = br#"{"chat_id":"c1","text":"hello"}"#;
-        let sig = format!("sha256={}", sign(secret, body));
-        let tampered = br#"{"chat_id":"c1","text":"bye"}"#;
-        assert!(!WebhookAdapter::verify_hmac_signature(
-            secret, tampered, &sig
-        ));
-    }
-
-    #[test]
-    fn insecure_no_auth_is_refused_for_public_bind_adapter() {
-        let config = WebhookConfig {
-            port: 9000,
-            host: "0.0.0.0".to_string(),
-            path: "/webhook".to_string(),
-            secret: INSECURE_NO_AUTH.to_string(),
-            rate_limit: default_webhook_rate_limit(),
-            max_body_bytes: default_webhook_max_body_bytes(),
-            routes: BTreeMap::new(),
+    fn replay_fixture_removes_the_database_after_the_adapter_closes() {
+        let path = {
+            let (_dir, adapter) =
+                make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+            let path = adapter.config.replay_store_path.clone().unwrap();
+            assert!(path.is_file());
+            path
         };
-        let err = validate(&config).unwrap_err();
-        assert!(err.to_string().contains("INSECURE_NO_AUTH"));
-        assert!(err.to_string().contains("non-loopback"));
+        assert!(!path.parent().unwrap().exists());
     }
 
     #[test]
-    fn insecure_no_auth_allowed_for_loopback_bind() {
-        let config = WebhookConfig {
+    fn strict_header_parser_validates_request_line_and_content_length() {
+        let buf = b"POST /webhook HTTP/1.1\r\nContent-Length: 7\r\n\r\n{\"a\":1}";
+        let header_end = find_header_end(buf).unwrap();
+        let (method, path, headers) = ParsedHeaders::parse_strict(&buf[..header_end]).unwrap();
+        assert_eq!((method.as_str(), path.as_str()), ("POST", "/webhook"));
+        assert_eq!(headers.strict_content_length().unwrap(), Some(7));
+
+        let get_buf = b"GET /webhook/outbound HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let get_end = find_header_end(get_buf).unwrap();
+        let (_, _, get_headers) = ParsedHeaders::parse_strict(&get_buf[..get_end]).unwrap();
+        assert_eq!(get_headers.strict_content_length().unwrap(), None);
+    }
+
+    #[test]
+    fn insecure_no_auth_and_missing_replay_store_are_refused_on_all_binds() {
+        for host in ["0.0.0.0", "127.0.0.1", "localhost", "::1"] {
+            let config = WebhookConfig {
+                port: 9000,
+                host: host.to_string(),
+                path: "/webhook".to_string(),
+                secret: "INSECURE_NO_AUTH".to_string(),
+                signature_scheme: WebhookSignatureScheme::Generic,
+                profile: "default".to_string(),
+                replay_store_path: None,
+                invalid_config_error: None,
+                rate_limit: default_webhook_rate_limit(),
+                max_body_bytes: default_webhook_max_body_bytes(),
+                routes: BTreeMap::new(),
+            };
+            let (_dir, adapter) = make_adapter(config);
+            let err = WebhookAdapter::validate_auth_safety(&adapter.config, &adapter.replay_store)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("INSECURE_NO_AUTH"),
+                "{host}: {err}"
+            );
+        }
+
+        let no_store = WebhookAdapter::new(WebhookConfig {
             port: 9000,
             host: "127.0.0.1".to_string(),
             path: "/webhook".to_string(),
-            secret: INSECURE_NO_AUTH.to_string(),
+            secret: "good-secret".to_string(),
+            signature_scheme: WebhookSignatureScheme::Generic,
+            profile: "default".to_string(),
+            replay_store_path: None,
+            invalid_config_error: None,
             rate_limit: default_webhook_rate_limit(),
             max_body_bytes: default_webhook_max_body_bytes(),
             routes: BTreeMap::new(),
-        };
-        validate(&config).unwrap();
+        });
+        let err = WebhookAdapter::validate_auth_safety(&no_store.config, &no_store.replay_store)
+            .unwrap_err();
+        assert!(err.to_string().contains("replay_store_path"), "{err}");
     }
 
-    /// The documented loopback hosts start, not only `127.0.0.1`.
+    /// The documented loopback hosts start with a real secret and durable replay store.
     #[tokio::test]
     async fn loopback_host_names_start() {
         for host in ["127.0.0.1", "localhost", "::1"] {
-            let adapter = WebhookAdapter::new(WebhookConfig {
+            let (dir, adapter) = make_adapter(WebhookConfig {
                 host: host.into(),
                 port: 0,
                 path: "/webhook".into(),
-                secret: INSECURE_NO_AUTH.into(),
+                secret: "loopback-secret".into(),
+                signature_scheme: WebhookSignatureScheme::Generic,
+                profile: "default".into(),
+                replay_store_path: None,
+                invalid_config_error: None,
                 rate_limit: default_webhook_rate_limit(),
                 max_body_bytes: default_webhook_max_body_bytes(),
                 routes: BTreeMap::new(),
@@ -1149,13 +1279,24 @@ mod tests {
                 .await
                 .unwrap_or_else(|e| panic!("{host}: {e}"));
             adapter.stop().await.unwrap();
+            // stop signals the detached listener. Windows needs its SQLite handle closed.
+            let store = Arc::downgrade(adapter.replay_store.as_ref().unwrap());
+            drop(adapter);
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while store.strong_count() != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the stopped listener releases its replay store");
+            dir.close().expect("remove the closed replay database");
         }
     }
 
     #[tokio::test]
     async fn malformed_bind_host_leaves_adapter_stopped() {
         let config = config_with_route_secret("127.0.0.1\0", "fixture-route-secret");
-        let adapter = WebhookAdapter::new(config);
+        let (_dir, adapter) = make_adapter(config);
         let error = adapter.start().await.unwrap_err();
         assert!(matches!(
             error,
@@ -1181,7 +1322,7 @@ mod tests {
             r#"{"chat_id":"fixture-chat","text":"A fixture note","user_id":"fixture-sender"}"#,
             "",
         );
-        let adapter = WebhookAdapter::new(config);
+        let (_dir, adapter) = make_adapter(config);
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         adapter.set_inbound_sender(tx).await;
         let task = adapter
@@ -1222,88 +1363,6 @@ mod tests {
         );
     }
 
-    /// An INSECURE_NO_AUTH bind starts exactly when every address its host resolves to here
-    /// is loopback: the host name alone decides nothing, since `localhost` can resolve
-    /// anywhere (a hosts file, a resolver that forwards the name).
-    #[tokio::test]
-    async fn insecure_no_auth_start_follows_the_resolved_addresses() {
-        for host in ["localhost", "127.0.0.1", "::1"] {
-            let all_loopback = match tokio::net::lookup_host((host, 0)).await {
-                Ok(addrs) => {
-                    let addrs: Vec<SocketAddr> = addrs.collect();
-                    !addrs.is_empty() && addrs.iter().all(|a| a.ip().to_canonical().is_loopback())
-                }
-                Err(_) => false,
-            };
-            let adapter = WebhookAdapter::new(WebhookConfig {
-                host: host.into(),
-                port: 0,
-                path: "/webhook".into(),
-                secret: INSECURE_NO_AUTH.into(),
-                rate_limit: default_webhook_rate_limit(),
-                max_body_bytes: default_webhook_max_body_bytes(),
-                routes: BTreeMap::new(),
-            });
-            let started = adapter.start().await;
-            if started.is_ok() {
-                adapter.stop().await.unwrap();
-            }
-            assert_eq!(started.is_ok(), all_loopback, "{host}: {started:?}");
-        }
-    }
-
-    /// `validate_auth_safety` on the addresses `config.host` resolves to, as `start` does.
-    fn validate(config: &WebhookConfig) -> Result<(), GatewayError> {
-        use std::net::ToSocketAddrs;
-        let addrs: Vec<SocketAddr> = (config.host.as_str(), config.port)
-            .to_socket_addrs()
-            .expect("test hosts resolve")
-            .collect();
-        WebhookAdapter::validate_auth_safety(config, &addrs)
-    }
-
-    /// INSECURE_NO_AUTH, global or on a route, is judged on the resolved addresses: a
-    /// `localhost` that resolves off loopback is refused, as is one routable address among
-    /// loopback ones; loopback in any form starts. Real secrets start on any address.
-    #[test]
-    fn insecure_no_auth_needs_every_resolved_address_on_loopback() {
-        let addrs = |list: &[&str]| -> Vec<SocketAddr> {
-            list.iter()
-                .map(|a| a.parse().expect("socket address"))
-                .collect()
-        };
-        let mut global = config_with_route_secret("localhost", "route-secret");
-        global.secret = INSECURE_NO_AUTH.into();
-        let route = config_with_route_secret("localhost", INSECURE_NO_AUTH);
-        for config in [&global, &route] {
-            for refused in [
-                &["192.168.4.52:9000"][..],
-                &["127.0.0.1:9000", "10.0.0.1:9000"],
-                &["[::1]:9000", "[2001:db8::1]:9000"],
-                &["0.0.0.0:9000"],
-                &[],
-            ] {
-                let err = WebhookAdapter::validate_auth_safety(config, &addrs(refused))
-                    .expect_err("refused");
-                assert!(
-                    err.to_string().contains("non-loopback"),
-                    "{refused:?}: {err}"
-                );
-            }
-            for allowed in [
-                &["127.0.0.1:9000"][..],
-                &["127.0.0.2:9000"],
-                &["[::1]:9000", "127.0.0.1:9000"],
-                &["[::ffff:127.0.0.1]:9000"],
-            ] {
-                WebhookAdapter::validate_auth_safety(config, &addrs(allowed))
-                    .unwrap_or_else(|e| panic!("{allowed:?}: {e}"));
-            }
-        }
-        let secured = config_with_route_secret("localhost", "route-secret");
-        WebhookAdapter::validate_auth_safety(&secured, &addrs(&["192.168.4.52:9000"])).unwrap();
-    }
-
     fn config_with_route_secret(host: &str, route_secret: &str) -> WebhookConfig {
         let mut routes = BTreeMap::new();
         routes.insert(
@@ -1318,44 +1377,49 @@ mod tests {
             port: 9000,
             path: "/webhook".into(),
             secret: "global-secret".into(),
+            signature_scheme: WebhookSignatureScheme::Generic,
+            profile: "default".into(),
+            replay_store_path: None,
+            invalid_config_error: None,
             rate_limit: default_webhook_rate_limit(),
             max_body_bytes: default_webhook_max_body_bytes(),
             routes,
         }
     }
 
-    /// A route's own INSECURE_NO_AUTH secret is refused on a public bind, as the global one is.
     #[test]
-    fn route_insecure_no_auth_is_refused_for_public_bind() {
-        for secret in [INSECURE_NO_AUTH, " INSECURE_NO_AUTH "] {
-            let config = config_with_route_secret("0.0.0.0", secret);
-            let err = validate(&config).unwrap_err();
-            assert!(err.to_string().contains("'open'"), "{err}");
-            assert!(err.to_string().contains("non-loopback"), "{err}");
-        }
-        let loopback = config_with_route_secret("127.0.0.1", INSECURE_NO_AUTH);
-        validate(&loopback).unwrap();
-    }
-
-    /// A blank secret, or a Svix `whsec_` secret encoding a blank key, is an HMAC key anyone
-    /// knows, so it is refused on every bind. HMAC pads a short key with zero bytes, so an
-    /// all-NUL key signs as the empty key does.
-    #[test]
-    fn blank_secret_is_refused() {
+    fn blank_and_retired_secrets_are_refused() {
         assert_eq!(sign("\0", b"{}"), sign("", b"{}"));
         for host in ["0.0.0.0", "127.0.0.1"] {
-            for secret in ["", "  ", "\0", "whsec_", "whsec_ICAg", "whsec_AA=="] {
-                let route = config_with_route_secret(host, secret);
-                let err = validate(&route).unwrap_err();
+            for secret in [
+                "",
+                "  ",
+                "\0",
+                "whsec_",
+                "whsec_ICAg",
+                "whsec_AA==",
+                "INSECURE_NO_AUTH",
+                " INSECURE_NO_AUTH ",
+            ] {
+                let (_route_dir, route) = make_adapter(config_with_route_secret(host, secret));
+                let err = WebhookAdapter::validate_auth_safety(&route.config, &route.replay_store)
+                    .unwrap_err();
                 assert!(err.to_string().contains("'open'"), "{err}");
 
-                let mut global = config_with_route_secret(host, "route-secret");
-                global.secret = secret.into();
-                assert!(validate(&global).is_err());
+                let mut global_cfg = config_with_route_secret(host, "route-secret");
+                global_cfg.secret = secret.into();
+                let (_global_dir, global) = make_adapter(global_cfg);
+                assert!(
+                    WebhookAdapter::validate_auth_safety(&global.config, &global.replay_store)
+                        .is_err()
+                );
             }
         }
-        let svix = config_with_route_secret("0.0.0.0", "whsec_YWdlbnRtYWlsLXNlY3JldA==");
-        validate(&svix).unwrap();
+        let (_svix_dir, svix) = make_adapter(config_with_route_secret(
+            "0.0.0.0",
+            "whsec_YWdlbnRtYWlsLXNlY3JldA==",
+        ));
+        WebhookAdapter::validate_auth_safety(&svix.config, &svix.replay_store).unwrap();
     }
 
     /// Secrets that only look like a blank Svix key start, and sign with their own bytes.
@@ -1364,77 +1428,32 @@ mod tests {
         let lookalikes = [" whsec_", "whsec_!!"];
         for host in ["0.0.0.0", "127.0.0.1"] {
             for secret in lookalikes {
-                let route = config_with_route_secret(host, secret);
-                validate(&route).unwrap();
-                let mut global = config_with_route_secret(host, "route-secret");
-                global.secret = secret.into();
-                validate(&global).unwrap();
+                let (_route_dir, route) = make_adapter(config_with_route_secret(host, secret));
+                WebhookAdapter::validate_auth_safety(&route.config, &route.replay_store).unwrap();
+                let mut global_cfg = config_with_route_secret(host, "route-secret");
+                global_cfg.secret = secret.into();
+                let (_global_dir, global) = make_adapter(global_cfg);
+                WebhookAdapter::validate_auth_safety(&global.config, &global.replay_store).unwrap();
             }
         }
         for lookalike in lookalikes {
-            let signature = sign(lookalike, b"{}");
-            let headers = HashMap::from([("x-webhook-signature".to_string(), signature)]);
+            let signature = sign_v2(lookalike, TEST_NOW, b"{}");
+            let raw = format!(
+                "POST /webhook HTTP/1.1\r\nX-Webhook-Timestamp: {TEST_NOW}\r\nX-Webhook-Signature-V2: {signature}"
+            );
+            let (_, _, headers) = ParsedHeaders::parse_strict(raw.as_bytes()).unwrap();
             assert!(
-                WebhookAdapter::validate_signature(&headers, b"{}", lookalike),
+                verify_pinned_auth(
+                    WebhookSignatureScheme::Generic,
+                    &headers,
+                    b"{}",
+                    lookalike,
+                    TEST_NOW
+                )
+                .is_some(),
                 "{lookalike}"
             );
         }
-    }
-
-    #[test]
-    fn insecure_no_auth_signature_bypass_is_explicit_sentinel_only() {
-        assert!(WebhookAdapter::verify_hmac_signature(
-            INSECURE_NO_AUTH,
-            br#"{"ok":true}"#,
-            ""
-        ));
-        assert!(!WebhookAdapter::verify_hmac_signature(
-            "INSECURE_NO_AUTH ",
-            br#"{"ok":true}"#,
-            "bad"
-        ));
-    }
-
-    #[test]
-    fn validate_signature_accepts_github_gitlab_generic_and_svix_shapes() {
-        let body = br#"{"event_type":"message.received"}"#;
-        let secret = "webhook-secret";
-        let mut headers = HashMap::new();
-        headers.insert(
-            "x-hub-signature-256".into(),
-            format!("sha256={}", sign(secret, body)),
-        );
-        assert!(WebhookAdapter::validate_signature(&headers, body, secret));
-
-        headers.clear();
-        headers.insert("x-gitlab-token".into(), secret.into());
-        assert!(WebhookAdapter::validate_signature(&headers, body, secret));
-
-        headers.clear();
-        headers.insert("x-webhook-signature".into(), sign(secret, body));
-        assert!(WebhookAdapter::validate_signature(&headers, body, secret));
-
-        let svix_secret = format!(
-            "whsec_{}",
-            base64::engine::general_purpose::STANDARD.encode(b"agentmail-secret")
-        );
-        let msg_id = "msg_123";
-        let timestamp = "1710000000";
-        type HmacSha256 = Hmac<Sha256>;
-        let mut mac =
-            HmacSha256::new_from_slice(b"agentmail-secret").expect("hmac key should be valid");
-        mac.update(format!("{msg_id}.{timestamp}.").as_bytes());
-        mac.update(body);
-        let sig = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
-        headers.clear();
-        headers.insert("svix-id".into(), msg_id.into());
-        headers.insert("svix-timestamp".into(), timestamp.into());
-        headers.insert("svix-signature".into(), format!("v1,{sig}"));
-        assert!(WebhookAdapter::validate_signature(
-            &headers,
-            body,
-            &svix_secret
-        ));
     }
 
     #[test]
@@ -1486,18 +1505,20 @@ mod tests {
             port: 0,
             path: "/webhook".into(),
             secret: "global-secret".into(),
+            signature_scheme: WebhookSignatureScheme::Generic,
+            profile: "default".into(),
+            replay_store_path: None,
+            invalid_config_error: None,
             rate_limit: 30,
             max_body_bytes: default_webhook_max_body_bytes(),
             routes,
         };
         let body = br#"{"pull_request":{"title":"Rust parity"},"chat_id":"chat-1"}"#;
-        let mut headers = HashMap::new();
-        headers.insert("x-github-event".into(), "pull_request".into());
-        headers.insert("x-github-delivery".into(), "delivery-1".into());
-        headers.insert(
-            "x-hub-signature-256".into(),
-            format!("sha256={}", sign("route-secret", body)),
+        let raw_headers = format!(
+            "POST /webhook/github HTTP/1.1\r\nX-GitHub-Event: pull_request\r\nX-GitHub-Delivery: delivery-1\r\nX-Hub-Signature-256: sha256={}",
+            sign("route-secret", body)
         );
+        let (_, _, headers) = ParsedHeaders::parse_strict(raw_headers.as_bytes()).unwrap();
 
         let payload: serde_json::Value = serde_json::from_slice(body).unwrap();
         assert_eq!(
@@ -1541,15 +1562,20 @@ mod tests {
             .unwrap();
         let (server, _) = listener.accept().await.unwrap();
         let (_read, mut writer) = server.into_split();
+        let dir = tempfile::tempdir().unwrap();
         let ctx = RoutePayloadContext {
             config,
             outbound_queue: Arc::new(RwLock::new(VecDeque::new())),
             inbound_tx: Arc::new(RwLock::new(None)),
             seen_deliveries: Arc::new(RwLock::new(HashMap::new())),
             rate_windows: Arc::new(RwLock::new(HashMap::new())),
+            replay_store: WebhookReplayStore::open(dir.path().join("replay.sqlite3")).map(Arc::new),
+            clock: test_clock(),
         };
-        let mut headers = HashMap::new();
-        headers.insert("x-hub-signature-256".into(), signature.into());
+        let raw = format!(
+            "POST /webhook/{route_name} HTTP/1.1\r\nX-Webhook-Timestamp: {TEST_NOW}\r\nX-Webhook-Signature-V2: {signature}"
+        );
+        let (_, _, headers) = ParsedHeaders::parse_strict(raw.as_bytes()).unwrap();
         handle_route_payload(&mut writer, route_name, &headers, b"{}", ctx)
             .await
             .unwrap();
@@ -1560,8 +1586,7 @@ mod tests {
     }
 
     /// A bad signature on a configured route gets the reply an unknown route gets, so route
-    /// names cannot be found by probing (upstream's webhook signature fix). Routes configured
-    /// with INSECURE_NO_AUTH take any request by design and are outside this property.
+    /// names cannot be found by probing.
     #[tokio::test]
     async fn a_bad_signature_reads_as_an_unknown_route() {
         let mut routes = BTreeMap::new();
@@ -1579,20 +1604,24 @@ mod tests {
             port: 0,
             path: "/webhook".into(),
             secret: "global-secret".into(),
+            signature_scheme: WebhookSignatureScheme::Generic,
+            profile: "default".into(),
+            replay_store_path: None,
+            invalid_config_error: None,
             rate_limit: 30,
             max_body_bytes: default_webhook_max_body_bytes(),
             routes,
         };
-        let bad = "sha256=00";
+        let bad = "00";
         let unknown = route_reply(&config, "no-such-route", bad).await;
         assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
         for route in ["deploys", "alerts"] {
             assert_eq!(route_reply(&config, route, bad).await, unknown, "{route}");
         }
 
-        // A valid signature still gets past the check.
+        // A valid V2 signature still gets past the check.
         for (route, secret) in [("deploys", "route-secret"), ("alerts", "global-secret")] {
-            let signature = format!("sha256={}", sign(secret, b"{}"));
+            let signature = sign_v2(secret, TEST_NOW, b"{}");
             let reply = route_reply(&config, route, &signature).await;
             assert!(reply.starts_with("HTTP/1.1 2"), "{route}: {reply}");
         }
@@ -1616,6 +1645,8 @@ mod tests {
             adapter.inbound_tx.clone(),
             adapter.seen_deliveries.clone(),
             adapter.rate_windows.clone(),
+            adapter.replay_store.clone(),
+            adapter.clock.clone(),
         )
         .await
         .unwrap();
@@ -1624,18 +1655,22 @@ mod tests {
         reply
     }
 
-    fn signed_post(path: &str, secret: &str, body: &str, headers: &str) -> String {
+    fn signed_post_at(path: &str, secret: &str, ts: i64, body: &str, headers: &str) -> String {
         format!(
-            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nX-Webhook-Signature: {}\r\n{headers}\r\n{body}",
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {ts}\r\nX-Webhook-Signature-V2: {}\r\n{headers}\r\n{body}",
             body.len(),
-            sign(secret, body.as_bytes()),
+            sign_v2(secret, ts, body.as_bytes()),
         )
+    }
+
+    fn signed_post(path: &str, secret: &str, body: &str, headers: &str) -> String {
+        signed_post_at(path, secret, TEST_NOW, body, headers)
     }
 
     #[tokio::test]
     async fn empty_connection_and_unknown_path_do_not_queue_messages() {
         let config = config_with_route_secret("127.0.0.1", "route-fixture");
-        let adapter = WebhookAdapter::new(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(1);
         adapter.set_inbound_sender(sender).await;
 
@@ -1653,11 +1688,42 @@ mod tests {
         assert!(adapter.drain_outbound().await.is_empty());
     }
 
+    /// `gateway.multiplex_profiles` adds no `/p/<profile>/` prefix yet: with multiplexing off,
+    /// a validly signed request under `/p/`, `/p/default/` included, is an unknown path.
+    #[tokio::test]
+    async fn profile_prefix_paths_are_not_found_without_multiplexing() {
+        let config = config_with_route_secret("127.0.0.1", "route-fixture");
+        let (_dir, adapter) = make_adapter(config);
+        let (sender, mut received) = tokio::sync::mpsc::channel(1);
+        adapter.set_inbound_sender(sender).await;
+        let body = r#"{"chat_id":"fixture-chat","text":"hello"}"#;
+        for (idx, (path, secret)) in [
+            ("/p/default/webhook", "global-secret"),
+            ("/p/default/webhooks/open", "route-fixture"),
+            ("/p/default/webhook/open", "route-fixture"),
+            ("/p/work/webhooks/open", "route-fixture"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request = signed_post_at(path, secret, TEST_NOW + idx as i64, body, "");
+            let reply = request_reply(&adapter, &request).await;
+            assert!(reply.starts_with("HTTP/1.1 404 "), "{path}: {reply}");
+        }
+        let poll = "GET /p/default/webhook/outbound HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let reply = request_reply(&adapter, poll).await;
+        assert!(reply.starts_with("HTTP/1.1 404 "), "{reply}");
+        assert!(matches!(
+            received.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
     #[tokio::test]
     async fn signed_simple_requests_forward_only_valid_payloads_within_the_body_limit() {
         let mut config = config_with_route_secret("127.0.0.1", "route-secret");
         config.max_body_bytes = 128;
-        let adapter = WebhookAdapter::new(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(8);
         adapter.set_inbound_sender(sender).await;
         let body = r#"{"chat_id":"fixture-chat","user_id":"fixture-user","text":"hello","metadata":{"count":2}}"#;
@@ -1666,14 +1732,8 @@ mod tests {
             "text": "x".repeat(128)
         })
         .to_string();
-        for (path, request_body, signing_secret, status, expected_body) in [
-            (
-                "/webhook",
-                body,
-                "route-secret",
-                403,
-                r#"{"error":"bad signature"}"#,
-            ),
+        for (idx, (path, request_body, signing_secret, status, expected_body)) in [
+            ("/webhook", body, "route-secret", 404, ""),
             ("/webhook", "{}", "global-secret", 400, "invalid payload"),
             (
                 "/webhook",
@@ -1684,8 +1744,17 @@ mod tests {
             ),
             ("/other", body, "global-secret", 404, ""),
             ("/webhook", body, "global-secret", 200, r#"{"status":"ok"}"#),
-        ] {
-            let request = signed_post(path, signing_secret, request_body, "");
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let request = signed_post_at(
+                path,
+                signing_secret,
+                TEST_NOW + idx as i64,
+                request_body,
+                "",
+            );
             let reply = request_reply(&adapter, &request).await;
             assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{reply}");
             let (_, response_body) = reply.split_once("\r\n\r\n").expect("HTTP response body");
@@ -1724,7 +1793,7 @@ mod tests {
         assert_eq!(config.max_body_bytes, 1_048_576);
         assert!(config.routes.is_empty());
 
-        let adapter = WebhookAdapter::new(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(1);
         adapter.set_inbound_sender(sender).await;
         let text = "Survey complete.\n".repeat(1024);
@@ -1748,7 +1817,7 @@ mod tests {
         route.user_id = Some("{actor}".into());
         route.idempotency_header = Some("X-Fixture-Id".into());
         route.rate_limit = Some(1);
-        let adapter = WebhookAdapter::new(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(8);
         adapter.set_inbound_sender(sender).await;
 
@@ -1764,14 +1833,23 @@ mod tests {
 
         let body =
             r#"{"event":"created","ticket":{"id":41,"label":"fixtures"},"actor":"reviewer"}"#;
-        for (event, delivery_id, status, response_body) in [
+        for (idx, (event, delivery_id, status, response_body)) in [
             ("updated", "event-1", 202, r#"{"status":"ignored"}"#),
             ("CREATED", "event-1", 202, r#"{"status":"accepted"}"#),
             ("CREATED", "event-1", 202, r#"{"status":"duplicate"}"#),
             ("CREATED", "event-2", 429, r#"{"error":"rate limit"}"#),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let headers = format!("X-Webhook-Event: {event}\r\nX-Fixture-Id: {delivery_id}\r\n");
-            let request = signed_post("/webhook/open", "route-secret", body, &headers);
+            let request = signed_post_at(
+                "/webhook/open",
+                "route-secret",
+                TEST_NOW + 1 + idx as i64,
+                body,
+                &headers,
+            );
             let reply = request_reply(&adapter, &request).await;
             assert!(reply.starts_with(&format!("HTTP/1.1 {status} ")), "{reply}");
             assert_eq!(
@@ -1779,6 +1857,17 @@ mod tests {
                 response_body
             );
         }
+        // Replaying the exact same signed V2 request (same timestamp & body) returns 404.
+        let replay = signed_post_at(
+            "/webhook/open",
+            "route-secret",
+            TEST_NOW + 2,
+            body,
+            "X-Webhook-Event: CREATED\r\nX-Fixture-Id: event-1\r\n",
+        );
+        let replay_reply = request_reply(&adapter, &replay).await;
+        assert!(replay_reply.starts_with("HTTP/1.1 404 "), "{replay_reply}");
+
         let payload = received.try_recv().expect("accepted event");
         assert_eq!(payload.chat_id, "41");
         assert_eq!(payload.user_id.as_deref(), Some("reviewer"));
@@ -1805,7 +1894,7 @@ mod tests {
         route.event_types = vec!["checked_in".into()];
         route.prompt = Some("{event_type} on {route_name}".into());
         route.rate_limit = Some(0);
-        let adapter = WebhookAdapter::new(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(1);
         adapter.set_inbound_sender(sender).await;
 
@@ -1826,22 +1915,29 @@ mod tests {
     async fn outbound_poll_needs_the_global_secret() {
         for host in ["0.0.0.0", "127.0.0.1"] {
             let config = config_with_route_secret(host, "route-secret");
-            let adapter = WebhookAdapter::new(config);
+            let (_dir, adapter) = make_adapter(config);
             adapter.send_message("chat-1", "reply", None).await.unwrap();
             for headers in [
                 String::new(),
-                "X-Webhook-Signature: 00\r\n".to_string(),
-                format!("X-Webhook-Signature: {}\r\n", sign("route-secret", b"")),
+                format!("X-Webhook-Timestamp: {TEST_NOW}\r\nX-Webhook-Signature-V2: 00\r\n"),
+                format!("X-Webhook-Signature: {}\r\n", sign("global-secret", b"")),
+                format!(
+                    "X-Webhook-Timestamp: {TEST_NOW}\r\nX-Webhook-Signature-V2: {}\r\n",
+                    sign_v2("route-secret", TEST_NOW, b"")
+                ),
             ] {
                 let reply = request_reply(&adapter, &poll(&headers)).await;
                 assert!(
-                    reply.starts_with("HTTP/1.1 403"),
+                    reply.starts_with("HTTP/1.1 404"),
                     "{host} {headers}: {reply}"
                 );
                 assert_eq!(adapter.outbound_queue.read().await.len(), 1);
             }
 
-            let signed = format!("X-Webhook-Signature: {}\r\n", sign("global-secret", b""));
+            let signed = format!(
+                "X-Webhook-Timestamp: {TEST_NOW}\r\nX-Webhook-Signature-V2: {}\r\n",
+                sign_v2("global-secret", TEST_NOW, b"")
+            );
             let reply = request_reply(&adapter, &poll(&signed)).await;
             assert!(reply.starts_with("HTTP/1.1 200"), "{host}: {reply}");
             assert!(reply.contains(r#""text":"reply""#), "{host}: {reply}");
@@ -1849,18 +1945,45 @@ mod tests {
         }
     }
 
-    /// A loopback test bind on the INSECURE_NO_AUTH global secret polls without a signature.
     #[tokio::test]
-    async fn outbound_poll_on_a_loopback_sentinel_bind_needs_no_signature() {
+    async fn outbound_poll_supports_repeated_polls_when_inbound_scheme_is_non_timestamped() {
         let mut config = config_with_route_secret("127.0.0.1", "route-secret");
-        config.secret = INSECURE_NO_AUTH.into();
-        validate(&config).unwrap();
-        let adapter = WebhookAdapter::new(config);
-        adapter.send_message("chat-1", "reply", None).await.unwrap();
-        let reply = request_reply(&adapter, &poll("")).await;
-        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
-        assert!(reply.contains(r#""text":"reply""#), "{reply}");
-        assert!(adapter.drain_outbound().await.is_empty());
+        config.signature_scheme = WebhookSignatureScheme::Github;
+        let (_dir, adapter) = make_adapter(config);
+        adapter.send_message("chat-1", "m1", None).await.unwrap();
+
+        // Properly formatted inbound GitHub signature header is rejected on the Hermes-owned outbound endpoint.
+        let github_poll = format!(
+            "X-Hub-Signature-256: sha256={}\r\n",
+            sign("global-secret", b"")
+        );
+        assert!(request_reply(&adapter, &poll(&github_poll))
+            .await
+            .starts_with("HTTP/1.1 404"));
+
+        let poll1 = format!(
+            "X-Webhook-Timestamp: {TEST_NOW}\r\nX-Webhook-Signature-V2: {}\r\n",
+            sign_v2("global-secret", TEST_NOW, b"")
+        );
+        let reply1 = request_reply(&adapter, &poll(&poll1)).await;
+        assert!(reply1.starts_with("HTTP/1.1 200"), "{reply1}");
+        assert!(reply1.contains(r#""text":"m1""#), "{reply1}");
+
+        // Replaying poll1 is still rejected.
+        assert!(request_reply(&adapter, &poll(&poll1))
+            .await
+            .starts_with("HTTP/1.1 404"));
+
+        // A second poll with a fresh timestamp succeeds.
+        adapter.send_message("chat-1", "m2", None).await.unwrap();
+        let next_ts = TEST_NOW + 1;
+        let poll2 = format!(
+            "X-Webhook-Timestamp: {next_ts}\r\nX-Webhook-Signature-V2: {}\r\n",
+            sign_v2("global-secret", next_ts, b"")
+        );
+        let reply2 = request_reply(&adapter, &poll(&poll2)).await;
+        assert!(reply2.starts_with("HTTP/1.1 200"), "{reply2}");
+        assert!(reply2.contains(r#""text":"m2""#), "{reply2}");
     }
 
     #[tokio::test]
@@ -1892,7 +2015,7 @@ mod tests {
             route.deliver_extra.insert("chat_id".into(), extra.clone());
             config.routes.insert((*name).into(), route.clone());
         }
-        let adapter = WebhookAdapter::new(config);
+        let (_dir, adapter) = make_adapter(config);
         let (sender, mut received) = tokio::sync::mpsc::channel(4);
         adapter.set_inbound_sender(sender).await;
 
@@ -1933,7 +2056,7 @@ mod tests {
     #[tokio::test]
     async fn adapter_queues_edited_text_files_and_images_in_order() {
         let config = config_with_route_secret("127.0.0.1", "route-fixture");
-        let adapter = WebhookAdapter::new(config);
+        let (_dir, adapter) = make_adapter(config);
         adapter
             .edit_message("workshop", "first-message", "Schedule updated")
             .await
@@ -1981,5 +2104,171 @@ mod tests {
     fn image_marker_message_without_caption() {
         let marker = image_marker_message("https://cdn.example.com/a.png", Some("   "));
         assert_eq!(marker, "[image] https://cdn.example.com/a.png");
+    }
+
+    #[tokio::test]
+    async fn strict_framing_single_clock_and_zero_side_effects_on_rejection() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        let config = config_with_route_secret("127.0.0.1", "route-secret");
+        let ticks = Arc::new(AtomicI64::new(TEST_NOW));
+        let ticks_ref = Arc::clone(&ticks);
+        // Clock advances by 500s on every call; if admission sampled twice, verify & store would desync.
+        let (_dir, adapter) = make_adapter(config);
+        let adapter = adapter.with_clock(Arc::new(move || {
+            Some(ticks_ref.fetch_add(500, Ordering::SeqCst))
+        }));
+        let (sender, mut received) = tokio::sync::mpsc::channel(4);
+        adapter.set_inbound_sender(sender).await;
+
+        let bad_requests = [
+            "POST /webhook HTTP/1.1\r\nHost: localhost",
+            "POST /webhook HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "POST /webhook HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+            "POST /webhook HTTP/1.1\r\nContent-Length: 10\r\n\r\n{}",
+            "POST /webhook HTTP/1.1\r\nHost: localhost\r\n\r\n{}",
+        ];
+        for req in bad_requests {
+            let reply = request_reply(&adapter, req).await;
+            assert!(reply.starts_with("HTTP/1.1 400 "), "{req:?} -> {reply}");
+        }
+        assert!(matches!(
+            received.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+
+        // Valid request consumes exactly 1 clock tick (TEST_NOW -> TEST_NOW + 500).
+        let body = r#"{"chat_id":"c1","text":"hi"}"#;
+        let req = signed_post_at("/webhook", "global-secret", TEST_NOW, body, "");
+        let reply = request_reply(&adapter, &req).await;
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+        assert_eq!(ticks.load(Ordering::SeqCst), TEST_NOW + 500);
+        assert_eq!(received.try_recv().unwrap().text, "hi");
+
+        // Adapter with missing replay store fails closed with 404 and zero side effects.
+        let no_store_cfg = config_with_route_secret("127.0.0.1", "route-secret");
+        let no_store = WebhookAdapter::new(no_store_cfg).with_clock(test_clock());
+        let (s2, mut r2) = tokio::sync::mpsc::channel(2);
+        no_store.set_inbound_sender(s2).await;
+        let r = request_reply(&no_store, &req).await;
+        assert!(r.starts_with("HTTP/1.1 404 "), "{r}");
+        assert!(matches!(
+            r2.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+
+        // Duplicate metadata headers on a route return 400 rather than silently falling back.
+        let dup_ev = signed_post_at(
+            "/webhook/open",
+            "route-secret",
+            TEST_NOW + 1,
+            r#"{"event":"created"}"#,
+            "X-Webhook-Event: a\r\nX-Webhook-Event: b\r\n",
+        );
+        let (_dir, adapter) = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+        let dup_ev_reply = request_reply(&adapter, &dup_ev).await;
+        assert!(dup_ev_reply.starts_with("HTTP/1.1 400 "), "{dup_ev_reply}");
+
+        let dup_del = signed_post_at(
+            "/webhook/open",
+            "route-secret",
+            TEST_NOW + 2,
+            r#"{"event":"created"}"#,
+            "X-Webhook-Delivery: d1\r\nX-Webhook-Delivery: d2\r\n",
+        );
+        let (_dir, adapter) = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+        let dup_del_reply = request_reply(&adapter, &dup_del).await;
+        assert!(
+            dup_del_reply.starts_with("HTTP/1.1 400 "),
+            "{dup_del_reply}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fragmented_tcp_request_head_is_accumulated_and_admitted() {
+        use tokio::io::AsyncReadExt;
+
+        let (_dir, adapter) = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+        let (sender, mut received) = tokio::sync::mpsc::channel(2);
+        adapter.set_inbound_sender(sender).await;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (server, peer) = listener.accept().await.unwrap();
+
+        let body = r#"{"chat_id":"frag","text":"split-head"}"#;
+        let full = signed_post_at("/webhook", "global-secret", TEST_NOW, body, "");
+        let split = full.find("X-Webhook-Signature-V2").unwrap();
+        let part1 = full[..split].to_string();
+        let part2 = full[split..].to_string();
+
+        let server_task = tokio::spawn(handle_webhook_request(
+            server,
+            peer,
+            adapter.config.clone(),
+            adapter.outbound_queue.clone(),
+            adapter.inbound_tx.clone(),
+            adapter.seen_deliveries.clone(),
+            adapter.rate_windows.clone(),
+            adapter.replay_store.clone(),
+            adapter.clock.clone(),
+        ));
+
+        client.write_all(part1.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        client.write_all(part2.as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+
+        server_task.await.unwrap().unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+        assert_eq!(received.try_recv().unwrap().text, "split-head");
+    }
+
+    #[tokio::test]
+    async fn webhook_accessors_bind_error_delivery_id_and_reason_phrases() {
+        let (_dir, adapter) = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+        assert_eq!(adapter.config().host, "127.0.0.1");
+        assert_eq!(PlatformAdapter::platform_name(&adapter), "webhook");
+
+        // spawn_listener bind failure branch
+        let task = adapter
+            .spawn_listener(|_| async { Err(std::io::Error::other("simulated bind failure")) })
+            .await
+            .expect("spawn_listener");
+        task.await.expect("bind error task exits cleanly");
+
+        // handle_simple_payload with inbound_tx == None
+        let body = r#"{"chat_id":"c1","text":"no-sender"}"#;
+        let req = signed_post_at("/webhook", "global-secret", TEST_NOW, body, "");
+        let reply = request_reply(&adapter, &req).await;
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+
+        // delivery_id with custom idempotency_header
+        let (_, _, headers) =
+            ParsedHeaders::parse_strict(b"POST / HTTP/1.1\r\nX-Custom-Id: custom-99")
+                .expect("headers");
+        let route = WebhookRouteConfig {
+            idempotency_header: Some("X-Custom-Id".into()),
+            ..Default::default()
+        };
+        assert_eq!(delivery_id(&headers, &route).as_deref(), Some("custom-99"));
+
+        let (_, _, blank_headers) =
+            ParsedHeaders::parse_strict(b"POST / HTTP/1.1\r\nX-Custom-Id:   ")
+                .expect("blank headers");
+        assert_eq!(delivery_id(&blank_headers, &route), None);
+
+        // reason_phrase 403 and fallback arm
+        assert_eq!(reason_phrase(403), "Forbidden");
+        assert_eq!(reason_phrase(418), "OK");
+
+        // first_bind_addr empty slice + webhook connection/accept error loggers
+        assert!(first_bind_addr("empty.test", &[]).is_err());
+        let peer: SocketAddr = "127.0.0.1:9999".parse().unwrap();
+        log_webhook_connection_result(peer, Err(std::io::Error::other("conn boom").into()));
+        log_webhook_accept_error(&std::io::Error::other("accept boom"));
     }
 }

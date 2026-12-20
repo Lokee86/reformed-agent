@@ -77,16 +77,7 @@ impl App {
             Ok(())
         };
 
-        match (run_result, restore_result) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(run_err), Ok(())) => Err(run_err),
-            (Ok(()), Err(restore_err)) => Err(AgentError::Config(format!(
-                "MoA one-shot completed but failed to restore prior model `{restore_model}`: {restore_err}"
-            ))),
-            (Err(run_err), Err(restore_err)) => Err(AgentError::Config(format!(
-                "MoA one-shot failed: {run_err}; also failed to restore prior model `{restore_model}`: {restore_err}"
-            ))),
-        }
+        combine_moa_oneshot_results(run_result, restore_result, &restore_model)
     }
 
     pub fn queue_next_turn_system_note(&mut self, note: String) {
@@ -175,18 +166,14 @@ impl App {
             return Ok(());
         }
 
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| {
-                AgentError::Io(format!(
-                    "Failed to create composer draft dir {}: {}",
-                    parent.display(),
-                    err
-                ))
-            })?;
-        }
-        let raw = serde_json::to_string_pretty(store).map_err(|err| {
-            AgentError::Config(format!("Failed to serialize composer drafts: {err}"))
+        std::fs::create_dir_all(&self.state_root).map_err(|err| {
+            AgentError::Io(format!(
+                "Failed to create composer draft dir {}: {}",
+                self.state_root.display(),
+                err
+            ))
         })?;
+        let raw = serialize_composer_drafts(store)?;
         hermes_config::atomic_write_bytes(&path, raw.as_bytes()).map_err(|err| {
             AgentError::Io(format!(
                 "Failed to write composer drafts {}: {}",
@@ -263,5 +250,27 @@ impl App {
         persist_pet_settings(&normalized)?;
         self.pet_settings = normalized;
         Ok(())
+    }
+}
+
+fn serialize_composer_drafts(store: &impl serde::Serialize) -> Result<String, AgentError> {
+    serde_json::to_string_pretty(store)
+        .map_err(|err| AgentError::Config(format!("Failed to serialize composer drafts: {err}")))
+}
+
+fn combine_moa_oneshot_results(
+    run_result: Result<(), AgentError>,
+    restore_result: Result<(), AgentError>,
+    restore_model: &str,
+) -> Result<(), AgentError> {
+    match (run_result, restore_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(run_err), Ok(())) => Err(run_err),
+        (Ok(()), Err(restore_err)) => Err(AgentError::Config(format!(
+            "MoA one-shot completed but failed to restore prior model `{restore_model}`: {restore_err}"
+        ))),
+        (Err(run_err), Err(restore_err)) => Err(AgentError::Config(format!(
+            "MoA one-shot failed: {run_err}; also failed to restore prior model `{restore_model}`: {restore_err}"
+        ))),
     }
 }

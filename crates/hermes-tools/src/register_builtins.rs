@@ -503,12 +503,47 @@ pub fn register_builtin_tools_with_data_dir(
     );
 
     // -- Memory --------------------------------------------------------------
+    let memory_workspace = std::env::var("TERMINAL_CWD")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|p| {
+            crate::backends::memory_scope::WorkspaceBinding::bind(std::path::Path::new(&p)).ok()
+        });
+    let memory_workspace_id = memory_workspace
+        .as_ref()
+        .map(|binding| binding.workspace_id().to_owned());
+    let memory_session_id = std::env::var("HERMES_SESSION_ID")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("rt_{}", uuid::Uuid::new_v4().simple()));
+    let memory_turn_counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let memory_backend = Arc::new(crate::backends::memory::FileMemoryBackend::with_workspace(
+        hermes_config::hermes_home().join("memories"),
+        memory_workspace,
+    ));
+    let memory_context_provider: crate::tools::memory::MemoryContextProvider =
+        Arc::new(move || {
+            let turn_index =
+                memory_turn_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let recorded_at_unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            Some(crate::backends::memory_store::MemoryContext {
+                session_id: memory_session_id.clone(),
+                turn_index,
+                workspace_id: memory_workspace_id.clone(),
+                recorded_at_unix_ms,
+                source_excerpt: None,
+            })
+        });
     reg(
         registry,
         "memory",
-        Arc::new(crate::tools::memory::MemoryHandler::new(Arc::new(
-            crate::backends::memory::FileMemoryBackend::new(),
-        ))),
+        Arc::new(crate::tools::memory::MemoryHandler::with_context_provider(
+            memory_backend,
+            memory_context_provider,
+        )),
         "🧠",
         vec![],
     );
@@ -900,16 +935,10 @@ fn hermes_data_dir() -> PathBuf {
 pub(crate) mod tests {
     use super::*;
 
-    use crate::approval::TEST_ENV_LOCK;
+    use crate::test_env::lock_env;
     use async_trait::async_trait;
     use hermes_core::{AgentError, CommandOutput, Skill, SkillMeta};
     use serde_json::Value;
-
-    fn lock_env() -> std::sync::MutexGuard<'static, ()> {
-        TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
 
     struct EnvGuard {
         key: &'static str,
@@ -1458,15 +1487,32 @@ pub(crate) mod tests {
         let _global_env = hermes_config::managed_gateway::test_lock::lock();
         let _lock = lock_env();
         let home = tempfile::tempdir().expect("temp home");
+        // Other registries in this test process can read HERMES_HOME. Give the
+        // desktop its own unadvertised data directory, just as the gateway does.
+        let desktop = tempfile::tempdir().expect("desktop data");
+        let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
+        let _hermes_home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+        let names = registered_all_names_with_data_dir(desktop.path().to_path_buf(), false);
+
+        assert!(names.contains(&"terminal".to_string()));
+        assert!(!names.contains(&"session_search".to_string()));
+        assert!(!desktop.path().join("sessions.db").exists());
+    }
+
+    #[test]
+    fn builtin_registry_skips_session_search_when_db_path_is_a_directory() {
+        let _global_env = hermes_config::managed_gateway::test_lock::lock();
+        let _lock = lock_env();
+        let home = tempfile::tempdir().expect("temp home");
         let hermes_home = tempfile::tempdir().expect("temp hermes home");
         let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
         let _hermes_home =
             EnvGuard::set("HERMES_HOME", hermes_home.path().to_string_lossy().as_ref());
-        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf(), false);
+        std::fs::create_dir(hermes_home.path().join("sessions.db"))
+            .expect("create obstructing sessions.db dir");
+        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf(), true);
 
-        assert!(names.contains(&"terminal".to_string()));
         assert!(!names.contains(&"session_search".to_string()));
-        assert!(!hermes_home.path().join("sessions.db").exists());
     }
 
     /// The fork has no trainer or model behind RL training, so no tool may
@@ -1720,6 +1766,78 @@ pub(crate) mod tests {
         assert!(
             !names.contains(&"browser_close".to_string()),
             "Rust browser backend intentionally has no Python supervisor close tool"
+        );
+    }
+
+    #[tokio::test]
+    async fn configured_spotify_and_homeassistant_and_mock_backends_work() {
+        {
+            let _lock = lock_env();
+            let home = tempfile::tempdir().expect("temp home");
+            let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
+            let _sp = EnvGuard::set("HERMES_SPOTIFY_ACCESS_TOKEN", "test-spotify-token");
+            let _ha_url = EnvGuard::set("HASS_URL", "http://127.0.0.1:8123");
+            let _ha_tok = EnvGuard::set("HASS_TOKEN", "test-ha-token");
+            let names = registered_names();
+            assert!(names.iter().any(|n| n == "ha_list_entities"));
+        }
+
+        let term = MockTerminalBackend;
+        assert_eq!(
+            term.execute_command("echo", None, None, false, false)
+                .await
+                .unwrap()
+                .exit_code,
+            0
+        );
+        assert!(term.read_file("a", None, None).await.unwrap().is_empty());
+        term.write_file("a", "b").await.unwrap();
+        assert!(!term.file_exists("a").await.unwrap());
+        assert_eq!(term.list_processes().await.unwrap(), serde_json::json!([]));
+
+        let skills = MockSkillProvider;
+        assert_eq!(
+            skills
+                .create_skill("s", "c", Some("cat"))
+                .await
+                .unwrap()
+                .name,
+            "s"
+        );
+        assert!(skills.get_skill("s").await.unwrap().is_none());
+        assert!(skills.list_skills().await.unwrap().is_empty());
+        assert_eq!(skills.update_skill("s", "c2").await.unwrap().content, "c2");
+        skills.delete_skill("s").await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn builtin_memory_tool_exercises_runtime_context_provider() {
+        let home = tempfile::tempdir().expect("temp home");
+        let reg = ToolRegistry::new();
+        {
+            let _global_env = hermes_config::managed_gateway::test_lock::lock();
+            let _lock = lock_env();
+            let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
+            let _hermes_home = EnvGuard::remove("HERMES_HOME");
+            let _ultra_home = EnvGuard::remove("REFORMED_AGENT_HOME");
+            register_builtin_tools(
+                &reg,
+                Arc::new(MockTerminalBackend),
+                Arc::new(MockSkillProvider),
+            );
+        }
+        let out = reg.dispatch(
+            "memory",
+            serde_json::json!({
+                "action": "add",
+                "target": "memory",
+                "scope": "personal",
+                "content": "builtin runtime provenance note"
+            }),
+        );
+        assert!(
+            out.contains("entry_id") || out.contains("memory_id"),
+            "{out}"
         );
     }
 }

@@ -87,11 +87,11 @@ const RELOAD_RETRY_MAX_MS = 5 * 60_000
 
 type Revision = number | string
 
-/** The server revision a reload last confirmed, kept across sessions so a pending change survives
- * a session switch, and the revision whose reload was last refused. */
+/** A reload applies to the gateway. Only the requesting session needs to back off on refusal. */
 export interface ServerReloadState {
   applied?: Revision
-  refused?: { failures: number; retryAt: number; revision: Revision }
+  refused?: { failures: number; retryAt: number; revision: Revision; sid: string }
+  reloading?: boolean
 }
 
 const quietRpc = async <T extends Record<string, any> = Record<string, any>>(
@@ -178,13 +178,12 @@ export function watchDisplayConfig(
   let active = true
   let confirmedDisplay = false
   let loading = false
-  let reloading = false
 
   const reloadServers = async () => {
     const revision = wantedRevision
-    const refused = servers.refused?.revision === revision ? servers.refused : undefined
+    const refused = servers.refused?.sid === sid && servers.refused.revision === revision ? servers.refused : undefined
 
-    if (!active || reloading || revision === undefined || revision === servers.applied) {
+    if (!active || servers.reloading || revision === undefined || revision === servers.applied) {
       return
     }
 
@@ -192,29 +191,28 @@ export function watchDisplayConfig(
       return
     }
 
-    reloading = true
+    servers.reloading = true
 
     try {
       const reply = await quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true })
-
-      if (!active) {
-        return
-      }
 
       // A gateway without a server revision (stamped by file time) cannot confirm one, so any
       // reply settles the change, as it did before revisions.
       if (reply?.status === 'reloaded' || (reply && typeof revision === 'number')) {
         servers.applied = revision
         servers.refused = undefined
-        turnController.pushActivity('MCP reloaded after config change')
+
+        if (active) {
+          turnController.pushActivity('MCP reloaded after config change')
+        }
       } else {
         const failures = (refused?.failures ?? 0) + 1
         const wait = Math.min(RELOAD_RETRY_MS * 2 ** (failures - 1), RELOAD_RETRY_MAX_MS)
 
-        servers.refused = { failures, retryAt: Date.now() + wait, revision }
+        servers.refused = { failures, retryAt: Date.now() + wait, revision, sid }
       }
     } finally {
-      reloading = false
+      servers.reloading = false
     }
   }
 
@@ -274,17 +272,21 @@ export function watchDisplayConfig(
 }
 
 export function useConfigSync({ gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid }: UseConfigSyncOptions) {
-  const servers = useRef<ServerReloadState>({})
+  const gateway = useRef<{ gw: GatewayClient; servers: ServerReloadState }>({ gw, servers: {} })
 
   useEffect(() => {
     if (!sid) {
       return
     }
 
+    if (gateway.current.gw !== gw) {
+      gateway.current = { gw, servers: {} }
+    }
+
     // Avoid probing optional audio dependencies on the startup RPC pipe.
     setVoiceEnabled(process.env.HERMES_VOICE === '1')
 
-    return watchDisplayConfig(gw, sid, setBellOnComplete, setVoiceRecordKey, servers.current)
+    return watchDisplayConfig(gw, sid, setBellOnComplete, setVoiceRecordKey, gateway.current.servers)
   }, [gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid])
 }
 

@@ -68,10 +68,9 @@ fn save_trigger_triage_learning_state(
     state: &TriggerTriageLearningState,
 ) -> Result<(), AgentError> {
     let path = trigger_triage_learning_state_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
-    }
+    let parent = path.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
     let payload = serde_json::to_string_pretty(state)
         .map_err(|e| AgentError::Io(format!("Failed to encode triage learning state: {}", e)))?;
     std::fs::write(&path, payload)
@@ -311,10 +310,9 @@ fn load_subconscious_state() -> SubconsciousQueueState {
 
 fn save_subconscious_state(state: &SubconsciousQueueState) -> Result<(), AgentError> {
     let path = subconscious_state_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
-    }
+    let parent = path.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
     let payload = serde_json::to_string_pretty(state)
         .map_err(|e| AgentError::Io(format!("Failed to encode subconscious state: {}", e)))?;
     std::fs::write(&path, payload)
@@ -951,15 +949,14 @@ fn spawn_background_child(
     kanban: Option<&crate::kanban::KanbanWorkerBinding>,
 ) -> std::io::Result<tokio::process::Child> {
     let mut child = background_child_command(exe, kanban).spawn()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let task = task.to_string();
-        // Written alongside the wait, so a child that stops reading cannot
-        // stall it; dropping the pipe afterwards ends the child's input.
-        tokio::spawn(async move {
-            use tokio::io::AsyncWriteExt;
-            let _ = stdin.write_all(task.as_bytes()).await;
-        });
-    }
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let task = task.to_string();
+    // Written alongside the wait, so a child that stops reading cannot
+    // stall it; dropping the pipe afterwards ends the child's input.
+    tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        let _ = stdin.write_all(task.as_bytes()).await;
+    });
     Ok(child)
 }
 
@@ -1154,12 +1151,28 @@ fn terminate_pid(_pid: u32) -> std::io::Result<()> {
 }
 
 fn terminate_background_job(id_or_prefix: &str) -> Result<String, AgentError> {
+    terminate_background_job_with(id_or_prefix, process_running, terminate_pid)
+}
+
+fn terminate_background_job_with(
+    id_or_prefix: &str,
+    is_running: impl FnOnce(u32) -> bool,
+    terminate: impl FnOnce(u32) -> std::io::Result<()>,
+) -> Result<String, AgentError> {
     let Some(job) = resolve_background_job(id_or_prefix) else {
         return Ok(format!(
             "Background job '{}' not found. Use `/background status`.",
             id_or_prefix
         ));
     };
+    terminate_resolved_background_job(job, is_running, terminate)
+}
+
+fn terminate_resolved_background_job(
+    job: BackgroundJobRecord,
+    is_running: impl FnOnce(u32) -> bool,
+    terminate: impl FnOnce(u32) -> std::io::Result<()>,
+) -> Result<String, AgentError> {
     let mut map = read_json_map(&job.status_path);
     if map.is_empty() {
         return Err(AgentError::Io(format!(
@@ -1187,8 +1200,8 @@ fn terminate_background_job(id_or_prefix: &str) -> Result<String, AgentError> {
         .and_then(|v| v.as_u64())
         .and_then(|raw| u32::try_from(raw).ok())
     {
-        if process_running(pid) {
-            match terminate_pid(pid) {
+        if is_running(pid) {
+            match terminate(pid) {
                 Ok(()) => termination_note = format!("Sent SIGTERM to pid {}.", pid),
                 Err(err) => termination_note = format!("Failed to terminate pid {}: {}.", pid, err),
             }
@@ -1257,12 +1270,76 @@ fn claim_queued_background_job(
     Ok(Some(queued))
 }
 
+fn mark_background_job_failed(
+    status_path: &Path,
+    queued: &serde_json::Map<String, serde_json::Value>,
+    error: String,
+) {
+    let mut failed = queued.clone();
+    failed.insert("status".into(), serde_json::Value::String("failed".into()));
+    failed.insert(
+        "finished_at".into(),
+        serde_json::Value::String(hermes_core::time::now_rfc3339()),
+    );
+    failed.insert("error".into(), serde_json::Value::String(error));
+    failed.insert("pid".into(), serde_json::Value::Null);
+    let _ = write_json_map(status_path, &failed);
+}
+
+async fn finish_background_job_output(
+    status_path: &Path,
+    log_path: &Path,
+    queued: &serde_json::Map<String, serde_json::Value>,
+    started: &str,
+    out: std::io::Result<std::process::Output>,
+) {
+    match out {
+        Ok(output) => {
+            let exit = output.status.code().unwrap_or(-1);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let log = format!(
+                "task: {}\nstarted_at: {}\nfinished_at: {}\nexit_code: {}\n\n[stdout]\n{}\n\n[stderr]\n{}\n",
+                queued
+                    .get("task")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+                started,
+                hermes_core::time::now_rfc3339(),
+                exit,
+                stdout,
+                stderr
+            );
+            let _ = tokio::fs::write(log_path, log).await;
+
+            let mut done = queued.clone();
+            done.insert(
+                "status".into(),
+                serde_json::Value::String(if output.status.success() {
+                    "completed".into()
+                } else {
+                    "failed".into()
+                }),
+            );
+            done.insert(
+                "finished_at".into(),
+                serde_json::Value::String(hermes_core::time::now_rfc3339()),
+            );
+            done.insert("exit_code".into(), serde_json::json!(exit));
+            done.insert("pid".into(), serde_json::Value::Null);
+            let _ = write_json_map(status_path, &done);
+        }
+        Err(e) => {
+            mark_background_job_failed(status_path, queued, format!("spawn/output failed: {}", e))
+        }
+    }
+}
+
 fn schedule_background_job_execution(status_path: PathBuf, log_path: PathBuf, task: String) {
     tokio::spawn(async move {
         let queued = match claim_queued_background_job(&status_path) {
             Ok(Some(claimed)) => claimed,
-            Ok(None) => return,
-            Err(_) => return,
+            Ok(None) | Err(_) => return,
         };
         let started = queued
             .get("started_at")
@@ -1270,42 +1347,14 @@ fn schedule_background_job_execution(status_path: PathBuf, log_path: PathBuf, ta
             .unwrap_or("")
             .to_string();
 
-        let exe = match std::env::current_exe() {
-            Ok(p) => p,
-            Err(e) => {
-                let mut failed = queued.clone();
-                failed.insert("status".into(), serde_json::Value::String("failed".into()));
-                failed.insert(
-                    "finished_at".into(),
-                    serde_json::Value::String(hermes_core::time::now_rfc3339()),
-                );
-                failed.insert(
-                    "error".into(),
-                    serde_json::Value::String(format!("current_exe: {}", e)),
-                );
-                let _ = write_json_map(&status_path, &failed);
-                return;
-            }
-        };
-
-        let child = match kanban_binding_from_status(&queued)
-            .map_err(std::io::Error::other)
-            .and_then(|kanban| spawn_background_child(&exe, &task, kanban.as_ref()))
-        {
+        let child = match std::env::current_exe().and_then(|exe| {
+            kanban_binding_from_status(&queued)
+                .map_err(std::io::Error::other)
+                .and_then(|kanban| spawn_background_child(&exe, &task, kanban.as_ref()))
+        }) {
             Ok(child) => child,
             Err(e) => {
-                let mut failed = queued.clone();
-                failed.insert("status".into(), serde_json::Value::String("failed".into()));
-                failed.insert(
-                    "finished_at".into(),
-                    serde_json::Value::String(hermes_core::time::now_rfc3339()),
-                );
-                failed.insert(
-                    "error".into(),
-                    serde_json::Value::String(format!("spawn failed: {}", e)),
-                );
-                failed.insert("pid".into(), serde_json::Value::Null);
-                let _ = write_json_map(&status_path, &failed);
+                mark_background_job_failed(&status_path, &queued, format!("spawn failed: {}", e));
                 return;
             }
         };
@@ -1316,57 +1365,7 @@ fn schedule_background_job_execution(status_path: PathBuf, log_path: PathBuf, ta
         }
 
         let out = child.wait_with_output().await;
-        match out {
-            Ok(output) => {
-                let exit = output.status.code().unwrap_or(-1);
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let log = format!(
-                    "task: {}\nstarted_at: {}\nfinished_at: {}\nexit_code: {}\n\n[stdout]\n{}\n\n[stderr]\n{}\n",
-                    queued
-                        .get("task")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(""),
-                    started,
-                    hermes_core::time::now_rfc3339(),
-                    exit,
-                    stdout,
-                    stderr
-                );
-                let _ = tokio::fs::write(&log_path, log).await;
-
-                let mut done = queued.clone();
-                done.insert(
-                    "status".into(),
-                    serde_json::Value::String(if output.status.success() {
-                        "completed".into()
-                    } else {
-                        "failed".into()
-                    }),
-                );
-                done.insert(
-                    "finished_at".into(),
-                    serde_json::Value::String(hermes_core::time::now_rfc3339()),
-                );
-                done.insert("exit_code".into(), serde_json::json!(exit));
-                done.insert("pid".into(), serde_json::Value::Null);
-                let _ = write_json_map(&status_path, &done);
-            }
-            Err(e) => {
-                let mut failed = queued.clone();
-                failed.insert("status".into(), serde_json::Value::String("failed".into()));
-                failed.insert(
-                    "finished_at".into(),
-                    serde_json::Value::String(hermes_core::time::now_rfc3339()),
-                );
-                failed.insert(
-                    "error".into(),
-                    serde_json::Value::String(format!("spawn/output failed: {}", e)),
-                );
-                failed.insert("pid".into(), serde_json::Value::Null);
-                let _ = write_json_map(&status_path, &failed);
-            }
-        }
+        finish_background_job_output(&status_path, &log_path, &queued, &started, out).await;
     });
 }
 
@@ -1382,11 +1381,12 @@ pub fn recover_queued_background_jobs(max_jobs: usize) -> Result<usize, AgentErr
     }
     // Narrows a folder an older version created open before its jobs run.
     let jobs_dir = background_jobs_dir()?;
-    let Ok(entries) = std::fs::read_dir(&jobs_dir) else {
-        return Ok(0);
-    };
     let mut recovered = 0usize;
-    for entry in entries.filter_map(Result::ok) {
+    for entry in std::fs::read_dir(&jobs_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+    {
         if recovered >= max_jobs.max(1) {
             break;
         }
@@ -1484,6 +1484,6 @@ fn handle_yolo_command(app: &mut App) -> Result<CommandResult, AgentError> {
     Ok(CommandResult::Handled)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "triage_background_coverage_gen.rs"]
 mod coverage_gen_commands_command_background_browser_triage_background;

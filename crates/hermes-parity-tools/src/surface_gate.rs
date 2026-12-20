@@ -377,10 +377,7 @@ fn report_path(args: &SurfaceGateArgs, repo_root: &Path) -> Result<PathBuf, Stri
     } else {
         py::resolve(&py::expanduser(&args.report_path)?)
     };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-    }
+    crate::report_io::ensure_parent(&path).map_err(|e| format!("could not create {e}"))?;
     Ok(path)
 }
 
@@ -442,12 +439,8 @@ pub fn run(args: SurfaceGateArgs) -> Result<i32, String> {
             ),
         ]);
         let path = report_path(&args, &repo_root)?;
-        write_and_print(
-            &args,
-            report,
-            &path,
-            "FAILED (rust-only parity guard blocked test prefixes)",
-        )?;
+        let msg = "FAILED (rust-only parity guard blocked test prefixes)";
+        write_and_print(&args, report, &path, msg)?;
         return Ok(1);
     }
 
@@ -458,17 +451,15 @@ pub fn run(args: SurfaceGateArgs) -> Result<i32, String> {
         local_mode: args.local_mode,
         upstream_ref: &args.upstream_ref,
     };
-    let mut report = build_report(
-        &ReportInput {
-            repo_root: &repo_root,
-            local_ref: &args.local_ref,
-            local_mode: args.local_mode,
-            upstream_ref: &args.upstream_ref,
-            prefixes: &prefixes,
-            divergence_items: &divergence_items,
-        },
-        &trees,
-    )?;
+    let input = ReportInput {
+        repo_root: &repo_root,
+        local_ref: &args.local_ref,
+        local_mode: args.local_mode,
+        upstream_ref: &args.upstream_ref,
+        prefixes: &prefixes,
+        divergence_items: &divergence_items,
+    };
+    let mut report = build_report(&input, &trees)?;
     report.set(
         "policy",
         Py::dict([
@@ -486,10 +477,8 @@ pub fn run(args: SurfaceGateArgs) -> Result<i32, String> {
         ]),
     );
     let ok = report.get("ok") == Some(&Py::Bool(true));
-    let count = |key: &str| match report.get("summary").and_then(|s| s.get(key)) {
-        Some(Py::Int(n)) => *n,
-        _ => 0,
-    };
+    let count =
+        |key: &str| crate::report_io::py_int_val(report.get("summary").and_then(|s| s.get(key)));
     let line = format!(
         "{} (missing={} checked={})",
         if ok { "PASSED" } else { "FAILED" },
@@ -504,6 +493,6 @@ pub fn run(args: SurfaceGateArgs) -> Result<i32, String> {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "surface_gate_coverage_gen.rs"]
 mod coverage_gen;

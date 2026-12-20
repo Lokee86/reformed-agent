@@ -82,12 +82,12 @@ fn subgoal_checklist_save_creates_parent_and_round_trips() {
             .env("USERPROFILE", &sandbox)
             .output()
             .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success(),
-            "isolated test failed ({})\nstdout:\n{}\nstderr:\n{}",
+            "isolated test failed ({})\nstdout:\n{stdout}\nstderr:\n{stderr}",
             output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(std::fs::read_to_string(receipt).unwrap(), "verified");
         return;
@@ -128,11 +128,93 @@ fn subgoal_checklist_save_creates_parent_and_round_trips() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(&parent).unwrap();
     std::fs::write(&parent, "not a directory").unwrap();
-    let Err(AgentError::Io(message)) = save_subgoal_checklist(&checklist) else {
-        panic!("saving under a regular file should return an I/O error");
-    };
-    assert!(message.starts_with(&format!("Failed to create {}:", parent.display())));
+    let expected_prefix = format!("Failed to create {}:", parent.display());
+    assert!(matches!(
+        save_subgoal_checklist(&checklist),
+        Err(AgentError::Io(ref msg)) if msg.starts_with(&expected_prefix)
+    ));
     assert_eq!(std::fs::read_to_string(parent).unwrap(), "not a directory");
 
     std::fs::write(receipt, "verified").unwrap();
+}
+
+#[tokio::test]
+async fn steering_snapshot_rollback_branch_and_sethome_edge_paths() {
+    const ENV: &str = "HERMES_SESSION_STEERING_EDGES_SANDBOX";
+    let Ok(sandbox) = std::env::var(ENV) else {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test_name =
+            format!("{module}::steering_snapshot_rollback_branch_and_sethome_edge_paths");
+        let output = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+            .args(["--exact", &test_name, "--test-threads=1"])
+            .env(ENV, dir.path())
+            .env("HERMES_HOME", dir.path())
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "isolated steering edge test failed:\n{stdout}\n{stderr}"
+        );
+        return;
+    };
+
+    let home = std::path::PathBuf::from(sandbox);
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+    let mut app = App::new(cli).await.unwrap();
+    std::sync::Arc::make_mut(&mut app.config).platforms.clear();
+
+    // set_session_steer with non-system message + /steer empty (none and active)
+    app.messages.push(hermes_core::Message::user("hello"));
+    assert!(handle_steer_command(&mut app, &[]).is_ok());
+    assert!(handle_steer_command(&mut app, &["focus", "now"]).is_ok());
+    assert!(handle_steer_command(&mut app, &[]).is_ok());
+
+    // /btw empty & whitespace, /handoff with no platforms, /subgoal whitespace
+    assert!(handle_btw_command(&mut app, &[]).is_ok());
+    assert!(handle_btw_command(&mut app, &["  "]).is_ok());
+    assert!(handle_handoff_command(&mut app, &[]).is_ok());
+    assert!(handle_handoff_command(&mut app, &["slack"]).is_ok());
+    assert!(handle_subgoal_command(&mut app, &["  "]).is_ok());
+
+    // /sethome clear error when marker is a directory
+    let marker = home_session_marker_path();
+    std::fs::create_dir_all(&marker).unwrap();
+    assert!(handle_sethome_command(&mut app, &["clear"]).is_err());
+    std::fs::remove_dir_all(&marker).unwrap();
+
+    // /snapshot shorthand, /rollback numeric/load/direct, /timetravel empty & numeric
+    assert!(handle_snapshot_command(&mut app, &["alpha"]).is_ok());
+    assert!(handle_rollback_command(&mut app, &["2"]).is_ok());
+    assert!(handle_rollback_command(&mut app, &["load", "alpha"]).is_ok());
+    assert!(handle_rollback_command(&mut app, &["alpha"]).is_ok());
+    assert!(handle_timetravel_command(&mut app, &[]).is_ok());
+    assert!(handle_timetravel_command(&mut app, &["1"]).is_ok());
+
+    // /branch list with only non-branch snapshot (shown == 0, continue)
+    assert!(handle_branch_command(&mut app, &["list"]).is_ok());
+    // /branch empty label + /branch diff default latest + /branch merge with explicit target
+    assert!(handle_branch_command(&mut app, &[]).is_ok());
+    assert!(handle_branch_command(&mut app, &["diff", "alpha"]).is_ok());
+    assert!(handle_branch_command(&mut app, &["merge", "alpha"]).is_ok());
+    assert!(handle_branch_command(&mut app, &["merge", "alpha", "alpha"]).is_ok());
+
+    // /branch list > 25 branch-* snapshots hits break at 25
+    let sessions_dir = home.join("sessions");
+    for i in 0..26 {
+        let _ = std::fs::write(
+            sessions_dir.join(format!("branch-bulk-{i:02}.json")),
+            r#"{"messages":[]}"#,
+        );
+    }
+    assert!(handle_branch_command(&mut app, &["list"]).is_ok());
+
+    // /branch snapshot failure when sessions path is a regular file
+    std::fs::remove_dir_all(&sessions_dir).unwrap();
+    std::fs::write(&sessions_dir, "blocked").unwrap();
+    assert!(handle_branch_command(&mut app, &["fail-branch"]).is_ok());
 }

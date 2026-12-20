@@ -14,7 +14,7 @@ Canvas LMS integration — fetch enrolled courses and assignments using API toke
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/productivity/canvas` |
+| Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/productivity/canvas` |
 | Path | `optional-skills/productivity/canvas` |
 | Version | `1.0.0` |
 | Author | community |
@@ -25,8 +25,10 @@ Canvas LMS integration — fetch enrolled courses and assignments using API toke
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
+
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 # Canvas LMS — Course & Assignment Access
 
@@ -42,7 +44,7 @@ Read-only access to Canvas LMS for listing courses and assignments.
 2. Go to **Account → Settings** (click your profile icon, then Settings)
 3. Scroll to **Approved Integrations** and click **+ New Access Token**
 4. Name the token (e.g., "Hermes Agent"), set an optional expiry, and click **Generate Token**
-5. Copy the token and add to `~/.hermes/.env`:
+5. Copy the token and add to `${HERMES_HOME:-~/.hermes}/.env`:
 
 ```
 CANVAS_API_TOKEN=your_token_here

@@ -52,16 +52,17 @@ impl OpenVikingPrefetch {
             let needs_full_read = !(self.recall.prefer_abstract && has_summary)
                 && (item.leaf || !has_summary)
                 && full_reads < self.recall.full_read_limit;
-            if needs_full_read {
-                if let Ok(timeout) = remaining_timeout(deadline, self.recall.request_timeout) {
-                    full_reads += 1;
-                    if let Some(text) =
-                        read_openviking_uri(&self.st, &h, &item.uri, "full", Some(timeout))
-                            .ok()
-                            .and_then(|value| recall_content_text(&value))
-                    {
-                        content = text;
-                    }
+            let timeout = needs_full_read
+                .then(|| remaining_timeout(deadline, self.recall.request_timeout).ok())
+                .flatten();
+            if let Some(timeout) = timeout {
+                full_reads += 1;
+                if let Some(text) =
+                    read_openviking_uri(&self.st, &h, &item.uri, "full", Some(timeout))
+                        .ok()
+                        .and_then(|value| recall_content_text(&value))
+                {
+                    content = text;
                 }
             }
             let category = if item.category.is_empty() {

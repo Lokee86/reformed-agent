@@ -22,51 +22,8 @@ async fn run_autopilot_probe_command_with_timeout(
     max_tail: usize,
     timeout: Duration,
 ) -> serde_json::Value {
-    let started = jiff::Timestamp::now();
-    let mut child = tokio::process::Command::new("bash");
-    child
-        .arg("-lc")
-        .arg(command)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .suppress_windows_console()
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(timeout, child.output()).await;
-    let finished = jiff::Timestamp::now();
-    match output {
-        Ok(Ok(output)) => serde_json::json!({
-            "command": command,
-            "exit_code": output.status.code().unwrap_or(-1),
-            "ok": output.status.success(),
-            "started_at": hermes_core::time::rfc3339(started),
-            "finished_at": hermes_core::time::rfc3339(finished),
-            "duration_ms": finished.duration_since(started).as_millis().max(0),
-            "stdout_tail": tail_chars(&String::from_utf8_lossy(&output.stdout), max_tail),
-            "stderr_tail": tail_chars(&String::from_utf8_lossy(&output.stderr), max_tail),
-        }),
-        Ok(Err(err)) => serde_json::json!({
-            "command": command,
-            "exit_code": -1,
-            "ok": false,
-            "started_at": hermes_core::time::rfc3339(started),
-            "finished_at": hermes_core::time::rfc3339(finished),
-            "duration_ms": finished.duration_since(started).as_millis().max(0),
-            "stdout_tail": "",
-            "stderr_tail": format!("spawn failed: {err}"),
-        }),
-        Err(_) => serde_json::json!({
-            "command": command,
-            "exit_code": -1,
-            "ok": false,
-            "started_at": hermes_core::time::rfc3339(started),
-            "finished_at": hermes_core::time::rfc3339(finished),
-            "duration_ms": finished.duration_since(started).as_millis().max(0),
-            "stdout_tail": "",
-            "stderr_tail": format!("timed out after {}ms", timeout.as_millis()),
-        }),
-    }
+    let shell = hermes_tools::tools::code_execution::host_bash;
+    run_autopilot_probe_with_shell(command, cwd, max_tail, timeout, shell).await
 }
 
 fn autopilot_native_section_from_report(
@@ -98,12 +55,20 @@ fn contextlattice_orchestrator_url() -> String {
 }
 
 async fn contextlattice_preflight_section() -> serde_json::Value {
+    contextlattice_preflight_section_with_client(
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build(),
+    )
+    .await
+}
+
+async fn contextlattice_preflight_section_with_client<E: std::fmt::Display>(
+    client_result: Result<reqwest::Client, E>,
+) -> serde_json::Value {
     let started = jiff::Timestamp::now();
     let base = contextlattice_orchestrator_url();
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-    {
+    let client = match client_result {
         Ok(client) => client,
         Err(err) => {
             let finished = jiff::Timestamp::now();
@@ -617,11 +582,15 @@ fn write_performance_autopilot_markdown(
             }
         }
     }
-    if let Some(parent) = path.parent() {
+    write_autopilot_text_file(path, &format!("{}\n", lines.join("\n").trim()))
+}
+
+fn write_autopilot_text_file(path: &Path, content: &str) -> Result<(), AgentError> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| AgentError::Io(format!("create {}: {}", parent.display(), e)))?;
     }
-    std::fs::write(path, format!("{}\n", lines.join("\n").trim()))
+    std::fs::write(path, content)
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
 }
 
@@ -691,12 +660,7 @@ fn write_performance_autopilot_env(
             lines.push(format!("{key}={value}"));
         }
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("create {}: {}", parent.display(), e)))?;
-    }
-    std::fs::write(path, format!("{}\n", lines.join("\n")))
-        .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
+    write_autopilot_text_file(path, &format!("{}\n", lines.join("\n")))
 }
 
 async fn run_performance_autopilot_native(
@@ -710,16 +674,12 @@ async fn run_performance_autopilot_native(
         6000,
     )
     .await;
-    let (eval_report, eval_path) = run_eval_trend_gate_native(
-        repo_root,
-        None,
-        None,
-        None,
-        EvalTrendGateOptions {
-            allow_missing_baseline: true,
-            ..Default::default()
-        },
-    )?;
+    let eval_opts = EvalTrendGateOptions {
+        allow_missing_baseline: true,
+        ..Default::default()
+    };
+    let (eval_report, eval_path) =
+        run_eval_trend_gate_native(repo_root, None, None, None, eval_opts)?;
     let eval_gate =
         autopilot_native_section_from_report("native eval trend gate", &eval_report, &eval_path);
     let mcp_gate = run_autopilot_probe_command(
@@ -769,6 +729,6 @@ async fn run_performance_autopilot_native(
     Ok((report, json_path, md_path))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "performance_autopilot_coverage_gen.rs"]
 mod coverage_gen_commands_command_ops_eval_performance_autopilot;

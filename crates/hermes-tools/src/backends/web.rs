@@ -430,12 +430,7 @@ impl SimpleExtractBackend {
                 // checks every hop before connecting to it.
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .unwrap_or_else(|_| {
-                    Client::builder()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .build()
-                        .expect("default reqwest client")
-                }),
+                .expect("default reqwest client"),
         }
     }
 }
@@ -514,64 +509,68 @@ impl WebExtractBackend for SimpleExtractBackend {
         })
         .await?;
 
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(ToolError::ExecutionFailed(format!(
-                "HTTP {} when fetching '{}'",
-                status, url
-            )));
-        }
+        read_extract_response(resp, url, deadline).await
+    }
+}
 
-        let content_type = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_string();
+async fn read_extract_response(
+    resp: reqwest::Response,
+    url: &str,
+    deadline: tokio::time::Instant,
+) -> Result<String, ToolError> {
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(ToolError::ExecutionFailed(format!(
+            "HTTP {} when fetching '{}'",
+            status, url
+        )));
+    }
 
-        let bytes = tokio::time::timeout_at(deadline, resp.bytes())
-            .await
-            .map_err(|_| ToolError::Timeout(format!("Fetching '{url}' took too long")))?
-            .map_err(|e| {
-                ToolError::ExecutionFailed(format!("Failed to read response body: {}", e))
-            })?;
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
 
-        if bytes.len() > MAX_EXTRACT_BYTES {
-            let text = String::from_utf8_lossy(&bytes[..MAX_EXTRACT_BYTES]);
-            let quality = source_quality_for_url(url);
-            let result = json!({
-                "url": url,
-                "content_type": content_type,
-                "content": redact_web_content(&text),
-                "truncated": true,
-                "original_size": bytes.len(),
-                "source_quality": quality.label,
-                "source_quality_score": quality.score,
-                "source_quality_reason": quality.reason,
-            });
-            return serde_json::to_string_pretty(&result)
-                .map_err(|e| ToolError::ExecutionFailed(format!("Serialization error: {}", e)));
-        }
+    let bytes = tokio::time::timeout_at(deadline, resp.bytes())
+        .await
+        .map_err(|_| ToolError::Timeout(format!("Fetching '{url}' took too long")))?
+        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to read response body: {}", e)))?;
 
-        let text = String::from_utf8_lossy(&bytes);
-
-        let content = redact_web_content(&strip_html_tags(&text));
-
+    if bytes.len() > MAX_EXTRACT_BYTES {
+        let text = String::from_utf8_lossy(&bytes[..MAX_EXTRACT_BYTES]);
         let quality = source_quality_for_url(url);
         let result = json!({
             "url": url,
             "content_type": content_type,
-            "content": content,
-            "truncated": false,
-            "size": bytes.len(),
+            "content": redact_web_content(&text),
+            "truncated": true,
+            "original_size": bytes.len(),
             "source_quality": quality.label,
             "source_quality_score": quality.score,
             "source_quality_reason": quality.reason,
         });
-
-        serde_json::to_string_pretty(&result)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Serialization error: {}", e)))
+        return Ok(format!("{result:#}"));
     }
+
+    let text = String::from_utf8_lossy(&bytes);
+
+    let content = redact_web_content(&strip_html_tags(&text));
+
+    let quality = source_quality_for_url(url);
+    let result = json!({
+        "url": url,
+        "content_type": content_type,
+        "content": content,
+        "truncated": false,
+        "size": bytes.len(),
+        "source_quality": quality.label,
+        "source_quality_score": quality.score,
+        "source_quality_reason": quality.reason,
+    });
+
+    Ok(format!("{result:#}"))
 }
 
 /// Minimal HTML tag stripper for producing readable text from HTML.
@@ -753,11 +752,11 @@ impl WebSearchBackend for ExaSearchBackend {
         );
 
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let out = json!({
             "results": formatted,
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {}", e)))
+        });
+        Ok(format!("{out:#}"))
     }
 }
 
@@ -847,14 +846,14 @@ impl WebExtractBackend for ExaExtractBackend {
             .and_then(Value::as_str)
             .unwrap_or("");
         let source_summary = source_quality_summary(&documents);
-        serde_json::to_string_pretty(&json!({
+        let out = json!({
             "url": url,
             "content": first_content,
             "results": documents,
             "provider": "exa",
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize result: {e}")))
+        });
+        Ok(format!("{out:#}"))
     }
 }
 
@@ -1036,11 +1035,11 @@ impl WebSearchBackend for TavilySearchBackend {
         );
 
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let out = json!({
             "results": formatted,
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {}", e)))
+        });
+        Ok(format!("{out:#}"))
     }
 }
 
@@ -1149,8 +1148,7 @@ impl WebExtractBackend for TavilyExtractBackend {
             "provider": "tavily",
             "source_quality_summary": source_summary,
         });
-        serde_json::to_string_pretty(&result)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize result: {}", e)))
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -1242,8 +1240,7 @@ impl WebCrawlBackend for TavilyCrawlBackend {
             "provider": "tavily",
             "source_quality_summary": source_summary,
         });
-        serde_json::to_string_pretty(&result)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize result: {}", e)))
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -1290,71 +1287,80 @@ fn search_result(
 
 fn normalize_tavily_documents(response: &Value, fallback_url: &str) -> Vec<Value> {
     let mut documents = Vec::new();
-    if let Some(results) = response.get("results").and_then(|v| v.as_array()) {
-        for result in results {
-            let url = result
-                .get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or(fallback_url);
-            let title = result.get("title").and_then(|v| v.as_str()).unwrap_or("");
-            let raw = result
-                .get("raw_content")
-                .or_else(|| result.get("content"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            documents.push(json!({
-                "url": url,
-                "title": title,
-                "content": raw,
-                "raw_content": raw,
-                "source_quality": source_quality_for_url(url).label,
-                "source_quality_score": source_quality_for_url(url).score,
-                "source_quality_reason": source_quality_for_url(url).reason,
-                "metadata": {"sourceURL": url, "title": title},
-            }));
-        }
+    for result in response
+        .get("results")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let url = result
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or(fallback_url);
+        let title = result.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let raw = result
+            .get("raw_content")
+            .or_else(|| result.get("content"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        documents.push(json!({
+            "url": url,
+            "title": title,
+            "content": raw,
+            "raw_content": raw,
+            "source_quality": source_quality_for_url(url).label,
+            "source_quality_score": source_quality_for_url(url).score,
+            "source_quality_reason": source_quality_for_url(url).reason,
+            "metadata": {"sourceURL": url, "title": title},
+        }));
     }
-    if let Some(failed) = response.get("failed_results").and_then(|v| v.as_array()) {
-        for failure in failed {
-            let url = failure
-                .get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or(fallback_url);
-            let error = failure
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("extraction failed");
-            documents.push(json!({
-                "url": url,
-                "title": "",
-                "content": "",
-                "raw_content": "",
-                "error": error,
-                "source_quality": source_quality_for_url(url).label,
-                "source_quality_score": source_quality_for_url(url).score,
-                "source_quality_reason": source_quality_for_url(url).reason,
-                "metadata": {"sourceURL": url},
-            }));
-        }
+    for failure in response
+        .get("failed_results")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let url = failure
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or(fallback_url);
+        let error = failure
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("extraction failed");
+        documents.push(json!({
+            "url": url,
+            "title": "",
+            "content": "",
+            "raw_content": "",
+            "error": error,
+            "source_quality": source_quality_for_url(url).label,
+            "source_quality_score": source_quality_for_url(url).score,
+            "source_quality_reason": source_quality_for_url(url).reason,
+            "metadata": {"sourceURL": url},
+        }));
     }
-    if let Some(failed_urls) = response.get("failed_urls").and_then(|v| v.as_array()) {
-        for failure in failed_urls {
-            let url = failure
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| failure.to_string());
-            documents.push(json!({
-                "url": &url,
-                "title": "",
-                "content": "",
-                "raw_content": "",
-                "error": "extraction failed",
-                "source_quality": source_quality_for_url(&url).label,
-                "source_quality_score": source_quality_for_url(&url).score,
-                "source_quality_reason": source_quality_for_url(&url).reason,
-                "metadata": {"sourceURL": url},
-            }));
-        }
+    for failure in response
+        .get("failed_urls")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let url = failure
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| failure.to_string());
+        documents.push(json!({
+            "url": &url,
+            "title": "",
+            "content": "",
+            "raw_content": "",
+            "error": "extraction failed",
+            "source_quality": source_quality_for_url(&url).label,
+            "source_quality_score": source_quality_for_url(&url).score,
+            "source_quality_reason": source_quality_for_url(&url).reason,
+            "metadata": {"sourceURL": url},
+        }));
     }
     documents
 }
@@ -1467,11 +1473,11 @@ impl WebSearchBackend for SearxngSearchBackend {
             .collect();
 
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let out = json!({
             "results": formatted,
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {}", e)))
+        });
+        Ok(format!("{out:#}"))
     }
 }
 
@@ -1546,12 +1552,12 @@ impl WebSearchBackend for BraveFreeSearchBackend {
         })?;
         let formatted = normalize_brave_results(&data, num_results);
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let out = json!({
             "results": formatted,
             "provider": "brave-free",
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {e}")))
+        });
+        Ok(format!("{out:#}"))
     }
 }
 
@@ -1668,12 +1674,12 @@ impl WebSearchBackend for DuckDuckGoSearchBackend {
         })?;
         let formatted = normalize_duckduckgo_results(&data, num_results);
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let out = json!({
             "results": formatted,
             "provider": "ddgs",
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {e}")))
+        });
+        Ok(format!("{out:#}"))
     }
 }
 
@@ -1937,6 +1943,6 @@ mod redirect_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "web_coverage_gen.rs"]
 mod coverage_gen;

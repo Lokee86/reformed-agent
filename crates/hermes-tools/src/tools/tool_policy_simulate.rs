@@ -293,4 +293,42 @@ mod tests {
             other => panic!("wrong error: {other:?}"),
         }
     }
+
+    #[tokio::test]
+    async fn preview_and_dispatch_summarize_all_value_shapes_and_default_args() {
+        let registry = ToolRegistry::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counting = CountingHandler {
+            calls: calls.clone(),
+        };
+        assert!(counting.execute(json!({})).await.unwrap().contains("true"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let handler = ToolPolicySimulateHandler::new(&registry);
+        let default_args: Value = serde_json::from_str(
+            &handler
+                .execute(json!({"tool": "missing_tool"}))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(default_args["args"]["type"], "object");
+
+        for (val, expected_type) in [
+            (json!(null), "null"),
+            (json!(true), "boolean"),
+            (json!(42), "number"),
+            (json!("hi"), "string"),
+            (json!([1, 2]), "array"),
+        ] {
+            let out = summarize_value_for_output(&val);
+            assert_eq!(out["type"], expected_type);
+            let disp = summarize_value_for_dispatch_policy(&val);
+            assert_eq!(disp["type"], expected_type);
+            if expected_type == "array" {
+                assert_eq!(out["item_count"], 2);
+                assert_eq!(disp["item_count"], 2);
+            }
+        }
+    }
 }

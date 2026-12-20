@@ -18,6 +18,13 @@ use hermes_core::{
     StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
 };
 
+mod tool_id_repair;
+use tool_id_repair::BedrockStreamState;
+pub use tool_id_repair::{
+    is_valid_bedrock_tool_use_id, normalize_response_tool_calls, normalize_stream_chunk_tool_ids,
+    sanitize_bedrock_tool_use_id, ToolUseIdRemapper, MAX_BEDROCK_TOOL_USE_ID_LEN,
+};
+
 type HmacSha256 = Hmac<Sha256>;
 
 pub const BEDROCK_AUTH_MARKER: &str = "aws-sdk";
@@ -95,7 +102,9 @@ impl BedrockProvider {
             base_url: None,
             region: resolve_bedrock_region(),
             model: "anthropic.claude-3-5-sonnet-20241022-v2:0".to_string(),
-            client: Arc::new(Mutex::new(Client::new())),
+            client: Arc::new(Mutex::new(
+                crate::provider::build_same_origin_provider_http_client(None),
+            )),
         }
     }
 
@@ -125,6 +134,89 @@ impl BedrockProvider {
             .clone()
             .unwrap_or_else(|| bedrock_runtime_base_url(&self.region))
     }
+
+    fn build_signed_converse_request(
+        &self,
+        effective_model: &str,
+        endpoint: &str,
+        body_bytes: Vec<u8>,
+    ) -> Result<reqwest::RequestBuilder, AgentError> {
+        let url = format!(
+            "{}/model/{}/{endpoint}",
+            self.effective_base_url().trim_end_matches('/'),
+            percent_encode_path_segment(effective_model)
+        );
+        let auth = resolve_bedrock_auth().ok_or_else(|| {
+            AgentError::AuthFailed(
+                "No AWS credentials for Bedrock; set AWS_BEARER_TOKEN_BEDROCK, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or a shared credentials profile".to_string(),
+            )
+        })?;
+        let anthropic_beta = bedrock_anthropic_beta_header(effective_model);
+        let headers = bedrock_request_headers(
+            BedrockHeaderRequest {
+                method: "POST",
+                url: url.as_str(),
+                region: &self.region,
+                service: "bedrock",
+                body: &body_bytes,
+                anthropic_beta: anthropic_beta.as_deref(),
+                now: Timestamp::now(),
+            },
+            &auth,
+        )?;
+        let client = self
+            .client
+            .lock()
+            .map_err(|_| AgentError::LlmApi("Bedrock HTTP client lock poisoned".to_string()))?
+            .clone();
+        let mut request = client.post(url.as_str()).body(body_bytes);
+        for (key, value) in headers {
+            request = request.header(key, value);
+        }
+        Ok(request)
+    }
+
+    async fn send_converse_endpoint(
+        &self,
+        effective_model: &str,
+        endpoint: &str,
+        operation: &str,
+        body_bytes: Vec<u8>,
+    ) -> Result<reqwest::Response, AgentError> {
+        let request = self.build_signed_converse_request(effective_model, endpoint, body_bytes)?;
+        let response = request.send().await.map_err(|err| {
+            AgentError::LlmApi(format!(
+                "Bedrock {operation} request failed: {}",
+                crate::provider::format_reqwest_error(&err)
+            ))
+        })?;
+        let status = response.status();
+        if !status.is_success() {
+            let payload = response
+                .text()
+                .await
+                .unwrap_or_else(|err| format!("<body read failed: {err}>"));
+            return Err(map_bedrock_error(status.as_u16(), &payload));
+        }
+        Ok(response)
+    }
+}
+
+fn effective_bedrock_model<'a>(model: Option<&'a str>, fallback: &'a str) -> &'a str {
+    model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(fallback)
+}
+
+fn process_bedrock_stream_chunk<B: AsRef<[u8]>>(
+    chunk_result: Result<B, reqwest::Error>,
+    state: &mut BedrockStreamState,
+    emitted: &mut Vec<StreamChunk>,
+) -> Result<(), AgentError> {
+    let bytes = chunk_result
+        .map_err(|err| AgentError::LlmApi(format!("Bedrock ConverseStream read failed: {err}")))?;
+    state.push_bytes(bytes.as_ref(), emitted)
 }
 
 #[async_trait]
@@ -138,11 +230,8 @@ impl LlmProvider for BedrockProvider {
         model: Option<&str>,
         extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
-        let effective_model = model
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .unwrap_or(self.model.as_str());
-        let body = build_converse_body(
+        let effective_model = effective_bedrock_model(model, &self.model);
+        let (body, mut remapper) = build_converse_body_with_remapper(
             effective_model,
             messages,
             tools,
@@ -150,59 +239,26 @@ impl LlmProvider for BedrockProvider {
             temperature,
             extra_body,
         );
-        let body_bytes = serde_json::to_vec(&body)
-            .map_err(|err| AgentError::Config(format!("serialize Bedrock request: {err}")))?;
-        let url = format!(
-            "{}/model/{}/converse",
-            self.effective_base_url().trim_end_matches('/'),
-            percent_encode_path_segment(effective_model)
-        );
-        let auth = resolve_bedrock_auth().ok_or_else(|| {
-            AgentError::AuthFailed(
-                "No AWS credentials for Bedrock; set AWS_BEARER_TOKEN_BEDROCK, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or a shared credentials profile".to_string(),
+        let response = self
+            .send_converse_endpoint(
+                effective_model,
+                "converse",
+                "Converse",
+                body.to_string().into_bytes(),
             )
-        })?;
-        let mut request = {
-            let client = self
-                .client
-                .lock()
-                .map(|c| c.clone())
-                .unwrap_or_else(|_| Client::new());
-            client.post(url.as_str()).body(body_bytes.clone())
-        };
-        let anthropic_beta = bedrock_anthropic_beta_header(effective_model);
-        for (key, value) in bedrock_request_headers(
-            BedrockHeaderRequest {
-                method: "POST",
-                url: url.as_str(),
-                region: &self.region,
-                service: "bedrock",
-                body: &body_bytes,
-                anthropic_beta: anthropic_beta.as_deref(),
-                now: Timestamp::now(),
-            },
-            &auth,
-        )? {
-            request = request.header(key, value);
-        }
-        let response = request
-            .send()
-            .await
-            .map_err(|err| AgentError::LlmApi(format!("Bedrock Converse request failed: {err}")))?;
-        let status = response.status();
+            .await?;
         let payload = response
             .text()
             .await
             .map_err(|err| AgentError::LlmApi(format!("Bedrock response read failed: {err}")))?;
-        if !status.is_success() {
-            return Err(map_bedrock_error(status.as_u16(), &payload));
-        }
         let json: Value = serde_json::from_str(&payload).map_err(|err| {
             AgentError::LlmApi(format!(
                 "Bedrock response JSON parse failed: {err}; body={payload}"
             ))
         })?;
-        parse_bedrock_response(&json, effective_model)
+        let mut parsed = parse_bedrock_response(&json, effective_model)?;
+        normalize_response_tool_calls(&mut parsed.message, &mut remapper);
+        Ok(parsed)
     }
 
     fn chat_completion_stream(
@@ -215,154 +271,55 @@ impl LlmProvider for BedrockProvider {
         extra_body: Option<&Value>,
     ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
         let provider = self.clone();
-        let messages = messages.to_vec();
-        let tools = tools.to_vec();
-        let model = model.map(str::to_string);
-        let extra_body = extra_body.cloned();
-        async_stream::stream! {
-            let effective_model = model
-                .as_deref()
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .unwrap_or(provider.model.as_str())
-                .to_string();
-            let body = build_converse_body(
-                &effective_model,
-                &messages,
-                &tools,
-                max_tokens,
-                temperature,
-                extra_body.as_ref(),
-            );
-            let body_bytes = match serde_json::to_vec(&body) {
-                Ok(bytes) => bytes,
-                Err(err) => {
-                    yield Err(AgentError::Config(format!("serialize Bedrock stream request: {err}")));
-                    return;
-                }
-            };
-            let url = format!(
-                "{}/model/{}/converse-stream",
-                provider.effective_base_url().trim_end_matches('/'),
-                percent_encode_path_segment(&effective_model)
-            );
-            let auth = match resolve_bedrock_auth() {
-                Some(auth) => auth,
-                None => {
-                    yield Err(AgentError::AuthFailed(
-                        "No AWS credentials for Bedrock; set AWS_BEARER_TOKEN_BEDROCK, AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or a shared credentials profile".to_string(),
-                    ));
-                    return;
-                }
-            };
-            let anthropic_beta = bedrock_anthropic_beta_header(&effective_model);
-            let headers = match bedrock_request_headers(
-                BedrockHeaderRequest {
-                    method: "POST",
-                    url: url.as_str(),
-                    region: &provider.region,
-                    service: "bedrock",
-                    body: &body_bytes,
-                    anthropic_beta: anthropic_beta.as_deref(),
-                    now: Timestamp::now(),
-                },
-                &auth,
-            ) {
-                Ok(headers) => headers,
-                Err(err) => {
-                    yield Err(err);
-                    return;
-                }
-            };
-            let mut request = {
-                let client = provider
-                    .client
-                    .lock()
-                    .map(|c| c.clone())
-                    .unwrap_or_else(|_| Client::new());
-                client.post(url.as_str()).body(body_bytes)
-            };
-            for (key, value) in headers {
-                request = request.header(key, value);
-            }
-            let response = match request.send().await {
-                Ok(response) => response,
-                Err(err) => {
-                    yield Err(AgentError::LlmApi(format!("Bedrock ConverseStream request failed: {err}")));
-                    return;
-                }
-            };
-            let status = response.status();
-            if !status.is_success() {
-                let payload = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "<no body>".to_string());
-                yield Err(map_bedrock_error(status.as_u16(), &payload));
+        let effective_model = effective_bedrock_model(model, &self.model).to_string();
+        let (body, remapper) = build_converse_body_with_remapper(
+            &effective_model,
+            messages,
+            tools,
+            max_tokens,
+            temperature,
+            extra_body,
+        );
+        let body_bytes = body.to_string().into_bytes();
+        bedrock_converse_event_stream(provider, effective_model, body_bytes, remapper)
+    }
+}
+
+fn bedrock_converse_event_stream(
+    provider: BedrockProvider,
+    effective_model: String,
+    body_bytes: Vec<u8>,
+    remapper: ToolUseIdRemapper,
+) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+    async_stream::stream! {
+        let response = match provider
+            .send_converse_endpoint(&effective_model, "converse-stream", "ConverseStream", body_bytes)
+            .await
+        {
+            Ok(response) => response,
+            Err(err) => {
+                yield Err(err);
                 return;
             }
-
-            let mut byte_stream = response.bytes_stream();
-            let mut buffer = Vec::new();
-            let mut saw_tool_delta = false;
-            while let Some(chunk_result) = byte_stream.next().await {
-                let bytes = match chunk_result {
-                    Ok(bytes) => bytes,
-                    Err(err) => {
-                        yield Err(AgentError::LlmApi(format!("Bedrock ConverseStream read failed: {err}")));
-                        return;
-                    }
-                };
-                buffer.extend_from_slice(&bytes);
-                loop {
-                    let message = match take_aws_event_stream_message(&mut buffer) {
-                        Ok(Some(message)) => message,
-                        Ok(None) => break,
-                        Err(err) => {
-                            yield Err(err);
-                            return;
-                        }
-                    };
-                    let event = match decode_bedrock_event_stream_message(&message) {
-                        Ok(Some(event)) => event,
-                        Ok(None) => continue,
-                        Err(err) => {
-                            yield Err(err);
-                            return;
-                        }
-                    };
-                    let chunks = match bedrock_stream_event_to_chunks(&event) {
-                        Ok(chunks) => chunks,
-                        Err(err) => {
-                            yield Err(err);
-                            return;
-                        }
-                    };
-                    for mut chunk in chunks {
-                        if chunk
-                            .delta
-                            .as_ref()
-                            .and_then(|delta| delta.tool_calls.as_ref())
-                            .is_some_and(|calls| !calls.is_empty())
-                        {
-                            saw_tool_delta = true;
-                        }
-                        if saw_tool_delta && chunk.finish_reason.as_deref() == Some("stop") {
-                            chunk.finish_reason = Some("tool_calls".to_string());
-                        }
-                        yield Ok(chunk);
-                    }
-                }
+        };
+        let mut byte_stream = response.bytes_stream();
+        let mut state = BedrockStreamState::new(remapper);
+        while let Some(chunk_result) = byte_stream.next().await {
+            let mut chunks = Vec::new();
+            let result = process_bedrock_stream_chunk(chunk_result, &mut state, &mut chunks);
+            for chunk in chunks {
+                yield Ok(chunk);
             }
-            if !buffer.is_empty() {
-                yield Err(AgentError::LlmApi(format!(
-                    "Incomplete Bedrock ConverseStream event frame: {} trailing bytes",
-                    buffer.len()
-                )));
+            if let Err(err) = result {
+                yield Err(err);
+                return;
             }
         }
-        .boxed()
+        if let Err(err) = state.finish() {
+            yield Err(err);
+        }
     }
+    .boxed()
 }
 
 pub fn bedrock_runtime_base_url(region: &str) -> String {
@@ -430,23 +387,34 @@ pub fn curated_bedrock_models_for_region(region: &str) -> Vec<String> {
     ]
 }
 
-pub async fn discover_bedrock_model_ids(region: &str) -> Vec<String> {
-    if cfg!(test) {
-        return Vec::new();
-    }
-    let Some(auth) = resolve_bedrock_auth() else {
+async fn discover_bedrock_model_ids_from_base(
+    base: &str,
+    region: &str,
+    auth: Option<&BedrockAuth>,
+) -> Vec<String> {
+    let Some(auth) = auth else {
         return Vec::new();
     };
-    let region = normalized_region_or_default(region);
-    let base = bedrock_control_base_url(&region);
     let mut ids = Vec::new();
     ids.extend(
-        fetch_bedrock_catalog_endpoint(&format!("{base}/foundation-models"), &region, &auth).await,
+        fetch_bedrock_catalog_endpoint(&format!("{base}/foundation-models"), region, auth).await,
     );
     ids.extend(
-        fetch_bedrock_catalog_endpoint(&format!("{base}/inference-profiles"), &region, &auth).await,
+        fetch_bedrock_catalog_endpoint(&format!("{base}/inference-profiles"), region, auth).await,
     );
     dedup_model_ids(ids)
+}
+
+#[cfg(test)]
+pub async fn discover_bedrock_model_ids(_region: &str) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(not(test))]
+pub async fn discover_bedrock_model_ids(region: &str) -> Vec<String> {
+    let region = normalized_region_or_default(region);
+    let base = bedrock_control_base_url(&region);
+    discover_bedrock_model_ids_from_base(&base, &region, resolve_bedrock_auth().as_ref()).await
 }
 
 async fn fetch_bedrock_catalog_endpoint(
@@ -469,7 +437,7 @@ async fn fetch_bedrock_catalog_endpoint(
         Ok(headers) => headers,
         Err(_) => return Vec::new(),
     };
-    let client = Client::new();
+    let client = crate::provider::build_same_origin_provider_http_client(None);
     let mut request = client.get(url);
     for (key, value) in headers {
         request = request.header(key, value);
@@ -592,22 +560,26 @@ pub fn build_converse_body(
     temperature: Option<f64>,
     extra_body: Option<&Value>,
 ) -> Value {
-    let (system, messages) = convert_messages_to_bedrock(messages);
+    build_converse_body_with_remapper(model, messages, tools, max_tokens, temperature, extra_body).0
+}
+
+fn build_converse_body_with_remapper(
+    model: &str,
+    messages: &[Message],
+    tools: &[ToolSchema],
+    max_tokens: Option<u32>,
+    temperature: Option<f64>,
+    extra_body: Option<&Value>,
+) -> (Value, ToolUseIdRemapper) {
+    let (system, messages, remapper) = convert_messages_to_bedrock_with_remapper(messages);
     let mut body = json!({
         "messages": messages,
     });
     if !system.is_empty() {
         body["system"] = Value::Array(system);
     }
-    let mut inference = Map::new();
-    if let Some(max_tokens) = max_tokens {
-        inference.insert("maxTokens".to_string(), json!(max_tokens));
-    }
-    if let Some(temperature) = temperature {
-        inference.insert("temperature".to_string(), json!(temperature));
-    }
-    if !inference.is_empty() {
-        body["inferenceConfig"] = Value::Object(inference);
+    if let Some(inference) = build_bedrock_inference_config(max_tokens, temperature) {
+        body["inferenceConfig"] = inference;
     }
     if !tools.is_empty() && model_supports_bedrock_tool_use(model) {
         body["toolConfig"] = json!({
@@ -618,7 +590,21 @@ pub fn build_converse_body(
         body["additionalModelRequestFields"] = fields;
     }
     merge_bedrock_extra_body(&mut body, extra_body);
-    body
+    (body, remapper)
+}
+
+fn build_bedrock_inference_config(
+    max_tokens: Option<u32>,
+    temperature: Option<f64>,
+) -> Option<Value> {
+    let mut inference = Map::new();
+    if let Some(max_tokens) = max_tokens {
+        inference.insert("maxTokens".to_string(), json!(max_tokens));
+    }
+    if let Some(temperature) = temperature {
+        inference.insert("temperature".to_string(), json!(temperature));
+    }
+    (!inference.is_empty()).then_some(Value::Object(inference))
 }
 
 fn merge_bedrock_extra_body(body: &mut Value, extra_body: Option<&Value>) {
@@ -671,81 +657,65 @@ fn set_bedrock_inference_field(body: &mut Value, key: &str, value: Value) {
     }
 }
 
+#[cfg(test)]
 fn convert_messages_to_bedrock(messages: &[Message]) -> (Vec<Value>, Vec<Value>) {
+    let (system, converted, _) = convert_messages_to_bedrock_with_remapper(messages);
+    (system, converted)
+}
+
+fn convert_messages_to_bedrock_with_remapper(
+    messages: &[Message],
+) -> (Vec<Value>, Vec<Value>, ToolUseIdRemapper) {
     let mut system = Vec::new();
     let mut converted = Vec::new();
+    let mut remapper = ToolUseIdRemapper::new();
     for message in messages {
         match message.role {
             MessageRole::System => {
-                if let Some(text) = message
-                    .content
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    system.push(json!({"text": text}));
-                }
+                push_bedrock_system_text(&mut system, message.content.as_deref())
             }
-            MessageRole::User => {
-                push_bedrock_message(
-                    &mut converted,
-                    "user",
-                    content_blocks_or_placeholder(message.content.as_deref()),
-                );
-            }
+            MessageRole::User => push_bedrock_message(
+                &mut converted,
+                "user",
+                content_blocks_or_placeholder(message.content.as_deref()),
+            ),
             MessageRole::Assistant => {
-                let mut content = optional_content_blocks(message.content.as_deref());
-                if let Some(reasoning) = message
-                    .reasoning_content
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    content.insert(0, json!({"reasoningContent": {"text": reasoning}}));
-                }
-                if let Some(tool_calls) = message.tool_calls.as_ref() {
-                    for call in tool_calls {
-                        let input: Value = serde_json::from_str(&call.function.arguments)
-                            .unwrap_or_else(|_| json!({ "arguments": call.function.arguments }));
-                        content.push(json!({
-                            "toolUse": {
-                                "toolUseId": call.id,
-                                "name": call.function.name,
-                                "input": input,
-                            }
-                        }));
-                    }
-                }
-                if content.is_empty() {
-                    content.push(json!({"text": " "}));
-                }
+                let base_blocks = optional_content_blocks(message.content.as_deref());
+                let content = tool_id_repair::build_assistant_content_blocks(
+                    message,
+                    base_blocks,
+                    &mut remapper,
+                );
                 push_bedrock_message(&mut converted, "assistant", content);
             }
             MessageRole::Tool => {
-                push_bedrock_message(
-                    &mut converted,
-                    "user",
-                    vec![json!({
-                        "toolResult": {
-                            "toolUseId": message.tool_call_id.clone().unwrap_or_default(),
-                            "content": content_blocks_or_placeholder(message.content.as_deref()),
-                        }
-                    })],
+                let block = tool_id_repair::build_bedrock_tool_result_block(
+                    message.tool_call_id.as_deref(),
+                    content_blocks_or_placeholder(message.content.as_deref()),
+                    &mut remapper,
                 );
+                push_bedrock_message(&mut converted, "user", vec![block]);
             }
         }
     }
     enforce_bedrock_message_boundaries(&mut converted);
-    (system, converted)
+    (system, converted, remapper)
+}
+
+fn push_bedrock_system_text(system: &mut Vec<Value>, content: Option<&str>) {
+    if let Some(text) = content.map(str::trim).filter(|s| !s.is_empty()) {
+        system.push(json!({"text": text}));
+    }
 }
 
 fn push_bedrock_message(messages: &mut Vec<Value>, role: &str, content: Vec<Value>) {
     if let Some(last) = messages.last_mut() {
         if last.get("role").and_then(Value::as_str) == Some(role) {
-            if let Some(existing) = last.get_mut("content").and_then(Value::as_array_mut) {
-                existing.extend(content);
-                return;
-            }
+            last["content"]
+                .as_array_mut()
+                .expect("bedrock message content is array")
+                .extend(content);
+            return;
         }
     }
     messages.push(json!({
@@ -1014,3 +984,163 @@ include!("bedrock/auth_sigv4.rs");
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod redirect_guard_tests;
+
+#[cfg(test)]
+mod tool_id_repair_tests;
+
+#[cfg(test)]
+mod coverage_extra {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn bedrock_catalog_errors_and_multimodal_edge_cases() {
+        assert_eq!(
+            bedrock_control_base_url("us-east-1"),
+            "https://bedrock.us-east-1.amazonaws.com"
+        );
+        assert!(
+            discover_bedrock_model_ids_from_base("http://127.0.0.1:1", "us-east-1", None)
+                .await
+                .is_empty()
+        );
+
+        // Multimodal empty blocks fallback and non-object part skip
+        let empty_mm = format!("{ACP_MULTIMODAL_PREFIX}[{{\"type\":\"text\",\"text\":\"\"}}]");
+        assert_eq!(
+            optional_content_blocks(Some(&empty_mm)),
+            vec![json!({"text": empty_mm})]
+        );
+        assert!(bedrock_blocks_from_multimodal_parts(&[json!(42)]).is_empty());
+
+        // Discover model IDs from a local mock server
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/foundation-models"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                json!({"modelSummaries": [{"modelId": "anthropic.claude-sonnet-4-6"}]}),
+            ))
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/inference-profiles"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(
+                    json!({"inferenceProfileSummaries": [{"inferenceProfileId": "us.anthropic.claude-sonnet-4-6"}]}),
+                ),
+            )
+            .mount(&server)
+            .await;
+        let auth = BedrockAuth::Bearer("test-token".into());
+        let ids =
+            discover_bedrock_model_ids_from_base(&server.uri(), "us-east-1", Some(&auth)).await;
+        assert_eq!(ids.len(), 2);
+
+        // Auth missing + connection refused + truncated response body
+        let _lock = super::tests::bedrock_env_lock().lock().await;
+        let keys = [
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "AWS_PROFILE",
+        ];
+        let saved: Vec<(&str, Option<String>)> =
+            keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+        fn apply_env(k: &str, v: Option<&str>) {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+        for k in keys {
+            apply_env(k, None);
+        }
+        apply_env(
+            "AWS_SHARED_CREDENTIALS_FILE",
+            Some("/nonexistent/aws/credentials"),
+        );
+        assert!(discover_bedrock_model_ids("us-east-1").await.is_empty());
+
+        let no_auth_err = BedrockProvider::new()
+            .with_region("us-east-1")
+            .with_base_url(server.uri())
+            .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(no_auth_err, AgentError::AuthFailed(_)));
+
+        apply_env("AWS_BEARER_TOKEN_BEDROCK", Some("test-token"));
+        // Bind and drop a listener to get a guaranteed refused port
+        let dead_port = {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let send_err = BedrockProvider::new()
+            .with_region("us-east-1")
+            .with_base_url(format!("http://127.0.0.1:{dead_port}"))
+            .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(send_err.to_string().contains("request failed"));
+
+        // Truncated chunked response triggers response.text().await error
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n20\r\ntrunc")
+                .await;
+            let _ = socket.shutdown().await;
+        });
+        let read_err = BedrockProvider::new()
+            .with_region("us-east-1")
+            .with_base_url(format!("http://{addr}"))
+            .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(read_err.to_string().contains("response read failed"));
+
+        for (k, v) in saved {
+            apply_env(k, v.as_deref());
+        }
+
+        // Cover auth_sigv4 error mapping and URI/query/region/truncation helpers
+        assert!(matches!(
+            map_bedrock_error(401, "denied"),
+            AgentError::AuthFailed(_)
+        ));
+        assert!(matches!(
+            map_bedrock_error(400, "input is too long"),
+            AgentError::ContextTooLong
+        ));
+        assert!(matches!(
+            map_bedrock_error(400, "ThrottlingException"),
+            AgentError::RateLimited { .. }
+        ));
+        assert!(matches!(
+            map_bedrock_error(503, "model overloaded"),
+            AgentError::LlmApi(_)
+        ));
+        assert!(matches!(
+            map_bedrock_error(429, "try later"),
+            AgentError::RateLimited { .. }
+        ));
+        assert_eq!(canonical_uri(&reqwest::Url::parse("data:").unwrap()), "/");
+        assert_eq!(
+            canonical_query_string(&reqwest::Url::parse("https://x.test/?b=2&a=1~").unwrap()),
+            "a=1%7E&b=2"
+        );
+        assert_eq!(normalized_region_or_default("   "), BEDROCK_DEFAULT_REGION);
+        assert_eq!(anthropic_inference_profile_prefix("ap-northeast-1"), "jp");
+        assert!(truncate_json(&json!({"k": "0123456789"}), 5).ends_with("..."));
+    }
+}

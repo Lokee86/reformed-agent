@@ -130,16 +130,21 @@ pub(crate) fn stage_image_bytes(images: &Path, data: &[u8]) -> Result<StagedImag
     private_folder(images).map_err(ImageError::Write)?;
     let name = format!("upload_{}.{ext}", uuid::Uuid::new_v4().simple());
     // Owner-only, as upstream's mkstemp on Unix, whatever the folder allows.
-    let (path, mut file) = create_new(images, &name, true).map_err(ImageError::Write)?;
-    if let Err(e) = file.write_all(data) {
-        let _ = fs::remove_file(&path);
-        return Err(ImageError::Write(format!("cannot write the image: {e}")));
-    }
+    let (path, file) = create_new(images, &name, true).map_err(ImageError::Write)?;
+    write_image_file(&path, file, data)?;
     Ok(StagedImage {
         path,
         mime,
         bytes: data.len(),
     })
+}
+
+fn write_image_file(path: &Path, mut file: impl Write, data: &[u8]) -> Result<(), ImageError> {
+    if let Err(e) = file.write_all(data) {
+        let _ = fs::remove_file(path);
+        return Err(ImageError::Write(format!("cannot write the image: {e}")));
+    }
+    Ok(())
 }
 
 /// Extension and media type from an image's first bytes.
@@ -265,6 +270,15 @@ fn attachments_folder(workspace: &Path) -> Result<PathBuf, String> {
 /// A `private` file is owner-only (mode 0600 on Unix, `owner_only` on Windows); any other
 /// takes mode 0666 before the umask on Unix and the folder's permissions on Windows.
 fn create_new(dir: &Path, name: &str, private: bool) -> Result<(PathBuf, File), String> {
+    create_new_with(dir, name, private, cfg!(windows))
+}
+
+fn create_new_with(
+    dir: &Path,
+    name: &str,
+    private: bool,
+    check_existing_link: bool,
+) -> Result<(PathBuf, File), String> {
     let (stem, ext) = match name.rfind('.') {
         Some(dot) if dot > 0 => name.split_at(dot),
         _ => (name, ""),
@@ -281,20 +295,24 @@ fn create_new(dir: &Path, name: &str, private: bool) -> Result<(PathBuf, File), 
         options.open(path)
     };
     let mut candidate = name.to_string();
-    for n in 2u64.. {
+    let mut n = 2u64;
+    loop {
         let path = dir.join(&candidate);
-        // Any existing entry, a dangling link included, takes the name: Windows' create-new
-        // follows a dangling link and would create its target.
-        if fs::symlink_metadata(&path).is_err() {
-            match open(&path) {
-                Ok(file) => return Ok((path, file)),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
-            }
+        // On Windows, create-new follows a dangling link and would create its target, so check
+        // symlink_metadata first. On Unix, O_CREAT | O_EXCL already refuses any existing entry.
+        if check_existing_link && fs::symlink_metadata(&path).is_ok() {
+            candidate = format!("{stem}-{n}{ext}");
+            n += 1;
+            continue;
+        }
+        match open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
         }
         candidate = format!("{stem}-{n}{ext}");
+        n += 1;
     }
-    unreachable!("names run out only after u64::MAX files")
 }
 
 /// The final component of `name` as a file name that every platform accepts and that an
@@ -395,7 +413,7 @@ pub(crate) mod owner_only {
 
     pub(super) fn create_dir(path: &Path) -> io::Result<()> {
         let name = wide(path)?;
-        with_owner_only(|security| {
+        with_sddl(OWNER_ONLY, |security| {
             // The name and attributes remain valid for the synchronous call.
             if unsafe { CreateDirectoryW(name.as_ptr(), security) } == 0 {
                 return Err(io::Error::last_os_error());
@@ -407,7 +425,7 @@ pub(crate) mod owner_only {
     /// A new file open for writing, as `OpenOptions::new().write(true).create_new(true)`.
     pub(crate) fn create_new(path: &Path) -> io::Result<File> {
         let name = wide(path)?;
-        with_owner_only(|security| {
+        with_sddl(OWNER_ONLY, |security| {
             let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
             // The name and attributes remain valid for the synchronous call.
             let handle = unsafe {
@@ -429,10 +447,11 @@ pub(crate) mod owner_only {
         })
     }
 
-    fn with_owner_only<T>(
+    pub(super) fn with_sddl<T>(
+        sddl: &str,
         create: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
     ) -> io::Result<T> {
-        let sddl: Vec<u16> = OWNER_ONLY.encode_utf16().chain([0]).collect();
+        let sddl: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
         let mut descriptor = null_mut();
         // The input is NUL-terminated and the output lives until `LocalFree` below.
         let converted = unsafe {
@@ -753,6 +772,7 @@ mod tests {
         // The test folder's volume keeps them, so an image is staged there.
         let images = tempfile::tempdir().unwrap();
         assert!(owner_only::require_permissions(images.path()).is_ok());
+        assert!(owner_only::require_permissions(Path::new(r"\\.\NUL")).is_err());
     }
 
     #[cfg(windows)]
@@ -769,6 +789,33 @@ mod tests {
         assert!(out.status.success() && !acl.contains("(I)"), "{acl}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn owner_only_rejects_nul_and_duplicate_paths() {
+        use std::os::windows::ffi::OsStringExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("dup.txt");
+        drop(owner_only::create_new(&existing).unwrap());
+        assert_eq!(
+            owner_only::create_new(&existing).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            owner_only::create_dir(dir.path()).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        let nul = PathBuf::from(std::ffi::OsString::from_wide(&[
+            b'a' as u16,
+            0,
+            b'b' as u16,
+        ]));
+        assert_eq!(
+            owner_only::create_new(&nul).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        assert!(owner_only::with_sddl("invalid", |_| Ok(())).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_linked_images_folder_is_refused() {
@@ -779,5 +826,26 @@ mod tests {
         let png = "iVBORw0KGgoB";
         assert!(matches!(stage_image(&link, png), Err(ImageError::Write(_))));
         assert!(files(outside.path()).is_empty());
+    }
+
+    #[test]
+    fn write_failure_and_folder_error_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim.png");
+        fs::write(&victim, b"x").unwrap();
+        let full: &mut [u8] = &mut [];
+        assert!(matches!(
+            write_image_file(&victim, full, b"abc"),
+            Err(ImageError::Write(_))
+        ));
+        assert!(!victim.exists());
+
+        let missing = dir.path().join("missing");
+        assert!(attachments_folder(&missing).is_err());
+        assert!(create_new(&missing, "a.txt", false).is_err());
+        let (noext, _) = create_new(dir.path(), "plain", false).unwrap();
+        assert_eq!(noext.file_name().unwrap(), "plain");
+        let (win_next, _) = create_new_with(dir.path(), "plain", false, true).unwrap();
+        assert_eq!(win_next.file_name().unwrap(), "plain-2");
     }
 }

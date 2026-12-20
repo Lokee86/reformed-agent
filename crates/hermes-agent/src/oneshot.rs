@@ -284,9 +284,26 @@ mod tests {
         .unwrap();
 
         assert_eq!(text, "fix(cli): tighten checks");
-        let calls = provider.calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0][0].role, MessageRole::System);
-        assert_eq!(calls[0][1].role, MessageRole::User);
+        {
+            let calls = provider.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0][0].role, MessageRole::System);
+            assert_eq!(calls[0][1].role, MessageRole::User);
+        }
+
+        // Cover truncation on UTF-8 char boundary, empty diff, unclosed fence, empty prompt, and mock stream.
+        let truncated = truncate_template_text("ééééé", 5);
+        assert!(truncated.ends_with("...(truncated)"));
+        let (_, empty_diff) = render_template("commit_message", &Map::new()).unwrap();
+        assert!(empty_diff.contains("(no textual diff available)"));
+        assert_eq!(
+            strip_wrapping_code_fence("```rust\nfn main() {}"),
+            "```rust\nfn main() {}"
+        );
+        let err = run_oneshot_with_client(&client, OneShotRequest::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(err, OneShotError::EmptyPrompt));
+        let _ = provider.chat_completion_stream(&[], &[], None, None, None, None);
     }
 }

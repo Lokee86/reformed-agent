@@ -126,6 +126,29 @@ fn the_compatibility_executable_finds_its_installed_sibling_without_path() {
     assert!(stdout(&version).contains(env!("CARGO_PKG_VERSION")));
 }
 
+// Windows finds its gateway through the control pipe and never trusts a PID file.
+#[cfg(windows)]
+#[test]
+fn gateway_status_and_stop_ignore_pid_files_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let pid = gateway_pid_path_in(home);
+    let lock = home.join("gateway.lock");
+    fs::write(&lock, "fixture lock").unwrap();
+    fs::write(&pid, std::process::id().to_string()).unwrap();
+
+    let status = hermes(home).args(["gateway", "status"]).assert().success();
+    assert!(stdout(&status).contains("Gateway status: not running"));
+    let stopped = hermes(home).args(["gateway", "stop"]).assert().success();
+    assert!(stdout(&stopped).contains("no running gateway for this profile"));
+    assert_eq!(
+        fs::read_to_string(&pid).unwrap(),
+        std::process::id().to_string()
+    );
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "fixture lock");
+}
+
+#[cfg(not(windows))]
 #[test]
 fn gateway_status_and_stop_remove_stale_metadata_but_keep_the_lock_file() {
     let dir = tempfile::tempdir().unwrap();

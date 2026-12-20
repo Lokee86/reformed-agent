@@ -18,6 +18,12 @@ use crate::job::CronJob;
 /// Trait for persisting cron job state.
 #[async_trait]
 pub trait JobPersistence: Send + Sync {
+    /// Stable sibling locks for independent schedulers sharing this store.
+    /// Purely in-memory implementations only need the scheduler's own mutex.
+    fn coordination_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
     /// Save all jobs (bulk replace).
     async fn save_jobs(&self, jobs: &[CronJob]) -> Result<(), CronPersistenceError>;
 
@@ -49,6 +55,12 @@ pub enum CronPersistenceError {
 
     #[error("SQLite error: {0}")]
     Sqlite(String),
+}
+
+impl From<rusqlite::Error> for CronPersistenceError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e.to_string())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -109,9 +121,8 @@ impl FileJobPersistence {
     async fn atomic_write_job(&self, id: &str, contents: &str) -> Result<(), std::io::Error> {
         let dst = hermes_config::resolve_symlink_target(&self.job_path(id));
         // A dangling link can name a folder that does not exist yet.
-        if let Some(parent) = dst.parent() {
-            fs::create_dir_all(parent).await?;
-        }
+        let parent = dst.parent().unwrap_or(&self.data_dir);
+        fs::create_dir_all(parent).await?;
         let tmp = dst.with_file_name(format!(".{}.{}.tmp", id, uuid::Uuid::new_v4()));
         fs::write(&tmp, contents).await?;
         secure_file(&tmp).await?;
@@ -157,12 +168,19 @@ impl Default for FileJobPersistence {
 
 #[async_trait]
 impl JobPersistence for FileJobPersistence {
+    fn coordination_dir(&self) -> Option<PathBuf> {
+        Some(self.data_dir.join(".scheduler"))
+    }
+
     async fn save_jobs(&self, jobs: &[CronJob]) -> Result<(), CronPersistenceError> {
         self.ensure_dir().await?;
 
         // Bulk save is treated as a replace operation:
         // 1) atomically write each desired job
         // 2) remove stale JSON files no longer present in `jobs`
+        for job in jobs {
+            check_job_name(&job.id)?;
+        }
         let mut keep_ids = HashSet::new();
         for job in jobs {
             let contents = serde_json::to_string_pretty(job)?;
@@ -179,7 +197,7 @@ impl JobPersistence for FileJobPersistence {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if !keep_ids.contains(stem) {
+            if !stem.eq_ignore_ascii_case("suggestions") && !keep_ids.contains(stem) {
                 fs::remove_file(path).await?;
             }
         }
@@ -193,6 +211,13 @@ impl JobPersistence for FileJobPersistence {
         let mut entries = fs::read_dir(&self.data_dir).await?;
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
+            if path
+                .file_stem()
+                .and_then(OsStr::to_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("suggestions"))
+            {
+                continue;
+            }
             if path.extension().is_some_and(|ext| ext == "json") {
                 let contents = fs::read_to_string(&path).await?;
                 let job = serde_json::from_str::<CronJob>(&contents).map_err(|e| {
@@ -210,6 +235,7 @@ impl JobPersistence for FileJobPersistence {
     }
 
     async fn save_job(&self, job: &CronJob) -> Result<(), CronPersistenceError> {
+        check_job_name(&job.id)?;
         self.ensure_dir().await?;
         let contents = serde_json::to_string_pretty(job)?;
         self.atomic_write_job(&job.id, &contents).await?;
@@ -217,12 +243,22 @@ impl JobPersistence for FileJobPersistence {
     }
 
     async fn delete_job(&self, id: &str) -> Result<(), CronPersistenceError> {
+        check_job_name(id)?;
         let path = self.job_path(id);
         if fs::try_exists(&path).await.unwrap_or(false) {
             fs::remove_file(path).await?;
         }
         Ok(())
     }
+}
+
+fn check_job_name(id: &str) -> Result<(), CronPersistenceError> {
+    if id.eq_ignore_ascii_case("suggestions") {
+        return Err(CronPersistenceError::Corrupted(
+            "reserved catalogue filename".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Return the user's data directory for Hermes.
@@ -271,16 +307,14 @@ impl SqliteJobPersistence {
             std::fs::create_dir_all(parent).map_err(CronPersistenceError::Io)?;
         }
 
-        let conn = rusqlite::Connection::open(&self.db_path)
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        let conn = rusqlite::Connection::open(&self.db_path)?;
 
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS cron_jobs (
                 id TEXT PRIMARY KEY,
                 data TEXT NOT NULL
             );",
-        )
-        .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        )?;
 
         Ok(conn)
     }
@@ -294,28 +328,29 @@ impl Default for SqliteJobPersistence {
 
 #[async_trait]
 impl JobPersistence for SqliteJobPersistence {
+    fn coordination_dir(&self) -> Option<PathBuf> {
+        let mut dir = self.db_path.clone();
+        dir.add_extension("scheduler");
+        Some(dir)
+    }
+
     async fn save_jobs(&self, jobs: &[CronJob]) -> Result<(), CronPersistenceError> {
         let conn = self.open_connection()?;
 
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        let tx = conn.unchecked_transaction()?;
 
         // Clear existing and re-insert all
-        tx.execute("DELETE FROM cron_jobs", [])
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        tx.execute("DELETE FROM cron_jobs", [])?;
 
         for job in jobs {
             let data = serde_json::to_string(job)?;
             tx.execute(
                 "INSERT INTO cron_jobs (id, data) VALUES (?1, ?2)",
                 rusqlite::params![job.id, data],
-            )
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+            )?;
         }
 
-        tx.commit()
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        tx.commit()?;
 
         Ok(())
     }
@@ -323,21 +358,12 @@ impl JobPersistence for SqliteJobPersistence {
     async fn load_jobs(&self) -> Result<Vec<CronJob>, CronPersistenceError> {
         let conn = self.open_connection()?;
 
-        let mut stmt = conn
-            .prepare("SELECT data FROM cron_jobs")
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        let mut stmt = conn.prepare("SELECT data FROM cron_jobs")?;
 
-        let mut rows = stmt
-            .query([])
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        let mut rows = stmt.query([])?;
         let mut jobs = Vec::new();
-        while let Some(row) = rows
-            .next()
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?
-        {
-            let data: String = row
-                .get(0)
-                .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        while let Some(row) = rows.next()? {
+            let data: String = row.get(0)?;
             let job = serde_json::from_str::<CronJob>(&data).map_err(|e| {
                 CronPersistenceError::Corrupted(format!("failed to parse sqlite cron job row: {e}"))
             })?;
@@ -354,8 +380,7 @@ impl JobPersistence for SqliteJobPersistence {
         conn.execute(
             "INSERT OR REPLACE INTO cron_jobs (id, data) VALUES (?1, ?2)",
             rusqlite::params![job.id, data],
-        )
-        .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        )?;
 
         Ok(())
     }
@@ -363,8 +388,7 @@ impl JobPersistence for SqliteJobPersistence {
     async fn delete_job(&self, id: &str) -> Result<(), CronPersistenceError> {
         let conn = self.open_connection()?;
 
-        conn.execute("DELETE FROM cron_jobs WHERE id = ?1", rusqlite::params![id])
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        conn.execute("DELETE FROM cron_jobs WHERE id = ?1", rusqlite::params![id])?;
 
         Ok(())
     }
@@ -759,5 +783,34 @@ mod tests {
         let persistence = SqliteJobPersistence::with_path(db_path);
         // Should not error
         persistence.delete_job("nonexistent-id").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sqlite_reports_non_database_file_and_root_path_without_parent() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("cron_jobs.db");
+        let contents = b"not a database\n".repeat(300);
+        tokio::fs::write(&db_path, &contents).await.unwrap();
+        let persistence = SqliteJobPersistence::with_path(db_path.clone());
+
+        assert!(matches!(
+            persistence.load_jobs().await,
+            Err(CronPersistenceError::Sqlite(message)) if message.contains("not a database")
+        ));
+        assert_eq!(tokio::fs::read(&db_path).await.unwrap(), contents);
+
+        let root_persistence = SqliteJobPersistence::with_path(PathBuf::from("/"));
+        assert!(matches!(
+            root_persistence.load_jobs().await,
+            Err(CronPersistenceError::Sqlite(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn secure_helpers_ignore_missing_paths() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("missing-entry");
+        secure_dir(&missing).await.unwrap();
+        secure_file(&missing).await.unwrap();
     }
 }

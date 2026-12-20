@@ -73,7 +73,9 @@ These arrive with the first release after v0.22.0; v0.22.0 has none. Install one
 
 - `dpkg: dependency problems` or `rpm: Failed dependencies` naming `libc6` or `glibc`, on `aarch64`: that
   package needs glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10). Older systems
-  cannot run it; build from source there. The `x86_64` packages are static and have no such floor.
+  cannot run it; from the first release after v0.23.1, use the static
+  `reformed-agent-linux-aarch64-musl.tar.gz` archive there, or build from source. The `x86_64` packages
+  are static and have no such floor.
 - To remove it, run `sudo dpkg --purge reformed-agent` or `sudo rpm -e reformed-agent`.
   Neither removes your configuration or keys.
 

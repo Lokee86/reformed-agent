@@ -407,17 +407,7 @@ fn git_snapshot(root: &Path) -> Value {
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     if let Some(status) = status.as_deref() {
         for line in status.lines() {
-            let code = line.get(..2).unwrap_or(line).trim();
-            let key = if line.starts_with("??") {
-                "untracked"
-            } else if code == "UU" || code == "AA" || code == "DD" {
-                "conflicts"
-            } else if code.chars().next().is_some_and(|c| c != ' ') {
-                "staged"
-            } else {
-                "modified"
-            };
-            *counts.entry(key).or_default() += 1;
+            *counts.entry(classify_git_status_line(line)).or_default() += 1;
         }
     }
     json!({
@@ -431,6 +421,19 @@ fn git_snapshot(root: &Path) -> Value {
     })
 }
 
+fn classify_git_status_line(line: &str) -> &'static str {
+    let code = line.get(..2).unwrap_or(line).trim();
+    if line.starts_with("??") {
+        "untracked"
+    } else if code == "UU" || code == "AA" || code == "DD" {
+        "conflicts"
+    } else if code.chars().next().is_some_and(|c| c != ' ') {
+        "staged"
+    } else {
+        "modified"
+    }
+}
+
 /// The trimmed output of a git command that the repository's own
 /// configuration cannot use to run a program, or `None` when git cannot run
 /// safely, fails or times out.
@@ -438,11 +441,10 @@ fn git_output(root: &Path, read: GitRead, args: &[&str]) -> Option<String> {
     let output = output_within_timeout(
         read_only_git(root)?.command(read).args(args),
         GIT_SNAPSHOT_TIMEOUT,
-    )?;
+    );
     output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
 fn ignored_tree_entry(name: &str, include_hidden: bool) -> bool {
@@ -470,9 +472,12 @@ fn collect_tree(
     let Ok(read_dir) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut children = read_dir.flatten().collect::<Vec<_>>();
-    children.sort_by_key(|entry| entry.file_name());
-    for entry in children {
+    let mut children = read_dir
+        .flatten()
+        .filter_map(|entry| entry.file_type().ok().map(|ft| (entry, ft)))
+        .collect::<Vec<_>>();
+    children.sort_by_key(|(entry, _)| entry.file_name());
+    for (entry, file_type) in children {
         if entries.len() >= max_entries {
             return;
         }
@@ -481,9 +486,6 @@ fn collect_tree(
             continue;
         }
         let path = entry.path();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
         let meta = entry.metadata().ok();
         let rel = path
             .strip_prefix(root)
@@ -729,5 +731,78 @@ mod tests {
         assert_eq!(facts["git"]["present"], true);
         assert_eq!(facts["git"]["head"], Value::Null);
         assert_eq!(facts["git"]["dirty"], Value::Null);
+    }
+
+    #[test]
+    fn workspace_not_applicable_manifest_edge_cases_and_tree_kinds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut deep = tmp.path().to_path_buf();
+        for idx in 0..13 {
+            deep.push(format!("d{idx}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        assert_eq!(
+            project_facts_snapshot(Some(&deep))["status"],
+            "not_applicable"
+        );
+        assert_eq!(
+            project_tree_snapshot(Some(&deep), 2, 10, false)["status"],
+            "not_applicable"
+        );
+
+        // Package.json & Makefile edge cases + pytest.ini
+        let root = tmp.path().join("edge");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("pytest.ini"), "[pytest]\n").unwrap();
+        assert!(has_pytest_config(&root));
+
+        let mut cmds = Vec::new();
+        std::fs::write(root.join("package.json"), [0xff, 0xfe]).unwrap();
+        append_package_json_verify(&root, &mut cmds);
+        std::fs::write(root.join("package.json"), "{invalid").unwrap();
+        append_package_json_verify(&root, &mut cmds);
+        std::fs::write(root.join("package.json"), "{}").unwrap();
+        append_package_json_verify(&root, &mut cmds);
+        std::fs::write(root.join("Makefile"), [0xff, 0xfe]).unwrap();
+        append_makefile_verify(&root, &mut cmds);
+        assert!(cmds.is_empty());
+
+        assert_eq!(classify_git_status_line("?? new.rs"), "untracked");
+        assert_eq!(classify_git_status_line("UU conflict.rs"), "conflicts");
+        assert_eq!(classify_git_status_line("M  staged.rs"), "staged");
+        assert_eq!(classify_git_status_line("   "), "modified");
+
+        assert!(ignored_tree_entry(".git", true));
+        let mut entries = Vec::new();
+        collect_tree(
+            &root,
+            &root.join("missing-dir"),
+            0,
+            2,
+            10,
+            false,
+            &mut entries,
+        );
+        assert!(entries.is_empty());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            use std::os::unix::net::UnixListener;
+            let tree_root = tmp.path().join("kinds");
+            std::fs::create_dir_all(&tree_root).unwrap();
+            std::fs::write(tree_root.join("Cargo.toml"), "[package]\nname='k'\n").unwrap();
+            symlink(tree_root.join("Cargo.toml"), tree_root.join("link.toml")).unwrap();
+            let _sock = UnixListener::bind(tree_root.join("dev.sock")).unwrap();
+            let tree = project_tree_snapshot(Some(&tree_root), 2, 20, false);
+            let kinds: Vec<&str> = tree["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|e| e["kind"].as_str())
+                .collect();
+            assert!(kinds.contains(&"symlink"));
+            assert!(kinds.contains(&"other"));
+        }
     }
 }

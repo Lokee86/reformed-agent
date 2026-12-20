@@ -70,13 +70,7 @@
             {
                 let enc =
                     flate2::write::GzEncoder::new(&mut tar_buf, flate2::Compression::default());
-                let mut tar_builder = tar::Builder::new(enc);
-                tar_builder
-                    .append_dir_all(&skill_name, &skill_path)
-                    .map_err(|e| hermes_core::AgentError::Io(format!("Tar error: {}", e)))?;
-                tar_builder
-                    .finish()
-                    .map_err(|e| hermes_core::AgentError::Io(format!("Tar finish error: {}", e)))?;
+                package_skill_tarball_into(enc, &skill_name, &skill_path)?;
             }
             println!("  ✓ Packaged {} bytes", tar_buf.len());
 

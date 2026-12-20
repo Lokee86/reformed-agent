@@ -1,3 +1,5 @@
+use super::*;
+
 impl TelegramAdapter {
     pub fn new(config: TelegramConfig) -> Result<Self, GatewayError> {
         Self::validate_webhook_secret(&config)?;
@@ -66,7 +68,7 @@ impl TelegramAdapter {
             .unwrap_or(false)
     }
 
-    fn split_gateway_chat_thread(chat_id: &str) -> (&str, Option<i64>) {
+    pub(in super::super) fn split_gateway_chat_thread(chat_id: &str) -> (&str, Option<i64>) {
         let Some((base_chat_id, thread_id)) = chat_id.rsplit_once(':') else {
             return (chat_id, None);
         };
@@ -105,26 +107,10 @@ impl TelegramAdapter {
             return base.build_client();
         }
 
-        let mut builder =
-            platform_http_client_builder().resolve_to_addrs(TELEGRAM_API_HOST, &valid_fallbacks);
-
-        if let Some(ref http_proxy) = base.proxy.http_proxy {
-            let proxy = reqwest::Proxy::all(http_proxy).map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Invalid HTTP proxy: {}", e))
-            })?;
-            builder = builder.proxy(proxy);
-        }
-
-        if let Some(ref socks_proxy) = base.proxy.socks_proxy {
-            let proxy = reqwest::Proxy::all(socks_proxy).map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Invalid SOCKS proxy: {}", e))
-            })?;
-            builder = builder.proxy(proxy);
-        }
-
-        builder.build().map_err(|e| {
-            GatewayError::ConnectionFailed(format!("Failed to build HTTP client: {}", e))
-        })
+        crate::adapter::build(
+            base.proxied_client_builder()?
+                .resolve_to_addrs(TELEGRAM_API_HOST, &valid_fallbacks),
+        )
     }
 
     pub fn fallback_socket_addrs(raw_ips: &[String]) -> Vec<SocketAddr> {
@@ -183,7 +169,7 @@ impl TelegramAdapter {
         reply_to_message_id.is_some() && self.reply_to_mode().references_chunk(chunk_index)
     }
 
-    fn sanitize_bot_command_name(raw: &str) -> Option<String> {
+    pub(in super::super) fn sanitize_bot_command_name(raw: &str) -> Option<String> {
         let token = raw
             .trim()
             .trim_start_matches('/')
@@ -251,7 +237,7 @@ impl TelegramAdapter {
         raw
     }
 
-    fn command_menu_commands(&self) -> Vec<TelegramBotCommand> {
+    pub(in super::super) fn command_menu_commands(&self) -> Vec<TelegramBotCommand> {
         if !self.config.command_menu_enabled {
             return Vec::new();
         }
@@ -262,14 +248,10 @@ impl TelegramAdapter {
             .enumerate()
             .map(|(index, name)| (name, index))
             .collect::<HashMap<_, _>>();
-        let mut seen = HashSet::new();
         let mut commands = all_commands()
             .into_iter()
             .filter_map(|info| {
                 let command = Self::sanitize_bot_command_name(info.name)?;
-                if !seen.insert(command.clone()) {
-                    return None;
-                }
                 Some(TelegramBotCommand {
                     command,
                     description: truncate_chars(info.description.trim(), 256),
@@ -295,7 +277,7 @@ impl TelegramAdapter {
             .collect()
     }
 
-    async fn register_command_menu(&self) -> Result<usize, GatewayError> {
+    pub(in super::super) async fn register_command_menu(&self) -> Result<usize, GatewayError> {
         let commands = self.command_menu_commands();
         if commands.is_empty() {
             return Ok(0);
@@ -317,5 +299,4 @@ impl TelegramAdapter {
 
         Ok(commands.len())
     }
-
 }

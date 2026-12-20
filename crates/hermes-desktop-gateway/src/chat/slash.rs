@@ -288,3 +288,20 @@ fn create_in(folder: &Path, name: &str) -> std::io::Result<std::fs::File> {
     }
     crate::attach::owner_only::create_new(&path)
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_paste_helpers_create_once_and_refuse_existing() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = open_folder(dir.path()).unwrap();
+        assert_eq!(folder, dir.path());
+        let mut file = create_in(&folder, "paste_1.txt").unwrap();
+        file.write_all(b"ok").unwrap();
+        drop(file);
+        let err = create_in(&folder, "paste_1.txt").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    }
+}

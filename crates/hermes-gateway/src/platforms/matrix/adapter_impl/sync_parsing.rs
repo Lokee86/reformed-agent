@@ -156,6 +156,100 @@ impl MatrixAdapter {
         }
     }
 
+    fn spawn_pipe_reader(mut pipe: impl std::io::Read + Send + 'static) -> PipeReaderHandle {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let out = Arc::clone(&buf);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            let result = loop {
+                match std::io::Read::read(&mut pipe, &mut chunk) {
+                    Ok(0) => break Ok(()),
+                    Ok(n) => {
+                        if let Ok(mut guard) = out.lock() {
+                            guard.extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => break Err(e),
+                }
+            };
+            let _ = done_tx.send(result);
+        });
+        (buf, done_rx, handle)
+    }
+
+    fn spawn_stdin_writer(
+        mut pipe: impl std::io::Write + Send + 'static,
+        payload_bytes: Vec<u8>,
+    ) -> (
+        std::sync::mpsc::Receiver<Result<(), String>>,
+        thread::JoinHandle<()>,
+    ) {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || {
+            let result = pipe
+                .write_all(&payload_bytes)
+                .map_err(|e| format!("write stdin failed: {e}"))
+                .and_then(|()| pipe.flush().map_err(|e| format!("flush stdin failed: {e}")));
+            let _ = done_tx.send(result);
+        });
+        (done_rx, handle)
+    }
+
+    fn kill_process_tree(child: &mut std::process::Child) -> bool {
+        let pid = child.id();
+        #[cfg(unix)]
+        let killed = Command::new("kill")
+            .args(["-s", "KILL", "--", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        #[cfg(windows)]
+        let killed = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .suppress_windows_console()
+            .status()
+            .is_ok_and(|s| s.success());
+        #[cfg(not(any(unix, windows)))]
+        let killed = false;
+        let _ = child.kill();
+        let _ = child.wait();
+        killed
+    }
+
+    fn recv_io_result<E: std::fmt::Display>(
+        rx: &std::sync::mpsc::Receiver<Result<(), E>>,
+        label: &str,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        match rx.recv_timeout(timeout) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(format!("{label}: {err}")),
+            Err(err) => Err(format!("{label} did not finish: {err}")),
+        }
+    }
+
+    fn join_worker_bounded<T>(
+        done_rx: &std::sync::mpsc::Receiver<T>,
+        handle: thread::JoinHandle<()>,
+        grace: Duration,
+    ) -> bool {
+        if matches!(
+            done_rx.recv_timeout(grace),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            return false;
+        }
+        let _ = handle.join();
+        true
+    }
+
     fn run_decrypt_ffi(
         &self,
         room_id: &str,
@@ -164,6 +258,51 @@ impl MatrixAdapter {
         event: &serde_json::Value,
         cfg: &MatrixDecryptFfiConfig,
     ) -> Result<MatrixDecryptFfiOutput, String> {
+        const POST_KILL_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+
+        struct DecryptChildGuard {
+            child: std::process::Child,
+            stdin_done: std::sync::mpsc::Receiver<Result<(), String>>,
+            stdout_done: std::sync::mpsc::Receiver<std::io::Result<()>>,
+            stderr_done: std::sync::mpsc::Receiver<std::io::Result<()>>,
+            workers: Option<[thread::JoinHandle<()>; 3]>,
+        }
+        impl DecryptChildGuard {
+            fn join_workers(&mut self) {
+                for handle in self.workers.take().into_iter().flatten() {
+                    let _ = handle.join();
+                }
+            }
+            fn terminate_and_join(&mut self) {
+                MatrixAdapter::kill_process_tree(&mut self.child);
+                if let Some([stdin_h, stdout_h, stderr_h]) = self.workers.take() {
+                    let deadline = Instant::now() + POST_KILL_DRAIN_TIMEOUT;
+                    MatrixAdapter::join_worker_bounded(
+                        &self.stdin_done,
+                        stdin_h,
+                        deadline.saturating_duration_since(Instant::now()),
+                    );
+                    MatrixAdapter::join_worker_bounded(
+                        &self.stdout_done,
+                        stdout_h,
+                        deadline.saturating_duration_since(Instant::now()),
+                    );
+                    MatrixAdapter::join_worker_bounded(
+                        &self.stderr_done,
+                        stderr_h,
+                        deadline.saturating_duration_since(Instant::now()),
+                    );
+                }
+            }
+        }
+        impl Drop for DecryptChildGuard {
+            fn drop(&mut self) {
+                if self.workers.is_some() {
+                    self.terminate_and_join();
+                }
+            }
+        }
+
         let payload = serde_json::json!({
             "room_id": room_id,
             "event_id": event_id,
@@ -173,66 +312,83 @@ impl MatrixAdapter {
         let payload_bytes =
             serde_json::to_vec(&payload).map_err(|e| format!("serialize payload failed: {e}"))?;
 
-        let mut child = Command::new(&cfg.command)
-            .args(&cfg.args)
+        let started = Instant::now();
+        let mut cmd = Command::new(&cfg.command);
+        cmd.args(&cfg.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .suppress_windows_console()
+            .suppress_windows_console();
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("spawn failed for '{}': {e}", cfg.command))?;
 
-        if let Some(stdin) = child.stdin.as_mut() {
-            stdin
-                .write_all(&payload_bytes)
-                .map_err(|e| format!("write stdin failed: {e}"))?;
-            stdin
-                .flush()
-                .map_err(|e| format!("flush stdin failed: {e}"))?;
-        }
-        drop(child.stdin.take());
+        let (stdout_buf, stdout_done, stdout_handle) =
+            Self::spawn_pipe_reader(child.stdout.take().expect("piped stdout"));
+        let (stderr_buf, stderr_done, stderr_handle) =
+            Self::spawn_pipe_reader(child.stderr.take().expect("piped stderr"));
+        let (stdin_done, stdin_handle) =
+            Self::spawn_stdin_writer(child.stdin.take().expect("piped stdin"), payload_bytes);
+        let mut guard = DecryptChildGuard {
+            child,
+            stdin_done,
+            stdout_done,
+            stderr_done,
+            workers: Some([stdin_handle, stdout_handle, stderr_handle]),
+        };
 
-        let started = Instant::now();
+        let read_buf = |buf: &Arc<Mutex<Vec<u8>>>| -> Vec<u8> {
+            buf.lock().map(|g| g.clone()).unwrap_or_default()
+        };
+
         loop {
-            match child.try_wait() {
-                Ok(Some(_status)) => {
-                    let output = child
-                        .wait_with_output()
-                        .map_err(|e| format!("wait failed: {e}"))?;
-                    if !output.status.success() {
-                        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                        return Err(if stderr.is_empty() {
-                            format!("process exited with {}", output.status)
-                        } else {
-                            format!("process exited with {}: {stderr}", output.status)
-                        });
-                    }
-                    let stdout = String::from_utf8(output.stdout)
-                        .map_err(|e| format!("stdout is not valid UTF-8: {e}"))?;
-                    return Self::parse_decrypt_ffi_output(stdout.trim());
+            if let Some(status) = guard
+                .child
+                .try_wait()
+                .map_err(|e| format!("try_wait failed: {e}"))?
+            {
+                let remaining = || cfg.timeout.saturating_sub(started.elapsed());
+                let stderr_res =
+                    Self::recv_io_result(&guard.stderr_done, "read stderr", remaining());
+                if !status.success() {
+                    guard.terminate_and_join();
+                    let stderr = String::from_utf8_lossy(&read_buf(&stderr_buf))
+                        .trim()
+                        .to_string();
+                    return Err(if stderr.is_empty() {
+                        format!("process exited with {status}")
+                    } else {
+                        format!("process exited with {status}: {stderr}")
+                    });
                 }
-                Ok(None) => {
-                    if started.elapsed() >= cfg.timeout {
-                        let _ = child.kill();
-                        let output = child.wait_with_output().ok();
-                        let stderr = output
-                            .as_ref()
-                            .map(|out| String::from_utf8_lossy(&out.stderr).trim().to_string())
-                            .unwrap_or_default();
-                        return Err(if stderr.is_empty() {
-                            format!("process timed out after {}ms", cfg.timeout.as_millis())
-                        } else {
-                            format!(
-                                "process timed out after {}ms: {stderr}",
-                                cfg.timeout.as_millis()
-                            )
-                        });
-                    }
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(e) => return Err(format!("try_wait failed: {e}")),
+                Self::recv_io_result(&guard.stdin_done, "stdin", remaining())?;
+                Self::recv_io_result(&guard.stdout_done, "read stdout", remaining())?;
+                stderr_res?;
+                guard.join_workers();
+                let stdout = String::from_utf8(read_buf(&stdout_buf))
+                    .map_err(|e| format!("stdout is not valid UTF-8: {e}"))?;
+                return Self::parse_decrypt_ffi_output(stdout.trim());
             }
+            if started.elapsed() >= cfg.timeout {
+                guard.terminate_and_join();
+                let stderr = String::from_utf8_lossy(&read_buf(&stderr_buf))
+                    .trim()
+                    .to_string();
+                return Err(if stderr.is_empty() {
+                    format!("process timed out after {}ms", cfg.timeout.as_millis())
+                } else {
+                    format!(
+                        "process timed out after {}ms: {stderr}",
+                        cfg.timeout.as_millis()
+                    )
+                });
+            }
+            thread::sleep(Duration::from_millis(10));
         }
     }
-
 }

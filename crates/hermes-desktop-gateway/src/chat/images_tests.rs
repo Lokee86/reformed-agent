@@ -4,7 +4,7 @@ use futures::FutureExt as _;
 use serde_json::json;
 
 use super::super::{Chat, Conn, Origin, Request};
-use super::path::{dropped, home, resolve, split_path_input};
+use super::path::{dropped, home, resolve, resolve_with, split_path_input};
 use super::*;
 
 /// Only a local connection with the host-read capability attaches by path; any other is
@@ -63,7 +63,7 @@ fn path_spellings() {
         "shot.png/child",
         "shot.png/.",
         "shot.png/",
-        r"shot.png\",
+        "shot.png\\",
         "sub",
         "sub/..",
     ] {
@@ -87,24 +87,80 @@ fn path_spellings() {
     );
 }
 
-/// Relative symlinks resolve; directory-suffixed leaf links and symlink loops return `Ok(None)`.
+/// Relative symlinks resolve up to the symlink depth limit; directory-suffixed leaf links,
+/// chains deeper than the limit, and symlink loops return `Ok(None)`.
 #[cfg(unix)]
 #[test]
 fn relative_and_loop_symlinks() {
     let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path();
+    let cwd = dir.path().canonicalize().unwrap();
     std::fs::create_dir(cwd.join("sub")).unwrap();
     std::fs::write(cwd.join("sub/real.png"), b"x").unwrap();
     std::os::unix::fs::symlink("./sub/real.png", cwd.join("rel.png")).unwrap();
     assert_eq!(
-        resolve("rel.png", cwd).ok().flatten().map(|f| f.path),
+        resolve("rel.png", &cwd).ok().flatten().map(|f| f.path),
         Some(cwd.join("rel.png"))
     );
     std::os::unix::fs::symlink("sub/real.png/", cwd.join("dir_slash.png")).unwrap();
-    assert!(matches!(resolve("dir_slash.png", cwd), Ok(None)));
+    assert!(matches!(resolve("dir_slash.png", &cwd), Ok(None)));
     std::os::unix::fs::symlink(cwd.join("loop_b.png"), cwd.join("loop_a.png")).unwrap();
     std::os::unix::fs::symlink(cwd.join("loop_a.png"), cwd.join("loop_b.png")).unwrap();
-    assert!(matches!(resolve("loop_a.png", cwd), Ok(None)));
+    assert!(matches!(resolve("loop_a.png", &cwd), Ok(None)));
+
+    let mut target = std::path::PathBuf::from("sub/real.png");
+    for step in 1..=41 {
+        let link_name = format!("hop_{step}.png");
+        std::os::unix::fs::symlink(&target, cwd.join(&link_name)).unwrap();
+        target = std::path::PathBuf::from(link_name);
+    }
+    assert!(resolve("hop_40.png", &cwd).unwrap().is_some());
+    assert!(resolve("hop_41.png", &cwd).unwrap().is_none());
+}
+
+/// Quoted backslash escapes, NT `\??\` prefixes, drive-relative/device names, `file://` URL
+/// hosts, bare `~`, and unquoted dropped-path refusals behave consistently across platforms.
+#[test]
+fn quoted_escapes_and_dropped_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let shot = cwd.join("shot.png");
+    std::fs::write(&shot, b"x").unwrap();
+    let policy = SensitivePolicy::new(&[cwd.to_path_buf()], None).unwrap();
+
+    assert_eq!(
+        split_path_input("'a\\'b' rest"),
+        ("a\\'b".into(), "rest".into())
+    );
+    assert_eq!(split_path_input("'a\\"), ("a\\".into(), String::new()));
+    for bad in [
+        "\\??\\C:\\shot.png",
+        "C:shot.png",
+        "NUL.png",
+        "file://evil.example/shot.png",
+    ] {
+        assert!(resolve_with(bad, cwd, &policy).is_err(), "{bad}");
+    }
+    let localhost_url = url::Url::from_file_path(&shot)
+        .unwrap()
+        .to_string()
+        .replacen("file://", "file://localhost", 1);
+    assert!(resolve_with(&localhost_url, cwd, &policy)
+        .unwrap()
+        .is_some());
+    assert!(matches!(resolve_with("~", cwd, &policy), Ok(None)));
+    assert!(matches!(resolve_with("~other", cwd, &policy), Ok(None)));
+    let (found, rest) = path::image_path("shot.png rest", cwd, None)
+        .unwrap()
+        .expect("bare filename resolves via image_path");
+    assert_eq!((found.path, rest), (shot, "rest".to_string()));
+    assert!(matches!(
+        path::dropped_with("./does_not_exist trailing", cwd, &policy),
+        Ok(None)
+    ));
+    assert_eq!(
+        path::dropped_with("./.ssh/id_rsa trailing", cwd, &policy).err(),
+        Some(Refused::SensitivePath)
+    );
 }
 
 /// `~/` names the home folder.
@@ -279,7 +335,9 @@ async fn a_webapp_client_detaches_staged_images_only() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unwritable_staging_folder_is_5027() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join("images"), b"not a folder").unwrap();
+    tokio::fs::write(home.path().join("images"), b"not a folder")
+        .await
+        .unwrap();
     let request = local_attach(home.path());
     let chat = Arc::clone(&request.chat);
     let refused = attach(request)
@@ -340,11 +398,8 @@ fn setup_ancestor_race(
     (ok_dir, nul_dir, shot, safe)
 }
 
-/// Racing an ancestor swap (`ok` <-> symlink to `NUL`) during `attach` never stages redirected
-/// bytes (S8).
 #[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")]
-async fn concurrent_ancestor_swap_never_stages_refused_target() {
+fn run_concurrent_ancestor_swap() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let home = tempfile::tempdir().unwrap();
@@ -385,6 +440,16 @@ async fn concurrent_ancestor_swap_never_stages_refused_target() {
     }
     stop.store(true, Ordering::Relaxed);
     racer.join().unwrap();
+}
+
+/// Racing an ancestor swap (`ok` <-> symlink to `NUL`) during `attach` never stages redirected
+/// bytes (S8).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_ancestor_swap_never_stages_refused_target() {
+    tokio::task::spawn_blocking(run_concurrent_ancestor_swap)
+        .await
+        .unwrap();
 }
 
 /// Fills `session` to `MAX_STAGED_IMAGES` and replaces image 0's staged file with a folder.
@@ -450,7 +515,7 @@ async fn failing_detach_at_capacity_keeps_queue_order_and_cap() {
         !raced_over_cap.join().unwrap(),
         "concurrent attach took slot"
     );
-    std::fs::remove_dir(&first_path).unwrap();
+    tokio::fs::remove_dir(&first_path).await.unwrap();
 }
 
 /// The leaf is opened only when it is a regular file: a FIFO (standing in for a device, whose
@@ -482,3 +547,23 @@ fn names_windows_reads_as_others_are_known() {
         assert!(!path::ambiguous_name(std::ffi::OsStr::new(name)), "{name}");
     }
 }
+
+#[test]
+fn session_and_path_rejects_missing_or_non_string_session_id() {
+    let empty = serde_json::Map::new();
+    assert_eq!(
+        session_and_path(&empty).unwrap_err(),
+        (INVALID_PARAMS, "session_id must be a string".to_string())
+    );
+    let non_string = json!({"session_id": 42, "path": "shot.png"})
+        .as_object()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        session_and_path(&non_string).unwrap_err(),
+        (INVALID_PARAMS, "session_id must be a string".to_string())
+    );
+}
+
+#[path = "images_policy_tests.rs"]
+mod policy_tests;

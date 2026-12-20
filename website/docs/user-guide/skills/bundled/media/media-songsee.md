@@ -14,7 +14,7 @@ Audio spectrograms/features (mel, chroma, MFCC) via CLI.
 
 | | |
 |---|---|
-| Source | Bundled (installed by default) |
+| Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/media/songsee` |
 | Version | `1.0.0` |
 | Author | community |
@@ -25,10 +25,10 @@ Audio spectrograms/features (mel, chroma, MFCC) via CLI.
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
 
-# songsee
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 Generate spectrograms and multi-panel audio feature visualizations from audio files.
 

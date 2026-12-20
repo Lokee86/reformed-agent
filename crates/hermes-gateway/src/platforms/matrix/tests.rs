@@ -972,3 +972,86 @@ async fn test_e2ee_share_room_keys_claims_one_time_keys() {
     assert_eq!(claimed, 1);
     assert!(adapter.e2ee.is_room_marked_encrypted("room123"));
 }
+
+#[test]
+fn decrypt_ffi_parse_args_fallback_and_blank_encrypted_body() {
+    assert_eq!(
+        MatrixDecryptFfiConfig::parse_args("[not-json --flag"),
+        vec!["[not-json".to_string(), "--flag".to_string()]
+    );
+    assert_eq!(
+        MatrixDecryptFfiConfig::parse_args("--flag value"),
+        vec!["--flag".to_string(), "value".to_string()]
+    );
+    let rendered = MatrixAdapter::render_encrypted_event_body(&serde_json::json!({
+        "content": {
+            "body": "   ",
+            "algorithm": "m.megolm.v1.aes-sha2"
+        }
+    }));
+    assert!(rendered.contains("algorithm=m.megolm.v1.aes-sha2"));
+}
+
+#[tokio::test]
+async fn sync_loop_empty_batch_and_direct_invite_without_inviter() {
+    use wiremock::{Request, Respond};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/_matrix/client/v3/join/!direct:test"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "room_id": "!direct:test"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let adapter = Arc::new(
+        MatrixAdapter::new(MatrixConfig {
+            homeserver_url: server.uri(),
+            user_id: "@bot:test".into(),
+            access_token: "tok".into(),
+            room_id: None,
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap(),
+    );
+
+    struct StopOnSync(Arc<MatrixAdapter>);
+    impl Respond for StopOnSync {
+        fn respond(&self, _request: &Request) -> ResponseTemplate {
+            self.0.base.mark_stopped();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "next_batch": "s1",
+                "rooms": {}
+            }))
+        }
+    }
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v3/sync"))
+        .respond_with(StopOnSync(adapter.clone()))
+        .mount(&server)
+        .await;
+
+    adapter.base.mark_running();
+    adapter.sync_loop(drop).await.unwrap();
+
+    adapter.schedule_invite_join(MatrixInviteJoinRequest {
+        room_id: "!direct:test".into(),
+        is_direct: true,
+        inviter: None,
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !adapter
+            .pending_invite_joins
+            .lock()
+            .expect("pending lock")
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("scheduled invite join timed out");
+    server.verify().await;
+}

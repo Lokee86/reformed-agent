@@ -2,6 +2,7 @@
 use hermes_core::subprocess::CommandNoWindowExt;
 
 include!("doctor_routes/elite_gate_lookup.rs");
+include!("doctor_routes/gateway_pid.rs");
 include!("doctor_routes/install_paths.rs");
 
 fn build_elite_doctor_diagnostics(cli: &Cli) -> serde_json::Value {
@@ -55,7 +56,12 @@ fn build_elite_doctor_diagnostics(cli: &Cli) -> serde_json::Value {
         .as_deref()
         .is_none_or(elite_gate_override_available);
 
+    let governance = hermes_cli::commands::format_governance_diagnostics(
+        hermes_config::managed_policy::load_managed_policy(),
+    );
+
     serde_json::json!({
+        "governance": governance,
         "provenance": {
             "path": provenance_path.display().to_string(),
             "exists": provenance_exists,
@@ -335,20 +341,17 @@ async fn run_doctor(
         let base_url = hermes_provider_runtime::local_backend_resolved_base_url(
             provider,
             loaded_config.as_ref(),
-        );
-        let (reachable, probed_url) = if let Some(url) = base_url.clone() {
-            let models_url = format!("{}/models", url.trim_end_matches('/'));
-            let ok = reqwest::Client::new()
-                .get(models_url.as_str())
-                .timeout(std::time::Duration::from_millis(900))
-                .send()
-                .await
-                .map(|resp| resp.status().is_success())
-                .unwrap_or(false);
-            (ok, Some(models_url))
-        } else {
-            (false, None)
-        };
+        )
+        .unwrap_or(spec.default_base_url.to_string());
+        let models_url = format!("{}/models", base_url.trim_end_matches('/'));
+        let reachable = reqwest::Client::new()
+            .get(models_url.as_str())
+            .timeout(std::time::Duration::from_millis(900))
+            .send()
+            .await
+            .map(|resp| resp.status().is_success())
+            .unwrap_or(false);
+        let probed_url = Some(models_url);
 
         println!(
             "  {:<24} ... {}",
@@ -410,9 +413,7 @@ async fn run_doctor(
     );
     println!(
         "  elite gate runner... {} {}",
-        elite["elite_gate"]["runner"]
-            .as_str()
-            .unwrap_or("unknown"),
+        elite["elite_gate"]["runner"].as_str().unwrap_or("unknown"),
         if elite["elite_gate"]["script_available"]
             .as_bool()
             .unwrap_or(false)
@@ -421,6 +422,10 @@ async fn run_doctor(
         } else {
             "✗"
         }
+    );
+    println!(
+        "  governance... {}",
+        hermes_cli::commands::format_governance_doctor_line(&elite["governance"])
     );
     checks.push(serde_json::json!({
         "name": "elite_diagnostics",
@@ -439,40 +444,35 @@ async fn run_doctor(
         "elite": build_elite_doctor_diagnostics(&cli),
     });
 
-    let mut snapshot_written: Option<PathBuf> = None;
     if snapshot || bundle {
         let out = write_doctor_snapshot(&cli, &snapshot_payload, snapshot_path.as_deref())?;
         println!("\nDoctor snapshot: {}", out.display());
-        if let Ok(snapshot_bytes) = tokio::fs::read(&out).await {
-            match sign_artifact_bytes(&cli, &snapshot_bytes, true)
-                .and_then(|sig| write_provenance_sidecar(&out, &sig))
-            {
-                Ok(sig_path) => {
-                    println!("Snapshot signature: {}", sig_path.display());
-                    checks.push(serde_json::json!({
-                        "name": "snapshot_provenance",
-                        "ok": true,
-                        "signature_path": sig_path.display().to_string(),
-                    }));
-                }
-                Err(err) => {
-                    checks.push(serde_json::json!({
-                        "name": "snapshot_provenance",
-                        "ok": false,
-                        "error": err.to_string(),
-                    }));
-                }
+        let sig_result = tokio::fs::read(&out)
+            .await
+            .map_err(|e| AgentError::Io(e.to_string()))
+            .and_then(|bytes| sign_artifact_bytes(&cli, &bytes, true))
+            .and_then(|sig| write_provenance_sidecar(&out, &sig));
+        match sig_result {
+            Ok(sig_path) => {
+                println!("Snapshot signature: {}", sig_path.display());
+                checks.push(serde_json::json!({
+                    "name": "snapshot_provenance",
+                    "ok": true,
+                    "signature_path": sig_path.display().to_string(),
+                }));
+            }
+            Err(err) => {
+                checks.push(serde_json::json!({
+                    "name": "snapshot_provenance",
+                    "ok": false,
+                    "error": err.to_string(),
+                }));
             }
         }
-        snapshot_written = Some(out);
-    }
-
-    if bundle {
-        let snapshot_path = snapshot_written.as_ref().ok_or_else(|| {
-            AgentError::Config("doctor bundle requires snapshot path".to_string())
-        })?;
-        let bundle_path = build_doctor_support_bundle(&cli, snapshot_path)?;
-        println!("Support bundle: {}", bundle_path.display());
+        if bundle {
+            let bundle_path = build_doctor_support_bundle(&cli, &out)?;
+            println!("Support bundle: {}", bundle_path.display());
+        }
     }
 
     println!("\nDone.");
@@ -497,19 +497,7 @@ async fn append_deep_doctor_checks(
         "detail": svc
     }));
 
-    let pid_path = gateway_pid_path_for_cli(cli);
-    let pid = read_gateway_pid(&pid_path);
-    let pid_alive = pid.map(gateway_pid_is_alive).unwrap_or(false);
-    println!(
-        "  gateway pid... {}",
-        if pid_alive { "✓" } else { "(not running)" }
-    );
-    checks.push(serde_json::json!({
-        "name": "gateway_pid",
-        "ok": pid_alive,
-        "pid": pid,
-        "pid_path": pid_path.display().to_string()
-    }));
+    append_gateway_check(cli, checks);
 
     let cl_health = reqwest::Client::new()
         .get(contextlattice_health_url)
@@ -601,29 +589,12 @@ fn run_doctor_self_heal(cli: &Cli) -> Vec<serde_json::Value> {
     if let Some(reason) = persistence.db_health_error() {
         if SessionPersistence::is_malformed_db_error_message(&reason) {
             let report = persistence.repair_malformed_schema(true);
-            actions.push(serde_json::json!({
-                "ok": report.repaired,
-                "status": if report.repaired { "fixed" } else { "error" },
-                "detail": if report.repaired {
-                    format!(
-                        "repaired malformed sessions.db schema using {} (backup: {})",
-                        report.strategy.as_deref().unwrap_or("unknown"),
-                        report
-                            .backup_path
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| "not created".to_string())
-                    )
-                } else {
-                    format!(
-                        "sessions.db schema repair failed: {}",
-                        report
-                            .error
-                            .as_deref()
-                            .unwrap_or("repair did not return a concrete error")
-                    )
-                },
-            }));
+            actions.push(schema_repair_action(
+                report.repaired,
+                report.strategy.as_deref(),
+                report.backup_path.as_deref(),
+                report.error.as_deref(),
+            ));
         } else {
             actions.push(serde_json::json!({
                 "ok": false,
@@ -633,83 +604,86 @@ fn run_doctor_self_heal(cli: &Cli) -> Vec<serde_json::Value> {
         }
     }
 
-    let pid_path = gateway_pid_path_for_cli(cli);
-    if pid_path.exists() {
-        match read_gateway_pid(&pid_path) {
-            Some(pid) if !gateway_pid_is_alive(pid) => match std::fs::remove_file(&pid_path) {
-                Ok(_) => actions.push(serde_json::json!({
-                    "ok": true,
-                    "status": "fixed",
-                    "detail": format!("removed stale gateway pid file {} (pid {})", pid_path.display(), pid),
-                })),
-                Err(err) => actions.push(serde_json::json!({
-                    "ok": false,
-                    "status": "error",
-                    "detail": format!("remove stale pid {} failed: {}", pid_path.display(), err),
-                })),
-            },
-            Some(pid) => actions.push(serde_json::json!({
-                "ok": true,
-                "status": "noop",
-                "detail": format!("gateway pid {} is active", pid),
-            })),
-            None => actions.push(serde_json::json!({
-                "ok": true,
-                "status": "noop",
-                "detail": format!("pid file {} is unreadable; left unchanged", pid_path.display()),
-            })),
-        }
-    }
+    check_gateway_pid_file(cli, &mut actions);
 
     let vault_path = secret_vault_path_for_cli(cli);
-    if vault_path.exists() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            match std::fs::metadata(&vault_path) {
-                Ok(meta) => {
-                    let mode = meta.permissions().mode() & 0o777;
-                    if mode != 0o600 {
-                        let mut perms = meta.permissions();
-                        perms.set_mode(0o600);
-                        match std::fs::set_permissions(&vault_path, perms) {
-                            Ok(_) => actions.push(serde_json::json!({
-                                "ok": true,
-                                "status": "fixed",
-                                "detail": format!("normalized permissions on {} to 600", vault_path.display()),
-                            })),
-                            Err(err) => actions.push(serde_json::json!({
-                                "ok": false,
-                                "status": "error",
-                                "detail": format!("set permissions on {} failed: {}", vault_path.display(), err),
-                            })),
-                        }
-                    } else {
-                        actions.push(serde_json::json!({
-                            "ok": true,
-                            "status": "noop",
-                            "detail": format!("permissions already secure on {}", vault_path.display()),
-                        }));
-                    }
-                }
-                Err(err) => actions.push(serde_json::json!({
-                    "ok": false,
-                    "status": "error",
-                    "detail": format!("metadata {} failed: {}", vault_path.display(), err),
-                })),
-            }
-        }
-        #[cfg(not(unix))]
-        {
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::metadata(&vault_path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode != 0o600 {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o600);
+            push_self_heal_io_result(
+                &mut actions,
+                std::fs::set_permissions(&vault_path, perms),
+                format!("normalized permissions on {} to 600", vault_path.display()),
+                &format!("set permissions on {} failed", vault_path.display()),
+            );
+        } else {
             actions.push(serde_json::json!({
                 "ok": true,
                 "status": "noop",
-                "detail": format!("permission normalization skipped on non-unix for {}", vault_path.display()),
+                "detail": format!("permissions already secure on {}", vault_path.display()),
             }));
         }
     }
+    #[cfg(not(unix))]
+    if vault_path.exists() {
+        actions.push(serde_json::json!({
+            "ok": true,
+            "status": "noop",
+            "detail": format!("permission normalization skipped on non-unix for {}", vault_path.display()),
+        }));
+    }
 
     actions
+}
+
+fn schema_repair_action(
+    repaired: bool,
+    strategy: Option<&str>,
+    backup_path: Option<&Path>,
+    error: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "ok": repaired,
+        "status": if repaired { "fixed" } else { "error" },
+        "detail": if repaired {
+            format!(
+                "repaired malformed sessions.db schema using {} (backup: {})",
+                strategy.unwrap_or("unknown"),
+                backup_path
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "not created".to_string())
+            )
+        } else {
+            format!(
+                "sessions.db schema repair failed: {}",
+                error.unwrap_or("repair did not return a concrete error")
+            )
+        },
+    })
+}
+
+fn push_self_heal_io_result(
+    actions: &mut Vec<serde_json::Value>,
+    res: std::io::Result<()>,
+    ok_detail: String,
+    err_prefix: &str,
+) {
+    match res {
+        Ok(()) => actions.push(serde_json::json!({
+            "ok": true,
+            "status": "fixed",
+            "detail": ok_detail,
+        })),
+        Err(err) => actions.push(serde_json::json!({
+            "ok": false,
+            "status": "error",
+            "detail": format!("{err_prefix}: {err}"),
+        })),
+    }
 }
 
 fn write_doctor_snapshot(
@@ -725,20 +699,18 @@ fn write_doctor_snapshot(
             jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ")
         ))
     };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
-    }
+    let dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)
+        .map_err(|e| AgentError::Io(format!("mkdir {}: {}", dir.display(), e)))?;
     let body = serde_json::to_string_pretty(snapshot_payload)
         .map_err(|e| AgentError::Config(format!("serialize doctor snapshot: {}", e)))?;
     // Diagnostics, so written as the bundle is: to a new file with mode 0600
     // on Unix, renamed into place, never into a file someone may hold open.
     // An ACL the folder passes to new files (Windows, macOS, POSIX default
     // ACLs) still applies: the folder's owner chose it.
-    let dir = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
     let write = |e: std::io::Error| AgentError::Io(format!("write {}: {}", path.display(), e));
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(write)?;
     file.write_all(body.as_bytes()).map_err(write)?;
@@ -796,10 +768,12 @@ fn parse_provenance_key_material(raw: &str) -> Result<Vec<u8>, AgentError> {
         return hex::decode(s)
             .map_err(|e| AgentError::Config(format!("decode provenance hex key: {e}")));
     }
-    if let Ok(bytes) = BASE64_STANDARD.decode(s.as_bytes()) {
-        if !bytes.is_empty() {
-            return Ok(bytes);
-        }
+    if let Some(bytes) = BASE64_STANDARD
+        .decode(s.as_bytes())
+        .ok()
+        .filter(|b| !b.is_empty())
+    {
+        return Ok(bytes);
     }
     Ok(s.as_bytes().to_vec())
 }
@@ -836,10 +810,9 @@ fn load_or_create_provenance_key(cli: &Cli, allow_create: bool) -> Result<Vec<u8
         )));
     }
 
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
-    }
+    let key_dir = hermes_state_root(cli).join("auth");
+    std::fs::create_dir_all(&key_dir)
+        .map_err(|e| AgentError::Io(format!("mkdir {}: {}", key_dir.display(), e)))?;
     let mut key_bytes = [0u8; 32];
     rand::fill(&mut key_bytes[..]);
     let key_hex = hex::encode(key_bytes);
@@ -1160,10 +1133,6 @@ fn build_doctor_support_bundle_with_options(
             jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ")
         ))
     });
-    if let Some(parent) = bundle_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
-    }
     // The bundle holds logs and diagnostics, so it is written to a new file
     // only the owner can read (0600 on Unix) and renamed into place: writing
     // into an existing file would reach anyone already holding it open.
@@ -1171,6 +1140,8 @@ fn build_doctor_support_bundle_with_options(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)
+        .map_err(|e| AgentError::Io(format!("mkdir {}: {}", dir.display(), e)))?;
     let file = tempfile::NamedTempFile::new_in(dir)
         .map_err(|e| AgentError::Io(format!("create in {}: {}", dir.display(), e)))?;
     let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
@@ -1178,21 +1149,23 @@ fn build_doctor_support_bundle_with_options(
 
     let snapshot_bytes = std::fs::read(snapshot_path)
         .map_err(|e| AgentError::Io(format!("read {}: {}", snapshot_path.display(), e)))?;
-    append_bundle_bytes(
+    let res = append_bundle_bytes(
         &mut tar,
         "doctor/snapshot.json",
         &snapshot_bytes,
         deterministic,
-    )?;
+    );
+    res?;
 
     // The bundle is made to be handed to someone else, as a shared report is.
     let report = debug_redaction::redact_debug_report(&collect_debug_report(cli, 200)?);
-    append_bundle_bytes(
+    let res = append_bundle_bytes(
         &mut tar,
         "doctor/debug-report.md",
         report.as_bytes(),
         deterministic,
-    )?;
+    );
+    res?;
 
     let state_root = hermes_state_root(cli);
     let log_files = [
@@ -1234,7 +1207,8 @@ fn build_doctor_support_bundle_with_options(
                 );
                 let bytes = std::fs::read(&path)
                     .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?;
-                append_bundle_bytes(&mut tar, &name, &bytes, deterministic)?;
+                let res = append_bundle_bytes(&mut tar, &name, &bytes, deterministic);
+                res?;
             }
         }
     }
@@ -1242,30 +1216,33 @@ fn build_doctor_support_bundle_with_options(
     let manifest = replay_manifest_json(&replay_manifest_entries);
     let manifest_body = serde_json::to_vec_pretty(&manifest)
         .map_err(|e| AgentError::Config(format!("serialize replay manifest: {}", e)))?;
-    append_bundle_bytes(
+    let res = append_bundle_bytes(
         &mut tar,
         "doctor/replay/manifest.json",
         manifest_body.as_slice(),
         deterministic,
-    )?;
+    );
+    res?;
 
     if let Ok(sig) = sign_artifact_bytes(cli, &manifest_body, true) {
         let sig_body = serde_json::to_vec_pretty(&sig)
             .map_err(|e| AgentError::Config(format!("serialize replay signature: {}", e)))?;
-        append_bundle_bytes(
+        let res = append_bundle_bytes(
             &mut tar,
             "doctor/replay/manifest.sig.json",
             sig_body.as_slice(),
             deterministic,
-        )?;
+        );
+        res?;
     }
 
-    let finalize = |e: std::io::Error| {
-        AgentError::Io(format!("finalize {}: {}", bundle_path.display(), e))
-    };
-    let file = tar.into_inner().and_then(|gz| gz.finish()).map_err(finalize)?;
-    file.persist(&bundle_path)
-        .map_err(|e| finalize(e.error))?;
+    let finalize =
+        |e: std::io::Error| AgentError::Io(format!("finalize {}: {}", bundle_path.display(), e));
+    let file = tar
+        .into_inner()
+        .and_then(|gz| gz.finish())
+        .map_err(finalize)?;
+    file.persist(&bundle_path).map_err(|e| finalize(e.error))?;
     Ok(bundle_path)
 }
 
@@ -1275,21 +1252,38 @@ fn build_doctor_support_bundle(cli: &Cli, snapshot_path: &Path) -> Result<PathBu
 
 /// Handle `reformed update`.
 async fn run_update(apply: bool) -> Result<(), AgentError> {
+    run_update_with(
+        apply,
+        hermes_cli::update::check_for_updates(),
+        hermes_cli::update::apply_update(),
+    )
+    .await
+}
+
+async fn run_update_with(
+    apply: bool,
+    check_fut: impl std::future::Future<Output = Result<String, AgentError>>,
+    apply_fut: impl std::future::Future<Output = Result<String, AgentError>>,
+) -> Result<(), AgentError> {
     println!("Reformed Agent v{}", env!("CARGO_PKG_VERSION"));
     if apply {
-        println!("{}", hermes_cli::update::apply_update().await?);
+        println!("{}", apply_fut.await?);
     } else {
-        println!("{}", hermes_cli::update::check_for_updates().await?);
+        println!("{}", check_fut.await?);
     }
     Ok(())
 }
 
-async fn run_legacy_elite_check(cmdline: String, json: bool, strict: bool) -> Result<(), AgentError> {
+async fn run_legacy_elite_check(
+    cmdline: String,
+    json: bool,
+    strict: bool,
+) -> Result<(), AgentError> {
     let mut cmdline = cmdline;
     if json {
         cmdline.push_str(" --json");
     }
-    let output = tokio::process::Command::new("bash")
+    let output = tokio::process::Command::new(hermes_tools::tools::code_execution::host_bash())
         .args(["-lc", &cmdline])
         .suppress_windows_console()
         .output()
@@ -1389,9 +1383,7 @@ async fn run_verify_provenance(
     println!("{rendered}");
     if strict {
         return Err(AgentError::Config(
-            verification.reason.clone().unwrap_or_else(|| {
-                format!("provenance verification failed ({})", verification.code)
-            }),
+            verification.reason.unwrap_or(verification.code),
         ));
     }
     Ok(())
@@ -1399,6 +1391,6 @@ async fn run_verify_provenance(
 
 include!("doctor_routes/route_health.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "doctor_routes_coverage_gen.rs"]
 mod coverage_gen_main_doctor_routes;

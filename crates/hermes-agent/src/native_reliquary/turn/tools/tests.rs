@@ -157,6 +157,11 @@ async fn native_reliquary_direct_receipt_retries_only_after_provider_refusal() {
             .unwrap()
             .unwrap();
     let turn = turn(home);
+    assert!(turn
+        .invoke("wrong-mode", CONTEXT, json!({"question":"Quasar"}))
+        .unwrap_err()
+        .to_string()
+        .contains("direct recall is selected"));
     let pending = turn
         .invoke(
             "recall",
@@ -179,6 +184,18 @@ async fn native_reliquary_direct_receipt_retries_only_after_provider_refusal() {
             let small = project(&messages, &available, 0).await.unwrap();
             assert!(small.receipt.is_none());
             assert_eq!(small.messages[0].content.as_deref(), Some(content.as_str()));
+            assert_eq!(
+                turn.history.status(id).unwrap(),
+                MemoryDeliveryStatus::NotFound
+            );
+
+            let stale = [Message::tool_result(
+                "recall",
+                r#"{"memory_context_pending":"old"}"#,
+            )];
+            let skipped = project(&stale, &available, 32_000).await.unwrap();
+            assert!(skipped.receipt.is_none());
+            assert_eq!(skipped.messages.last(), stale.last());
             assert_eq!(
                 turn.history.status(id).unwrap(),
                 MemoryDeliveryStatus::NotFound
@@ -213,6 +230,10 @@ async fn native_reliquary_direct_receipt_retries_only_after_provider_refusal() {
             ));
             let repeated = project(&messages, &available, 32_000).await.unwrap();
             assert!(repeated.receipt.is_none());
+            let state = turn.state.lock().unwrap();
+            let direct = state.direct.as_ref().unwrap();
+            assert!(!direct.prepare(&turn.scope, id).unwrap());
+            assert!(direct.prepare(&turn.scope, "expired").is_err());
         })
         .await;
 }
@@ -243,6 +264,11 @@ fn native_reliquary_pending_withdrawal_fences_projection_and_tools() {
     // Simulate a committed withdrawal before the capture worker is woken.
     capture::note_removal(&db, "tool-fixture", None).unwrap();
     assert!(turn.check_authority().is_ok());
+    let next = Turn::open(home, "later", &Caller::Local, "hello".into(), (0, false))
+        .unwrap()
+        .unwrap();
+    assert!(next.hint.is_none());
+    assert!(next.check().is_err());
     let denied = turn
         .invoke("withdrawn", CONTEXT, json!({"question":"fixture"}))
         .unwrap_err();
@@ -299,6 +325,10 @@ async fn assert_recovery_after_provider_ack(direct: bool) {
     let pending = previous
         .invoke("recall", tool, json!({"question":"Quasar packet flag"}))
         .unwrap();
+    if direct {
+        let second = previous.invoke("again", tool, json!({"question":"different query"}));
+        assert!(second.is_err_and(|error| error.to_string().contains("already selected")));
+    }
     let pending_content = pending.to_string();
     let messages = [
         Message::user("Quasar packet flag"),

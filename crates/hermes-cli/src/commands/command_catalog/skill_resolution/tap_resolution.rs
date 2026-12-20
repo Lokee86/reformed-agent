@@ -22,14 +22,22 @@ trait SkillTapSource {
     ) -> impl std::future::Future<Output = Result<(String, Vec<GitHubTreeEntry>), AgentError>> + Send;
 }
 
+async fn branch_and_tree_with_base(
+    client: &reqwest::Client,
+    api_base: &str,
+    repo: &str,
+) -> Result<(String, Vec<GitHubTreeEntry>), AgentError> {
+    let branch = github_default_branch_with_base(client, api_base, repo).await?;
+    let tree = github_repo_tree_with_base(client, api_base, repo, &branch).await?;
+    Ok((branch, tree))
+}
+
 impl SkillTapSource for reqwest::Client {
     async fn branch_and_tree(
         &self,
         repo: &str,
     ) -> Result<(String, Vec<GitHubTreeEntry>), AgentError> {
-        let branch = github_default_branch(self, repo).await?;
-        let tree = github_repo_tree(self, repo, &branch).await?;
-        Ok((branch, tree))
+        branch_and_tree_with_base(self, GITHUB_API_BASE, repo).await
     }
 }
 
@@ -84,12 +92,12 @@ async fn resolve_skill_via_taps(
 }
 
 async fn resolve_skill_in_repo(
-    client: &reqwest::Client,
+    source: &impl SkillTapSource,
     repo: &str,
     requested_skill: &str,
     preferred_prefix: Option<&str>,
 ) -> Result<ResolvedSkillSource, AgentError> {
-    let (branch, tree) = client.branch_and_tree(repo).await?;
+    let (branch, tree) = source.branch_and_tree(repo).await?;
     let skill_dir = select_repository_skill(&tree, repo, requested_skill, preferred_prefix)?;
 
     Ok(ResolvedSkillSource {
@@ -233,7 +241,10 @@ async fn fetch_github_skill_entries(
             .map(urlencoding::encode)
             .collect::<Vec<_>>()
             .join("/");
-        let raw_url = format!("{raw_base}/{}/{}/{encoded_path}", source.repo, source.branch);
+        let raw_url = format!(
+            "{raw_base}/{}/{}/{encoded_path}",
+            source.repo, source.branch
+        );
         let bytes = match client
             .get(&raw_url)
             .header("User-Agent", "reformed-agent")
@@ -328,6 +339,13 @@ fn detect_archive_format(bytes: &[u8]) -> &'static str {
     "unknown"
 }
 
+fn decode_zip_entry_name(
+    name: zip::result::ZipResult<std::borrow::Cow<'_, str>>,
+) -> Result<String, AgentError> {
+    name.map(std::borrow::Cow::into_owned)
+        .map_err(|e| AgentError::Config(format!("Invalid ClawHub zip entry name: {}", e)))
+}
+
 fn extract_clawhub_archive(bytes: &[u8]) -> Result<Vec<(String, Bytes)>, AgentError> {
     match detect_archive_format(bytes) {
         "zip" => {
@@ -343,12 +361,7 @@ fn extract_clawhub_archive(bytes: &[u8]) -> Result<Vec<(String, Bytes)>, AgentEr
                 if file.is_dir() {
                     continue;
                 }
-                let name = file
-                    .name()
-                    .map_err(|e| {
-                        AgentError::Config(format!("Invalid ClawHub zip entry name: {}", e))
-                    })?
-                    .into_owned();
+                let name = decode_zip_entry_name(file.name())?;
                 let raw_name = name.replace('\\', "/");
                 let segments: Vec<&str> = raw_name.split('/').filter(|s| !s.is_empty()).collect();
                 let normalized = if segments.is_empty() {
@@ -372,9 +385,9 @@ fn extract_clawhub_archive(bytes: &[u8]) -> Result<Vec<(String, Bytes)>, AgentEr
             let decoder = flate2::read::GzDecoder::new(bytes);
             let mut archive = tar::Archive::new(decoder);
             let mut out = Vec::new();
-            let entries = archive.entries().map_err(|e| {
-                AgentError::Config(format!("Failed to parse ClawHub tar payload: {}", e))
-            })?;
+            let entries = archive
+                .entries()
+                .expect("fresh tar archive supports reading entries");
             for entry in entries {
                 let mut entry = entry.map_err(|e| {
                     AgentError::Config(format!("Failed to read ClawHub tar entry: {}", e))
@@ -411,6 +424,16 @@ async fn fetch_clawhub_skill_files(
     registry: &str,
     slug: &str,
     version_hint: Option<&str>,
+) -> Result<Vec<(String, Bytes)>, AgentError> {
+    fetch_clawhub_skill_files_with_retry_delay(client, registry, slug, version_hint, 2000).await
+}
+
+async fn fetch_clawhub_skill_files_with_retry_delay(
+    client: &reqwest::Client,
+    registry: &str,
+    slug: &str,
+    version_hint: Option<&str>,
+    retry_base_ms: u64,
 ) -> Result<Vec<(String, Bytes)>, AgentError> {
     let detail_url = format!("{registry}/skills/{slug}");
     let detail = client
@@ -465,13 +488,13 @@ async fn fetch_clawhub_skill_files(
             .map_err(|e| AgentError::Config(format!("ClawHub download request failed: {}", e)))?;
         if resp.status().is_success() {
             let bytes = resp.bytes().await.map_err(|e| {
-                AgentError::Config(format!("Invalid ClawHub download payload: {}", e))
+                AgentError::Config(format!("Invalid ClawHub download payload: {e}"))
             })?;
             return extract_clawhub_archive(&bytes);
         }
         if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            let wait_secs = attempt * 2;
-            tokio::time::sleep(std::time::Duration::from_secs(wait_secs as u64)).await;
+            let wait_ms = retry_base_ms.saturating_mul(attempt as u64);
+            tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
             last_err = "rate limited (429)".to_string();
             continue;
         }
@@ -488,6 +511,6 @@ async fn fetch_clawhub_skill_files(
     )))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "tap_resolution_coverage_gen.rs"]
 mod coverage_gen_commands_command_catalog_skill_resolution_tap_resolution;

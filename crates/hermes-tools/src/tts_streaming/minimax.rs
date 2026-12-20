@@ -688,4 +688,42 @@ mod tests {
             assert!(err.to_string().contains("MINIMAX_API_KEY"), "{err}");
         }
     }
+
+    #[tokio::test]
+    async fn default_backend_and_temp_or_unwritable_output_paths() {
+        let _ = MiniMaxTtsBackend::default();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/t2a_v2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "base_resp": {"status_code": 0, "status_msg": "ok"},
+                "data": {"audio": "48656c6c6f"}
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let backend = loopback_backend(&server.uri());
+        let raw = backend
+            .synthesize("hello", None, None, None, None)
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        let file = std::path::PathBuf::from(parsed["file"].as_str().unwrap());
+        assert_eq!(std::fs::read(&file).unwrap(), b"Hello");
+        let _ = std::fs::remove_file(&file);
+
+        let dir = tempfile::tempdir().unwrap();
+        let err = backend
+            .synthesize(
+                "hello",
+                None,
+                None,
+                Some(dir.path().to_str().unwrap()),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("write audio"), "{err}");
+    }
 }

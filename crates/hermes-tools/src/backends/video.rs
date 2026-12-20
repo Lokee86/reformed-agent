@@ -1,7 +1,10 @@
 //! Real video backend: sample video frames with ffmpeg and analyze with vision.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 #[cfg(test)]
@@ -69,55 +72,95 @@ impl VisionFrameSamplingVideoBackend {
         frames_dir: &Path,
         max_frames: usize,
     ) -> Result<Vec<PathBuf>, ToolError> {
+        let input = input.as_os_str();
         let pattern = frames_dir.join("frame-%03d.jpg");
-        let status = Command::new("ffmpeg")
-            .arg("-hide_banner")
-            .arg("-loglevel")
-            .arg("error")
-            .arg("-y")
-            .arg("-i")
-            .arg(input)
-            .arg("-vf")
-            .arg("fps=1")
-            .arg("-frames:v")
-            .arg(max_frames.to_string())
-            .arg(pattern.to_string_lossy().to_string())
-            .suppress_windows_console()
-            .status()
-            .await
-            .map_err(|e| {
-                ToolError::ExecutionFailed(format!(
-                    "failed to execute ffmpeg (is it installed?): {e}"
-                ))
-            })?;
-
-        if !status.success() {
-            return Err(ToolError::ExecutionFailed(
-                "ffmpeg failed while sampling video frames".to_string(),
-            ));
+        let max_frames = max_frames.to_string();
+        let first_frame = frames_dir.join("frame-001.jpg");
+        let fps_args = [OsStr::new("-vf"), OsStr::new("fps=1")];
+        // Clips shorter than a second can yield no frame at fps=1, so retry
+        // once for the first frame without the rate filter.
+        for (filter, count, output) in [
+            (&fps_args[..], max_frames.as_str(), pattern.as_os_str()),
+            (&[][..], "1", first_frame.as_os_str()),
+        ] {
+            let mut args = vec![
+                OsStr::new("-hide_banner"),
+                OsStr::new("-loglevel"),
+                OsStr::new("error"),
+                OsStr::new("-y"),
+                OsStr::new("-i"),
+                input,
+            ];
+            args.extend_from_slice(filter);
+            args.extend([OsStr::new("-frames:v"), OsStr::new(count), output]);
+            if !run_ffmpeg("ffmpeg", &args, FFMPEG_TIMEOUT).await?.success() {
+                return Err(ToolError::ExecutionFailed(
+                    "ffmpeg failed while sampling video frames".to_string(),
+                ));
+            }
+            let frames = list_frames(frames_dir).await?;
+            if !frames.is_empty() {
+                return Ok(frames);
+            }
         }
-
-        let dir = frames_dir.to_path_buf();
-        let mut frames = tokio::task::spawn_blocking(move || {
-            std::fs::read_dir(dir).map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().and_then(|x| x.to_str()).is_some())
-                    .collect::<Vec<PathBuf>>()
-            })
-        })
-        .await
-        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
-        .map_err(|e| ToolError::ExecutionFailed(format!("read frame dir failed: {e}")))?;
-        frames.sort();
-        if frames.is_empty() {
-            return Err(ToolError::ExecutionFailed(
-                "no frames were extracted from video".to_string(),
-            ));
-        }
-        Ok(frames)
+        Err(ToolError::ExecutionFailed(
+            "no frames were extracted from video".to_string(),
+        ))
     }
+}
+
+/// Upper bound for one ffmpeg run; upstream allows 60 seconds.
+const FFMPEG_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Runs `program` with null stdio and the scrubbed subprocess environment,
+/// killing it when `timeout` passes or the returned future is dropped.
+async fn run_ffmpeg(
+    program: &str,
+    args: &[&OsStr],
+    timeout: Duration,
+) -> Result<ExitStatus, ToolError> {
+    let mut child = Command::new(program)
+        .args(args)
+        .env_clear()
+        .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
+        // The program is looked up on the child's PATH; keep the caller's.
+        .envs(std::env::var_os("PATH").map(|path| ("PATH", path)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .suppress_windows_console()
+        .spawn()
+        .map_err(|e| {
+            ToolError::ExecutionFailed(format!("failed to execute ffmpeg (is it installed?): {e}"))
+        })?;
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(status) => Ok(status?),
+        Err(_) => {
+            let _ = child.kill().await;
+            Err(ToolError::ExecutionFailed(
+                "ffmpeg timed out while extracting video frames".to_string(),
+            ))
+        }
+    }
+}
+
+async fn list_frames(frames_dir: &Path) -> Result<Vec<PathBuf>, ToolError> {
+    let dir = frames_dir.to_path_buf();
+    let mut frames = tokio::task::spawn_blocking(move || {
+        std::fs::read_dir(dir).map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|x| x.to_str()).is_some())
+                .collect::<Vec<PathBuf>>()
+        })
+    })
+    .await
+    .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+    .map_err(|e| ToolError::ExecutionFailed(format!("read frame dir failed: {e}")))?;
+    frames.sort();
+    Ok(frames)
 }
 
 pub(crate) fn detect_video_mime_type(path: &Path) -> Option<&'static str> {
@@ -153,24 +196,21 @@ pub(crate) fn video_to_base64_data_url(
     Ok(format!("data:{mime};base64,{encoded}"))
 }
 
-#[async_trait]
-impl VideoBackend for VisionFrameSamplingVideoBackend {
-    async fn analyze_video(
+impl VisionFrameSamplingVideoBackend {
+    async fn analyze_video_in(
         &self,
         video_url: &str,
         question: &str,
         max_frames: usize,
+        temp_root: &Path,
     ) -> Result<String, ToolError> {
-        let work_dir = std::env::temp_dir().join(format!(
+        let work_dir = temp_root.join(format!(
             "hermes-video-analyze-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        tokio::fs::create_dir_all(&work_dir).await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("failed to create temp work dir: {e}"))
-        })?;
         let frames_dir = work_dir.join("frames");
         tokio::fs::create_dir_all(&frames_dir).await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("failed to create temp frame dir: {e}"))
+            ToolError::ExecutionFailed(format!("failed to create temp work dir: {e}"))
         })?;
 
         let result = async {
@@ -214,6 +254,19 @@ impl VideoBackend for VisionFrameSamplingVideoBackend {
     }
 }
 
+#[async_trait]
+impl VideoBackend for VisionFrameSamplingVideoBackend {
+    async fn analyze_video(
+        &self,
+        video_url: &str,
+        question: &str,
+        max_frames: usize,
+    ) -> Result<String, ToolError> {
+        self.analyze_video_in(video_url, question, max_frames, &std::env::temp_dir())
+            .await
+    }
+}
+
 #[cfg(all(test, unix))]
 #[path = "video_sampling_tests.rs"]
 mod sampling_tests;
@@ -234,7 +287,9 @@ mod tests {
                 _image_url: &str,
                 _question: &str,
             ) -> Result<String, ToolError> {
-                panic!("source validation must finish before vision analysis");
+                Err(ToolError::ExecutionFailed(
+                    "source validation must finish before vision analysis".into(),
+                ))
             }
         }
 
@@ -401,5 +456,76 @@ mod tests {
         assert!(video_to_base64_data_url(&webm, Some("video/webm"))
             .unwrap()
             .starts_with("data:video/webm;base64,"));
+
+        let missing = tmp.path().join("missing.mp4");
+        assert!(video_to_base64_data_url(&missing, None)
+            .unwrap_err()
+            .to_string()
+            .contains("failed to read video"));
+    }
+
+    #[tokio::test]
+    async fn analyze_video_reports_temp_dir_creation_error_and_unused_vision_errors() {
+        let backend = source_validation_backend();
+        assert!(backend.vision_backend.analyze("", "").await.is_err());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let blocking = tmp.path().join("file");
+        std::fs::write(&blocking, b"not a dir").unwrap();
+        let res = backend
+            .analyze_video_in("clip.mp4", "what?", 2, &blocking.join("sub"))
+            .await;
+        assert!(res
+            .unwrap_err()
+            .to_string()
+            .contains("failed to create temp work dir"));
+    }
+
+    /// A shell command that waits about a second and then creates `marker`.
+    #[cfg(unix)]
+    fn delayed_marker(marker: &Path) -> (&'static str, Vec<String>) {
+        let marker = marker.display().to_string();
+        ("sh", vec!["-c".into(), format!("sleep 1; : > '{marker}'")])
+    }
+
+    #[cfg(unix)]
+    async fn run_delayed_marker(marker: &Path, timeout: Duration) -> Result<ExitStatus, ToolError> {
+        let (program, args) = delayed_marker(marker);
+        let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+        run_ffmpeg(program, &args, timeout).await
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ffmpeg_run_is_killed_on_timeout_and_when_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let finished = tmp.path().join("finished");
+        let timed_out = tmp.path().join("timed-out");
+        let cancelled = tmp.path().join("cancelled");
+
+        let status = run_delayed_marker(&finished, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(status.success() && finished.exists());
+
+        let error = run_delayed_marker(&timed_out, Duration::from_millis(200))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("ffmpeg timed out"), "{error}");
+        let run = run_delayed_marker(&cancelled, Duration::from_secs(60));
+        assert!(tokio::time::timeout(Duration::from_millis(200), run)
+            .await
+            .is_err());
+
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!timed_out.exists() && !cancelled.exists());
+
+        let error = run_ffmpeg("hermes-missing-ffmpeg-fixture", &[], Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("failed to execute ffmpeg"),
+            "{error}"
+        );
     }
 }

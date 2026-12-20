@@ -1,36 +1,6 @@
 use super::*;
 use reliquary_archive::{ProjectRepositoryKind, ProjectRepositoryRef};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-struct TestDirectory(PathBuf);
-
-impl TestDirectory {
-    fn new() -> Self {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(".test-tmp")
-            .join(format!(
-                "git-snapshot-{}-{}",
-                std::process::id(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use std::{fs, path::Path, process::Command};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -75,8 +45,8 @@ fn initialize_repo(root: &Path) {
 
 #[test]
 fn current_revision_and_tree_snapshot_preserve_head_and_user_index() {
-    let temp = TestDirectory::new();
-    let root = temp.0.join("repo");
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
     fs::create_dir_all(&root).unwrap();
     initialize_repo(&root);
     let project = root.join("client/project");
@@ -127,9 +97,56 @@ fn current_revision_and_tree_snapshot_preserve_head_and_user_index() {
 }
 
 #[test]
+fn root_project_snapshots_use_an_isolated_index_even_when_git_fails() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    initialize_repo(&root);
+    let expected = ProjectRepositoryRef {
+        kind: ProjectRepositoryKind::Git,
+        repository_id: "snapshot-test-owner".into(),
+        project_path: ".".into(),
+    };
+    let before = git(&root, &["write-tree"]);
+    let snapshot = snapshot_git_project_file(&root, &expected, "notes.txt", b"local").unwrap();
+    assert_eq!(snapshot.repository.project_path, ".");
+    let dir = temporary_index_dir(&root.canonicalize().unwrap()).unwrap();
+    let other = temporary_index_dir(&root.canonicalize().unwrap()).unwrap();
+    assert_ne!(dir.path(), other.path());
+    let other_index = other.path().join("index");
+    fs::write(&other_index, b"another snapshot").unwrap();
+    let index = plain_windows_path(&dir.path().join("index"));
+    assert!(index.is_absolute());
+    assert_eq!(resolve_git_path(&root, index.to_str().unwrap()), index);
+    let error = snapshot_with_index(
+        &root,
+        "nonexistent-revision",
+        "notes.txt",
+        &snapshot.revision,
+        &index,
+    )
+    .unwrap_err();
+    assert!(error.contains("Git command failed:"));
+    assert!(!index.exists());
+    assert!(!index.with_extension("lock").exists());
+    let error =
+        snapshot_with_index(&root, "HEAD", "notes.txt", "invalid-blob", &index).unwrap_err();
+    assert!(error.contains("Git command failed:"));
+    assert!(!index.with_extension("lock").exists());
+    assert!(index.exists());
+    drop(dir);
+    assert!(!index.parent().unwrap().exists());
+    assert_eq!(fs::read(&other_index).unwrap(), b"another snapshot");
+    let error =
+        git_with_input(&root, &["hash-object", "-t", "invalid", "--stdin"], b"").unwrap_err();
+    assert!(error.contains("Git command failed:"));
+    assert_eq!(git(&root, &["write-tree"]), before);
+}
+
+#[test]
 fn current_revision_and_snapshot_reject_wrong_repository_or_scope() {
-    let temp = TestDirectory::new();
-    let root = temp.0.join("repo");
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
     fs::create_dir_all(&root).unwrap();
     initialize_repo(&root);
     let project = root.join("client/project");
@@ -144,9 +161,42 @@ fn current_revision_and_snapshot_reject_wrong_repository_or_scope() {
             .contains("identity does not match")
     );
     expected.repository_id = "snapshot-test-owner".into();
+    // A pre-existing ref must prevent publishing a tree under that namespace.
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    git(&root, &["update-ref", "refs/reliquary/snapshots", "HEAD"]);
+    let error =
+        snapshot_git_project_file(&project, &expected, "client/project/staged", b"x").unwrap_err();
+    assert!(error.contains("Git command failed:"));
+    assert_eq!(git(&root, &["rev-parse", "refs/reliquary/snapshots"]), head);
     assert!(
         snapshot_git_project_file(&project, &expected, "outside.txt", b"x")
             .unwrap_err()
             .contains("outside the associated project subtree")
+    );
+    for path in ["", "../outside", "/outside", "C:/outside", "client//file"] {
+        assert!(
+            validate_file_path(".", path)
+                .unwrap_err()
+                .contains("normalized")
+        );
+    }
+    assert!(
+        current_git_revision(&root.join("missing"), &expected)
+            .unwrap_err()
+            .contains("does not exist")
+    );
+    expected.kind = ProjectRepositoryKind::Lore;
+    assert!(
+        current_git_revision(&project, &expected)
+            .unwrap_err()
+            .contains("not backed by Git")
+    );
+    git(&root, &["config", "--local", REPOSITORY_ID_KEY, " "]);
+    assert!(repository_id(&root).unwrap_err().contains("empty"));
+    git(&root, &["config", "--local", "--unset", REPOSITORY_ID_KEY]);
+    assert!(
+        repository_id(&root)
+            .unwrap_err()
+            .contains("Git command failed")
     );
 }

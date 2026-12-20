@@ -166,22 +166,7 @@ impl UsageTracker {
 
     /// Get a usage summary for all records on a given date.
     pub fn get_usage_summary(&self, date: Date) -> UsageSummary {
-        let mut summary = UsageSummary::default();
-
-        for record in &self.records {
-            if hermes_core::time::utc_civil(record.timestamp).date() == date {
-                summary.total_tokens += record.prompt_tokens + record.completion_tokens;
-                summary.total_cost += record.estimated_cost;
-
-                let entry = summary.by_model.entry(record.model.clone()).or_default();
-                entry.prompt_tokens += record.prompt_tokens;
-                entry.completion_tokens += record.completion_tokens;
-                entry.cost += record.estimated_cost;
-                entry.request_count += 1;
-            }
-        }
-
-        summary
+        self.get_usage_summary_range(date, date)
     }
 
     /// Get a usage summary for a date range (inclusive).
@@ -279,9 +264,11 @@ mod tests {
         let mut tracker = UsageTracker::with_default_pricing();
         tracker.track("gpt-4o", 1000, 500);
         tracker.track("claude-sonnet-4-20250514", 2000, 1000);
+        for record in &mut tracker.records {
+            record.timestamp = "2026-06-22T23:59:59Z".parse().unwrap();
+        }
 
-        let today = hermes_core::time::utc_civil(Timestamp::now()).date();
-        let summary = tracker.get_usage_summary(today);
+        let summary = tracker.get_usage_summary("2026-06-22".parse().unwrap());
         assert_eq!(summary.total_tokens, 4500);
         assert!(summary.total_cost > 0.0);
         assert_eq!(summary.by_model.len(), 2);

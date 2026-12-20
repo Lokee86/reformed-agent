@@ -20,7 +20,7 @@ fn params_map(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
-async fn spawn_mock_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+pub(super) async fn spawn_mock_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -401,16 +401,16 @@ async fn authenticated_provider_respects_policy_and_maps_outcomes() {
         "safety:\n  cloud_escalation: ask\n",
     )
     .unwrap();
-    let secret = "sk-ant-verify-rpc-secret-998877";
+    let secret = ["sk-", "ant-", "verify-rpc-secret-998877"].concat();
     let err = verify_key_with_env(
         dir.path(),
-        &params_map(json!({ "provider": "anthropic", "api_key": secret })),
+        &params_map(json!({ "provider": "anthropic", "api_key": secret.as_str() })),
         Err(VarError::NotPresent),
     )
     .await
     .unwrap_err();
     assert_eq!(err.0, POLICY_DENIED);
-    assert!(!err.1.contains(secret));
+    assert!(!err.1.contains(secret.as_str()));
 
     // Authenticated mock OpenAI endpoint returning 401 -> valid: false
     let (base, server) = spawn_mock_server(Router::new().route(
@@ -461,7 +461,7 @@ async fn authenticated_provider_respects_policy_and_maps_outcomes() {
     .await
     .unwrap_err();
     assert_eq!(err.0, PROVIDER_ERROR);
-    assert!(!err.1.contains(secret));
+    assert!(!err.1.contains(secret.as_str()));
     server.abort();
 }
 

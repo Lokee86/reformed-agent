@@ -1,4 +1,4 @@
-    fn run_isolated_agent_test(test_name: &str) -> bool {
+    pub(super) fn run_isolated_agent_test(test_name: &str) -> bool {
         const CHILD: &str = "REFORMED_AGENT_FIXTURE_CHILD";
         if std::env::var(CHILD).as_deref() == Ok(test_name) {
             return false;

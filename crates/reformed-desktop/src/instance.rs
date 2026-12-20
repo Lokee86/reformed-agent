@@ -14,6 +14,13 @@ pub struct InstanceLock {
     _file: File,
 }
 
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        // Explicit unlock ensures a concurrently forked child cannot keep the flock alive.
+        let _ = self._file.unlock();
+    }
+}
+
 #[derive(Debug)]
 pub struct LockError {
     /// The lock file, or the home when `creating_home`.

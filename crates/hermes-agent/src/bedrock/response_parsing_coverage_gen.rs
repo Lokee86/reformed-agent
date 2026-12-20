@@ -4,24 +4,19 @@ mod bedrock {
             use super::super::super::super::*;
 
             fn llm_msg(err: AgentError) -> String {
-                match err {
-                    AgentError::LlmApi(message) => message,
-                    _ => panic!("unexpected error variant"),
-                }
+                assert!(
+                    matches!(err, AgentError::LlmApi(_)),
+                    "unexpected error variant: {err:?}"
+                );
+                err.to_string()
             }
 
             fn expect_err<T>(result: Result<T, AgentError>) -> AgentError {
-                match result {
-                    Ok(_) => panic!("expected an error"),
-                    Err(err) => err,
-                }
+                result.err().expect("expected an error")
             }
 
             fn expect_ok<T>(result: Result<T, AgentError>) -> T {
-                match result {
-                    Ok(value) => value,
-                    Err(_) => panic!("expected success"),
-                }
+                result.expect("expected success")
             }
 
             fn str_header(name: &str, value: &str) -> Vec<u8> {
@@ -246,10 +241,8 @@ mod bedrock {
                 let headers = str_header(":event-type", "messageStop");
                 let mut buf = build_frame(&headers, br#"{"stopReason":"end_turn"}"#);
                 buf.push(0xAA);
-                let message = match expect_ok(take_aws_event_stream_message(&mut buf)) {
-                    Some(m) => m,
-                    None => panic!("expected a message"),
-                };
+                let message =
+                    expect_ok(take_aws_event_stream_message(&mut buf)).expect("expected a message");
                 assert_eq!(buf, vec![0xAA]);
                 assert_eq!(
                     message.headers.get(":event-type").map(String::as_str),
@@ -383,6 +376,24 @@ mod bedrock {
 
                 let msg = llm_msg(expect_err(parse_aws_event_stream_headers(&[1, b'a', 42])));
                 assert!(msg.contains("Unsupported Bedrock event stream header value type: 42"));
+            }
+
+            #[test]
+            fn content_block_delta_without_delta_or_input_is_ignored() {
+                let events = serde_json::json!([
+                    {"contentBlockDelta": {}},
+                    {"contentBlockDelta": {"delta": {"toolUse": {}}}}
+                ]);
+                let resp = expect_ok(parse_bedrock_stream_events(&events, "m"));
+                assert_eq!(resp.model, "m");
+                let chunks = expect_ok(bedrock_stream_event_to_chunks(&serde_json::json!({
+                    "contentBlockDelta": {}
+                })));
+                assert!(chunks.is_empty());
+                let chunks = expect_ok(bedrock_stream_event_to_chunks(&serde_json::json!({
+                    "contentBlockDelta": {"delta": {}}
+                })));
+                assert!(chunks.is_empty());
             }
         }
     }

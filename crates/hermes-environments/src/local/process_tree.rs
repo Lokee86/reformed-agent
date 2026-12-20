@@ -109,9 +109,13 @@ pub(super) fn spawn_in_own_session(cmd: &mut Command) -> io::Result<(Child, Proc
 pub(super) async fn wait_unreaped(pid: u32) -> bool {
     use tokio::signal::unix::{signal, SignalKind};
 
+    wait_unreaped_with(pid, signal(SignalKind::child()).ok()).await
+}
+
+#[cfg(unix)]
+async fn wait_unreaped_with(pid: u32, mut exits: Option<tokio::signal::unix::Signal>) -> bool {
     // Listening before the first check means no exit is missed; without a
     // listener the check is repeated every 100 ms.
-    let mut exits = signal(SignalKind::child()).ok();
     loop {
         match has_exited_unreaped(pid) {
             Ok(true) => return true,
@@ -119,11 +123,12 @@ pub(super) async fn wait_unreaped(pid: u32) -> bool {
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return false,
         }
-        if let Some(listener) = exits.as_mut() {
-            if listener.recv().await.is_none() {
-                exits = None;
-            }
-        } else {
+        let notified = match exits.as_mut() {
+            Some(listener) => listener.recv().await.is_some(),
+            None => false,
+        };
+        if !notified {
+            exits = None;
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
@@ -146,6 +151,13 @@ fn has_exited_unreaped(pid: u32) -> io::Result<bool> {
     Ok(unsafe { info.si_pid() } != 0)
 }
 
+#[cfg(windows)]
+fn kill_child_on_err<T>(child: &mut Child, result: io::Result<T>) -> io::Result<T> {
+    result.inspect_err(|_| {
+        let _ = child.start_kill();
+    })
+}
+
 /// Spawns `cmd` as the root of a new process tree. The child starts
 /// suspended and runs only once it is in the job, so no descendant can start
 /// outside it.
@@ -157,12 +169,21 @@ pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
         CREATE_SUSPENDED,
     ));
     let mut child = cmd.spawn()?;
-    match ProcessTree::adopt(&child) {
-        Ok(tree) => Ok((child, tree)),
-        Err(err) => {
-            let _ = child.start_kill();
-            Err(err)
+    let adopted = ProcessTree::adopt(&child);
+    let tree = kill_child_on_err(&mut child, adopted)?;
+    Ok((child, tree))
+}
+
+#[cfg(unix)]
+fn ignore_sigcont_exiting_error(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(err)
+            if err.raw_os_error() == Some(libc::ESRCH)
+                || (cfg!(target_os = "macos") && err.raw_os_error() == Some(libc::EPERM)) =>
+        {
+            Ok(())
         }
+        other => other,
     }
 }
 
@@ -178,13 +199,7 @@ impl ProcessTree {
         // every member is exiting; the exit check in `signal` can miss a
         // member part-way through exit, so the woken-nobody answer is not an
         // error.
-        match self.signal(libc::SIGCONT) {
-            Err(err) if err.raw_os_error() == Some(libc::ESRCH) => Ok(()),
-            Err(err) if cfg!(target_os = "macos") && err.raw_os_error() == Some(libc::EPERM) => {
-                Ok(())
-            }
-            result => result,
-        }
+        ignore_sigcont_exiting_error(self.signal(libc::SIGCONT))
     }
 
     /// Stops every process in the tree (SIGKILL).
@@ -360,11 +375,13 @@ impl ProcessTree {
     }
 }
 
-/// Sends `signal` to every process in group `group`.
+/// Sends `signal` to every process in group `group`, refusing to signal a
+/// non-positive, broadcast (`1`), or this process's own process group.
 #[cfg(unix)]
 fn kill_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
-    // SAFETY: kill(2) with a negative pid signals a process group and
-    // touches no memory.
+    hermes_core::subprocess::validate_signal_group(group)?;
+    // SAFETY: kill(2) with a negative group > 1 signals another
+    // process group and touches no memory.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe { libc::kill(-group, signal) } == 0 {
         Ok(())
@@ -480,28 +497,43 @@ fn parse_proc_stat(pid: libc::pid_t, stat: &[u8]) -> Option<ProcStat> {
 /// cannot be read (another user's process, for one), so a live member that
 /// refused a signal is never taken for one that has ended.
 #[cfg(target_os = "macos")]
-pub(super) fn group_has_exited(pgid: libc::pid_t) -> bool {
-    /// `PROC_FLAG_INEXIT` in `<sys/proc_info.h>`, which libc does not export.
-    const PROC_FLAG_INEXIT: u32 = 4;
+fn list_pgrp_pids(pgid: libc::pid_t, initial_cap: usize) -> Option<Vec<libc::pid_t>> {
     use std::mem::size_of;
 
-    let mut pids: Vec<libc::pid_t> = vec![0; 16];
-    let count = loop {
+    let mut pids: Vec<libc::pid_t> = vec![0; initial_cap];
+    loop {
         let bytes = (pids.len() * size_of::<libc::pid_t>()) as libc::c_int;
         // SAFETY: `pids` holds `bytes` bytes and the call writes at most
         // that many. It returns the number of pids, zombies included, and 0
         // on failure.
         let listed = unsafe { libc::proc_listpgrppids(pgid, pids.as_mut_ptr().cast(), bytes) };
         if listed <= 0 {
-            return false;
+            return None;
         }
         let count = listed as usize;
         if count < pids.len() {
-            break count;
+            pids.truncate(count);
+            return Some(pids);
         }
         pids.resize(pids.len() * 2, 0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn group_has_exited(pgid: libc::pid_t) -> bool {
+    group_has_exited_from(list_pgrp_pids(pgid, 16))
+}
+
+#[cfg(target_os = "macos")]
+fn group_has_exited_from(pids: Option<Vec<libc::pid_t>>) -> bool {
+    /// `PROC_FLAG_INEXIT` in `<sys/proc_info.h>`, which libc does not export.
+    const PROC_FLAG_INEXIT: u32 = 4;
+    use std::mem::size_of;
+
+    let Some(pids) = pids else {
+        return false;
     };
-    pids[..count].iter().all(|&pid| {
+    pids.into_iter().all(|pid| {
         // SAFETY: an all-zero proc_bsdinfo is a valid value.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -531,13 +563,44 @@ pub(super) fn group_has_exited(pgid: libc::pid_t) -> bool {
 /// `hidepid` mount of `/proc` is not seen.
 #[cfg(target_os = "linux")]
 pub(super) fn group_has_exited(pgid: libc::pid_t) -> bool {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
+    group_has_exited_in(std::path::Path::new("/proc"), pgid)
+}
+
+#[cfg(target_os = "linux")]
+fn hidden_pid_blocks_group_exit(
+    pgid: libc::pid_t,
+    getpgid_res: libc::pid_t,
+    last_errno: Option<i32>,
+) -> bool {
+    getpgid_res == pgid || (getpgid_res == -1 && last_errno != Some(libc::ESRCH))
+}
+
+#[cfg(target_os = "linux")]
+fn read_getpgid(pid: libc::pid_t) -> (libc::pid_t, Option<i32>) {
+    // SAFETY: getpgid reads no memory of ours.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let group = unsafe { libc::getpgid(pid) };
+    (group, io::Error::last_os_error().raw_os_error())
+}
+
+#[cfg(target_os = "linux")]
+fn group_has_exited_in(proc_root: &std::path::Path, pgid: libc::pid_t) -> bool {
+    group_has_exited_with(proc_root, pgid, std::fs::read, read_getpgid)
+}
+
+#[cfg(target_os = "linux")]
+fn group_has_exited_with(
+    proc_root: &std::path::Path,
+    pgid: libc::pid_t,
+    mut read_stat: impl FnMut(std::path::PathBuf) -> io::Result<Vec<u8>>,
+    mut get_pgid: impl FnMut(libc::pid_t) -> (libc::pid_t, Option<i32>),
+) -> bool {
+    let Ok(entries) =
+        std::fs::read_dir(proc_root).and_then(|rd| rd.collect::<io::Result<Vec<_>>>())
+    else {
         return false;
     };
     for entry in entries {
-        let Ok(entry) = entry else {
-            return false;
-        };
         let Some(pid) = entry
             .file_name()
             .to_str()
@@ -546,7 +609,7 @@ pub(super) fn group_has_exited(pgid: libc::pid_t) -> bool {
         else {
             continue;
         };
-        let stat = match std::fs::read(entry.path().join("stat")) {
+        let stat = match read_stat(entry.path().join("stat")) {
             Ok(stat) => stat,
             // Reaped since the listing.
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
@@ -554,15 +617,11 @@ pub(super) fn group_has_exited(pgid: libc::pid_t) -> bool {
             // getpgid still answers. Its state is unknown, so a member of
             // the group counts as live.
             Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-                // SAFETY: getpgid reads no memory of ours.
-                match unsafe { libc::getpgid(pid) } {
-                    -1 if io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) => {
-                        continue
-                    }
-                    group if group == pgid => return false,
-                    -1 => return false,
-                    _ => continue,
+                let (group, errno) = get_pgid(pid);
+                if hidden_pid_blocks_group_exit(pgid, group, errno) {
+                    return false;
                 }
+                continue;
             }
             Err(_) => return false,
         };
@@ -585,6 +644,29 @@ fn proc_stat_live_in_group(stat: &[u8], pgid: libc::pid_t) -> bool {
 mod tests;
 
 #[cfg(windows)]
+fn win32_check(ok: bool) -> io::Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+unsafe fn win32_handle(
+    raw: windows_sys::Win32::Foundation::HANDLE,
+) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(std::os::windows::io::OwnedHandle::from_raw_handle(raw))
+    }
+}
+
+#[cfg(windows)]
 impl ProcessTree {
     /// Stops every process in the job. Windows has no polite stop for a
     /// console tree, so this is the same as [`ProcessTree::kill`].
@@ -598,39 +680,38 @@ impl ProcessTree {
         use windows_sys::Win32::System::JobObjects::TerminateJobObject;
 
         // SAFETY: the job handle is owned by `self` and open.
-        if unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) } != 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        win32_check(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) } != 0)
     }
 
     /// Puts a child spawned with `CREATE_SUSPENDED` into a new job, then
     /// resumes it.
     fn adopt(child: &Child) -> io::Result<Self> {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        Self::adopt_with_resumer(child, resume_threads)
+    }
+
+    fn adopt_with_resumer(
+        child: &Child,
+        resume: impl FnOnce(u32) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
 
         let process = child
             .raw_handle()
             .ok_or_else(|| io::Error::other("the new process has no handle"))?;
         // SAFETY: null attributes and name ask for an unnamed job with
-        // default security.
-        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if job.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `job` is a new, open handle that nothing else owns.
-        let job = unsafe { OwnedHandle::from_raw_handle(job) };
+        // default security; `job` is a new, open handle nothing else owns.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let job = unsafe { win32_handle(CreateJobObjectW(std::ptr::null(), std::ptr::null())) }?;
         // SAFETY: both handles are open for the duration of the call.
-        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        win32_check(unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) } != 0)?;
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("the new process has no id"))?;
         let tree = Self { job };
-        if let Err(err) = resume_threads(pid) {
+        if let Err(err) = resume(pid) {
             // A thread resumed before the failure may have started children.
             let _ = tree.kill();
             return Err(err);
@@ -644,20 +725,15 @@ impl ProcessTree {
 /// snapshot.
 #[cfg(windows)]
 fn resume_threads(pid: u32) -> io::Result<()> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
     };
     use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
-    // SAFETY: a thread snapshot takes no pointers.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `snapshot` is a new, open handle that nothing else owns.
-    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    // SAFETY: a thread snapshot takes no pointers; handle is newly owned.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let snapshot = unsafe { win32_handle(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) }?;
     let mut entry = THREADENTRY32 {
         dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
         ..Default::default()
@@ -667,17 +743,13 @@ fn resume_threads(pid: u32) -> io::Result<()> {
     let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
     while more {
         if entry.th32OwnerProcessID == pid {
-            // SAFETY: OpenThread takes no pointers.
-            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
-            if thread.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: `thread` is a new, open handle that nothing else owns.
-            let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+            // SAFETY: OpenThread takes no pointers; handle is newly owned.
+            let thread =
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+                unsafe { win32_handle(OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID)) }?;
             // SAFETY: `thread` is open with THREAD_SUSPEND_RESUME access.
-            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-                return Err(io::Error::last_os_error());
-            }
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            win32_check(unsafe { ResumeThread(thread.as_raw_handle()) } != u32::MAX)?;
             resumed = true;
         }
         // SAFETY: as for Thread32First.
@@ -689,5 +761,81 @@ fn resume_threads(pid: u32) -> io::Result<()> {
         Err(io::Error::other(
             "no thread of the new process was found to resume",
         ))
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_wait_unreaped_polling_and_sigcont_error_filter() {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 0.05"])
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        assert!(wait_unreaped_with(pid, None).await);
+        let _ = child.wait().await;
+
+        assert!(ignore_sigcont_exiting_error(Ok(())).is_ok());
+        assert!(
+            ignore_sigcont_exiting_error(Err(io::Error::from_raw_os_error(libc::ESRCH))).is_ok()
+        );
+        let eperm = ignore_sigcont_exiting_error(Err(io::Error::from_raw_os_error(libc::EPERM)));
+        assert_eq!(eperm.is_ok(), cfg!(target_os = "macos"));
+        assert!(
+            ignore_sigcont_exiting_error(Err(io::Error::from_raw_os_error(libc::EINVAL))).is_err()
+        );
+
+        let missing_tree = ProcessTree {
+            pgid: libc::pid_t::MAX,
+            #[cfg(target_os = "linux")]
+            tracked: Default::default(),
+            #[cfg(target_os = "linux")]
+            scan_failed: Default::default(),
+        };
+        assert_eq!(
+            missing_tree.signal(0).unwrap_err().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_list_pgrp_pids_handles_empty_and_resizes_buffer() {
+        assert!(list_pgrp_pids(-1, 16).is_none());
+        assert!(!group_has_exited_from(None));
+        // SAFETY: `getpgrp` reads no memory.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let pgrp = unsafe { libc::getpgrp() };
+        assert!(!list_pgrp_pids(pgrp, 1).unwrap().is_empty());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_process_tree_error_helpers() {
+        assert!(win32_check(false).is_err());
+        // SAFETY: null handle is rejected before `OwnedHandle::from_raw_handle`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        assert!(unsafe { win32_handle(std::ptr::null_mut()) }.is_err());
+        assert!(resume_threads(u32::MAX).is_err());
+
+        use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "exit", "0"]);
+        cmd.creation_flags(hermes_core::subprocess::windows_no_window_creation_flags(
+            CREATE_SUSPENDED,
+        ));
+        let mut child = cmd.spawn().unwrap();
+        assert!(
+            ProcessTree::adopt_with_resumer(&child, |_| Err(io::Error::other("resume failed")))
+                .is_err()
+        );
+        assert!(
+            kill_child_on_err::<()>(&mut child, Err(io::Error::other("adopt failed"))).is_err()
+        );
+        let _ = child.wait().await;
     }
 }

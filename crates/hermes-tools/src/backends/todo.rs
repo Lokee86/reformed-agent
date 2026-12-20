@@ -44,6 +44,12 @@ impl FileTodoBackend {
         Self::new(hermes_config::hermes_home().join("todos.json"))
     }
 
+    fn lock_items(&self) -> Result<std::sync::MutexGuard<'_, Vec<TodoItem>>, ToolError> {
+        self.items
+            .lock()
+            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))
+    }
+
     fn save(&self, items: &[TodoItem]) -> Result<(), ToolError> {
         if let Some(parent) = self.file_path.parent() {
             std::fs::create_dir_all(parent)
@@ -65,10 +71,7 @@ impl TodoBackend for FileTodoBackend {
         description: Option<&str>,
         priority: Option<&str>,
     ) -> Result<String, ToolError> {
-        let mut items = self
-            .items
-            .lock()
-            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+        let mut items = self.lock_items()?;
         let id = uuid::Uuid::new_v4().to_string();
         let item = TodoItem {
             id: id.clone(),
@@ -91,10 +94,7 @@ impl TodoBackend for FileTodoBackend {
         status: Option<&str>,
         priority: Option<&str>,
     ) -> Result<String, ToolError> {
-        let mut items = self
-            .items
-            .lock()
-            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+        let mut items = self.lock_items()?;
         let item = items
             .iter_mut()
             .find(|i| i.id == id)
@@ -118,10 +118,7 @@ impl TodoBackend for FileTodoBackend {
     }
 
     async fn list(&self, status: Option<&str>) -> Result<String, ToolError> {
-        let items = self
-            .items
-            .lock()
-            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+        let items = self.lock_items()?;
         let filtered: Vec<&TodoItem> = match status {
             Some(s) => items.iter().filter(|i| i.status == s).collect(),
             None => items.iter().collect(),
@@ -140,5 +137,26 @@ impl TodoBackend for FileTodoBackend {
             })
             .collect();
         Ok(json!({"todos": result, "total": result.len()}).to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn save_without_parent_and_poisoned_lock_report_errors() {
+        let root_backend = FileTodoBackend::new(std::path::PathBuf::from("/"));
+        assert!(root_backend.save(&[]).is_err());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let backend = FileTodoBackend::new(tmp.path().join("todos.json"));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = backend.items.lock().unwrap();
+            panic!("poison mutex");
+        }));
+        assert!(backend.create("a", None, None).await.is_err());
+        assert!(backend.update("id", None, None, None, None).await.is_err());
+        assert!(backend.list(None).await.is_err());
     }
 }

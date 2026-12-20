@@ -1,0 +1,65 @@
+name: Bug report
+description: Something in Reformed Agent does not work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For questions, use [Discussions](https://github.com/yungSNAT/reformed-agent/discussions). For security problems, use private vulnerability reporting (see SECURITY.md), not an issue.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `reformed --version`.
+      placeholder: reformed 0.0.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: Name, version and architecture.
+      placeholder: Ubuntu 24.04 x86_64
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Install method
+      options:
+        - Prebuilt binary
+        - Desktop app
+        - cargo install
+        - Built from a checkout
+        - Container image
+        - Nix
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `reformed ...`
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Paste relevant output, for example from `reformed doctor`. Remove API keys, tokens and personal data first.
+      render: shell

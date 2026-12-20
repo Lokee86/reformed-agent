@@ -3,7 +3,7 @@ fn restore_creates_directories_skips_links_and_counts_external_files() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path().join("home");
     let hermes = home.join(".hermes");
-    let mut archive = fixture_archive(
+    let archive = fixture_archive(
         &sandbox.path().join("backup.tar.gz"),
         &[
             ("hermes", tar::EntryType::Directory, b""),
@@ -29,7 +29,7 @@ fn restore_creates_directories_skips_links_and_counts_external_files() {
     );
 
     assert_eq!(
-        restore_backup_archive(&mut archive, &hermes, &home).unwrap(),
+        restore_backup_archive(archive, &hermes, &home).unwrap(),
         (4, 2)
     );
     assert!(hermes.join("empty").is_dir());
@@ -65,11 +65,11 @@ fn restore_reports_directory_creation_errors_without_overwriting_a_file() {
         ("hermes/occupied", tar::EntryType::Directory),
         ("hermes/occupied/child", tar::EntryType::Regular),
     ] {
-        let mut archive = fixture_archive(
+        let archive = fixture_archive(
             &sandbox.path().join("backup.tar.gz"),
             &[(name, entry_type, b"")],
         );
-        let error = restore_backup_archive(&mut archive, &hermes, &home).unwrap_err();
+        let error = restore_backup_archive(archive, &hermes, &home).unwrap_err();
         assert!(
             matches!(error, hermes_core::AgentError::Io(ref message) if message.starts_with("Create dir error: ")),
             "{error}"
@@ -162,9 +162,9 @@ fn acp_informational_actions_print_their_own_status_and_guidance() {
 async fn isolated_acp_actions() {
     use std::os::unix::fs::PermissionsExt;
 
-    let Some(sandbox) = std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").map(PathBuf::from) else {
-        return;
-    };
+    let sandbox = PathBuf::from(
+        std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").expect("HERMES_ACP_COVERAGE_SANDBOX"),
+    );
     for action in [
         "check",
         "version",
@@ -215,9 +215,9 @@ fn acp_default_action_starts_on_stdio_with_no_terminal_attached() {
 #[tokio::test]
 #[ignore = "run in a subprocess with closed stdin and an isolated home"]
 async fn isolated_acp_start() {
-    let Some(sandbox) = std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").map(PathBuf::from) else {
-        return;
-    };
+    let sandbox = PathBuf::from(
+        std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").expect("HERMES_ACP_COVERAGE_SANDBOX"),
+    );
     let cron_dir = hermes_config::cron_dir();
     assert!(cron_dir.starts_with(sandbox.join("home")));
     tokio::time::timeout(
@@ -253,9 +253,9 @@ fn backup_handles_an_absent_home_and_round_trips_a_default_named_archive() {
 #[tokio::test]
 #[ignore = "run in a subprocess with an isolated home and working directory"]
 async fn isolated_backup_and_import() {
-    let Some(sandbox) = std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").map(PathBuf::from) else {
-        return;
-    };
+    let sandbox = PathBuf::from(
+        std::env::var_os("HERMES_ACP_COVERAGE_SANDBOX").expect("HERMES_ACP_COVERAGE_SANDBOX"),
+    );
     let hermes = sandbox.join("home/.hermes");
     assert_eq!(hermes_config::hermes_home(), hermes);
     assert!(!hermes.exists());

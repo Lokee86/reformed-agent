@@ -512,5 +512,25 @@ exit 2
             Err(AgentError::Io(message))
                 if message == "Failed to create parent directory '/work': directory unavailable"
         ));
+
+        let missing = SingularityBackend::new(
+            Some("fixture.sif".to_string()),
+            Some(
+                fixture
+                    .path()
+                    .join("missing-singularity")
+                    .into_os_string()
+                    .into_string()
+                    .unwrap(),
+            ),
+            5,
+            1024,
+        );
+        let spawn_err = missing.write_file("/work/notes.txt", "fixture").await;
+        assert!(matches!(
+            spawn_err,
+            Err(AgentError::Io(message))
+                if message.starts_with("Failed to create parent dir via singularity:")
+        ));
     }
 }

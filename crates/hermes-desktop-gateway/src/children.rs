@@ -75,6 +75,28 @@ const ALLOWED_ENV: [&str; 25] = [
 ];
 const ALLOWED_ENV_PREFIXES: [&str; 2] = ["LC_", "XDG_"];
 
+/// Whether a child keeps the variable `name`. Windows ignores the case of a name, and how it is
+/// spelt depends on what started this process: `Path` from Explorer, `SYSTEMROOT` from an MSYS
+/// shell. Without `SystemRoot` a Windows child cannot open a socket.
+fn allowed_env_for(name: &str, ignore_case: bool) -> bool {
+    let same = |a: &str, b: &str| {
+        if ignore_case {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    ALLOWED_ENV.iter().any(|allowed| same(allowed, name))
+        || ALLOWED_ENV_PREFIXES.iter().any(|prefix| {
+            name.get(..prefix.len())
+                .is_some_and(|start| same(prefix, start))
+        })
+}
+
+fn allowed_env(name: &str) -> bool {
+    allowed_env_for(name, cfg!(windows))
+}
+
 /// The header a parent's dial names its client's [`Origin`] in; a child (`--child`) trusts it
 /// on a dial with its private token, so a forwarded request keeps the client's restrictions.
 pub(crate) const CHILD_ORIGIN_HEADER: &str = "x-hermes-child-origin";
@@ -116,12 +138,7 @@ impl ChildGateways {
     /// Children run `program`, this crate's binary.
     pub fn new(program: PathBuf) -> Self {
         let env = std::env::vars_os()
-            .filter(|(name, _)| {
-                name.to_str().is_some_and(|name| {
-                    ALLOWED_ENV.contains(&name)
-                        || ALLOWED_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
-                })
-            })
+            .filter(|(name, _)| name.to_str().is_some_and(allowed_env))
             .collect();
         Self {
             program,
@@ -704,6 +721,16 @@ impl Forwards {
             Value::Null => Map::new(),
             _ => return ready(Err((INVALID_PARAMS, "params must be an object".into()))),
         };
+        if let Err(error) = self.conn.authorize(method, &params) {
+            return ready(Err(error));
+        }
+        // A child has its own session namespace and cannot enforce the parent's allowlist.
+        if self.conn.auth_gate.caller().allowed_sessions.is_some() {
+            return ready(Err((
+                -32003,
+                "session access is limited to this profile".into(),
+            )));
+        }
         let links = Arc::clone(&self.links);
         let scope_lease = Arc::clone(&self.scope_lease);
         let conn = self.conn.clone();
@@ -730,6 +757,8 @@ impl Forwards {
                 }
             };
             drop(held);
+            // The grant may have expired or been revoked while waiting for the link.
+            conn.authorize(&method, &params)?;
             let result = link.call(&method, params).await;
             if matches!(&result, Err((CHILD_FAILED, _))) {
                 // Drop a link that failed; the next request dials again.
@@ -755,6 +784,41 @@ impl Forwards {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_child_keeps_only_allowed_variables_and_on_windows_whatever_their_case() {
+        use super::{allowed_env, allowed_env_for};
+        for name in [
+            "PATH",
+            "SystemRoot",
+            "http_proxy",
+            "LC_ALL",
+            "XDG_CONFIG_HOME",
+        ] {
+            assert!(allowed_env(name), "{name}");
+            assert!(allowed_env_for(name, false), "{name}");
+            assert!(allowed_env_for(name, true), "{name}");
+        }
+        for name in [
+            "OPENAI_API_KEY",
+            "HERMES_HOME",
+            "LC",
+            "XDG",
+            "PATHS",
+            "\u{e9}LC_ALL",
+            "aa\u{e9}",
+            "aaa\u{e9}",
+        ] {
+            assert!(!allowed_env(name), "{name}");
+            assert!(!allowed_env_for(name, false), "{name}");
+            assert!(!allowed_env_for(name, true), "{name}");
+        }
+        for name in ["Path", "SYSTEMROOT", "WINDIR", "lc_all", "Xdg_Data_Home"] {
+            assert!(allowed_env_for(name, true), "{name}");
+            assert!(!allowed_env_for(name, false), "{name}");
+            assert_eq!(allowed_env(name), cfg!(windows), "{name}");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -869,6 +933,88 @@ mod tests {
             port,
             token: "t".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn forwarding_checks_the_parent_grant_before_dial_and_again_before_send() {
+        check_queued_grant(false).await;
+        check_queued_grant(true).await;
+    }
+
+    async fn check_queued_grant(expire: bool) {
+        use crate::rpc_authorize::{RpcAuthGate, RpcCallerPolicy};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profiles").join("scripted");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("config.yaml"), "").unwrap();
+        let chat = Arc::new(Chat::new(
+            hermes_config::load_config(root.path().to_str()).unwrap(),
+        ));
+        let children = install(
+            root.path(),
+            ChildGateways::new(root.path().join("must-not-dial")),
+        );
+        let generation = Arc::new(AtomicU64::new(0));
+        let (outbox, _events) = mpsc::unbounded_channel();
+        let now = Arc::new(AtomicU64::new(0));
+        let gate = |caller| {
+            let clock = Arc::clone(&now);
+            RpcAuthGate::new(
+                caller,
+                Arc::clone(&generation),
+                Arc::new(move || clock.load(Ordering::Acquire)),
+            )
+        };
+        let mut policy = RpcCallerPolicy::for_gateway_connection(false, 0);
+        policy.allowed_sessions = Some(["allowed".to_string()].into());
+        let conn = Conn::with_gate(1, outbox, false, gate(policy));
+        let mut forwards = Forwards::new(chat, conn, None, Some(children));
+        let params = json!({"profile": "scripted"});
+        let denied = forwards
+            .call("session.list", params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(denied.0, -32003);
+        let mut policy = RpcCallerPolicy::for_gateway_connection(false, 0);
+        policy.expires_at_ms = 1;
+        forwards.conn.auth_gate = Arc::new(gate(policy));
+        let denied = forwards
+            .call("shell.exec", params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(denied.0, 4030);
+
+        let (link, pending, child) = scripted_link().await;
+        forwards
+            .links
+            .lock()
+            .await
+            .insert("scripted".into(), Arc::new(link));
+        let request = || forwards.call("wake.status", params.clone());
+        let (first, second) = within("forwarded pair", async {
+            tokio::join!(request(), request())
+        })
+        .await;
+        for reply in [first, second] {
+            assert_eq!(reply.unwrap()["method"], "wake.status");
+        }
+        // Change the live grant whilst the request waits for the link.
+        let held = forwards.links.lock().await;
+        let mut waiting = request();
+        tokio::select! {
+            biased;
+            result = &mut waiting => panic!("request must wait for the link: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        let changed = if expire { &now } else { &generation };
+        changed.store(1, Ordering::Release);
+        drop(held);
+        let denied = within("queued call", waiting).await.unwrap_err();
+        assert_eq!(denied.0, -32003);
+        assert_eq!(Pending::lock(&pending).last, 2);
+        child.abort();
     }
 
     fn install(root: &Path, config: ChildGateways) -> Arc<Children> {
@@ -1139,5 +1285,39 @@ mod tests {
         within("the child to see the link close", child)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_dropped_child_socket_ends_the_writer_task() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let child = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            drop(socket);
+        });
+        let children = Arc::new(Children {
+            config: ChildGateways::new(PathBuf::from("unused")),
+            root: PathBuf::from("unused"),
+            state: Mutex::default(),
+        });
+        let lease = Lease {
+            children,
+            name: "dropped".into(),
+            port,
+            token: "t".into(),
+        };
+        let (outbox, _events) = mpsc::unbounded_channel();
+        let conn = Conn::new(1, outbox, false);
+        let link = within("link dial", Link::dial(lease, &conn)).await.unwrap();
+        within("child drop", child).await.unwrap();
+        let payload = "x".repeat(65_536);
+        within("writer task to close channel", async {
+            while link.to_child.send(payload.clone()).is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(link.to_child.is_closed());
     }
 }

@@ -150,11 +150,11 @@ async fn test_initialize_uses_acp_wire_aliases() {
     );
     assert_eq!(
         result["agentCapabilities"]["sessionCapabilities"]["fork"],
-        true
+        json!({})
     );
     assert_eq!(
         result["agentCapabilities"]["sessionCapabilities"]["resume"],
-        true
+        json!({})
     );
     assert!(result.get("protocol_version").is_none());
     assert!(result.get("agent_info").is_none());

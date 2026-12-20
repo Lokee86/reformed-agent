@@ -56,17 +56,18 @@ pub fn load(path: &Path) -> Option<Value> {
 ///
 /// On any error returns `Err`; callers may choose to log and continue.
 pub fn save(path: &Path, data: &Value) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
             fs::create_dir_all(parent)?;
+            parent
         }
-    }
+        _ => Path::new("."),
+    };
     // Compact JSON, no separators trailing whitespace — matches Python's
     // `separators=(",", ":"), indent=None` for cache compactness.
     let bytes = serde_json::to_vec(data).map_err(std::io::Error::other)?;
 
     // Same parent dir so rename is on one filesystem and therefore atomic.
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(&bytes)?;
     tmp.flush()?;
@@ -155,5 +156,10 @@ mod tests {
         assert!(path.exists());
         let loaded = load(&path).unwrap();
         assert_eq!(loaded, data);
+    }
+
+    #[test]
+    fn save_rejects_empty_path_without_parent() {
+        assert!(save(Path::new(""), &json!({"k": "v"})).is_err());
     }
 }

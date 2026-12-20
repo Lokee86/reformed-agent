@@ -858,10 +858,15 @@ mod tests {
 
     #[test]
     fn test_parse_color_hex() {
-        match ThemeColors::parse_color("#ff0000") {
-            Color::Rgb(255, 0, 0) => {}
-            other => panic!("Expected Rgb(255, 0, 0), got {:?}", other),
-        }
+        assert_eq!(ThemeColors::parse_color("#ff0000"), Color::Rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn test_apply_theme_to_tui_updates_tui_theme() {
+        let mut tui = crate::tui::Tui::for_test();
+        let theme = light_theme();
+        theme.apply_theme_to_tui(&mut tui);
+        assert_eq!(tui.theme().name, "light");
     }
 
     #[test]
@@ -928,6 +933,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "theme_coverage_gen.rs"]
 mod coverage_gen_theme;

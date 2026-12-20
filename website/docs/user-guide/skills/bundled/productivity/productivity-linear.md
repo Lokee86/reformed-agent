@@ -14,7 +14,7 @@ Linear: manage issues, projects, teams via GraphQL + curl.
 
 | | |
 |---|---|
-| Source | Bundled (installed by default) |
+| Source | Bundled — `reformed skills sync` copies it from a source checkout |
 | Path | `skills/productivity/linear` |
 | Version | `1.0.0` |
 | Author | Hermes Agent |
@@ -25,8 +25,10 @@ Linear: manage issues, projects, teams via GraphQL + curl.
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
+
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 # Linear — Issue & Project Management
 

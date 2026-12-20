@@ -369,4 +369,27 @@ mod tests {
         let handler = CronjobHandler::new(Arc::new(SignalCronjobBackend::new()));
         assert_eq!(handler.schema().name, "cronjob");
     }
+
+    #[tokio::test]
+    async fn test_cronjob_rejects_missing_required_params() {
+        let handler = CronjobHandler::new(Arc::new(SignalCronjobBackend::new()));
+        for (params, expected) in [
+            (json!({}), "Missing 'action' parameter"),
+            (json!({"action": "create"}), "Missing 'name' parameter"),
+            (
+                json!({"action": "create", "name": "n"}),
+                "Missing 'schedule' parameter",
+            ),
+            (
+                json!({"action": "create", "name": "n", "schedule": "* * * * *"}),
+                "Missing 'task' parameter",
+            ),
+        ] {
+            let err = handler.execute(params).await.unwrap_err();
+            assert!(
+                matches!(err, ToolError::InvalidParams(ref msg) if msg == expected),
+                "unexpected error for {expected}: {err:?}"
+            );
+        }
+    }
 }

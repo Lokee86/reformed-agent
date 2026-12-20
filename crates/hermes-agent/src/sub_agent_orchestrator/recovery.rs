@@ -63,13 +63,7 @@ pub(super) fn write_lineage(hermes_home: &Path, lineage: &SubAgentLineage) {
         tracing::warn!(error = %e, "sub-agent lineage dir create failed");
         return;
     }
-    let body = match serde_json::to_vec_pretty(lineage) {
-        Ok(body) => body,
-        Err(e) => {
-            tracing::debug!(error = %e, "sub-agent lineage serialize failed");
-            return;
-        }
-    };
+    let body = serde_json::to_vec_pretty(lineage).expect("SubAgentLineage serializes to JSON");
     if let Err(e) = hermes_config::atomic_write_owner_only(&path, &body) {
         tracing::debug!(error = %e, path = %path.display(), "sub-agent lineage write failed");
         return;

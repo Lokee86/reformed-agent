@@ -26,6 +26,13 @@ pub struct TaskResult {
     pub status: TaskStatus,
     pub outcome: VerificationOutcome,
     pub agent_turns: u32,
+    /// Older reports and rollouts without accounting cannot distinguish zero from unknown.
+    #[serde(default)]
+    pub turns_reported: bool,
+    #[serde(default)]
+    pub tokens_reported: bool,
+    #[serde(default)]
+    pub cost_reported: bool,
     pub duration: Duration,
     /// Tokens consumed by the agent across the rollout.
     pub tokens_input: u64,
@@ -50,6 +57,11 @@ pub struct AggregateMetrics {
     pub total_tokens_input: u64,
     pub total_tokens_output: u64,
     pub total_cost_usd: f64,
+    /// Totals are partial when fewer than `total` tasks supplied measurements.
+    #[serde(default)]
+    pub tasks_with_tokens: u32,
+    #[serde(default)]
+    pub tasks_with_cost: u32,
 }
 
 /// A complete evaluation run record. Written to disk for reproducibility

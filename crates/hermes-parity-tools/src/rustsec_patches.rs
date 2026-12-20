@@ -152,15 +152,8 @@ fn resolve_repo_root_from_flag(raw: &str) -> Result<PathBuf, String> {
         return resolve_argument(&py::expanduser(raw)?);
     }
     let cwd = std::env::current_dir().map_err(|e| format!("current_dir: {e}"))?;
-    let res = run_process(
-        &[
-            "git".to_string(),
-            "rev-parse".to_string(),
-            "--show-toplevel".to_string(),
-        ],
-        &cwd,
-        None,
-    )?;
+    let git_cmd = ["git", "rev-parse", "--show-toplevel"].map(String::from);
+    let res = run_process(&git_cmd, &cwd, None)?;
     if !res.ok {
         return Err(format!(
             "git rev-parse --show-toplevel failed: {}",
@@ -180,21 +173,18 @@ fn download_and_patch(
     let archive = safe_child_dir(workdir, &format!("{crate_name}-{version}.crate"))?;
     let url = format!("https://crates.io/api/v1/crates/{crate_name}/{version}/download");
 
-    let curl_res = run_process(
-        &[
-            "curl".to_string(),
-            "-fsSL".to_string(),
-            "-A".to_string(),
-            "reformed-agent-rustsec-patch-refresh/1.0".to_string(),
-            "-H".to_string(),
-            "Accept: application/octet-stream".to_string(),
-            url,
-            "-o".to_string(),
-            py::path_str(&archive),
-        ],
-        workdir,
-        None,
-    )?;
+    let curl_cmd = [
+        "curl".to_string(),
+        "-fsSL".to_string(),
+        "-A".to_string(),
+        "reformed-agent-rustsec-patch-refresh/1.0".to_string(),
+        "-H".to_string(),
+        "Accept: application/octet-stream".to_string(),
+        url,
+        "-o".to_string(),
+        py::path_str(&archive),
+    ];
+    let curl_res = run_process(&curl_cmd, workdir, None)?;
     if !curl_res.ok {
         return Err(format!(
             "curl failed ({}): {}",
@@ -202,17 +192,14 @@ fn download_and_patch(
         ));
     }
 
-    let tar_res = run_process(
-        &[
-            "tar".to_string(),
-            "-xzf".to_string(),
-            py::path_str(&archive),
-            "-C".to_string(),
-            py::path_str(workdir),
-        ],
-        workdir,
-        None,
-    )?;
+    let tar_cmd = [
+        "tar".to_string(),
+        "-xzf".to_string(),
+        py::path_str(&archive),
+        "-C".to_string(),
+        py::path_str(workdir),
+    ];
+    let tar_res = run_process(&tar_cmd, workdir, None)?;
     if !tar_res.ok {
         return Err(format!(
             "tar failed ({}): {}",
@@ -259,16 +246,13 @@ fn check_one(patch_dir: &Path, crate_name: &str) -> Result<(), String> {
         .join(format!("{crate_name}-{}", spec.configured_version));
     let dest_root = patch_dir.join(spec.configured_dir);
     for file in patched_files(&patch_file)? {
-        let diff_res = run_process(
-            &[
-                "diff".to_string(),
-                "-u".to_string(),
-                py::path_str(&tmp_root.join(&file)),
-                py::path_str(&dest_root.join(&file)),
-            ],
-            patch_dir,
-            None,
-        )?;
+        let diff_cmd = [
+            "diff".to_string(),
+            "-u".to_string(),
+            py::path_str(&tmp_root.join(&file)),
+            py::path_str(&dest_root.join(&file)),
+        ];
+        let diff_res = run_process(&diff_cmd, patch_dir, None)?;
         if !diff_res.ok {
             return Err(format!("diff mismatch in {file}"));
         }
@@ -434,7 +418,10 @@ fn crate_spec_exists(crate_name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{run, safe_child_dir, validate_crate_version, RefreshRustsecPatchesArgs, USAGE};
+    use super::{
+        remove_snapshots_dirs, run, safe_child_dir, validate_crate_version,
+        RefreshRustsecPatchesArgs, USAGE,
+    };
     use std::path::Path;
 
     #[test]
@@ -483,5 +470,8 @@ mod tests {
         }
         assert!(safe_child_dir(Path::new("root"), "tungstenite-0.29.0").is_ok());
         assert!(safe_child_dir(Path::new("root"), "../escape").is_err());
+        assert!(safe_child_dir(Path::new("root"), ".").is_err());
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(remove_snapshots_dirs(&dir.path().join("missing")), Ok(()));
     }
 }

@@ -13,6 +13,7 @@ mod tests {
 
     #[test]
     fn context_firewall_blocks_secret_and_untrusted_instruction_lanes() {
+        assert_eq!(TrustLevel::Authoritative.rank(), 5);
         let t = now();
         let items = vec![
             ContextItem::new(
@@ -194,7 +195,8 @@ mod tests {
                 "stale",
                 EvidenceRelation::Supports,
                 TrustLevel::Observed,
-                ContextSource::new("git", "origin/main").observed_at(t - SignedDuration::from_mins(5)),
+                ContextSource::new("git", "origin/main")
+                    .observed_at(t - SignedDuration::from_mins(5)),
                 "old fetch result",
             ),
         ];
@@ -397,7 +399,11 @@ mod tests {
         assert!(!plan.should_retry_deep);
         assert!(plan.requires_readback);
         assert_eq!(plan.warnings[0], "Fixture retrieval warning");
-        for detail in ["retrieval was degraded", "without source coverage", "2 ContextLattice hits are stale"] {
+        for detail in [
+            "retrieval was degraded",
+            "without source coverage",
+            "2 ContextLattice hits are stale",
+        ] {
             assert!(plan.warnings.iter().any(|warning| warning.contains(detail)));
         }
     }
@@ -529,7 +535,10 @@ mod tests {
         });
         let ranked = ResearchSynthesisEngine.rank_sources(&sources, now());
         assert_eq!(
-            ranked.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(),
+            ranked
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
             ["standard", "repository", "data", "community", "unknown"],
         );
     }
@@ -588,7 +597,9 @@ mod tests {
         assert!(!report.can_finalize);
         assert!(report.findings.iter().any(|finding| {
             finding.severity == AuditSeverity::Blocker
-                && finding.message.contains("claim survey-count is contradicted")
+                && finding
+                    .message
+                    .contains("claim survey-count is contradicted")
         }));
     }
 
@@ -652,5 +663,54 @@ mod tests {
         ] {
             assert!(guidance.contains(marker), "missing {marker}");
         }
+    }
+
+    #[test]
+    fn firewall_redacts_sensitive_text_and_planner_and_finalizer_cover_remaining_modes() {
+        let item = ContextItem::new(
+            "leaked-note",
+            ContextLane::WebEvidence,
+            TrustLevel::Authoritative,
+            format!("OPENAI_API_KEY={}", dummy_openai_key()),
+            ContextSource::new("docs", "https://example.invalid/note"),
+        )
+        .with_allowed_uses([ContextUse::Planning]);
+        let report = ContextFirewall::default().compile(&[item], ContextUse::Planning, now());
+        assert_eq!(report.admitted.len(), 1);
+        assert_eq!(report.admitted[0].decision, ContextDecisionKind::Redact);
+
+        let serial_required = ToolCandidate {
+            name: "apply".to_string(),
+            purpose: "mutate".to_string(),
+            expected_value: 1.0,
+            cost: 0.1,
+            latency_ms: 100,
+            failure_rate: 0.0,
+            state_risk: 0.2,
+            parallel_safe: false,
+            required: true,
+        };
+        assert_eq!(
+            tool_execution_mode(&serial_required),
+            ToolExecutionMode::SerialRequired
+        );
+        let serial_optional = ToolCandidate {
+            required: false,
+            ..serial_required
+        };
+        assert_eq!(
+            tool_execution_mode(&serial_optional),
+            ToolExecutionMode::SerialStateChanging
+        );
+
+        let audit = SelfAuditFinalizer.audit(&FinalizerInput {
+            latest_user_request: "summarise status".to_string(),
+            executed_actions: vec![],
+            verification: vec!["ok".to_string()],
+            claim_verdicts: vec![],
+            context_report: None,
+            residual_risks: vec![],
+        });
+        assert!(audit.can_finalize);
     }
 }

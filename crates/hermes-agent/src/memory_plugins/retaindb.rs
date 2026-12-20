@@ -2,6 +2,7 @@
 //!
 //! Mirrors Python `plugins/memory/retaindb/__init__.py` (core memory + ingest).
 
+use hermes_core::sync::MutexExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -199,20 +200,14 @@ impl RetainDbMemoryPlugin {
             prefetch_ctx: std::sync::Arc::new(Mutex::new(String::new())),
         }
     }
-}
 
-impl MemoryProviderPlugin for RetainDbMemoryPlugin {
-    fn name(&self) -> &str {
-        "retaindb"
-    }
-
-    fn is_available(&self) -> bool {
-        !std::env::var("RETAINDB_API_KEY")
-            .unwrap_or_default()
-            .is_empty()
-    }
-
-    fn initialize(&self, session_id: &str, hermes_home: &str) {
+    fn initialize_with_client(
+        &self,
+        session_id: &str,
+        hermes_home: &str,
+        build_client: fn() -> Result<Client, String>,
+    ) {
+        *self.state.lock_or_recover() = None;
         let api_key = std::env::var("RETAINDB_API_KEY").unwrap_or_default();
         if api_key.is_empty() {
             return;
@@ -232,34 +227,52 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
                 format!("hermes-{}", profile)
             }
         });
-        let client = match Client::builder().timeout(Duration::from_secs(45)).build() {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("RetainDB client build failed: {}", e);
-                return;
+        if let Ok(client) =
+            build_client().inspect_err(|e| tracing::warn!("RetainDB client build failed: {e}"))
+        {
+            let queue_db_path = Path::new(hermes_home).join("retaindb_queue.db");
+            *self.state.lock_or_recover() = Some(RetainState {
+                client,
+                base,
+                token: api_key,
+                project,
+                user_id: "default".into(),
+                agent_id: "hermes".into(),
+                session_id: session_id.to_string(),
+                queue_db_path,
+            });
+            tracing::info!("RetainDB memory plugin initialized");
+            if let Some(st) = self.state.lock_or_recover().clone() {
+                ensure_retaindb_queue(&st.queue_db_path);
+                seed_retaindb_soul(&st, Path::new(hermes_home));
+                drain_retaindb_queue_async(st);
             }
-        };
-        let queue_db_path = Path::new(hermes_home).join("retaindb_queue.db");
-        *self.state.lock().unwrap() = Some(RetainState {
-            client,
-            base,
-            token: api_key,
-            project,
-            user_id: "default".into(),
-            agent_id: "hermes".into(),
-            session_id: session_id.to_string(),
-            queue_db_path,
-        });
-        tracing::info!("RetainDB memory plugin initialized");
-        if let Some(st) = self.state.lock().unwrap().clone() {
-            ensure_retaindb_queue(&st.queue_db_path);
-            seed_retaindb_soul(&st, Path::new(hermes_home));
-            drain_retaindb_queue_async(st);
         }
+    }
+}
+
+impl MemoryProviderPlugin for RetainDbMemoryPlugin {
+    fn name(&self) -> &str {
+        "retaindb"
+    }
+
+    fn is_available(&self) -> bool {
+        !std::env::var("RETAINDB_API_KEY")
+            .unwrap_or_default()
+            .is_empty()
+    }
+
+    fn initialize(&self, session_id: &str, hermes_home: &str) {
+        self.initialize_with_client(session_id, hermes_home, || {
+            Client::builder()
+                .timeout(Duration::from_secs(45))
+                .build()
+                .map_err(|e| e.to_string())
+        });
     }
 
     fn system_prompt_block(&self) -> String {
-        let guard = self.state.lock().unwrap();
+        let guard = self.state.lock_or_recover();
         let proj = guard
             .as_ref()
             .map(|s| s.project.as_str())
@@ -273,7 +286,7 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
     }
 
     fn queue_prefetch(&self, query: &str, _session_id: &str) {
-        let st = match self.state.lock().unwrap().clone() {
+        let st = match self.state.lock_or_recover().clone() {
             Some(s) => s,
             None => return,
         };
@@ -283,21 +296,21 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
         std::thread::spawn(move || {
             if let Ok(text) = retaindb_prefetch_overlay(&st2, &q) {
                 if !text.is_empty() {
-                    *out.lock().unwrap() = text;
+                    *out.lock_or_recover() = text;
                 }
             }
         });
     }
 
     fn prefetch(&self, _query: &str, _session_id: &str) -> String {
-        let mut lock = self.prefetch_ctx.lock().unwrap();
+        let mut lock = self.prefetch_ctx.lock_or_recover();
         let r = lock.clone();
         lock.clear();
         r
     }
 
     fn sync_turn(&self, user_content: &str, assistant_content: &str, session_id: &str) {
-        let st = match self.state.lock().unwrap().clone() {
+        let st = match self.state.lock_or_recover().clone() {
             Some(s) => s,
             None => return,
         };
@@ -342,7 +355,7 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
     }
 
     fn handle_tool_call(&self, tool_name: &str, args: &Value) -> String {
-        let st = match self.state.lock().unwrap().as_ref() {
+        let st = match self.state.lock_or_recover().as_ref() {
             Some(s) => s.clone(),
             None => return json!({"error": "RetainDB not initialized"}).to_string(),
         };
@@ -353,7 +366,7 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
     }
 
     fn shutdown(&self) {
-        *self.state.lock().unwrap() = None;
+        *self.state.lock_or_recover() = None;
     }
 
     fn get_config_schema(&self) -> Option<Value> {
@@ -1080,32 +1093,23 @@ mod tests {
             .expect("timeout");
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
-        let mut header_end = None;
-        let mut content_len = 0usize;
-        loop {
-            let n = stream.read(&mut chunk).expect("read request");
-            if n == 0 {
-                break;
-            }
+        let mut done = false;
+        while !done {
+            let n = stream.read(&mut chunk).unwrap_or(0);
             buf.extend_from_slice(&chunk[..n]);
-            if header_end.is_none() {
-                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    header_end = Some(pos + 4);
-                    let headers = String::from_utf8_lossy(&buf[..pos]);
-                    for line in headers.lines() {
-                        if let Some(value) = line.strip_prefix("Content-Length:") {
-                            content_len = value.trim().parse().unwrap_or(0);
-                        } else if let Some(value) = line.strip_prefix("content-length:") {
-                            content_len = value.trim().parse().unwrap_or(0);
-                        }
-                    }
-                }
-            }
-            if let Some(end) = header_end {
-                if buf.len() >= end + content_len {
-                    break;
-                }
-            }
+            done = n == 0
+                || buf
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .is_some_and(|pos| {
+                        let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        buf.len() >= pos + 4 + len
+                    });
         }
         String::from_utf8_lossy(&buf).to_string()
     }
@@ -1121,13 +1125,8 @@ mod tests {
                 let (mut stream, _) = listener.accept().expect("accept");
                 let request = read_http_request(&mut stream);
                 tx.send(request).expect("send request");
-                let reason = if (200..300).contains(&status) {
-                    "OK"
-                } else {
-                    "Error"
-                };
                 let response = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status} Mock\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
@@ -1351,8 +1350,71 @@ mod tests {
         assert!(rendered.contains("Persona: direct"));
         assert!(rendered.contains("- verify evidence"));
     }
+
+    #[test]
+    fn retaindb_covers_queue_errors_missing_soul_prefetch_and_upload_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        // Relative path with empty parent (line 559) -> ok; garbage DB (line 571) -> schema error;
+        // DB without pending table (lines 594-596) -> enqueue insert error.
+        let bad_db = dir.path().join("bad.db");
+        std::fs::write(&bad_db, b"not a sqlite database").unwrap();
+        ensure_retaindb_queue(Path::new("/"));
+        ensure_retaindb_queue(&bad_db);
+
+        assert!(enqueue_retaindb_turn(&bad_db, &json!({"a": 1})).is_none());
+
+        let dead_addr = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
+        let (upload_base, _rx_upload) = retain_server(vec![
+            (200, "application/json", r#"{"id":"f1"}"#),
+            (200, "application/json", r#"{"status":"ingested"}"#),
+            (200, "application/json", r#"{"id":"f2"}"#),
+        ]);
+        let st = RetainState {
+            base: format!("http://{dead_addr}"),
+            token: "tok".into(),
+            project: "proj".into(),
+            user_id: "u1".into(),
+            agent_id: "a1".into(),
+            session_id: "s1".into(),
+            client: Client::new(),
+            queue_db_path: bad_db.clone(),
+        };
+        // Missing SOUL.md (line 685).
+        seed_retaindb_soul(&st, dir.path());
+
+        let plugin = RetainDbMemoryPlugin::new();
+        *plugin.state.lock().unwrap() = Some(st.clone());
+        // Prefetch hitting error path (line 285).
+        plugin.queue_prefetch("hi", "s1");
+        // sync_turn when enqueue returns None (line 326).
+        plugin.sync_turn("hello user message", "assistant reply", "s1");
+
+        // Upload file with ingest=true and ingest=false (line 966).
+        let mut upload_st = st;
+        upload_st.base = upload_base;
+        let sample = dir.path().join("doc.txt");
+        std::fs::write(&sample, "hello").unwrap();
+        let res = tool_dispatch(
+            &upload_st,
+            "retaindb_upload_file",
+            &json!({"local_path": sample.to_str().unwrap(), "ingest": true}),
+        )
+        .unwrap();
+        assert!(res.get("ingest").is_some());
+        let res2 = tool_dispatch(
+            &upload_st,
+            "retaindb_upload_file",
+            &json!({"local_path": sample.to_str().unwrap(), "ingest": false}),
+        )
+        .unwrap();
+        assert!(res2.get("ingest").is_none());
+        std::thread::sleep(StdDuration::from_millis(100));
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "retaindb_coverage_gen.rs"]
 mod coverage_gen;

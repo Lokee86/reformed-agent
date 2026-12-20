@@ -88,4 +88,17 @@ mod tests {
         let err = handler.execute(json!({"text": "   "})).await.unwrap_err();
         assert!(err.to_string().to_lowercase().contains("missing"));
     }
+
+    #[tokio::test]
+    async fn test_voice_override_dispatches_to_backend() {
+        let handler =
+            crate::test_env::with_env(&[("ELEVENLABS_API_KEY", None)], TtsPremiumHandler::default);
+        let err = handler
+            .execute(json!({"text": "hello", "voice": "custom-voice"}))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, ToolError::ExecutionFailed(msg) if msg.contains("ELEVENLABS_API_KEY"))
+        );
+    }
 }

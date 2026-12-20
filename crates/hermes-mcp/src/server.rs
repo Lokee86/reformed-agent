@@ -17,8 +17,22 @@ use hermes_core::{normalize_schema_definitions_refs, ToolSchema};
 use hermes_tools::ToolRegistry;
 
 use crate::client::ResourceInfo;
+use crate::http_security::{
+    is_http_or_https_uri, prepare_public_resource_client, read_bounded_body, remaining_timeout,
+    system_lookup_host, BodyReadError, ResourceFetchConfig, ResourceReadLimits,
+    DEFAULT_RESOURCE_FETCH_CONFIG,
+};
 use crate::transport::McpTransport;
 use crate::{coerce_mcp_tool_arguments_for_schema, McpError};
+
+/// MCP protocol versions this server speaks, newest first.
+///
+/// 2025-03-26 needs servers to accept JSON-RPC batches, which `start` does.
+/// Later revisions add only optional server features (`title`,
+/// `outputSchema`, tasks) and HTTP rules, so this server's replies stay
+/// valid under each version.
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 // ---------------------------------------------------------------------------
 // MCP tool format (for exposing to clients)
@@ -32,6 +46,9 @@ pub struct McpToolInfo {
     pub description: Option<String>,
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
+    /// Behaviour hints, for built-in tools whose code shows them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<hermes_tools::mcp_hints::ToolAnnotations>,
 }
 
 /// An MCP prompt definition.
@@ -161,6 +178,7 @@ impl McpServer {
             name: schema.name.clone(),
             description: Some(schema.description.clone()),
             input_schema,
+            annotations: hermes_tools::mcp_hints::mcp_tool_annotations(&schema.name),
         }
     }
 
@@ -180,6 +198,9 @@ impl McpServer {
             "prompts/list" => self.handle_prompts_list(params).await,
             "prompts/get" => self.handle_prompts_get(params).await,
             "ping" => Ok(serde_json::json!({})),
+            // Notifications get no reply and need no action here: requests are
+            // answered one at a time, so a cancellation has nothing to stop.
+            notification if notification.starts_with("notifications/") => Ok(serde_json::json!({})),
             _ => {
                 warn!("Unknown MCP method: {}", method);
                 Err(McpError::MethodNotFound(method.to_string()))
@@ -188,9 +209,18 @@ impl McpServer {
     }
 
     /// Handle the initialize request.
-    async fn handle_initialize(&self, _params: Value) -> Result<Value, McpError> {
+    ///
+    /// Echoes the client's protocol version when this server supports it,
+    /// otherwise offers the newest version it supports, as the MCP lifecycle
+    /// requires.
+    async fn handle_initialize(&self, params: Value) -> Result<Value, McpError> {
+        let protocol_version = params
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .filter(|requested| SUPPORTED_PROTOCOL_VERSIONS.contains(requested))
+            .unwrap_or(SUPPORTED_PROTOCOL_VERSIONS[0]);
         Ok(serde_json::json!({
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": protocol_version,
             "capabilities": {
                 "tools": { "listChanged": true },
                 "resources": {},
@@ -322,34 +352,8 @@ impl McpServer {
             })]);
         }
 
-        if uri.starts_with("http://") || uri.starts_with("https://") {
-            let resp = reqwest::Client::new()
-                .get(uri)
-                .send()
-                .await
-                .map_err(|e| McpError::ConnectionError(e.to_string()))?;
-            if !resp.status().is_success() {
-                return Err(McpError::Protocol {
-                    code: resp.status().as_u16() as i64,
-                    message: format!("resource fetch failed: {}", resp.status()),
-                });
-            }
-            let mime = resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.to_string())
-                .or_else(|| resource.mime_type.clone())
-                .unwrap_or_else(|| "text/plain".to_string());
-            let text = resp.text().await.map_err(|e| McpError::Protocol {
-                code: -32603,
-                message: e.to_string(),
-            })?;
-            return Ok(vec![serde_json::json!({
-                "uri": resource.uri,
-                "mimeType": mime,
-                "text": text,
-            })]);
+        if is_http_or_https_uri(uri) {
+            return read_dynamic_web_resource(resource).await;
         }
 
         Err(McpError::NotConfigured(format!(
@@ -390,6 +394,92 @@ impl McpServer {
         }))
     }
 
+    fn response_id(message: &Value) -> Option<&Value> {
+        match message.get("id") {
+            Some(id) if id.is_string() || id.is_number() => Some(id),
+            None if message["jsonrpc"] == "2.0" && message["method"].is_string() => None,
+            _ => Some(&Value::Null),
+        }
+    }
+
+    /// Handle one JSON-RPC message and build its response, or `None` for a
+    /// notification, which gets no reply.
+    async fn answer(&self, message: Value) -> Option<Value> {
+        let id = Self::response_id(&message)?;
+        let method = message.get("method").and_then(Value::as_str);
+        if message["jsonrpc"] != "2.0" || id.is_null() || method.is_none() {
+            return Some(serde_json::json!({
+                "jsonrpc": "2.0",
+                "error": {"code": -32600, "message": "Invalid Request"},
+                "id": id,
+            }));
+        }
+        if message.get("params").is_some_and(|p| !p.is_object()) {
+            return Some(serde_json::json!({
+                "jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Invalid params"}
+            }));
+        }
+        let params = message
+            .get("params")
+            .cloned()
+            .unwrap_or(Value::Object(serde_json::Map::new()));
+        let result = self.handle_request(method?, params).await;
+        Some(match result {
+            Ok(value) => serde_json::json!({
+                "jsonrpc": "2.0",
+                "result": value,
+                "id": id,
+            }),
+            Err(e) => {
+                let (code, message) = rpc_error_from_mcp(&e);
+                serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "error": {
+                        "code": code,
+                        "message": message,
+                    },
+                    "id": id,
+                })
+            }
+        })
+    }
+
+    fn omitted_reply(id: &Value) -> Value {
+        serde_json::json!({
+            "jsonrpc":"2.0","id":id,
+            "error":{"code":-32000,"message":"Request processed. Reply too large. Do not retry."}
+        })
+    }
+
+    async fn answer_batch(&self, batch: Vec<Value>, limit: usize) -> Option<Value> {
+        // Reserve one correlated error per request before any tool can run.
+        let mut reserved = 1;
+        for id in batch.iter().filter_map(Self::response_id) {
+            reserved += Self::omitted_reply(id).to_string().len() + 1;
+            if reserved > limit {
+                return Some(serde_json::json!({
+                    "jsonrpc":"2.0","id":null,
+                    "error":{"code":-32000,"message":"Batch too large. No requests processed."}
+                }));
+            }
+        }
+        let mut replies = Vec::new();
+        for message in batch {
+            if let Some(reply) = self.answer(message).await {
+                let omitted = Self::omitted_reply(&reply["id"]);
+                let available = limit - reserved + omitted.to_string().len();
+                let size = reply.to_string().len();
+                if size > available {
+                    replies.push(omitted);
+                } else {
+                    reserved = limit - (available - size);
+                    replies.push(reply);
+                }
+            }
+        }
+        (!replies.is_empty()).then_some(Value::Array(replies))
+    }
+
     /// Start the MCP server on the given transport.
     ///
     /// The server will listen for incoming JSON-RPC messages and dispatch
@@ -427,48 +517,21 @@ impl McpServer {
                 }
             };
 
-            // Extract method, params, and id
-            let method = message.get("method").and_then(|m| m.as_str()).unwrap_or("");
-            let params = message
-                .get("params")
-                .cloned()
-                .unwrap_or(Value::Object(serde_json::Map::new()));
-            let id = message.get("id").cloned();
-
-            // Handle the request
-            let result = self.handle_request(method, params).await;
-
-            // Build the response
-            let response = match result {
-                Ok(value) => serde_json::json!({
+            let response = match message {
+                Value::Array(batch) if batch.is_empty() => Some(serde_json::json!({
                     "jsonrpc": "2.0",
-                    "result": value,
-                    "id": id,
-                }),
-                Err(e) => {
-                    let (code, message) = match &e {
-                        McpError::MethodNotFound(m) => (-32601, format!("Method not found: {}", m)),
-                        McpError::InvalidParams(msg) => (-32602, msg.clone()),
-                        McpError::Forbidden(msg) => (-32600, format!("Forbidden: {}", msg)),
-                        McpError::NotConfigured(msg) => {
-                            (-32001, format!("Not configured: {}", msg))
-                        }
-                        McpError::Protocol { code, message } => (*code, message.clone()),
-                        other => (-32603, other.to_string()),
-                    };
-                    serde_json::json!({
-                        "jsonrpc": "2.0",
-                        "error": {
-                            "code": code,
-                            "message": message,
-                        },
-                        "id": id,
-                    })
+                    "error": {"code": -32600, "message": "Invalid Request: empty batch"},
+                    "id": Value::Null,
+                })),
+                // Protocol 2025-03-26 requires servers to accept JSON-RPC batches.
+                Value::Array(batch) => {
+                    self.answer_batch(batch, crate::transport::max_message_bytes_from_env())
+                        .await
                 }
+                message => self.answer(message).await,
             };
 
-            // Send response (only for requests with an id, not for notifications)
-            if id.is_some() {
+            if let Some(response) = response {
                 if let Err(e) = transport.send(response).await {
                     warn!("Failed to send response: {}", e);
                     break;
@@ -479,6 +542,98 @@ impl McpServer {
         // Clean up
         transport.close().await?;
         Ok(())
+    }
+}
+
+async fn read_dynamic_web_resource(resource: &ResourceInfo) -> Result<Vec<Value>, McpError> {
+    fetch_dynamic_web_resource(resource, DEFAULT_RESOURCE_FETCH_CONFIG, system_lookup_host).await
+}
+
+pub(crate) async fn fetch_dynamic_web_resource<F, Fut>(
+    resource: &ResourceInfo,
+    config: ResourceFetchConfig,
+    resolver: F,
+) -> Result<Vec<Value>, McpError>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>>,
+{
+    let deadline = tokio::time::Instant::now() + config.total_timeout;
+    let (url, client) =
+        prepare_public_resource_client(&resource.uri, config, deadline, resolver).await?;
+    fetch_bounded_resource_response(
+        &client,
+        url,
+        resource,
+        ResourceReadLimits {
+            deadline,
+            max_bytes: config.max_bytes,
+        },
+    )
+    .await
+}
+
+fn map_resource_body_err(err: BodyReadError) -> McpError {
+    match err {
+        BodyReadError::TooLarge { limit, .. } => McpError::Protocol {
+            code: -32600,
+            message: format!("resource exceeds {limit} byte limit"),
+        },
+        BodyReadError::Timeout => McpError::ConnectionError("resource fetch timed out".to_string()),
+        BodyReadError::Transport(message) => McpError::Protocol {
+            code: -32603,
+            message,
+        },
+    }
+}
+
+pub(crate) async fn fetch_bounded_resource_response(
+    client: &reqwest::Client,
+    url: reqwest::Url,
+    resource: &ResourceInfo,
+    limits: ResourceReadLimits,
+) -> Result<Vec<Value>, McpError> {
+    let _ = remaining_timeout(limits.deadline)?;
+    let mut resp = tokio::time::timeout_at(limits.deadline, client.get(url).send())
+        .await
+        .map_err(|_| McpError::ConnectionError("resource fetch timed out".to_string()))?
+        .map_err(|e| McpError::ConnectionError(e.to_string()))?;
+    let _ = remaining_timeout(limits.deadline)?;
+    if !resp.status().is_success() {
+        return Err(McpError::Protocol {
+            code: resp.status().as_u16() as i64,
+            message: format!("resource fetch failed: {}", resp.status()),
+        });
+    }
+    let mime = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
+        .or_else(|| resource.mime_type.clone())
+        .unwrap_or_else(|| "text/plain".to_string());
+    let bytes = read_bounded_body(&mut resp, limits.max_bytes, limits.deadline)
+        .await
+        .map_err(map_resource_body_err)?;
+    let text = String::from_utf8(bytes).map_err(|e| McpError::Protocol {
+        code: -32603,
+        message: e.to_string(),
+    })?;
+    Ok(vec![serde_json::json!({
+        "uri": resource.uri,
+        "mimeType": mime,
+        "text": text,
+    })])
+}
+
+fn rpc_error_from_mcp(e: &McpError) -> (i64, String) {
+    match e {
+        McpError::MethodNotFound(m) => (-32601, format!("Method not found: {}", m)),
+        McpError::InvalidParams(msg) => (-32602, msg.clone()),
+        McpError::Forbidden(msg) => (-32600, format!("Forbidden: {}", msg)),
+        McpError::NotConfigured(msg) => (-32001, format!("Not configured: {}", msg)),
+        McpError::Protocol { code, message } => (*code, message.clone()),
+        other => (-32603, other.to_string()),
     }
 }
 
@@ -701,6 +856,24 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_tool_carries_its_hints_and_an_unclassified_one_sends_none() {
+        let wire = |name: &str| {
+            let schema = ToolSchema::new(name, "Tool", JsonSchema::new("object"));
+            serde_json::to_value(McpServer::tool_schema_to_mcp(&schema)).unwrap()
+        };
+        assert_eq!(
+            wire("terminal")["annotations"],
+            json!({
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            })
+        );
+        assert!(wire("not_a_built_in").get("annotations").is_none());
+    }
+
+    #[test]
     fn stringified_mcp_arguments_coerce_only_objects_and_arrays() {
         assert_eq!(
             coerce_mcp_tool_arguments_for_schema(
@@ -812,6 +985,87 @@ mod tests {
         assert!(matches!(err, crate::McpError::ResourceNotFound(_)));
     }
 
+    async fn negotiated_version(params: Value) -> Value {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let replies = run_stdio_requests(
+            &server,
+            &[
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":params}),
+                json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            ],
+        )
+        .await;
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["id"], 1);
+        replies[0]["result"]["protocolVersion"].clone()
+    }
+
+    #[tokio::test]
+    async fn initialize_echoes_each_supported_protocol_version() {
+        for version in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
+            assert_eq!(
+                negotiated_version(json!({"protocolVersion": version})).await,
+                version
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn initialize_offers_the_newest_version_for_an_unsupported_request() {
+        for params in [
+            json!({"protocolVersion": "2099-01-01"}),
+            json!({"protocolVersion": "2024-10-07"}),
+            json!({"protocolVersion": 20250618}),
+            json!({}),
+        ] {
+            assert_eq!(negotiated_version(params).await, "2025-11-25");
+        }
+    }
+
+    #[tokio::test]
+    async fn notifications_are_accepted_quietly() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        for method in [
+            "notifications/initialized",
+            "notifications/cancelled",
+            "notifications/roots/list_changed",
+        ] {
+            assert_eq!(
+                server.handle_request(method, json!({})).await.unwrap(),
+                json!({})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stdio_batches_get_one_reply_per_request() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let notification = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        let replies = run_stdio_requests(
+            &server,
+            &[
+                json!([
+                    {"jsonrpc": "2.0", "method": "ping", "id": 1},
+                    notification,
+                    {"jsonrpc": "2.0", "method": "fixture/unknown", "id": 2},
+                ]),
+                json!([notification]),
+                json!([]),
+            ],
+        )
+        .await;
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        assert_eq!(
+            replies[0][0],
+            json!({"jsonrpc": "2.0", "id": 1, "result": {}})
+        );
+        assert_eq!(replies[0][1]["id"], 2);
+        assert_eq!(replies[0][1]["error"]["code"], -32601);
+        assert_eq!(replies[0].as_array().map(Vec::len), Some(2));
+        assert_eq!(replies[1]["id"], Value::Null);
+        assert_eq!(replies[1]["error"]["code"], -32600);
+    }
+
     #[tokio::test]
     async fn prompts_get_forbidden_when_capability_denied() {
         let mut server = McpServer::new(Arc::new(ToolRegistry::new())).with_capability_policy(
@@ -889,81 +1143,320 @@ mod tests {
         assert_eq!(text, "file content");
     }
 
-    #[tokio::test]
-    async fn resources_read_uses_the_http_type_and_reports_service_errors() {
+    async fn serve_one_http_reply(
+        listener: &tokio::net::TcpListener,
+        expected_path: Option<&str>,
+        response: &str,
+    ) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        let mut line = String::new();
+        socket.read_line(&mut line).await.unwrap();
+        if let Some(path) = expected_path {
+            assert_eq!(line.trim_end(), format!("GET {path} HTTP/1.1"));
+        }
+        loop {
+            line.clear();
+            if socket.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        socket
+            .get_mut()
+            .write_all(response.as_bytes())
+            .await
+            .unwrap();
+    }
 
+    fn text_resource(uri: String, name: &str, mime: Option<&str>) -> ResourceInfo {
+        ResourceInfo {
+            uri,
+            name: name.into(),
+            description: None,
+            mime_type: mime.map(str::to_string),
+        }
+    }
+
+    fn test_resource_client_and_limits(
+    ) -> (reqwest::Client, crate::http_security::ResourceReadLimits) {
+        use crate::http_security::{
+            build_pinned_resource_client, ResourceReadLimits, RESOURCE_CONNECT_TIMEOUT,
+            RESOURCE_MAX_BYTES,
+        };
+        let client = build_pinned_resource_client(None, RESOURCE_CONNECT_TIMEOUT);
+        let limits = ResourceReadLimits {
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+            max_bytes: RESOURCE_MAX_BYTES,
+        };
+        (client, limits)
+    }
+
+    async fn fetch_test_resource(
+        client: &reqwest::Client,
+        res: &ResourceInfo,
+        limits: crate::http_security::ResourceReadLimits,
+    ) -> Result<Vec<Value>, crate::McpError> {
+        let url = reqwest::Url::parse(&res.uri).unwrap();
+        super::fetch_bounded_resource_response(client, url, res, limits).await
+    }
+
+    #[tokio::test]
+    async fn resources_read_blocks_loopback_http_and_bounded_reader_maps_mime_and_status() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let mut server = McpServer::new(Arc::new(ToolRegistry::new()));
-        for name in ["notes", "untagged", "unavailable"] {
-            server.add_resource(ResourceInfo {
-                uri: format!("{origin}/{name}"),
-                name: name.into(),
-                description: None,
-                mime_type: Some("text/plain".into()),
-            });
+        let resources: Vec<ResourceInfo> = ["notes", "untagged", "unavailable"]
+            .into_iter()
+            .map(|n| text_resource(format!("{origin}/{n}"), n, Some("text/plain")))
+            .collect();
+        for r in &resources {
+            server.add_resource(r.clone());
         }
+        let blocked = server
+            .handle_request("resources/read", json!({"uri": resources[0].uri}))
+            .await;
+        assert!(matches!(blocked, Err(crate::McpError::Forbidden(_))));
 
+        let (client, limits) = test_resource_client_and_limits();
+        let cases = [
+            ("/notes", "HTTP/1.1 200 OK\r\nContent-Type: text/markdown\r\nContent-Length: 8\r\nConnection: close\r\n\r\n# Survey"),
+            ("/untagged", "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nSurvey notes"),
+            ("/unavailable", "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+        ];
         let replies = async {
-            for (name, status, content_type, text) in [
-                (
-                    "notes",
-                    "200 OK",
-                    "Content-Type: text/markdown\r\n",
-                    "# Survey",
-                ),
-                ("untagged", "200 OK", "", "Survey notes"),
-                ("unavailable", "503 Service Unavailable", "", ""),
-            ] {
-                let (socket, _) = listener.accept().await.unwrap();
-                let mut socket = BufReader::new(socket);
-                let mut line = String::new();
-                socket.read_line(&mut line).await.unwrap();
-                assert_eq!(line.trim_end(), format!("GET /{name} HTTP/1.1"));
-                while line != "\r\n" {
-                    line.clear();
-                    assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
-                }
-                let response = format!(
-                    "HTTP/1.1 {status}\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                    text.len()
-                );
-                socket
-                    .get_mut()
-                    .write_all(response.as_bytes())
-                    .await
-                    .unwrap();
+            for (path, resp) in cases {
+                serve_one_http_reply(&listener, Some(path), resp).await;
             }
         };
         let reads = async {
-            for (name, mime_type, text) in [
-                ("notes", "text/markdown", "# Survey"),
-                ("untagged", "text/plain", "Survey notes"),
+            for (res, mime, text) in [
+                (&resources[0], "text/markdown", "# Survey"),
+                (&resources[1], "text/plain", "Survey notes"),
             ] {
-                let uri = format!("{origin}/{name}");
-                let result = server
-                    .handle_request("resources/read", json!({"uri": uri}))
-                    .await
-                    .unwrap();
+                let c = fetch_test_resource(&client, res, limits).await.unwrap();
                 assert_eq!(
-                    result["contents"],
-                    json!([{"uri": uri, "mimeType": mime_type, "text": text}])
+                    c,
+                    vec![json!({"uri": res.uri, "mimeType": mime, "text": text})]
                 );
             }
-            let error = server
-                .handle_request(
-                    "resources/read",
-                    json!({"uri": format!("{origin}/unavailable")}),
-                )
-                .await
-                .unwrap_err();
-            assert!(matches!(error, crate::McpError::Protocol { code: 503, .. }));
+            let err = fetch_test_resource(&client, &resources[2], limits).await;
+            assert!(matches!(
+                err,
+                Err(crate::McpError::Protocol { code: 503, .. })
+            ));
         };
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            tokio::join!(replies, reads);
-        })
-        .await
-        .expect("registered loopback resource requests complete");
+        tokio::join!(replies, reads);
+    }
+
+    #[tokio::test]
+    async fn resource_helpers_and_capability_policy_denials() {
+        let mut server = McpServer::new(Arc::new(ToolRegistry::new())).with_capability_policy(
+            McpCapabilityPolicy {
+                allow_tool_invoke: false,
+                allow_resource_read: false,
+                ..Default::default()
+            },
+        );
+        server.add_resource_text(
+            ResourceInfo {
+                uri: "mem://note".into(),
+                name: "note".into(),
+                description: None,
+                mime_type: None,
+            },
+            "initial",
+        );
+        server.set_resource_contents(
+            "mem://note",
+            vec![json!({"uri": "mem://note", "mimeType": "text/plain", "text": "replaced"})],
+        );
+
+        let tool_err = server
+            .handle_request("tools/call", json!({"name": "echo", "arguments": {}}))
+            .await
+            .unwrap_err();
+        assert!(matches!(tool_err, crate::McpError::Forbidden(_)));
+
+        let read_err = server
+            .handle_request("resources/read", json!({"uri": "mem://note"}))
+            .await
+            .unwrap_err();
+        assert!(matches!(read_err, crate::McpError::Forbidden(_)));
+
+        let server = server.with_capability_policy(McpCapabilityPolicy::default());
+        let read = server
+            .handle_request("resources/read", json!({"uri": "mem://note"}))
+            .await
+            .unwrap();
+        assert_eq!(read["contents"][0]["text"], "replaced");
+    }
+
+    async fn run_stdio_requests(server: &McpServer, requests: &[Value]) -> Vec<Value> {
+        use crate::transport::ServerStdioTransport;
+        use tokio::io::AsyncReadExt;
+
+        let mut input = Vec::new();
+        for req in requests {
+            serde_json::to_writer(&mut input, req).unwrap();
+            input.push(b'\n');
+        }
+        let (mut reader, sender) = tokio::io::duplex(8_192);
+        let transport = ServerStdioTransport::with_io(std::io::Cursor::new(input), sender);
+        server.start(Box::new(transport)).await.unwrap();
+        let mut output = String::new();
+        reader.read_to_string(&mut output).await.unwrap();
+        output
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn http_resource_truncated_body_and_transport_error_mapping() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let truncated = text_resource(format!("{origin}/truncated"), "truncated", None);
+        let blocked = text_resource(format!("{origin}/blocked"), "blocked", None);
+        server.add_resource(truncated.clone());
+        server.add_resource(blocked.clone());
+
+        let (client, limits) = test_resource_client_and_limits();
+        let reply = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort";
+        let (err, ()) = tokio::join!(
+            super::fetch_bounded_resource_response(
+                &client,
+                reqwest::Url::parse(&truncated.uri).unwrap(),
+                &truncated,
+                limits
+            ),
+            serve_one_http_reply(&listener, None, reply),
+        );
+        assert!(matches!(
+            err,
+            Err(crate::McpError::Protocol { code: -32603, .. })
+        ));
+
+        let replies = run_stdio_requests(
+            &server,
+            &[
+                json!({"jsonrpc": "2.0", "method": "resources/read", "id": 1, "params": {"uri": blocked.uri}}),
+                json!({"jsonrpc": "2.0", "method": "resources/read", "id": 2, "params": {"uri": "mem://missing"}}),
+            ],
+        )
+        .await;
+        assert_eq!(replies[0]["error"]["code"], -32600);
+        assert_eq!(replies[1]["error"]["code"], -32603);
+        for (err, expected) in [
+            (crate::McpError::MethodNotFound("m".into()), -32601),
+            (crate::McpError::InvalidParams("p".into()), -32602),
+            (crate::McpError::Forbidden("f".into()), -32600),
+            (crate::McpError::NotConfigured("n".into()), -32001),
+            (
+                crate::McpError::Protocol {
+                    code: -32099,
+                    message: "proto".into(),
+                },
+                -32099,
+            ),
+            (crate::McpError::Io("io".into()), -32603),
+        ] {
+            assert_eq!(super::rpc_error_from_mcp(&err).0, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_size_includes_brackets_and_commas_and_stops_at_the_limit() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let requests = vec![
+            json!({"jsonrpc":"2.0","method":"ping","id":1}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","method":"ping","id":2}),
+        ];
+        let expected = json!([
+            {"jsonrpc":"2.0","result":{},"id":1},
+            {"jsonrpc":"2.0","result":{},"id":2},
+        ]);
+        let limit = json!([
+            McpServer::omitted_reply(&json!(1)),
+            McpServer::omitted_reply(&json!(2)),
+        ])
+        .to_string()
+        .len();
+        assert_eq!(
+            server.answer_batch(requests.clone(), limit).await,
+            Some(expected.clone())
+        );
+        let error = server.answer_batch(requests, limit - 1).await.unwrap();
+        assert_eq!(error["error"]["code"], -32000);
+        assert_eq!(error.get("id"), Some(&Value::Null));
+        let requests = vec![
+            json!({"jsonrpc":"2.0","method":"initialize","id":1}),
+            json!({"jsonrpc":"2.0","method":"ping","id":2}),
+        ];
+        let replies = server.answer_batch(requests, limit).await.unwrap();
+        assert_eq!(replies[0], McpServer::omitted_reply(&json!(1)));
+        assert_eq!(replies[1], expected[1]);
+        assert!(replies.to_string().len() <= limit);
+    }
+
+    #[tokio::test]
+    async fn invalid_envelopes_are_rejected_before_dispatch() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let requests = json!([
+            {"method":"tools/call","id":1},
+            {"jsonrpc":"1.0","method":"ping","id":2},
+            {"jsonrpc":"2.0","method":"ping","id":[]},
+            {"jsonrpc":"2.0","method":"ping","id":{}},
+            {"jsonrpc":"2.0","method":"ping","id":null},
+            {"jsonrpc":"2.0","method":"ping","id":true},
+            {"jsonrpc":"2.0","method":"tools/call"},
+            {"jsonrpc":"2.0","method":"initialize","id":3,"params":5},
+            {"jsonrpc":"2.0","method":"ping","id":1.5},
+        ]);
+        let replies = run_stdio_requests(&server, &[requests]).await;
+        let batch = replies[0].as_array().unwrap();
+        assert_eq!(batch.len(), 8);
+        for reply in &batch[..6] {
+            assert_eq!(reply["error"]["code"], -32600);
+        }
+        assert_eq!(batch[0]["id"], 1);
+        assert_eq!(batch[1]["id"], 2);
+        for reply in &batch[2..6] {
+            assert_eq!(reply.get("id"), Some(&Value::Null));
+        }
+        assert_eq!(batch[6]["error"]["code"], -32602);
+        assert_eq!(batch[6]["id"], 3);
+        assert_eq!(batch[7], json!({"jsonrpc":"2.0","id":1.5,"result":{}}));
+    }
+
+    #[tokio::test]
+    async fn malformed_batch_members_return_invalid_request_and_id_notification_replies() {
+        let server = McpServer::new(Arc::new(ToolRegistry::new()));
+        let replies = run_stdio_requests(
+            &server,
+            &[
+                json!([
+                    1,
+                    {"jsonrpc": "2.0"},
+                    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    {"jsonrpc": "2.0", "method": "ping", "id": 1}
+                ]),
+                json!({"jsonrpc": "2.0", "method": "notifications/initialized", "id": 2}),
+            ],
+        )
+        .await;
+        assert_eq!(replies.len(), 2);
+        let batch = replies[0].as_array().expect("batch reply");
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0]["error"]["code"], -32600);
+        assert_eq!(batch[0]["id"], Value::Null);
+        assert_eq!(batch[1]["error"]["code"], -32600);
+        assert_eq!(batch[1]["id"], Value::Null);
+        assert_eq!(batch[2]["id"], 1);
+        assert_eq!(batch[2]["result"], json!({}));
+        assert_eq!(replies[1]["id"], 2);
+        assert_eq!(replies[1]["result"], json!({}));
     }
 }

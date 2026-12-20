@@ -7,11 +7,11 @@ fn model_auto_remediation_environment_setting() {
     const PROBE_PASSED: &str = "model remediation environment probe passed";
 
     if let Ok(expected) = std::env::var(EXPECTED) {
+        let raw = std::env::var_os(SETTING);
         assert_eq!(
             App::model_auto_remediation_enabled(),
             expected.parse::<bool>().expect("expected probe result"),
-            "{SETTING} = {:?}",
-            std::env::var_os(SETTING),
+            "{SETTING} = {raw:?}",
         );
         println!("{PROBE_PASSED}");
         return;
@@ -44,11 +44,11 @@ fn model_auto_remediation_environment_setting() {
 
         let output = command.output().expect("run the environment probe");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let status = output.status;
         assert!(
-            output.status.success() && stdout.contains(PROBE_PASSED),
-            "{SETTING} = {value:?}: {}\nstdout:\n{stdout}\nstderr:\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr),
+            status.success() && stdout.contains(PROBE_PASSED),
+            "{SETTING} = {value:?}: {status}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         );
     }
 }

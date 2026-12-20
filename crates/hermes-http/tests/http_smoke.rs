@@ -83,9 +83,18 @@ async fn metrics_prometheus_has_counters() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()["content-type"],
+        "text/plain; version=0.0.4; charset=utf-8"
+    );
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let s = String::from_utf8(body.to_vec()).unwrap();
-    assert!(s.contains("hermes_llm_requests_total"));
+    assert!(s.contains("# TYPE hermes_llm_requests_total counter\n"));
+    assert!(s.lines().any(|l| l
+        .strip_prefix("hermes_llm_requests_total ")
+        .is_some_and(|n| n.parse::<u64>().is_ok())));
+    assert!(!s.contains("hermes_tool_calls_total"));
+    assert!(!s.contains("hermes_prompt_cache_hits"));
 }
 
 #[tokio::test]
@@ -203,7 +212,9 @@ async fn rpc_project_tree_returns_bounded_entries() {
         .collect::<Vec<_>>();
     assert!(paths.contains(&"Cargo.toml".to_string()));
     assert!(paths.contains(&"src".to_string()));
-    assert!(paths.contains(&"src/lib.rs".to_string()));
+    assert!(paths
+        .iter()
+        .any(|p| std::path::Path::new(p) == std::path::Path::new("src/lib.rs")));
     assert!(!paths.iter().any(|path| path.starts_with("target")));
 }
 
@@ -320,6 +331,12 @@ async fn configured_http_gateway_delivers_and_persists_plain_and_streaming_turns
         .env("USERPROFILE", home.path());
     if let Some(root) = std::env::var_os("SystemRoot") {
         child.env("SystemRoot", root);
+    }
+    #[cfg(windows)]
+    for key in ["SystemDrive", "ProgramData", "ALLUSERSPROFILE"] {
+        if let Some(value) = std::env::var_os(key) {
+            child.env(key, value);
+        }
     }
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         child.env(

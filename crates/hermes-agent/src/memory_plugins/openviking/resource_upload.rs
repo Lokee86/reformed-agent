@@ -247,20 +247,19 @@ trait ExpandUserPath {
 
 impl ExpandUserPath for PathBuf {
     fn expanduser(self) -> PathBuf {
-        let raw = self.to_string_lossy();
-        if raw == "~" {
-            if let Some(home) = dirs::home_dir() {
-                return home;
-            }
+        let is_tilde = self.to_string_lossy() == "~";
+        if is_tilde {
+            return dirs::home_dir().unwrap_or(self);
         }
         // A backslash separates only on Windows, as in Python's `expanduser`.
-        let rest = raw
-            .strip_prefix("~/")
-            .or_else(|| raw.strip_prefix("~\\").filter(|_| cfg!(windows)));
+        let rest = {
+            let raw = self.to_string_lossy();
+            raw.strip_prefix("~/")
+                .or_else(|| raw.strip_prefix("~\\").filter(|_| cfg!(windows)))
+                .map(str::to_string)
+        };
         if let Some(rest) = rest {
-            if let Some(home) = dirs::home_dir() {
-                return home.join(rest);
-            }
+            return dirs::home_dir().map_or(self, |home| home.join(rest));
         }
         self
     }

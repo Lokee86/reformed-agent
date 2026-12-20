@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn native_reliquary_remount_waits_for_the_last_owner_to_close() {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_owned();
+    enroll(&home, None, None).unwrap();
+    let profile = Profile::load(&home, true).unwrap().unwrap();
+    // The last Arc can no longer be upgraded, but its fields still hold the leases.
+    let closing = Arc::into_inner(profile).unwrap();
+    let (send, recv) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let opened = Profile::load(&home, true).map(|next| next.is_some());
+        send.send(opened).unwrap();
+    });
+    let early = recv.recv_timeout(Duration::from_millis(200));
+    drop(closing);
+    assert!(matches!(early, Err(RecvTimeoutError::Timeout)), "{early:?}");
+    assert!(recv.recv_timeout(Duration::from_secs(10)).unwrap().unwrap());
+    reader.join().unwrap();
+}
+
+#[test]
 fn native_reliquary_gateway_scope_requires_live_exact_binding() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -98,6 +121,14 @@ fn native_reliquary_rejects_invalid_enrollment_and_revokes_changed_authority() {
             .settings
             .ego_enabled
     );
+
+    let mut shared_owner = config.clone();
+    shared_owner["local"]["phy"] = config["local"]["rel"].clone();
+    std::fs::write(&settings, shared_owner.to_string()).unwrap();
+    assert!(matches!(
+        Profile::load(&home, true),
+        Err(error) if error.to_string().contains("separate owner files")
+    ));
 
     config["version"] = json!(0);
     std::fs::write(&settings, config.to_string()).unwrap();

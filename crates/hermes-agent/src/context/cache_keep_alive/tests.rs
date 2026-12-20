@@ -324,3 +324,28 @@ async fn arm_sends_nothing_when_off_or_unwarmable_and_a_new_run_cancels_it() {
     assert_eq!(provider.calls().len(), 1, "a new run cancels the rest");
     forget(session);
 }
+
+#[tokio::test(start_paused = true)]
+async fn remember_eviction_aborts_evicted_sessions_armed_task() {
+    let first = "ka-evict-first";
+    let first_provider = CacheProvider::new(50_000, 0);
+    remember(first, request(first_provider.clone(), "claude-test", None));
+    arm(first, plan(3, 60, None));
+    let mut extras = Vec::with_capacity(SESSIONS_MAX + 2);
+    for i in 0..=SESSIONS_MAX {
+        tokio::time::advance(Duration::from_millis(2)).await;
+        let id = format!("ka-evict-fill-{i}");
+        let p = CacheProvider::new(50_000, 0);
+        remember(&id, request(p, "claude-test", None));
+        extras.push(id);
+    }
+    tokio::time::sleep(Duration::from_secs(7_200)).await;
+    assert!(
+        first_provider.calls().is_empty(),
+        "evicting the armed session must abort its keep-alive task"
+    );
+    forget(first);
+    for id in extras {
+        forget(&id);
+    }
+}

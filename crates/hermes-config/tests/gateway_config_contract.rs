@@ -2,6 +2,19 @@ use hermes_config::{AuxiliaryTaskConfig, DisplayConfig, GatewayConfig, StaleAuxi
 use serde_json::json;
 
 #[test]
+fn terminal_lists_reject_model_maps_and_keep_commas_in_list_items() {
+    let invalid = json!({ "terminal": { "docker_volumes": { "name": {} } } });
+    let error = serde_json::from_value::<GatewayConfig>(invalid).unwrap_err();
+    assert!(error.to_string().contains("or list of strings"));
+
+    let config: GatewayConfig = serde_json::from_value(json!({
+        "terminal": { "docker_volumes": [" a,b ", " ", " c "] }
+    }))
+    .unwrap();
+    assert_eq!(config.terminal.docker_volumes, ["a,b", "c"]);
+}
+
+#[test]
 fn auxiliary_task_rejects_non_string_fields() {
     for (field, value, expected) in [
         (

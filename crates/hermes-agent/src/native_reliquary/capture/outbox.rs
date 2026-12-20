@@ -47,17 +47,16 @@ pub(in crate::native_reliquary) fn can_retry(
     owner: OwnerId,
     import_id: &str,
 ) -> Result<bool, AgentError> {
-    let db = connection(&profile.home)?;
-    if fenced(&db, [owner])? {
-        return Ok(false);
-    }
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM reliquary_capture_events
-         WHERE rel = ?1 AND import_id = ?2 AND terminal = 0 AND complete = 0)",
-        params![owner.to_string(), import_id],
-        |row| row.get(0),
-    )
-    .map_err(config_error)
+    // Core validates the exact held episode and revision. A withdrawal fences
+    // reads, but cannot be published until the already accepted import closes.
+    connection(&profile.home)?
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM reliquary_capture_events
+         WHERE rel = ?1 AND import_id = ?2 AND started = 1 AND complete = 0 AND is_removal = 0)",
+            params![owner.to_string(), import_id],
+            |row| row.get(0),
+        )
+        .map_err(config_error)
 }
 
 struct PendingEvent {
@@ -303,12 +302,11 @@ fn finish_import(
         return Ok(false);
     }
     let gate = commands::controls(profile, scope);
-    if !before_removal
-        && !gate
-            .permits_dispatch(&scope.instance, scope.rel, |target| {
-                commands::check_retry_source(profile, scope, target)
-            })
-            .map_err(config_error)?
+    if !gate
+        .permits_dispatch(&scope.instance, scope.rel, |target| {
+            commands::check_retry_source(profile, scope, target)
+        })
+        .map_err(config_error)?
     {
         return Ok(false);
     }
@@ -386,4 +384,20 @@ pub(crate) fn wake(home: PathBuf) {
         }
         tracing::warn!("Reliquary capture worker could not start");
     }
+}
+
+#[test]
+fn native_reliquary_wakes_coalesce_for_the_same_mounted_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    wake(home.join("missing"));
+    wake(home.clone());
+    let workers = WORKERS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    assert!(!workers.lock().unwrap().contains_key(&home));
+    crate::native_reliquary::enroll(&home, None, None).unwrap();
+    workers.lock().unwrap().insert(home.clone(), false);
+    wake(home.clone());
+    wake(home.join("."));
+    let queued = workers.lock().unwrap().remove(&home);
+    assert_eq!(queued, Some(true));
 }

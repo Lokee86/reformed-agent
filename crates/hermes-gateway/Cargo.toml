@@ -7,6 +7,7 @@ repository = { workspace = true }
 description = "Message gateway and platform adapters for Hermes Agent"
 
 [features]
+coverage-gen = []
 default = []
 telegram = []
 discord = []
@@ -27,7 +28,7 @@ sms = []
 homeassistant = []
 ntfy = []
 api-server = []
-webhook = []
+webhook = ["dep:rusqlite"]
 # Exposes `platforms::webhook::fuzz_request` to the fuzz target in `fuzz/`.
 fuzzing = ["webhook"]
 
@@ -52,8 +53,7 @@ futures = { workspace = true }
 regex = { workspace = true }
 urlencoding = "2"
 md5 = "0.7"
-rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
-webpki-roots = "0.26"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
 hmac = "0.12"
 sha2 = "0.10"
 sha1 = "0.10"
@@ -62,12 +62,18 @@ matrix-sdk-crypto = { version = "0.19", optional = true }
 ruma = { version = "0.17", features = ["client-api-c", "rand"], optional = true }
 aes = { version = "0.8", optional = true }
 rand = { version = "0.10.1", optional = true }
+rusqlite = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
 aws-lc-rs = "1"
+hermes-agent = { workspace = true }
 jsonwebtoken = { workspace = true }
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 wiremock = "0.6"
+
+[lints]
+workspace = true

@@ -238,6 +238,15 @@ fn background_queue_cancellation_and_recovery_use_persisted_status() {
     assert_eq!(read_json_map(&job.status_path), persisted);
     assert!(!job.log_path.exists());
 
+    #[cfg(windows)]
+    {
+        assert!(!process_running(0));
+        assert_eq!(
+            terminate_pid(0).unwrap_err().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+    }
+
     #[cfg(target_os = "linux")]
     {
         // Linux's maximum possible PID is below i32::MAX.

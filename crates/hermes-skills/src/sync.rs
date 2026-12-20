@@ -328,9 +328,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), SkillError> {
         if src_path.is_dir() {
             copy_dir_recursive(&src_path, &dst_path)?;
         } else if src_path.is_file() {
-            if let Some(parent) = dst_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
             fs::copy(&src_path, &dst_path)?;
         }
     }
@@ -338,6 +335,14 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), SkillError> {
 }
 
 fn replace_dir_atomic(src: &Path, dst: &Path) -> Result<(), SkillError> {
+    replace_dir_atomic_with_rename(src, dst, |from, to| fs::rename(from, to))
+}
+
+fn replace_dir_atomic_with_rename(
+    src: &Path,
+    dst: &Path,
+    mut rename_fn: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), SkillError> {
     let parent = dst.parent().ok_or_else(|| {
         SkillError::Io(format!("Missing destination parent for {}", dst.display()))
     })?;
@@ -357,19 +362,19 @@ fn replace_dir_atomic(src: &Path, dst: &Path) -> Result<(), SkillError> {
             dst.file_name().and_then(|v| v.to_str()).unwrap_or("skill"),
             i64::try_from(jiff::Timestamp::now().as_nanosecond()).unwrap_or_default()
         ));
-        fs::rename(dst, &backup)?;
-        match fs::rename(&staging, dst) {
+        rename_fn(dst, &backup)?;
+        match rename_fn(&staging, dst) {
             Ok(()) => {
                 let _ = fs::remove_dir_all(backup);
             }
             Err(err) => {
-                let _ = fs::rename(&backup, dst);
+                let _ = rename_fn(&backup, dst);
                 let _ = fs::remove_dir_all(&staging);
                 return Err(err.into());
             }
         }
     } else {
-        fs::rename(&staging, dst)?;
+        rename_fn(&staging, dst)?;
     }
     Ok(())
 }
@@ -387,10 +392,9 @@ fn copy_parent_descriptions(
         current.push(component.as_os_str());
         let src = config.bundled_dir.join(&current).join("DESCRIPTION.md");
         if src.exists() {
-            let dst = config.skills_dir.join(&current).join("DESCRIPTION.md");
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent)?;
-            }
+            let dst_dir = config.skills_dir.join(&current);
+            fs::create_dir_all(&dst_dir)?;
+            let dst = dst_dir.join("DESCRIPTION.md");
             if !dst.exists() {
                 fs::copy(src, dst)?;
             }
@@ -605,9 +609,7 @@ fn read_hub_lock(skills_dir: &Path) -> SkillsHubLockFile {
 
 fn write_hub_lock(skills_dir: &Path, lock: &SkillsHubLockFile) -> Result<(), SkillError> {
     let path = skills_hub_lock_path(skills_dir);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    fs::create_dir_all(skills_dir.join(".hub"))?;
     let raw = serde_json::to_string_pretty(lock)
         .map_err(|e| SkillError::Parse(format!("Failed to encode hub lock: {e}")))?;
     fs::write(path, raw)?;
@@ -641,10 +643,6 @@ fn record_official_lock(
     write_hub_lock(&config.skills_dir, &lock)
 }
 
-fn discover_optional_skills(optional_dir: &Path) -> Vec<BundledSkill> {
-    discover_bundled_skills(optional_dir)
-}
-
 fn backfill_optional_provenance(config: &SkillSyncConfig) -> Result<Vec<String>, SkillError> {
     let mut out = Vec::new();
     if !config.optional_dir.exists() {
@@ -652,7 +650,7 @@ fn backfill_optional_provenance(config: &SkillSyncConfig) -> Result<Vec<String>,
     }
     let lock = read_hub_lock(&config.skills_dir);
     let existing: BTreeSet<String> = lock.installed.into_iter().map(|entry| entry.name).collect();
-    for skill in discover_optional_skills(&config.optional_dir) {
+    for skill in discover_bundled_skills(&config.optional_dir) {
         if existing.contains(&skill.name) {
             continue;
         }
@@ -771,7 +769,7 @@ pub fn restore_official_optional_skill(
     skill_name: &str,
     restore: bool,
 ) -> Result<OfficialOptionalRestoreResult, SkillError> {
-    let Some(skill) = discover_optional_skills(&config.optional_dir)
+    let Some(skill) = discover_bundled_skills(&config.optional_dir)
         .into_iter()
         .find(|skill| {
             skill.name == skill_name
@@ -828,9 +826,7 @@ pub fn restore_official_optional_skill(
             .unwrap_or(&active)
             .to_path_buf();
         let backup_dest = backup_root.join(&rel);
-        if let Some(parent) = backup_dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        fs::create_dir_all(backup_dest.parent().unwrap_or(&backup_root))?;
         fs::rename(&active, &backup_dest)?;
         result
             .backed_up
@@ -839,9 +835,7 @@ pub fn restore_official_optional_skill(
 
     if canonical.exists() {
         let backup_dest = backup_root.join(&skill.relative_dest);
-        if let Some(parent) = backup_dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        fs::create_dir_all(backup_dest.parent().unwrap_or(&backup_root))?;
         fs::rename(&canonical, &backup_dest)?;
         result.backed_up.push(canonical_rel.clone());
     }
@@ -1492,3 +1486,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
+#[path = "sync_coverage_gen.rs"]
+mod coverage_gen;

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "system_notes.rs"]
+mod system_notes;
+
 #[derive(Default)]
 struct PauseHook {
     entered: tokio::sync::Notify,
@@ -1832,4 +1835,639 @@ async fn gateway_hook_error_does_not_break_reset_command() {
     assert!(replies
         .iter()
         .any(|(_, text)| { text.contains("New conversation") || text.contains("Session reset") }));
+}
+
+struct EdgeAdapter {
+    platform: &'static str,
+    running: bool,
+    messages: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+#[async_trait]
+impl PlatformAdapter for EdgeAdapter {
+    fn platform_name(&self) -> &str {
+        self.platform
+    }
+    fn is_running(&self) -> bool {
+        self.running
+    }
+    async fn start(&self) -> Result<(), GatewayError> {
+        Err(GatewayError::ConnectionFailed("start boom".into()))
+    }
+    async fn stop(&self) -> Result<(), GatewayError> {
+        Err(GatewayError::ConnectionFailed("stop boom".into()))
+    }
+    async fn send_message(
+        &self,
+        chat_id: &str,
+        text: &str,
+        _parse_mode: Option<ParseMode>,
+    ) -> Result<(), GatewayError> {
+        self.messages
+            .lock()
+            .unwrap()
+            .push((chat_id.to_string(), text.to_string()));
+        Ok(())
+    }
+    async fn add_reaction(
+        &self,
+        _chat_id: &str,
+        _message_id: &str,
+        _emoji: &str,
+    ) -> Result<(), GatewayError> {
+        Err(GatewayError::SendFailed("add failed".into()))
+    }
+    async fn edit_message(
+        &self,
+        _chat_id: &str,
+        _message_id: &str,
+        _text: &str,
+    ) -> Result<(), GatewayError> {
+        Ok(())
+    }
+    async fn remove_reaction(
+        &self,
+        _chat_id: &str,
+        _message_id: &str,
+        _emoji: &str,
+    ) -> Result<(), GatewayError> {
+        Err(GatewayError::SendFailed("remove failed".into()))
+    }
+    async fn send_file(
+        &self,
+        _chat_id: &str,
+        _file_path: &str,
+        _caption: Option<&str>,
+    ) -> Result<(), GatewayError> {
+        Ok(())
+    }
+}
+
+fn telegram_incoming(
+    chat_id: &str,
+    user_id: &str,
+    text: &str,
+    message_id: Option<&str>,
+    is_dm: bool,
+) -> IncomingMessage {
+    IncomingMessage {
+        platform: "telegram".into(),
+        chat_id: chat_id.into(),
+        user_id: user_id.into(),
+        text: text.into(),
+        message_id: message_id.map(str::to_string),
+        thread_id: None,
+        is_dm,
+    }
+}
+
+async fn gateway_with_test_adapter(
+    session_cfg: SessionConfig,
+    gw_cfg: GatewayConfig,
+) -> (
+    Gateway,
+    Arc<SessionManager>,
+    Arc<Mutex<Vec<(String, String)>>>,
+) {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let session_mgr = Arc::new(SessionManager::new(session_cfg));
+    let mut dm = DmManager::with_ignore_behavior();
+    dm.authorize_user("user1");
+    let gw = Gateway::new(session_mgr.clone(), dm, gw_cfg);
+    gw.register_adapter(
+        "test",
+        Arc::new(TestAdapter {
+            messages: sent.clone(),
+        }),
+    )
+    .await;
+    (gw, session_mgr, sent)
+}
+
+#[tokio::test]
+async fn gateway_core_helpers_lifecycle_policy_profile_and_recovery_edges() {
+    let cfg: GatewayConfig = serde_json::from_str("{}").unwrap();
+    assert!(cfg.kanban_dispatch_in_gateway);
+    assert_eq!(role_label(MessageRole::System), "system");
+    assert_eq!(role_label(MessageRole::Tool), "tool");
+
+    let reg = BusyControlRegistration::new(
+        "k1",
+        Arc::new(RwLock::new(BusySessionCoordinator::default())),
+    );
+    assert!(format!("{reg:?}").contains("k1"));
+
+    let mut dedup = MessageDeduplicator {
+        seen: HashSet::new(),
+        order: VecDeque::new(),
+        capacity: 1,
+    };
+    assert!(!dedup.seen_or_record("a".into()));
+    assert!(!dedup.seen_or_record("b".into()));
+    let mut zero_dedup = MessageDeduplicator {
+        seen: HashSet::new(),
+        order: VecDeque::new(),
+        capacity: 0,
+    };
+    assert!(!zero_dedup.seen_or_record("z".into()));
+
+    let mut policy = PlatformAccessPolicy::default();
+    policy.allowed_users.insert("   ".into());
+    assert!(!policy.is_user_allowed("   "));
+    assert!(!policy.is_user_allowed("alice"));
+    assert!(!policy.is_group_chat_authorized("   "));
+
+    let aliases = BTreeMap::new();
+    assert!(resolve_gateway_profile_name("  ", &aliases).is_err());
+    assert!(resolve_gateway_profile_name("a/b", &aliases).is_err());
+    assert!(resolve_gateway_profile_name("bad name!", &aliases).is_err());
+    let tmp = tempfile::tempdir().unwrap();
+    let profiles_dir = tmp.path().join("profiles");
+    std::fs::create_dir_all(&profiles_dir).unwrap();
+    std::fs::write(profiles_dir.join("seq.yaml"), "- one\n- two\n").unwrap();
+    {
+        let _home = HermesHomeEnvGuard::set(tmp.path());
+        assert!(load_gateway_profile_overlay("seq").is_err());
+    }
+    let meta_reply = render_profile_overlay_reply(
+        "bare",
+        &GatewayProfileOverlay {
+            name: "bare".into(),
+            path: profiles_dir.join("bare.yaml"),
+            model: None,
+            provider: None,
+            personality: None,
+            home: None,
+        },
+    );
+    assert!(meta_reply.contains("metadata only"));
+
+    let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
+    let mut dm = DmManager::with_pair_behavior();
+    dm.authorize_user("user1");
+    let gw = Gateway::new(session_mgr, dm, GatewayConfig::default());
+    assert_eq!(
+        gw.recover_pending_replies_with_retries(std::time::Duration::from_millis(1))
+            .await,
+        0
+    );
+    gw.enable_reply_recovery(tmp.path(), |_| false);
+    gw.enable_reply_recovery(tmp.path(), |_| false);
+    assert!(gw.reply_begin_send(None, "reply").await.is_err());
+
+    let mut pass = RecoverPassOutcome::default();
+    assert!(!should_send_after_attempt(
+        crate::reply_recovery::AttemptOutcome::Missing,
+        "s",
+        &mut pass
+    ));
+    assert!(!should_send_after_attempt(
+        crate::reply_recovery::AttemptOutcome::WriteFailed,
+        "s",
+        &mut pass
+    ));
+    assert!(pass.write_failed);
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut hooks = HookRegistry::new();
+    let hook = Arc::new(RecordingHook {
+        seen: events.clone(),
+    });
+    hooks.register_in_process("on_session_finalize", hook);
+    gw.set_hook_registry(Arc::new(hooks)).await;
+    gw.emit_session_finalize(
+        "k",
+        Arc::new(Session::new(
+            "test",
+            "k",
+            "user1",
+            hermes_config::session::SessionType::Dm,
+            hermes_config::SessionResetPolicy::default(),
+        )),
+        "manual",
+    )
+    .await;
+    assert_eq!(events.lock().unwrap().len(), 1);
+    Gateway::run_admission_lifecycle(
+        &HookRegistry::new(),
+        &test_incoming("hi"),
+        "k",
+        SessionTransition::Existing,
+    )
+    .await;
+
+    gw.register_adapter(
+        "fail",
+        Arc::new(EdgeAdapter {
+            platform: "fail",
+            running: false,
+            messages: Arc::default(),
+        }),
+    )
+    .await;
+    assert!(gw.start_all().await.is_err());
+    assert!(gw.stop_all().await.is_ok());
+}
+
+#[tokio::test]
+async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
+    let mut quick = BTreeMap::new();
+    for (k, target) in [
+        ("q_reply", "/background"),
+        ("q_help", "/help"),
+        ("q_unknown", "/nonexistent_cmd_xyz"),
+        ("q_yolo", "/yolo"),
+        ("q_ver", "/version"),
+        ("q_pers", "/personality pirate"),
+    ] {
+        quick.insert(
+            k.to_string(),
+            hermes_config::QuickCommandConfig {
+                kind: "alias".into(),
+                target: Some(target.into()),
+                ..Default::default()
+            },
+        );
+    }
+
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
+    let mut dm = DmManager::with_pair_behavior();
+    dm.authorize_user("user1");
+    let gw = Gateway::new(
+        session_mgr.clone(),
+        dm,
+        GatewayConfig {
+            quick_commands: quick,
+            ..GatewayConfig::default()
+        },
+    );
+    gw.register_adapter(
+        "telegram",
+        Arc::new(EdgeAdapter {
+            platform: "telegram",
+            running: true,
+            messages: sent.clone(),
+        }),
+    )
+    .await;
+    gw.set_message_handler(Arc::new(|_| Box::pin(async { Ok("ok".into()) })))
+        .await;
+
+    let pair_dm = telegram_incoming("c-pair", "stranger", "hi", None, true);
+    gw.route_message(&pair_dm).await.unwrap();
+    assert!(sent
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, t)| t.contains("pairing code")));
+
+    let mut policies = HashMap::new();
+    policies.insert(
+        "telegram".into(),
+        PlatformAccessPolicy {
+            group_mode: GroupAccessMode::Disabled,
+            ..Default::default()
+        },
+    );
+    let discord_policy = PlatformAccessPolicy {
+        group_mode: GroupAccessMode::Allowlist,
+        ..Default::default()
+    };
+    policies.insert("discord".into(), discord_policy.clone());
+    gw.set_platform_access_policies(policies).await;
+    let disabled_group = telegram_incoming("-1001", "user1", "hello", Some("m1"), false);
+    gw.route_message(&disabled_group).await.unwrap();
+    gw.warn_fail_closed_default_once("discord", &discord_policy)
+        .await;
+
+    let react_dm = telegram_incoming("c-react", "user1", "react test", Some("m2"), true);
+    gw.route_message(&react_dm).await.unwrap();
+
+    for cmd in [
+        "/q_reply",
+        "/q_help",
+        "/q_unknown",
+        "/q_yolo",
+        "/q_ver",
+        "/q_pers",
+    ] {
+        assert!(gw.resolve_quick_command(cmd).await.unwrap().is_some());
+    }
+
+    let (gw_drain, _, _) =
+        gateway_with_test_adapter(SessionConfig::default(), GatewayConfig::default()).await;
+    let gw_drain = Arc::new(gw_drain);
+    let gw_ref = gw_drain.clone();
+    let enqueued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let enq_ref = enqueued.clone();
+    gw_drain
+        .set_message_handler(Arc::new(move |_| {
+            let gw_ref = gw_ref.clone();
+            let enq_ref = enq_ref.clone();
+            Box::pin(async move {
+                if enq_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 33 {
+                    let mut busy = gw_ref.busy_sessions.write().await;
+                    busy.handle_busy_message(
+                        "test:chat1",
+                        Gateway::incoming_to_busy_event(&test_incoming("next"), "next"),
+                        crate::session_control::BusyInputMode::Queue,
+                    );
+                }
+                Ok("step".into())
+            })
+        }))
+        .await;
+    gw_drain
+        .route_message(&test_incoming("start"))
+        .await
+        .unwrap();
+    assert_eq!(enqueued.load(std::sync::atomic::Ordering::SeqCst), 34);
+}
+
+#[tokio::test]
+async fn routing_send_streaming_compression_background_expiry_and_utf8_edges() {
+    let display = hermes_config::DisplayConfig {
+        busy_ack_enabled: Some(false),
+        ..Default::default()
+    };
+    let (gw, session_mgr, _sent) = gateway_with_test_adapter(
+        SessionConfig {
+            reset_policy: hermes_config::SessionResetPolicy::Idle { timeout_minutes: 0 },
+            ..SessionConfig::default()
+        },
+        GatewayConfig {
+            streaming_enabled: true,
+            display,
+            ..GatewayConfig::default()
+        },
+    )
+    .await;
+
+    let err = gw
+        .route_message(&test_incoming("no stream"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("No streaming handler"));
+
+    gw.set_streaming_handler(Arc::new(|_, on_chunk| {
+        Box::pin(async move {
+            on_chunk("partial".into());
+            tokio::task::yield_now().await;
+            Ok("   ".into())
+        })
+    }))
+    .await;
+    gw.route_message(&test_incoming("stream empty"))
+        .await
+        .unwrap();
+
+    let poisoned = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _g = poisoned.lock().unwrap();
+        panic!("poison");
+    }));
+    gw.flush_post_delivery_messages(
+        "test",
+        "chat1",
+        None,
+        poisoned,
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    )
+    .await;
+
+    assert!(gw
+        .build_status_text("test:chat1")
+        .await
+        .contains("busy ack: OFF"));
+
+    let mut blank_id = test_incoming("x");
+    blank_id.message_id = Some("   ".into());
+    assert!(Gateway::dedup_key(&blank_id).is_none());
+
+    let admitted = session_mgr
+        .admit_session("test", "comp", "user1", None)
+        .await
+        .unwrap();
+    let comp_key = session_mgr.compose_session_key("test", "comp", "user1");
+    session_mgr
+        .replace_messages(
+            &comp_key,
+            vec![
+                Message::system("sys"),
+                Message::user("u1"),
+                Message::assistant("a1"),
+                Message::user("u2"),
+            ],
+        )
+        .await;
+    let outcome = gw
+        .compress_context(&comp_key, &admitted.generation, 2)
+        .await;
+    assert!(matches!(
+        outcome,
+        Some(CompressionOutcome::Compressed { .. })
+    ));
+
+    let stale_gen = SessionGeneration::default();
+    gw.set_message_handler_with_context(Arc::new(|_, _| Box::pin(async { Ok("btw-ans".into()) })))
+        .await;
+    for (btw, gen) in [
+        (true, &stale_gen),
+        (true, &admitted.generation),
+        (false, &admitted.generation),
+    ] {
+        assert!(gw
+            .handle_background_command(&test_incoming("q"), &comp_key, "q", btw, None, gen)
+            .await
+            .unwrap());
+    }
+    gw.set_message_handler_with_context(Arc::new(|_, _| {
+        Box::pin(async { Err(GatewayError::Platform("fail".into())) })
+    }))
+    .await;
+    assert!(gw
+        .handle_background_command(
+            &test_incoming("q"),
+            &comp_key,
+            "q",
+            false,
+            None,
+            &admitted.generation,
+        )
+        .await
+        .unwrap());
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+    assert!(gw.expire_idle_sessions_once("idle").await >= 1);
+    let _ = session_mgr
+        .admit_session("test", "watch", "user1", None)
+        .await
+        .unwrap();
+    let gw_arc = Arc::new(gw);
+    let watcher_gw = gw_arc.clone();
+    let handle = tokio::spawn(async move {
+        watcher_gw.session_expiry_watcher(1).await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    handle.abort();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = HermesHomeEnvGuard::set(tmp.path());
+        let media_dir = tmp.path().join("media");
+        std::fs::create_dir_all(&media_dir).unwrap();
+        let target = media_dir.join(std::ffi::OsStr::from_bytes(b"bad-\xff.txt"));
+        std::fs::write(&target, b"ok").unwrap();
+        let alias = media_dir.join("alias.txt");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let alias_str = alias.to_str().unwrap();
+        assert!(gw_arc
+            .send_file("test", "chat1", alias_str, None)
+            .await
+            .is_err());
+        gw_arc
+            .send_message("test", "chat1", &format!("MEDIA:{alias_str}"), None)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn slash_command_methods_remaining_arms_and_helpers() {
+    let (gw, session_mgr, _sent) =
+        gateway_with_test_adapter(SessionConfig::default(), GatewayConfig::default()).await;
+
+    assert_eq!(gw.default_tool_progress_for_platform("telegram"), "off");
+    assert_eq!(gw.default_tool_progress_for_platform("discord"), "all");
+
+    let inc = test_incoming("/unknown_cmd_xyz");
+    let admitted = session_mgr
+        .admit_session(&inc.platform, &inc.chat_id, &inc.user_id, None)
+        .await
+        .unwrap();
+    let key = session_mgr.compose_session_key(&inc.platform, &inc.chat_id, &inc.user_id);
+
+    let out = gw
+        .execute_slash_command(
+            &inc,
+            &key,
+            "/unknown_cmd_xyz",
+            GatewayCommandResult::Unknown("nope".into()),
+            None,
+            Some(admitted.generation.clone()),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(out, SlashCommandOutcome::Handled));
+
+    assert!(gw
+        .execute_slash_command(
+            &inc,
+            &key,
+            "/btw hi",
+            GatewayCommandResult::BtwTask {
+                prompt: "hi".into(),
+            },
+            None,
+            Some(admitted.generation.clone()),
+        )
+        .await
+        .is_err());
+
+    gw.apply_model_switch_command(
+        &inc,
+        &key,
+        ModelSwitchRequest {
+            model: "gpt-5".into(),
+            provider: None,
+            scope: ModelSwitchScope::Global,
+            force_refresh: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        gw.effective_session_model(&key).await.as_deref(),
+        Some("gpt-5")
+    );
+
+    assert!(!gw
+        .apply_command_result(
+            &inc,
+            &key,
+            GatewayCommandResult::ForwardPrompt { prompt: "p".into() },
+            None,
+            None,
+        )
+        .await
+        .unwrap());
+    assert!(!gw
+        .apply_command_result(
+            &inc,
+            &key,
+            GatewayCommandResult::ResolveCommandApproval {
+                choice: hermes_tools::approval::ApprovalChoice::Once,
+                resolve_all: false,
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap());
+    for cmd in [
+        GatewayCommandResult::CompressContext("c".into()),
+        GatewayCommandResult::SetTitle {
+            title: "t".into(),
+            reply: "r".into(),
+        },
+        GatewayCommandResult::Rollback { steps: 1 },
+        GatewayCommandResult::Undo,
+        GatewayCommandResult::Noop,
+        GatewayCommandResult::SwitchSession {
+            session_id: "missing-session-id".into(),
+        },
+    ] {
+        assert!(gw
+            .apply_command_result(&inc, &key, cmd, None, None)
+            .await
+            .unwrap());
+    }
+
+    for (title, reply) in [("  Trimmed  ", "ok"), ("   ", "ok")] {
+        assert!(gw
+            .apply_command_result(
+                &inc,
+                &key,
+                GatewayCommandResult::SetTitle {
+                    title: title.into(),
+                    reply: reply.into(),
+                },
+                None,
+                Some(admitted.generation.clone()),
+            )
+            .await
+            .unwrap());
+    }
+
+    let _ = session_mgr
+        .admit_session("test", "other-chat", "user1", None)
+        .await
+        .unwrap();
+    let other_key = session_mgr.compose_session_key("test", "other-chat", "user1");
+    let other_id = session_mgr.get_session(&other_key).await.unwrap().id;
+    assert!(gw
+        .apply_command_result(
+            &inc,
+            &key,
+            GatewayCommandResult::SwitchSession {
+                session_id: other_id,
+            },
+            None,
+            Some(SessionGeneration::default()),
+        )
+        .await
+        .unwrap());
 }

@@ -55,13 +55,17 @@ fn clear_quorum_system_hints(app: &mut App) {
     });
 }
 
+fn join_or(items: &[String], empty: &str) -> String {
+    if items.is_empty() {
+        empty.to_string()
+    } else {
+        items.join(", ")
+    }
+}
+
 fn install_quorum_system_hint(app: &mut App, voters: usize, models: &[String]) {
     clear_quorum_system_hints(app);
-    let model_hint = if models.is_empty() {
-        "current-model-only".to_string()
-    } else {
-        models.join(", ")
-    };
+    let model_hint = join_or(models, "current-model-only");
     app.messages.push(hermes_core::Message::system(format!(
         "[QUORUM_MODE] Quorum reasoning is enabled. For complex decisions, evaluate at least {} independent hypotheses and present: (1) strongest case, (2) strongest counter-case, (3) final synthesis with explicit confidence. Preferred voter models: {}.",
         voters, model_hint
@@ -85,11 +89,7 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                     policy.enabled,
                     policy.mode,
                     policy.voters,
-                    if policy.models.is_empty() {
-                        "(none)".to_string()
-                    } else {
-                        policy.models.join(", ")
-                    },
+                    join_or(&policy.models, "(none)"),
                     app.quorum_armed_once,
                     policy.updated_at
                 ),
@@ -105,11 +105,7 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 format!(
                     "Quorum mode enabled (optional deep reasoning).\nvoters={}\nmodels={}",
                     policy.voters,
-                    if policy.models.is_empty() {
-                        "(current model)".to_string()
-                    } else {
-                        policy.models.join(", ")
-                    }
+                    join_or(&policy.models, "(current model)")
                 ),
             );
         }
@@ -123,11 +119,7 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 format!(
                     "Quorum mode disabled.\nvoters={}\nmodels={}",
                     policy.voters,
-                    if policy.models.is_empty() {
-                        "(none)".to_string()
-                    } else {
-                        policy.models.join(", ")
-                    }
+                    join_or(&policy.models, "(none)")
                 ),
             );
         }
@@ -158,16 +150,19 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 .map(|m| m.trim().to_string())
                 .filter(|m| !m.is_empty())
                 .collect();
-            let (default_provider, _) = split_provider_model(&app.current_model);
-            let default_provider = default_provider.trim().to_ascii_lowercase();
+            let configured_providers = provider_slugs_for_config(&app.config);
             let mut models: Vec<String> = Vec::new();
             let mut notes: Vec<String> = Vec::new();
             for raw in parsed {
-                let normalized = if raw.contains(':') {
-                    normalize_provider_model(raw.as_str())?
-                } else {
-                    normalize_provider_model(format!("{}:{}", default_provider, raw).as_str())?
-                };
+                if raw.starts_with(':') {
+                    continue;
+                }
+                let normalized = normalize_model_target_for_providers(
+                    &app.current_model,
+                    raw.as_str(),
+                    &configured_providers,
+                    None,
+                );
                 let (provider, model_id) = split_provider_model(&normalized);
                 let provider = provider.trim().to_ascii_lowercase();
                 let model_id = model_id.trim();
@@ -182,18 +177,15 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                         if !final_model.eq_ignore_ascii_case(&normalized) {
                             notes.push(format!("{} -> {}", normalized, final_model));
                         }
-                    } else if let Some(fallback) = catalog.first() {
+                    } else {
+                        let fallback = &catalog[0];
                         let close = rank_catalog_model_candidates(model_id, &catalog, 3);
                         final_model = format!("{}:{}", provider, fallback.trim());
                         notes.push(format!(
                             "{} -> {} (close: {})",
                             normalized,
                             final_model,
-                            if close.is_empty() {
-                                "(none)".to_string()
-                            } else {
-                                close.join(", ")
-                            }
+                            join_or(&close, "(none)")
                         ));
                     }
                 }
@@ -214,20 +206,12 @@ async fn handle_quorum_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 if notes.is_empty() {
                     format!(
                         "Quorum models updated: {}",
-                        if policy.models.is_empty() {
-                            "(none)".to_string()
-                        } else {
-                            policy.models.join(", ")
-                        }
+                        join_or(&policy.models, "(none)")
                     )
                 } else {
                     format!(
                         "Quorum models updated: {}\nCatalog remaps: {}",
-                        if policy.models.is_empty() {
-                            "(none)".to_string()
-                        } else {
-                            policy.models.join(", ")
-                        },
+                        join_or(&policy.models, "(none)"),
                         notes.join(" | ")
                     )
                 },
@@ -317,6 +301,6 @@ fn latest_quorum_artifact_path(app: &App) -> Option<PathBuf> {
     best_session.or(best_any).map(|(_, path)| path)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "quorum_claims_coverage_gen.rs"]
 mod coverage_gen_commands_command_agentic_workflows_quorum_claims;

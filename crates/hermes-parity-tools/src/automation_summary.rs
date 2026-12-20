@@ -371,6 +371,7 @@ mod tests {
             markdown,
             "## automation summary\n\n\n_No summary body provided._\n"
         );
+        assert_eq!(build_summary_markdown("  ", "", &Py::Null, "\n"), markdown);
     }
 
     #[test]

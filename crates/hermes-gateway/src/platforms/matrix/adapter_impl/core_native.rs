@@ -1,15 +1,27 @@
 impl MatrixAdapter {
     pub fn new(config: MatrixConfig) -> Result<Self, GatewayError> {
+        Self::new_with_decrypt(
+            config,
+            MatrixDecryptFfiConfig::from_env(),
+            MatrixNativeDecryptConfig::from_env(),
+        )
+    }
+
+    fn new_with_decrypt(
+        config: MatrixConfig,
+        decrypt_ffi: Option<MatrixDecryptFfiConfig>,
+        native_decrypt: Option<MatrixNativeDecryptConfig>,
+    ) -> Result<Self, GatewayError> {
         let base = BasePlatformAdapter::new(&config.access_token).with_proxy(config.proxy.clone());
         base.validate_token()?;
         let client = base.build_client()?;
-        let decrypt_ffi = MatrixDecryptFfiConfig::from_env();
-        let native_decrypt = MatrixNativeDecryptConfig::from_env();
         if let Some(cfg) = &decrypt_ffi {
+            let args_len = cfg.args.len();
+            let timeout_ms = cfg.timeout.as_millis() as u64;
             info!(
                 command = %cfg.command,
-                args_len = cfg.args.len(),
-                timeout_ms = cfg.timeout.as_millis() as u64,
+                args_len,
+                timeout_ms,
                 "Matrix decrypt FFI bridge enabled"
             );
         }
@@ -97,7 +109,10 @@ impl MatrixAdapter {
             ))
         })?;
 
-        let mut req = self.client.request(parts.method, url).headers(parts.headers);
+        let mut req = self
+            .client
+            .request(parts.method, url)
+            .headers(parts.headers);
         if !body.is_empty() {
             req = req.body(body);
         }
@@ -221,17 +236,36 @@ impl MatrixAdapter {
             })
     }
 
+    fn native_err(context: &str, err: impl std::fmt::Display) -> GatewayError {
+        GatewayError::ConnectionFailed(format!("Matrix native decrypt {context}: {err}"))
+    }
+
+    async fn send_ruma<R, Resp>(&self, request: R, operation: &str) -> Result<Resp, GatewayError>
+    where
+        R: OutgoingRequest + Clone,
+        for<'a> R::Authentication:
+            ruma::api::auth_scheme::AuthScheme<Input<'a> = SendAccessToken<'a>>,
+        for<'a> R::PathBuilder:
+            ruma::api::path_builder::PathBuilder<Input<'a> = Cow<'a, SupportedVersions>>,
+        Resp: IncomingResponse,
+        Resp::EndpointError: std::fmt::Debug,
+    {
+        let http_req = self.build_ruma_request(request, operation)?;
+        let http_resp = self.execute_ruma_request(http_req, operation).await?;
+        Self::parse_ruma_response(http_resp, operation)
+    }
+
     async fn process_native_outgoing_requests(
         &self,
         runtime: &Arc<MatrixNativeDecryptRuntime>,
     ) -> Result<(), GatewayError> {
         let _request_guard = runtime.outgoing_lock.lock().await;
         loop {
-            let requests = runtime.machine.outgoing_requests().await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Matrix native decrypt outgoing requests failed: {e}"
-                ))
-            })?;
+            let requests = runtime
+                .machine
+                .outgoing_requests()
+                .await
+                .map_err(|e| Self::native_err("outgoing requests failed", e))?;
             if requests.is_empty() {
                 break;
             }
@@ -252,58 +286,39 @@ impl MatrixAdapter {
     ) -> Result<(), GatewayError> {
         match request {
             AnyOutgoingRequest::KeysUpload(req) => {
-                let request = self.build_ruma_request(req.clone(), "keys/upload")?;
-                let response = self.execute_ruma_request(request, "keys/upload").await?;
                 let body: upload_keys::v3::Response =
-                    Self::parse_ruma_response(response, "keys/upload")?;
+                    self.send_ruma(req.clone(), "keys/upload").await?;
                 runtime
                     .machine
                     .mark_request_as_sent(request_id, &body)
                     .await
-                    .map_err(|e| {
-                        GatewayError::ConnectionFailed(format!(
-                            "Matrix native decrypt mark keys/upload sent failed: {e}"
-                        ))
-                    })?;
+                    .map_err(|e| Self::native_err("mark keys/upload sent failed", e))?;
             }
             AnyOutgoingRequest::KeysQuery(req) => {
                 self.send_native_keys_query(runtime, request_id, req)
                     .await?;
             }
             AnyOutgoingRequest::KeysClaim(req) => {
-                let request = self.build_ruma_request(req.clone(), "keys/claim")?;
-                let response = self.execute_ruma_request(request, "keys/claim").await?;
                 let body: claim_keys::v3::Response =
-                    Self::parse_ruma_response(response, "keys/claim")?;
+                    self.send_ruma(req.clone(), "keys/claim").await?;
                 runtime
                     .machine
                     .mark_request_as_sent(request_id, &body)
                     .await
-                    .map_err(|e| {
-                        GatewayError::ConnectionFailed(format!(
-                            "Matrix native decrypt mark keys/claim sent failed: {e}"
-                        ))
-                    })?;
+                    .map_err(|e| Self::native_err("mark keys/claim sent failed", e))?;
             }
             AnyOutgoingRequest::ToDeviceRequest(req) => {
                 self.send_native_to_device(runtime, request_id, req).await?;
             }
             AnyOutgoingRequest::SignatureUpload(req) => {
-                let request = self.build_ruma_request(req.clone(), "keys/signatures/upload")?;
-                let response = self
-                    .execute_ruma_request(request, "keys/signatures/upload")
+                let body: upload_signatures::v3::Response = self
+                    .send_ruma(req.clone(), "keys/signatures/upload")
                     .await?;
-                let body: upload_signatures::v3::Response =
-                    Self::parse_ruma_response(response, "keys/signatures/upload")?;
                 runtime
                     .machine
                     .mark_request_as_sent(request_id, &body)
                     .await
-                    .map_err(|e| {
-                        GatewayError::ConnectionFailed(format!(
-                            "Matrix native decrypt mark signatures/upload sent failed: {e}"
-                        ))
-                    })?;
+                    .map_err(|e| Self::native_err("mark signatures/upload sent failed", e))?;
             }
             AnyOutgoingRequest::RoomMessage(req) => {
                 let request = send_message_event::v3::Request::new(
@@ -311,24 +326,14 @@ impl MatrixAdapter {
                     req.txn_id.clone(),
                     req.content.as_ref(),
                 )
-                .map_err(|e| {
-                    GatewayError::ConnectionFailed(format!(
-                        "Matrix native decrypt room message request build failed: {e}"
-                    ))
-                })?;
-                let request = self.build_ruma_request(request, "rooms/send")?;
-                let response = self.execute_ruma_request(request, "rooms/send").await?;
+                .map_err(|e| Self::native_err("room message request build failed", e))?;
                 let body: send_message_event::v3::Response =
-                    Self::parse_ruma_response(response, "rooms/send")?;
+                    self.send_ruma(request, "rooms/send").await?;
                 runtime
                     .machine
                     .mark_request_as_sent(request_id, &body)
                     .await
-                    .map_err(|e| {
-                        GatewayError::ConnectionFailed(format!(
-                            "Matrix native decrypt mark room message sent failed: {e}"
-                        ))
-                    })?;
+                    .map_err(|e| Self::native_err("mark room message sent failed", e))?;
             }
         }
 
@@ -344,19 +349,12 @@ impl MatrixAdapter {
         let mut request = get_keys::v3::Request::new();
         request.timeout = req.timeout;
         request.device_keys = req.device_keys.clone();
-
-        let request = self.build_ruma_request(request, "keys/query")?;
-        let response = self.execute_ruma_request(request, "keys/query").await?;
-        let body: get_keys::v3::Response = Self::parse_ruma_response(response, "keys/query")?;
+        let body: get_keys::v3::Response = self.send_ruma(request, "keys/query").await?;
         runtime
             .machine
             .mark_request_as_sent(request_id, &body)
             .await
-            .map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Matrix native decrypt mark keys/query sent failed: {e}"
-                ))
-            })?;
+            .map_err(|e| Self::native_err("mark keys/query sent failed", e))?;
         Ok(())
     }
 
@@ -371,19 +369,13 @@ impl MatrixAdapter {
             req.txn_id.clone(),
             req.messages.clone(),
         );
-        let request = self.build_ruma_request(request, "sendToDevice")?;
-        let response = self.execute_ruma_request(request, "sendToDevice").await?;
         let body: send_event_to_device::v3::Response =
-            Self::parse_ruma_response(response, "sendToDevice")?;
+            self.send_ruma(request, "sendToDevice").await?;
         runtime
             .machine
             .mark_request_as_sent(request_id, &body)
             .await
-            .map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Matrix native decrypt mark sendToDevice sent failed: {e}"
-                ))
-            })?;
+            .map_err(|e| Self::native_err("mark sendToDevice sent failed", e))?;
         Ok(())
     }
 
@@ -457,14 +449,12 @@ impl MatrixAdapter {
             .machine
             .receive_sync_changes(sync_changes, &runtime.decryption_settings)
             .await
-            .map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Matrix native decrypt receive_sync_changes failed: {e}"
-                ))
-            })?;
+            .map_err(|e| Self::native_err("receive_sync_changes failed", e))?;
+        let to_device_events = to_device.len();
+        let room_key_updates_count = room_key_updates.len();
         debug!(
-            to_device_events = to_device.len(),
-            room_key_updates = room_key_updates.len(),
+            to_device_events,
+            room_key_updates = room_key_updates_count,
             "Processed Matrix native crypto sync changes"
         );
         Ok(())
@@ -482,42 +472,28 @@ impl MatrixAdapter {
         let room_id = room_id.parse::<ruma::OwnedRoomId>().map_err(|e| {
             GatewayError::ConnectionFailed(format!("Invalid Matrix room_id for decrypt: {e}"))
         })?;
-        let raw_event: Raw<EncryptedEvent> =
-            serde_json::from_value(event.clone()).map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Matrix native decrypt failed to parse encrypted event: {e}"
-                ))
-            })?;
+        let raw_event: Raw<EncryptedEvent> = serde_json::from_value(event.clone())
+            .map_err(|e| Self::native_err("failed to parse encrypted event", e))?;
 
         let decrypted = runtime
             .machine
             .try_decrypt_room_event(&raw_event, room_id.as_ref(), &runtime.decryption_settings)
             .await
-            .map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Matrix native decrypt room event failed: {e}"
-                ))
-            })?;
+            .map_err(|e| Self::native_err("room event failed", e))?;
 
         let matrix_sdk_crypto::RoomEventDecryptionResult::Decrypted(decrypted) = decrypted else {
             return Ok(None);
         };
 
         let decrypted_json: serde_json::Value = serde_json::from_str(decrypted.event.json().get())
-            .map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Matrix native decrypt returned invalid JSON payload: {e}"
-                ))
-            })?;
+            .map_err(|e| Self::native_err("returned invalid JSON payload", e))?;
 
-        let out = Self::parse_decrypt_ffi_output(&decrypted_json.to_string()).map_err(|e| {
-            GatewayError::ConnectionFailed(format!("Matrix native decrypt parse: {e}"))
-        })?;
+        let out = Self::parse_decrypt_ffi_output(&decrypted_json.to_string())
+            .map_err(|e| Self::native_err("parse", e))?;
         Ok(Some(out))
     }
 
     // -----------------------------------------------------------------------
     // Messaging
     // -----------------------------------------------------------------------
-
 }

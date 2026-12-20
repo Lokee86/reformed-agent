@@ -34,7 +34,11 @@ use serde::{Deserialize, Serialize};
 use super::{emit_command_output, AgentError, App, CommandResult};
 use put_back::restore;
 
-const USAGE: &str = "Usage:\n  /backup snapshot [list|create [label]|restore <id|number>|prune [N]]\n  /backup export [profile] [-o <file>]\n  /backup import <file> [--name <profile>]";
+mod db_guard;
+#[cfg(test)]
+mod db_guard_tests;
+
+const USAGE: &str = "Usage:\n  /backup snapshot [list|create [label]|restore <id|number>|prune [N]]\n  /backup storage [--json]\n  /backup status [--json]\n  /backup export [profile] [-o <file>]\n  /backup import <file> [--name <profile>]";
 const PRUNE_USAGE: &str =
     "Usage: /backup snapshot prune [N], where N is how many snapshots to keep";
 const SNAPSHOTS: &str = "state-snapshots";
@@ -110,7 +114,7 @@ struct Manifest {
     failed: Vec<String>,
 }
 
-pub(super) fn handle_backup_command(
+pub(super) async fn handle_backup_command(
     app: &mut App,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
@@ -121,11 +125,17 @@ pub(super) fn handle_backup_command(
     let rest = args.get(1..).unwrap_or_default();
     let text = match sub.as_str() {
         "snapshot" => snapshot(&hermes_config::hermes_home(), rest),
+        "storage" | "status" => storage::handle(hermes_config::hermes_home(), rest).await,
         "export" | "import" => profile_argv(&sub, rest).map_or_else(|| USAGE.into(), run_profile),
         _ => USAGE.into(),
     };
     emit_command_output(app, text);
     Ok(CommandResult::Handled)
+}
+
+/// Handle `reformed storage [--json]`, formatting local disk usage for the active home.
+pub fn handle_cli_storage(json: bool) -> String {
+    storage::render_for_home(&hermes_config::hermes_home(), json)
 }
 
 fn snapshot(home: &Path, args: &[&str]) -> String {
@@ -263,7 +273,7 @@ fn create(home: &Path, label: &str) -> io::Result<String> {
     if files.is_empty() {
         let _ = fs::remove_dir_all(&staging);
         return Ok(match failed.as_slice() {
-            [] => "No state files found to snapshot.".into(),
+            [] => hermes_config::i18n::t("cli.commands.snapshot.nothing_to_snapshot", &[]),
             _ => format!(
                 "Snapshot aborted: no files captured; these files could not be copied: {}",
                 failed.join(", ")
@@ -518,20 +528,12 @@ fn run_profile(argv: Vec<String>) -> String {
     // nosemgrep: rust.lang.security.current-exe.current-exe
     let exe = std::env::var_os("REFORMED_AGENT_BIN")
         .map_or_else(std::env::current_exe, |bin| Ok(bin.into()));
-    match exe.and_then(|exe| {
-        std::process::Command::new(exe)
-            .args(&argv)
-            .stdin(std::process::Stdio::null())
-            .output()
-    }) {
-        Ok(out) => format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .trim()
-        .to_string(),
-        Err(e) => format!("Could not run `profile {}`: {e}", argv[1]),
+    match exe.and_then(|exe| db_guard::run_profile_command(&exe, &argv)) {
+        Ok(out) => db_guard::format_profile_output(&out),
+        Err(e) => format!(
+            "Could not run `profile {}`: {e}",
+            argv.get(1).map_or("", String::as_str)
+        ),
     }
 }
 
@@ -540,5 +542,6 @@ mod put_back;
 mod restore_tests;
 #[cfg(test)]
 mod state_tests;
+mod storage;
 #[cfg(test)]
 mod tests;

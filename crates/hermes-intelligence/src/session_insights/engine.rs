@@ -452,57 +452,57 @@ pub(crate) fn compute_top_sessions(sessions: &[SessionRow]) -> Vec<TopSessionRow
     }
 
     // Most messages.
-    if let Some(most) = sessions.iter().max_by_key(|s| s.message_count.unwrap_or(0)) {
+    if let Some(most) = sessions
+        .iter()
+        .filter(|s| s.message_count.unwrap_or(0) > 0)
+        .max_by_key(|s| s.message_count.unwrap_or(0))
+    {
         let count = most.message_count.unwrap_or(0);
-        if count > 0 {
-            top.push(TopSessionRow {
-                label: "Most messages".into(),
-                session_id: short_id(&most.id),
-                value: format!("{count} msgs"),
-                date: most
-                    .started_at
-                    .map(format_short_date)
-                    .unwrap_or_else(|| "?".into()),
-            });
-        }
+        top.push(TopSessionRow {
+            label: "Most messages".into(),
+            session_id: short_id(&most.id),
+            value: format!("{count} msgs"),
+            date: most
+                .started_at
+                .map(format_short_date)
+                .unwrap_or_else(|| "?".into()),
+        });
     }
 
     // Most tokens (input + output, matching Python reference).
     if let Some(most) = sessions
         .iter()
+        .filter(|s| s.input_tokens.unwrap_or(0) + s.output_tokens.unwrap_or(0) > 0)
         .max_by_key(|s| s.input_tokens.unwrap_or(0) + s.output_tokens.unwrap_or(0))
     {
         let total = most.input_tokens.unwrap_or(0) + most.output_tokens.unwrap_or(0);
-        if total > 0 {
-            top.push(TopSessionRow {
-                label: "Most tokens".into(),
-                session_id: short_id(&most.id),
-                value: format!("{} tokens", format_with_commas(total)),
-                date: most
-                    .started_at
-                    .map(format_short_date)
-                    .unwrap_or_else(|| "?".into()),
-            });
-        }
+        top.push(TopSessionRow {
+            label: "Most tokens".into(),
+            session_id: short_id(&most.id),
+            value: format!("{} tokens", format_with_commas(total)),
+            date: most
+                .started_at
+                .map(format_short_date)
+                .unwrap_or_else(|| "?".into()),
+        });
     }
 
     // Most tool calls.
     if let Some(most) = sessions
         .iter()
+        .filter(|s| s.tool_call_count.unwrap_or(0) > 0)
         .max_by_key(|s| s.tool_call_count.unwrap_or(0))
     {
         let count = most.tool_call_count.unwrap_or(0);
-        if count > 0 {
-            top.push(TopSessionRow {
-                label: "Most tool calls".into(),
-                session_id: short_id(&most.id),
-                value: format!("{count} calls"),
-                date: most
-                    .started_at
-                    .map(format_short_date)
-                    .unwrap_or_else(|| "?".into()),
-            });
-        }
+        top.push(TopSessionRow {
+            label: "Most tool calls".into(),
+            session_id: short_id(&most.id),
+            value: format!("{count} calls"),
+            date: most
+                .started_at
+                .map(format_short_date)
+                .unwrap_or_else(|| "?".into()),
+        });
     }
 
     top
@@ -530,4 +530,20 @@ pub(crate) fn format_with_commas(n: u64) -> String {
         out.push(*b as char);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cost_status_actual_and_zero_count_top_sessions() {
+        assert_eq!(cost_status_label(&CostStatus::Actual), "actual");
+        let empty_row = SessionRow {
+            id: "zero-session".to_string(),
+            ..Default::default()
+        };
+        assert!(compute_top_sessions(&[]).is_empty());
+        assert!(compute_top_sessions(&[empty_row]).is_empty());
+    }
 }

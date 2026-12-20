@@ -9,23 +9,23 @@ fn read_request(stream: &mut TcpStream) -> String {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
-    loop {
-        let n = match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
+    let mut done = false;
+    while !done {
+        let n = stream.read(&mut chunk).unwrap_or(0);
         buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
-            let len = head
-                .lines()
-                .find_map(|l| l.strip_prefix("content-length:"))
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .unwrap_or(0);
-            if buf.len() >= pos + 4 + len {
-                break;
-            }
-        }
+        done = n == 0
+            || buf
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+                .is_some_and(|pos| {
+                    let head = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                    let len = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    buf.len() >= pos + 4 + len
+                });
     }
     String::from_utf8_lossy(&buf).to_string()
 }
@@ -36,9 +36,7 @@ fn serve(responses: Vec<(u16, &'static str)>) -> (String, mpsc::Receiver<String>
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for (status, body) in responses {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
+            let (mut stream, _) = listener.accept().expect("accept");
             let req = read_request(&mut stream);
             let _ = tx.send(req);
             let reason = if (200..300).contains(&status) {
@@ -85,13 +83,12 @@ fn plugin_with(st: RetainState) -> RetainDbMemoryPlugin {
 
 fn wait_until(mut cond: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if cond() {
-            return true;
-        }
+    let mut ok = cond();
+    while !ok && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
+        ok = cond();
     }
-    cond()
+    ok
 }
 
 fn err_of(s: &str) -> String {
@@ -209,7 +206,7 @@ fn initialize_reads_env_and_seeds_soul() {
     std::fs::create_dir_all(&home_b).expect("mkdir b");
     std::fs::write(home_b.join("SOUL.md"), "Be precise.\n").expect("soul b");
 
-    let p0 = RetainDbMemoryPlugin::new();
+    let p0 = plugin_with(state_at("http://stale.invalid", tmp.path()));
     let p1 = RetainDbMemoryPlugin::new();
     let p2 = RetainDbMemoryPlugin::new();
     {
@@ -222,6 +219,12 @@ fn initialize_reads_env_and_seeds_soul() {
         set_env("RETAINDB_PROJECT", None);
         p1.initialize("sess-a", home_a.to_str().expect("utf8"));
         p2.initialize("sess-b", home_b.to_str().expect("utf8"));
+
+        let stale = plugin_with(state_at(&server_base, tmp.path()));
+        stale.initialize_with_client("failed", home_b.to_str().expect("utf8"), || {
+            Err("fixture client build failed".into())
+        });
+        assert!(stale.state.lock().unwrap().is_none());
     }
 
     assert!(p0.state.lock().unwrap().is_none());

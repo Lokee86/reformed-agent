@@ -236,16 +236,11 @@ pub fn refresh_loop_runtime_state(
     Ok(state)
 }
 
-pub async fn contextlattice_status() -> ContextLatticeStatus {
-    let base_url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
-        .or_else(|_| std::env::var("MEMMCP_ORCHESTRATOR_URL"))
-        .unwrap_or_else(|_| "http://127.0.0.1:8075".to_string())
-        .trim_end_matches('/')
-        .to_string();
-    let health_line = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-    {
+async fn probe_contextlattice_health(
+    base_url: &str,
+    client_result: Result<reqwest::Client, reqwest::Error>,
+) -> String {
+    match client_result {
         Ok(client) => match client.get(format!("{base_url}/health")).send().await {
             Ok(resp) if resp.status().is_success() => {
                 format!("contextlattice: healthy ({base_url})")
@@ -254,7 +249,22 @@ pub async fn contextlattice_status() -> ContextLatticeStatus {
             Err(err) => format!("contextlattice: unreachable ({})", err),
         },
         Err(err) => format!("contextlattice: client_error ({})", err),
-    };
+    }
+}
+
+pub async fn contextlattice_status() -> ContextLatticeStatus {
+    let base_url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
+        .or_else(|_| std::env::var("MEMMCP_ORCHESTRATOR_URL"))
+        .unwrap_or_else(|_| "http://127.0.0.1:8075".to_string())
+        .trim_end_matches('/')
+        .to_string();
+    let health_line = probe_contextlattice_health(
+        &base_url,
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(2))
+            .build(),
+    )
+    .await;
 
     let preflight_line = format!(
         "contextlattice preflight: Rust-native memory write endpoint {base_url}/memory/write"
@@ -408,178 +418,8 @@ pub fn oauth_session_sentinel() -> Vec<OAuthTokenStatus> {
     out
 }
 
-pub fn summarize_objective_contract(contract: &ObjectiveContract) -> String {
-    let terms = contract
-        .utility
-        .terms
-        .iter()
-        .map(|t| format!("{}:{:.2}", t.name, t.weight))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let constraints = contract
-        .utility
-        .hard_constraints
-        .iter()
-        .map(|c| c.expression.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "objective_id: {}\nlifecycle_status: {}\nbehavior_mode: {}\nwait_barrier: {}\nconfidence: {:.2}\nutility_terms: {}\nhard_constraints: {}\nhorizons: {}",
-        contract.id,
-        canonical_objective_lifecycle_status(&contract.lifecycle_status),
-        canonical_objective_behavior_mode(&contract.behavior_mode),
-        summarize_objective_wait_barrier(contract),
-        contract.confidence,
-        terms,
-        constraints,
-        contract
-            .horizons
-            .iter()
-            .map(|h| h.horizon.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
-}
+include!("runtime_status_mission_board.rs");
 
-pub async fn render_mission_board(
-    current_model: &str,
-    session_objective: Option<&str>,
-    background_counts: (usize, usize, usize, usize),
-) -> Result<String, AgentError> {
-    ensure_alpha_runtime_bootstrap(false)?;
-    let loops = load_alpha_loops()?;
-    let runtime = refresh_loop_runtime_state(&loops, background_counts)?;
-    let objective = load_objective_contract()?;
-    let subagents = load_subagent_registry()?;
-    let ctx_policy = load_contextlattice_policy()?;
-    let ctx_status = contextlattice_status().await;
-    let provider_rows = provider_router_snapshot(6).await;
-    let oauth_rows = oauth_session_sentinel();
-
-    let mut out = String::new();
-    out.push_str("Mission Control\n\n");
-    out.push_str(&format!(
-        "session_objective: {}\n",
-        session_objective.unwrap_or("(none; use /objective <text>)")
-    ));
-    out.push_str(&format!("model: {}\n", current_model));
-    out.push_str(&format!(
-        "reasoning_policy_recommendation: {}\n\n",
-        recommend_reasoning_level_from_text(session_objective.unwrap_or(current_model),)
-    ));
-
-    out.push_str("ContextLattice\n");
-    out.push_str(&format!("- {}\n", ctx_status.health_line));
-    out.push_str(&format!("- {}\n", ctx_status.preflight_line));
-    out.push_str(&format!(
-        "- policy: preflight={} context_pack_on_start={} degradation_aware={} readback_required={}\n",
-        ctx_policy.preflight_required,
-        ctx_policy.auto_context_pack_on_mission_start,
-        ctx_policy.degradation_aware_planning,
-        ctx_policy.readback_verification_required
-    ));
-    out.push_str(&format!(
-        "- retrieval: mode={} grounding_required={} retrieval_debug={} broaden_scope={} recency_pass={}\n",
-        ctx_policy.preferred_retrieval_mode,
-        ctx_policy.include_grounding_required,
-        ctx_policy.include_retrieval_debug_for_execution,
-        ctx_policy.broaden_scope_on_zero_hits,
-        ctx_policy.scoped_recency_pass_before_finalize
-    ));
-    out.push_str(&format!(
-        "- integrity: contradiction_check={} numeric_verbatim={} project_scoping={} checkpoint_payload_contract={}\n",
-        ctx_policy.contradiction_check_across_layers,
-        ctx_policy.numeric_fact_verbatim_copy,
-        ctx_policy.required_project_scoping,
-        ctx_policy.checkpoint_payload_requires_project_file_topic
-    ));
-    out.push_str(&format!(
-        "- retries: deep={:?} regular={:?} sinks={}\n\n",
-        ctx_policy.deep_retry_budget_secs,
-        ctx_policy.regular_retry_budget_secs,
-        ctx_policy.summary_sink_order.join(",")
-    ));
-
-    out.push_str("Objective Contract\n");
-    if let Some(contract) = objective {
-        out.push_str(&format!("- updated_at: {}\n", contract.updated_at));
-        out.push_str(&format!(
-            "- {}\n",
-            summarize_objective_contract(&contract).replace('\n', " | ")
-        ));
-    } else {
-        out.push_str("- no persisted objective contract yet\n");
-    }
-    out.push('\n');
-
-    out.push_str("Subagent Runtime\n");
-    out.push_str(&format!(
-        "- deterministic_lineage={} durable_checkpoints={} contradiction_detection={}\n",
-        subagents.deterministic_lineage,
-        subagents.durable_checkpoints,
-        subagents.contradiction_detection
-    ));
-    out.push_str(&format!(
-        "- profiles={} (skill-affinity registry active)\n\n",
-        subagents.profiles.len()
-    ));
-
-    out.push_str("Loop Runtime\n");
-    out.push_str(&format!(
-        "- loops={} queue_pending={} replayable={} orphaned={}\n",
-        runtime.loops.len(),
-        runtime.queue_pending,
-        runtime.queue_replayable,
-        runtime.orphaned_events
-    ));
-    for row in runtime.loops.iter().take(8) {
-        out.push_str(&format!(
-            "  - {} status={} health={:.2} success={} failure={}\n",
-            row.id, row.last_status, row.health_score, row.success_count, row.failure_count
-        ));
-    }
-    out.push('\n');
-
-    out.push_str("Provider Intelligence (top candidates)\n");
-    for row in provider_rows {
-        out.push_str(&format!(
-            "- {}:{} score={:.2} tools={} reasoning={} ctx={}\n",
-            row.provider,
-            row.model,
-            row.score,
-            row.supports_tools,
-            row.supports_reasoning,
-            row.context_window
-        ));
-    }
-    out.push('\n');
-
-    out.push_str("OAuth Sentinel\n");
-    if oauth_rows.is_empty() {
-        out.push_str("- no token expiry metadata detected\n");
-    } else {
-        for row in oauth_rows {
-            out.push_str(&format!(
-                "- provider={} expires_at={} status={}\n",
-                row.provider, row.expires_at, row.status
-            ));
-        }
-    }
-    Ok(out)
-}
-
-pub fn utility_terms_from_contract() -> Result<HashMap<String, f64>, AgentError> {
-    let Some(contract) = load_objective_contract()? else {
-        return Ok(HashMap::new());
-    };
-    Ok(contract
-        .utility
-        .terms
-        .iter()
-        .map(|term| (term.name.clone(), term.weight))
-        .collect())
-}
-
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "runtime_status_coverage_gen.rs"]
 mod coverage_gen_alpha_runtime_runtime_status;

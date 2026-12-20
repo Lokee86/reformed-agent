@@ -69,10 +69,7 @@ impl ToolHandler for OpsSnapshotHandler {
             "gates" => json!({
                 "status": "ok",
                 "repo_root": repo_root.as_ref().map(|path| path.display().to_string()),
-                "gates": repo_root.as_deref().map(telemetry_gate_snapshot).unwrap_or_else(|| json!({
-                    "status": "unknown",
-                    "reason": "repo_root_not_detected",
-                })),
+                "gates": gates_snapshot(repo_root.as_deref()),
             }),
             "help" => json!({
                 "status": "ok",
@@ -137,12 +134,18 @@ pub fn ops_snapshot(
         "runtime": runtime_knobs_snapshot(),
         "qos": qos_snapshot(),
         "repo_root": repo_root.map(|path| path.display().to_string()),
-        "gates": repo_root.map(telemetry_gate_snapshot).unwrap_or_else(|| json!({
-            "status": "unknown",
-            "reason": "repo_root_not_detected",
-        })),
+        "gates": gates_snapshot(repo_root),
         "tools": if include_tools { Some(tool_registry_snapshot(registry)) } else { None },
         "mutable": false,
+    })
+}
+
+fn gates_snapshot(repo_root: Option<&Path>) -> Value {
+    repo_root.map(telemetry_gate_snapshot).unwrap_or_else(|| {
+        json!({
+            "status": "unknown",
+            "reason": "repo_root_not_detected",
+        })
     })
 }
 
@@ -424,5 +427,87 @@ mod tests {
         assert_eq!(snapshot["overall"], "degraded");
         assert_eq!(snapshot["weakest"][0]["key"], "b");
         assert_eq!(snapshot["weakest"][1]["key"], "c");
+    }
+
+    #[tokio::test]
+    async fn gates_unavailable_tool_qos_learning_and_env_truthy_paths() {
+        let registry = ToolRegistry::new();
+        let handler = OpsSnapshotHandler::new(&registry);
+        registry.register(
+            "down_tool",
+            "unit",
+            tool_schema(
+                "down_tool",
+                "unavailable tool",
+                JsonSchema::object(IndexMap::new(), vec![]),
+            ),
+            Arc::new(handler.clone()),
+            Arc::new(|| false),
+            vec![],
+            true,
+            "unavailable tool",
+            "d",
+            None,
+        );
+
+        let no_root = ops_snapshot(&registry, None, true);
+        assert_eq!(no_root["gates"]["reason"], "repo_root_not_detected");
+        assert_eq!(no_root["tools"]["unavailable"], json!(["down_tool"]));
+
+        let temp = tempfile::tempdir().expect("temp");
+        let gates_out: Value = serde_json::from_str(
+            &handler
+                .execute(json!({"action": "gates", "repo_root": temp.path().to_string_lossy()}))
+                .await
+                .expect("gates"),
+        )
+        .expect("json");
+        assert_eq!(gates_out["status"], "ok");
+
+        let _lock = hermes_config::managed_gateway::test_lock::lock();
+        {
+            let _home = EnvVarGuard::set("HERMES_HOME", temp.path());
+            std::fs::write(
+                temp.path().join("route-learning.json"),
+                json!({"entries": [{"k": 1}, {"k": 2}]}).to_string(),
+            )
+            .expect("write learning");
+            let qos = qos_snapshot();
+            assert_eq!(qos["route_learning"]["entries"], 2);
+        }
+
+        const TRUTHY_KEY: &str = "HERMES_OPS_SNAPSHOT_TEST_TRUTHY";
+        {
+            let _truthy = EnvVarGuard::set(TRUTHY_KEY, "TRUE");
+            assert!(env_truthy(TRUTHY_KEY));
+            {
+                let _falsy = EnvVarGuard::set(TRUTHY_KEY, "no");
+                assert!(!env_truthy(TRUTHY_KEY));
+            }
+            assert!(env_truthy(TRUTHY_KEY));
+        }
+        assert!(!env_truthy(TRUTHY_KEY));
+    }
+
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match &self.previous {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
     }
 }

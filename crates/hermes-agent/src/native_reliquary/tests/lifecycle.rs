@@ -1,5 +1,75 @@
 use super::*;
 
+#[test]
+fn native_reliquary_capture_rejects_rebinding_and_omits_inline_media() {
+    let home = tempfile::tempdir().unwrap();
+    SessionPersistence::new(home.path()).ensure_db().unwrap();
+    let db = capture::connection(home.path()).unwrap();
+    let mut source = hermes_core::NativeMemoryCapture {
+        profile: "fixture".into(),
+        scope: "local".into(),
+        source_session: "conversation".into(),
+        turn: "turn-1".into(),
+        rel: [1; 16],
+        phy: [2; 16],
+        user_index: 2,
+        captured_at_ns: 1,
+        retention: None,
+    };
+    let save = |rows: &[Message], source: &hermes_core::NativeMemoryCapture| {
+        capture::commit(&db, "host", rows, source)
+    };
+    let user = Message::user("data:text/plain;BASE64,QUJD");
+    assert!(save(std::slice::from_ref(&user), &source)
+        .unwrap_err()
+        .to_string()
+        .contains("source is missing"));
+    source.user_index = 0;
+    assert!(save(&[Message::assistant("orphan")], &source)
+        .unwrap_err()
+        .to_string()
+        .contains("user message"));
+    save(std::slice::from_ref(&user), &source).unwrap();
+    let rows = [
+        user,
+        Message::assistant_with_tool_calls(
+            None,
+            vec![hermes_core::ToolCall {
+                id: "image".into(),
+                function: hermes_core::FunctionCall {
+                    name: "read".into(),
+                    arguments: json!({"data": "data:image/png; base64,REVG"}).to_string(),
+                },
+                extra_content: None,
+            }],
+        ),
+        Message::tool_result("image", "data:image/png;base64,R0hJ"),
+        Message::assistant("plain reply"),
+    ];
+    save(&rows, &source).unwrap();
+    save(&rows, &source).unwrap();
+    let payload: String = db
+        .query_row("SELECT payload FROM reliquary_capture_events", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(payload.contains("plain reply"));
+    assert_eq!(payload.matches("[inline data omitted]").count(), 3);
+    assert!(!payload.to_ascii_lowercase().contains("base64"));
+    assert!(save(
+        &[Message::user("new"), Message::assistant("reply")],
+        &source
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("duplicate memory turn"));
+    source.scope = "different".into();
+    assert!(save(&rows, &source)
+        .unwrap_err()
+        .to_string()
+        .contains("capture binding changed"));
+}
+
 #[tokio::test]
 async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_routes() {
     let dir = tempfile::tempdir().unwrap();
@@ -51,6 +121,7 @@ async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_rout
         )
         .unwrap();
     let payload: Value = serde_json::from_str(&original).unwrap();
+    assert!(original.contains("Queued only."));
     for (field, wrong, diagnostic) in [
         ("profile", "different-profile", "different profile"),
         ("scope", "gateway:unbound", "original owners"),
@@ -78,7 +149,8 @@ async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_rout
         let _writer = profile.writer.lock().unwrap();
         let owner = profile.admit(&Caller::Local).unwrap().rel;
         db.execute(
-            "UPDATE reliquary_capture_events SET import_id = 'fixture-staged' WHERE event = ?1",
+            "UPDATE reliquary_capture_events SET started = 1, import_id = 'fixture-staged'
+             WHERE event = ?1",
             [&memory.turn],
         )
         .unwrap();
@@ -90,6 +162,12 @@ async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_rout
         assert!(capture::fenced(&tx, [owner]).unwrap());
         tx.rollback().unwrap();
         assert!(capture::can_retry(&profile, owner, "fixture-staged").unwrap());
+        db.execute(
+            "UPDATE reliquary_capture_events SET started = 0 WHERE event = ?1",
+            [&memory.turn],
+        )
+        .unwrap();
+        assert!(!capture::can_retry(&profile, owner, "fixture-staged").unwrap());
         assert!(sessions.delete_session("offline-session").unwrap());
         assert!(capture::fenced(&db, [owner]).unwrap());
         assert!(super::super::archive_tree(home)
@@ -101,6 +179,14 @@ async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_rout
     }
     capture::drain(&profile).unwrap();
     assert_eq!(queued(), (false, true, true));
+    let payload: String = db
+        .query_row(
+            "SELECT payload FROM reliquary_capture_events WHERE event = ?1",
+            [&memory.turn],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(payload.is_empty(), "deleted turn retained a local copy");
     let removal_done = db
         .query_row(
             "SELECT complete FROM reliquary_capture_events WHERE is_removal = 1",
@@ -110,6 +196,196 @@ async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_rout
         .unwrap();
     assert!(removal_done);
     assert!(!sessions.delete_session("offline-session").unwrap());
+}
+
+#[tokio::test]
+async fn native_reliquary_paused_removal_waits_for_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    let profile = Profile::load_with_runtime(home, true, Some(runtime()))
+        .unwrap()
+        .unwrap();
+    let owner = profile.admit(&Caller::Local).unwrap();
+    let agent = AgentLoop::new(
+        AgentConfig {
+            hermes_home: Some(home.to_string_lossy().into_owned()),
+            session_id: Some("paused".into()),
+            model: "fixture".into(),
+            skip_context_files: true,
+            ..Default::default()
+        },
+        Arc::new(ToolRegistry::new()),
+        Arc::new(ScriptedChat::default()),
+    )
+    .with_native_reliquary_caller(Caller::Local);
+    let output = agent
+        .run(vec![Message::user("A staged turn.")], None)
+        .await
+        .unwrap();
+    super::super::control(home, "pause", None).unwrap();
+    let sessions = SessionPersistence::new(home);
+    sessions
+        .persist_agent_result("paused", &output, None, Some("cli"))
+        .unwrap();
+    capture::drain(&profile).unwrap();
+    let db = capture::connection(home).unwrap();
+    let import: String = db
+        .query_row(
+            "SELECT import_id FROM reliquary_capture_events WHERE is_removal = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let state = || {
+        owner
+            .instance
+            .native_import_status(owner.rel, &import)
+            .unwrap()
+            .unwrap()
+            .state
+    };
+    let staged = state();
+    // A capture worker can hold a write reservation whilst deletion starts.
+    // A deferred read cannot upgrade its lock in that case.
+    let writer =
+        rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+    let (done, wait) = std::sync::mpsc::channel();
+    let deletion = std::thread::spawn(move || {
+        let result = sessions.delete_session("paused");
+        done.send(()).unwrap();
+        result
+    });
+    let _ = wait.recv_timeout(std::time::Duration::from_millis(200));
+    writer.commit().unwrap();
+    assert!(deletion.join().unwrap().unwrap());
+    capture::drain(&profile).unwrap();
+    assert!(capture::fenced(&db, [owner.rel]).unwrap());
+    assert_eq!(state(), staged, "removal bypassed the processing pause");
+    // Core can hold the open import for an exact operator retry. The fence must
+    // prevent reads without trapping that import ahead of the withdrawal.
+    assert!(capture::can_retry(&profile, owner.rel, &import).unwrap());
+    assert!(!capture::can_retry(&profile, owner.rel, "another-import").unwrap());
+    let mut target = reliquary_memory::ImportRetryTarget {
+        import_id: import.clone(),
+        episode_id: reliquary_memory::EpisodeId([0; 32]),
+        work_revision: 0,
+    };
+    super::super::commands::check_retry_source(&profile, &owner, &target).unwrap();
+    // Source availability alone does not authorise a stale episode or revision.
+    let stale = serde_json::to_string(&target).unwrap();
+    let error = super::super::control(home, "retry", Some(&stale)).unwrap_err();
+    assert!(error.to_string().contains("revision is stale"), "{error}");
+    assert_eq!(state(), staged);
+    target.import_id = "another-import".into();
+    let error = super::super::commands::check_retry_source(&profile, &owner, &target).unwrap_err();
+    assert_eq!(
+        error.kind(),
+        reliquary_memory::ProductErrorKind::Unavailable
+    );
+    assert!(super::super::archive_tree(home).is_err());
+    super::super::control(home, "resume", None).unwrap();
+    capture::drain(&profile).unwrap();
+    assert!(!capture::fenced(&db, [owner.rel]).unwrap());
+    assert!(!capture::can_retry(&profile, owner.rel, &import).unwrap());
+}
+
+#[tokio::test]
+async fn native_reliquary_copied_turns_extend_one_source_and_resume_after_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    let mut profile = Profile::load_with_runtime(home, true, Some(runtime()))
+        .unwrap()
+        .unwrap();
+    let config = AgentConfig {
+        hermes_home: Some(home.to_string_lossy().into_owned()),
+        session_id: Some("continued".into()),
+        model: "fixture".into(),
+        skip_context_files: true,
+        ..Default::default()
+    };
+    let agent = AgentLoop::new(
+        config,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(ScriptedChat::default()),
+    )
+    .with_native_reliquary_caller(Caller::Local);
+    let sessions = SessionPersistence::new(home);
+    let db = capture::connection(home).unwrap();
+    let mut history = Vec::new();
+    let mut previous = None;
+    let mut first_branch = None;
+    for question in ["Remember the first turn.", "Extend that memory."] {
+        history.push(Message::user(question));
+        let result = agent.run(history, None).await.unwrap();
+        let event = result.native_memory.as_ref().unwrap();
+        sessions
+            .persist_agent_result("continued", &result, None, Some("cli"))
+            .unwrap();
+        capture::drain(&profile).unwrap();
+        let receipt = || {
+            db.query_row(
+                "SELECT source, head, import_id FROM reliquary_capture_events
+             JOIN reliquary_capture_sources USING (source) WHERE event = ?1 AND complete = 1",
+                [&event.turn],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        let (source, head, import) = receipt();
+        let branches = super::super::archive_tree(home).unwrap();
+        assert_eq!(branches["items"].as_array().unwrap().len(), 1);
+        if let Some((prior, digest)) = previous {
+            assert_eq!(source, prior);
+            assert_ne!(head, digest);
+            assert_ne!(first_branch.as_ref(), Some(&branches["items"][0]));
+        } else {
+            first_branch = Some(branches["items"][0].clone());
+        }
+        let closed = Arc::downgrade(&profile);
+        drop(profile);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while closed.strong_count() != 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("capture worker released the archive");
+        // Core committed the import, but the process exited before the host marked it complete.
+        db.execute(
+            "UPDATE reliquary_capture_events SET complete = 0 WHERE event = ?1",
+            [&event.turn],
+        )
+        .unwrap();
+        profile = Profile::load_with_runtime(home, true, Some(runtime()))
+            .unwrap()
+            .unwrap();
+        capture::drain(&profile).unwrap();
+        assert_eq!(receipt(), (source.clone(), head.clone(), import));
+        assert_eq!(super::super::archive_tree(home).unwrap(), branches);
+        previous = Some((source, head));
+        history = result.messages;
+    }
+    let owners = profile.admit(&Caller::Local).unwrap();
+    let empty = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(!capture::fenced(&empty, [owners.rel]).unwrap());
+    assert!(sessions
+        .rewind_active_user_turns_matching_gateway("continued", 2, Some("Extend that memory."), 1)
+        .unwrap()
+        .is_some());
+    capture::drain(&profile).unwrap();
+    // A rewind gets its own receipt. The original branch and its leaf must survive.
+    let restored = super::super::archive_tree(home).unwrap();
+    assert_eq!(restored["items"], json!([first_branch.unwrap()]));
+    assert!(!capture::fenced(&db, [owners.rel]).unwrap());
 }
 
 #[tokio::test]
@@ -261,21 +537,33 @@ async fn native_reliquary_saves_and_withdraws_copied_turns() {
         .unwrap_err()
         .to_string()
         .contains("test outbox failure"));
-    let capture_terminal: bool = db
+    let preserved: bool = db
         .query_row(
-            "SELECT terminal FROM reliquary_capture_events WHERE event = ?1",
+            "SELECT terminal = 0 AND payload <> '' FROM reliquary_capture_events WHERE event = ?1",
             [&event.turn],
             |row| row.get(0),
         )
         .unwrap();
     assert!(
-        !capture_terminal,
+        preserved,
         "a failed withdrawal must roll back the outbox edit"
     );
     db.execute_batch("DROP TRIGGER deny_reliquary_removal;")
         .unwrap();
-    let undo = rewind().unwrap();
-    assert!(undo.is_some());
+    let registration = home.join("reliquary.json");
+    let saved_registration = std::fs::read(&registration).unwrap();
+    std::fs::remove_file(&registration).unwrap();
+    assert!(capture::owns_gateway_session(home, "disposable-session").unwrap());
+    assert!(!capture::owns_gateway_session(home, "other-session").unwrap());
+    std::fs::write(&registration, saved_registration).unwrap();
+    let disabled = home.join(".memory_disabled");
+    std::fs::write(&disabled, []).unwrap();
+    {
+        let _writer = profile.writer.lock().unwrap();
+        assert!(rewind().unwrap().is_some());
+        assert!(capture::fenced(&db, [owners.rel]).unwrap());
+    }
+    std::fs::remove_file(&disabled).unwrap();
     capture::drain(&profile).unwrap();
     let (removed, applied): (bool, bool) = db
         .query_row(
@@ -287,6 +575,14 @@ async fn native_reliquary_saves_and_withdraws_copied_turns() {
         )
         .unwrap();
     assert!(removed && applied);
+    let retained: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM reliquary_capture_events WHERE terminal = 1 AND payload <> ''",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained, 0, "rewound turns retained local copies");
 }
 
 #[tokio::test]

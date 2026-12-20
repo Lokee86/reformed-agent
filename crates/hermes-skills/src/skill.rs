@@ -544,4 +544,75 @@ mod tests {
         // Deleting a non-existent skill should still succeed (idempotent).
         assert!(result.is_ok());
     }
+
+    #[tokio::test]
+    async fn test_self_improve_without_corrections_and_missing_update() {
+        let dir = tempdir().unwrap();
+        let mgr = make_manager(dir.path());
+        mgr.create_skill("imp", "# Imp\n1. Step one\n2. Step two", None)
+            .await
+            .unwrap();
+        let improved = mgr
+            .self_improve("imp", "Keep it concise", &[])
+            .await
+            .unwrap();
+        assert!(improved.content.contains("Keep it concise"));
+        assert!(!improved.content.contains("## Corrections"));
+
+        assert!(mgr
+            .update_skill("missing-skill", "# X\n1. A")
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn test_sync_with_hub_skips_unmatched_frontmatter_and_save_errors() {
+        let dir = tempdir().unwrap();
+        let mismatched = dir.path().join("folder-name");
+        std::fs::create_dir_all(&mismatched).unwrap();
+        std::fs::write(
+            mismatched.join("SKILL.md"),
+            "---\nname: other-declared-name\n---\n# Body\n",
+        )
+        .unwrap();
+
+        let store = Arc::new(FileSkillStore::new(dir.path().to_path_buf()));
+        let hub = SkillsHubClient::with_base_url("http://127.0.0.1:9", "fixture-key");
+        let mgr = SkillManager::with_hub(store, hub);
+        assert_eq!(mgr.sync_with_hub().await.unwrap(), 0);
+
+        let blocker = dir.path().join("blocked-save");
+        std::fs::write(&blocker, "not-a-directory").unwrap();
+        let create_err = mgr
+            .create_skill("blocked-save", "# Blocked\n1. Step one\n2. Step two", None)
+            .await;
+        assert!(create_err.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_update_skill_propagates_store_save_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let mgr = make_manager(dir.path());
+        mgr.create_skill("ro-skill", "# Original\n1. Step one\n2. Step two", None)
+            .await
+            .unwrap();
+        let skill_file = dir.path().join("ro-skill").join("SKILL.md");
+        std::fs::set_permissions(&skill_file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let skill_dir = dir.path().join("ro-skill");
+        std::fs::set_permissions(&skill_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = skill_dir.join(".write-probe");
+        let write_blocked = std::fs::write(&probe, b"").is_err();
+        let _ = std::fs::remove_file(&probe);
+
+        let res = mgr.update_skill("ro-skill", "# Updated\n1. New step").await;
+
+        std::fs::set_permissions(&skill_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&skill_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        if write_blocked {
+            assert!(res.is_err());
+        }
+    }
 }

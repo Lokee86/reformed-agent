@@ -172,4 +172,14 @@ async fn skills_cli_reports_no_output_for_a_quiet_success() {
         .await
         .expect("run the quiet listing fixture");
     assert_eq!(output, "No output.");
+
+    let no_extra = SkillsSlashInvocation {
+        action: Some("--exact".into()),
+        name: Some("nonexistent_skills_cli_extra_none_filter".into()),
+        extra: None,
+    };
+    let output = run_skills_subcommand_via_cli(&no_extra)
+        .await
+        .expect("run the invocation without extra arguments");
+    assert!(output.contains("0 passed; 0 failed"), "{output}");
 }

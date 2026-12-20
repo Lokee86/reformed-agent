@@ -46,9 +46,8 @@ fn bundle_discovery_filters_invalid_entries_and_sorts_normalized_slugs() {
     }
 
     let bundles = list_skill_bundles(root.path());
-    let [alpha, zulu] = bundles.as_slice() else {
-        panic!("expected two bundles, got {bundles:?}");
-    };
+    assert_eq!(bundles.len(), 2, "expected two bundles, got {bundles:?}");
+    let (alpha, zulu) = (&bundles[0], &bundles[1]);
     assert_eq!(alpha.slug, "alpha-pack");
     assert_eq!(alpha.description, "Starter tools");
     assert_eq!(alpha.skills, ["inspect"]);
@@ -73,9 +72,8 @@ fn bundle_discovery_falls_back_when_the_file_stem_is_not_utf8() {
     .unwrap();
 
     let bundles = list_skill_bundles(root.path());
-    let [bundle] = bundles.as_slice() else {
-        panic!("expected one bundle, got {bundles:?}");
-    };
+    assert_eq!(bundles.len(), 1, "expected one bundle, got {bundles:?}");
+    let bundle = &bundles[0];
     assert_eq!(bundle.slug, "bundle");
     assert_eq!(bundle.skills, ["inspect"]);
 }
@@ -114,6 +112,21 @@ fn mcp_status_reports_parallel_yaml_server_and_keepalive() {
         "{status}"
     );
     assert!(status.ends_with("Drift: config_only=[metrics] json_only=[]"));
+
+    let entry_clone: hermes_config::McpServerEntry =
+        serde_yaml::from_str("name: metrics\ncommand: metrics-client\nargs: []\nenv: {}\n")
+            .unwrap();
+    let json_entry: crate::mcp_config::McpServerEntry =
+        serde_json::from_str(r#"{"name":"metrics","command":"metrics-client"}"#).unwrap();
+    let json_cfg = crate::mcp_config::McpConfig {
+        servers: vec![json_entry],
+    };
+    let synced = render_mcp_runtime_status(
+        &[entry_clone],
+        Some(&json_cfg),
+        &root.path().join("mcp_servers.json"),
+    );
+    assert!(!synced.contains("Drift:"), "{synced}");
 }
 
 #[test]
@@ -375,7 +388,14 @@ async fn blueprint_slash_commands_preview_and_schedule_a_local_job() {
     for (command, args, expected) in cases {
         let result = handle_slash_command(&mut app, command, args).await.unwrap();
         assert!(matches!(result, CommandResult::Handled));
-        let output = app.ui_messages.last().unwrap().message.content.as_deref().unwrap();
+        let output = app
+            .ui_messages
+            .last()
+            .unwrap()
+            .message
+            .content
+            .as_deref()
+            .unwrap();
         assert!(output.contains(expected), "{output}");
     }
 
@@ -384,13 +404,23 @@ async fn blueprint_slash_commands_preview_and_schedule_a_local_job() {
     let job = &jobs[0];
     assert_eq!(job.name.as_deref(), Some("Weekly review"));
     assert_eq!(job.schedule, "45 13 * * 5");
-    assert!(matches!(job.deliver.as_ref().unwrap().target, DeliverTarget::Local));
+    assert!(matches!(
+        job.deliver.as_ref().unwrap().target,
+        DeliverTarget::Local
+    ));
 }
 
 async fn assert_slash_status(app: &mut App, command: &str, args: &[&str], expected: &str) {
     let result = handle_slash_command(app, command, args).await.unwrap();
     assert!(matches!(result, CommandResult::Handled));
-    let output = app.ui_messages.last().unwrap().message.content.as_deref().unwrap();
+    let output = app
+        .ui_messages
+        .last()
+        .unwrap()
+        .message
+        .content
+        .as_deref()
+        .unwrap();
     assert!(output.contains(expected), "{command}: {output}");
 }
 
@@ -409,7 +439,13 @@ async fn slash_status_commands_read_local_bundles_and_mcp() {
 
     assert_slash_status(&mut app, "/bundles", &[], "No skill bundles installed.").await;
     assert_slash_status(&mut app, "/mcp", &[], "mcp_servers.json: missing").await;
-    assert_slash_status(&mut app, "/memory", &["setup"], "Slash `/memory` is read-only").await;
+    assert_slash_status(
+        &mut app,
+        "/memory",
+        &["setup"],
+        "Slash `/memory` is read-only",
+    )
+    .await;
     assert_slash_status(&mut app, "/memory", &["unknown"], "Usage: /memory").await;
 
     let bundles = app.state_root.join("skill-bundles");
@@ -617,4 +653,113 @@ fn suggestion_store_error_keeps_its_context() {
             AgentError::Config(message) if message == expected
         ));
     });
+}
+
+#[tokio::test]
+async fn disk_cleanup_reload_blueprint_suggestions_and_agents_edges() {
+    use clap::Parser;
+
+    let removed_report = crate::app::AgentToolSnapshotRefresh {
+        before_count: 2,
+        after_count: 1,
+        added: vec![],
+        removed: vec!["old_tool".to_string()],
+        rebuild_error: None,
+    };
+    assert!(format_mcp_reload_summary(&removed_report).contains("Removed: old_tool"));
+    let unchanged_report = crate::app::AgentToolSnapshotRefresh {
+        before_count: 1,
+        after_count: 1,
+        added: vec![],
+        removed: vec![],
+        rebuild_error: None,
+    };
+    assert!(format_mcp_reload_summary(&unchanged_report).contains("No tool changes detected."));
+
+    let dir = tempdir().unwrap();
+    let mcp_path = dir.path().join("mcp_servers.json");
+    let yaml_only = vec![hermes_config::McpServerEntry {
+        name: "only-yaml".to_string(),
+        ..Default::default()
+    }];
+    assert!(render_mcp_runtime_status(&yaml_only, None, &mcp_path).contains("Drift:"));
+
+    let cfg = dir.path().join("config");
+    fs::create_dir_all(&cfg).unwrap();
+    let cli = crate::cli::Cli::try_parse_from([
+        "hermes",
+        "-C",
+        &cfg.display().to_string(),
+        "--ignore-user-config",
+        "--ignore-rules",
+    ])
+    .unwrap();
+    let mut app = App::new(cli).await.unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(tx.into()));
+
+    let _ = handle_disk_cleanup_command(&mut app, &["status"]).unwrap();
+    let _ = handle_suggestions_command(&mut app, &["unknown"])
+        .await
+        .unwrap();
+    let _ = handle_agents_command(&mut app, &["unknown"]).unwrap();
+
+    // Reload MCP unchanged + forced rebuild errors + corrupt config.yaml.
+    let _ = handle_reload_command(&mut app, "/reload-mcp").unwrap();
+    let model = app.current_model.clone();
+    app.force_model_rebuild_failure_for_test(&model);
+    assert!(handle_reload_command(&mut app, "/reload-mcp").is_err());
+    app.force_model_rebuild_failure_for_test(&model);
+    assert!(handle_reload_command(&mut app, "/reload").is_err());
+    {
+        let _lock = crate::test_env_lock::lock_async().await;
+        let prev_ignore = std::env::var_os("HERMES_IGNORE_USER_CONFIG");
+        std::env::remove_var("HERMES_IGNORE_USER_CONFIG");
+        fs::write(
+            app.state_root.join("config.yaml"),
+            "terminal:\n  backend: unknown_backend\n",
+        )
+        .unwrap();
+        let _ = handle_reload_command(&mut app, "/reload").unwrap();
+        crate::test_env_lock::restore_var("HERMES_IGNORE_USER_CONFIG", prev_ignore);
+    }
+
+    // Blueprint unsupported deliver target + filled spec with skills.
+    let bad_spec = hermes_cron::BlueprintJobSpec {
+        key: "k".to_string(),
+        title: "T".to_string(),
+        schedule: "0 9 * * 1".to_string(),
+        prompt: "p".to_string(),
+        deliver: "unsupported:room".to_string(),
+        skills: vec![],
+    };
+    schedule_filled_blueprint(&mut app, bad_spec).await.unwrap();
+    let skilled_spec = hermes_cron::BlueprintJobSpec {
+        key: "k2".to_string(),
+        title: "T2".to_string(),
+        schedule: "0 9 * * 1".to_string(),
+        prompt: "p".to_string(),
+        deliver: "local".to_string(),
+        skills: vec!["rust".to_string()],
+    };
+    schedule_filled_blueprint(&mut app, skilled_spec)
+        .await
+        .unwrap();
+
+    // /agents status with non-empty background_jobs.
+    let _lock = crate::test_env_lock::lock_async().await;
+    let prev_home = std::env::var_os("HERMES_HOME");
+    std::env::set_var("HERMES_HOME", dir.path());
+    let jobs_dir = dir.path().join("background_jobs");
+    fs::create_dir_all(&jobs_dir).unwrap();
+    fs::write(
+        jobs_dir.join("job1.json"),
+        r#"{"id":"job1","status":"queued","task":"demo"}"#,
+    )
+    .unwrap();
+    let _ = handle_agents_command(&mut app, &["status"]).unwrap();
+    crate::test_env_lock::restore_var("HERMES_HOME", prev_home);
+
+    let no_drift = render_mcp_runtime_status(&[], None, std::path::Path::new("mcp_servers.json"));
+    assert!(!no_drift.contains("Drift:"));
 }

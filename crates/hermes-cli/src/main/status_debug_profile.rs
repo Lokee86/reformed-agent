@@ -147,11 +147,8 @@ fn prune_old_debug_reports(path: &Path, expire_days: u32) -> Result<usize, Agent
     let mut removed = 0usize;
     for entry in std::fs::read_dir(path)
         .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?
+        .flatten()
     {
-        let entry = match entry {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
         let p = entry.path();
         if !p.is_file() {
             continue;
@@ -332,13 +329,13 @@ fn capture_debug_log_snapshot(
     let mut full_raw = raw.clone();
     if truncated && full_raw.len() > max_bytes {
         let cut = full_raw.len() - max_bytes;
-        let on_boundary = cut > 0 && full_raw[cut - 1] == b'\n';
-        full_raw = full_raw[cut..].to_vec();
-        if !on_boundary {
-            if let Some(idx) = full_raw.iter().position(|b| *b == b'\n') {
-                full_raw = full_raw[idx + 1..].to_vec();
-            }
-        }
+        let on_boundary = full_raw[cut - 1] == b'\n';
+        let slice = &full_raw[cut..];
+        let skip = (!on_boundary)
+            .then(|| slice.iter().position(|b| *b == b'\n'))
+            .flatten()
+            .map_or(0, |idx| idx + 1);
+        full_raw = slice[skip..].to_vec();
     }
 
     let text = String::from_utf8_lossy(&raw);
@@ -380,22 +377,14 @@ fn collect_debug_report(cli: &Cli, lines: u32) -> Result<String, AgentError> {
     report.push_str(&format!("- state_root: {}\n", root.display()));
     report.push_str(&format!("- config_path: {}\n", cfg_path.display()));
     report.push_str(&format!("- log_path: {}\n", log_file.display()));
+    #[cfg(target_os = "macos")]
     if let Some(svc) = gateway_service_status()? {
         report.push_str(&format!(
             "- gateway_service: {}\n",
             svc.replace('\n', " | ")
         ));
     }
-    let pid_path = gateway_pid_path_for_cli(cli);
-    if let Some(pid) = read_gateway_pid(&pid_path) {
-        report.push_str(&format!(
-            "- gateway_pid: {} (alive={})\n",
-            pid,
-            gateway_pid_is_alive(pid)
-        ));
-    } else {
-        report.push_str("- gateway_pid: none\n");
-    }
+    append_gateway_pid_debug(&mut report, cli);
     if let Ok(cfg) = load_config(cli.config_dir.as_deref()) {
         report.push_str("\n## Config Summary\n");
         report.push_str(&format!(
@@ -446,8 +435,7 @@ async fn run_dashboard(
     }
 
     let cfg_path = hermes_state_root(&cli).join("config.yaml");
-    let mut disk =
-        load_user_config_file(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
     let api = disk
         .platforms
         .entry("api_server".to_string())
@@ -460,7 +448,7 @@ async fn run_dashboard(
     api.extra
         .insert("port".to_string(), serde_json::Value::Number(port.into()));
     validate_config(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-    save_config_yaml(&cfg_path, &disk).map_err(|e| AgentError::Config(e.to_string()))?;
+    edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
 
     let display_host = if host_trimmed == "0.0.0.0" {
         "127.0.0.1"
@@ -476,12 +464,11 @@ async fn run_dashboard(
 
     if !no_open {
         let url_for_open = url.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-            if let Err(e) = try_open_url(&url_for_open) {
-                eprintln!("Dashboard auto-open failed: {}", e);
-            }
-        });
+        tokio::spawn(open_dashboard_url_after_delay(
+            url_for_open,
+            std::time::Duration::from_millis(1200),
+            try_open_url,
+        ));
     }
 
     run_gateway(
@@ -498,6 +485,17 @@ async fn run_dashboard(
         false,
     )
     .await
+}
+
+async fn open_dashboard_url_after_delay(
+    url: String,
+    delay: std::time::Duration,
+    opener: impl FnOnce(&str) -> Result<(), AgentError>,
+) {
+    tokio::time::sleep(delay).await;
+    if let Err(e) = opener(&url) {
+        eprintln!("Dashboard auto-open failed: {}", e);
+    }
 }
 
 fn debug_paste_upload_request() -> reqwest::RequestBuilder {
@@ -596,8 +594,14 @@ async fn run_debug(
     match action.as_deref().unwrap_or("share") {
         "share" => {
             let report = collect_debug_report(&cli, lines)?;
-            share_debug_report(&reports_dir, report, expire, local, debug_paste_upload_request)
-                .await?;
+            share_debug_report(
+                &reports_dir,
+                report,
+                expire,
+                local,
+                debug_paste_upload_request,
+            )
+            .await?;
         }
         "delete" => {
             let target = url.ok_or_else(|| {
@@ -653,6 +657,14 @@ async fn run_debug(
     Ok(())
 }
 
+fn report_tail_wait_status(status: std::io::Result<std::process::ExitStatus>) {
+    match status {
+        Ok(s) if !s.success() => eprintln!("tail exited with status: {s}"),
+        Err(e) => eprintln!("Error waiting for tail: {e}"),
+        Ok(_) => {}
+    }
+}
+
 async fn run_logs(cli: Cli, lines: u32, follow: bool) -> Result<(), AgentError> {
     let config_dir = cli
         .config_dir
@@ -676,17 +688,7 @@ async fn run_logs(cli: Cli, lines: u32, follow: bool) -> Result<(), AgentError> 
             .map_err(|e| AgentError::Io(format!("Failed to tail log file: {}", e)))?;
 
         tokio::select! {
-            status = child.wait() => {
-                match status {
-                    Ok(s) if !s.success() => {
-                        eprintln!("tail exited with status: {}", s);
-                    }
-                    Err(e) => {
-                        eprintln!("Error waiting for tail: {}", e);
-                    }
-                    _ => {}
-                }
-            }
+            status = child.wait() => report_tail_wait_status(status),
             _ = tokio::signal::ctrl_c() => {
                 child.kill().await.ok();
                 println!("\nStopped tailing logs.");
@@ -1131,7 +1133,7 @@ where
     Ok(Some(display_path))
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, test, any(coverage, feature = "coverage-gen")))]
 async fn delete_profile_locked_with<F, Fut, G>(
     profiles_dir: &Path,
     requested: &str,
@@ -1168,7 +1170,7 @@ async fn confirm_profile_delete(prompt: String, yes: bool) -> Result<bool, Agent
     }
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, test, any(coverage, feature = "coverage-gen")))]
 async fn delete_profile_file_with<F, Fut>(
     profiles_dir: &Path,
     requested: &str,
@@ -1182,7 +1184,7 @@ where
     delete_profile_locked_with(profiles_dir, requested, resolved, confirm, |_| Ok(())).await
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, test, any(coverage, feature = "coverage-gen")))]
 async fn delete_profile_file(
     profiles_dir: &Path,
     requested: &str,
@@ -1231,7 +1233,10 @@ fn read_active_profile_in_dir(dir: &std::os::fd::OwnedFd) -> Option<String> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let fd = openat(dir, ".active_profile", flags, Mode::empty()).ok()?;
     let mut raw = String::new();
-    std::fs::File::from(fd).take(4096).read_to_string(&mut raw).ok()?;
+    std::fs::File::from(fd)
+        .take(4096)
+        .read_to_string(&mut raw)
+        .ok()?;
     Some(raw.trim().to_string()).filter(|s| !s.is_empty())
 }
 
@@ -1279,7 +1284,12 @@ async fn resolve_delete_profile_under_lock(
         Ok(fd) => fd,
         Err(err) => {
             validate_delete_profile_component(requested)?;
-            return Err(profiles_dir_open_error(profiles_dir, requested, requested, err));
+            return Err(profiles_dir_open_error(
+                profiles_dir,
+                requested,
+                requested,
+                err,
+            ));
         }
     };
     let lock = acquire_dir_lock(dir).await?;
@@ -1472,11 +1482,11 @@ async fn run_profile(
             println!("Current profile:");
             println!("  Active:      {}", active);
             if let Some(label) = profile_alias_label(&aliases, &active) {
-                if let Some(alias) = label.strip_prefix("alias: ") {
-                    println!("  Alias:       {alias}");
-                } else if let Some(alias) = label.strip_prefix("aliases: ") {
-                    println!("  Aliases:     {alias}");
-                }
+                let (key, value) = label
+                    .strip_prefix("alias: ")
+                    .map(|v| ("Alias:      ", v))
+                    .unwrap_or_else(|| ("Aliases:    ", label.trim_start_matches("aliases: ")));
+                println!("  {key} {value}");
             }
             println!(
                 "  Model:       {}",
@@ -1654,7 +1664,9 @@ async fn run_profile(
         }
         "use" | "switch" => {
             let requested = name.ok_or_else(|| {
-                AgentError::Config("Missing profile name. Usage: reformed profile use <name>".into())
+                AgentError::Config(
+                    "Missing profile name. Usage: reformed profile use <name>".into(),
+                )
             })?;
             let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
             aliases = load_profile_aliases(&aliases_path)?;
@@ -1666,7 +1678,7 @@ async fn run_profile(
                 ))
             })?;
             let value = load_profile_yaml(&path)?;
-            let mut disk = load_user_config_file(&config_dir.join("config.yaml"))
+            let (mut disk, edit) = hermes_config::UserConfigEdit::open(&config_dir.join("config.yaml"))
                 .map_err(|e| AgentError::Config(e.to_string()))?;
             if let Some(map) = value.as_mapping() {
                 if let Some(v) = map
@@ -1688,7 +1700,7 @@ async fn run_profile(
                     disk.max_turns = v.min(u32::MAX as u64) as u32;
                 }
             }
-            save_config_yaml(&config_dir.join("config.yaml"), &disk)
+            edit.save(&disk)
                 .map_err(|e| AgentError::Config(e.to_string()))?;
             write_active_profile_name(&profiles_dir, &resolved)?;
             println!(
@@ -1741,10 +1753,14 @@ async fn run_profile(
         }
         "rename" => {
             let old_requested = name.ok_or_else(|| {
-                AgentError::Config("profile rename usage: reformed profile rename <old> <new>".into())
+                AgentError::Config(
+                    "profile rename usage: reformed profile rename <old> <new>".into(),
+                )
             })?;
             let new_name = secondary.ok_or_else(|| {
-                AgentError::Config("profile rename usage: reformed profile rename <old> <new>".into())
+                AgentError::Config(
+                    "profile rename usage: reformed profile rename <old> <new>".into(),
+                )
             })?;
             let new_name = validate_profile_name(&new_name)?;
             let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
@@ -1848,9 +1864,7 @@ async fn run_profile(
             aliases = load_profile_aliases(&aliases_path)?;
             let target_path = profiles_dir.join(format!("{}.yaml", target_name));
             if target_path.exists() {
-                let metadata = tokio::fs::metadata(&target_path).await.map_err(|e| {
-                    AgentError::Io(format!("stat {}: {}", target_path.display(), e))
-                })?;
+                let metadata = tokio::fs::metadata(&target_path).await?;
                 if metadata.is_dir() {
                     return Err(AgentError::Config(format!(
                         "Refusing to import profile: target path is a directory ({})",
@@ -1901,6 +1915,6 @@ async fn run_profile(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "status_debug_profile_coverage_gen.rs"]
 mod coverage_gen_main_status_debug_profile;

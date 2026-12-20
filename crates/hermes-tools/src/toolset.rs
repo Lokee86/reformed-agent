@@ -1075,4 +1075,20 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn deregister_get_toolset_and_noop_handler_work() {
+        let mut manager = ToolsetManager::new(empty_registry());
+        manager.register(Toolset::new("custom", vec!["a".into()]));
+        assert!(manager.get_toolset("custom").is_some());
+        manager.deregister("custom");
+        assert!(manager.get_toolset("custom").is_none());
+
+        let schema = tool_schema("noop", "noop", JsonSchema::new("object"));
+        let handler = NoopHandler {
+            schema: schema.clone(),
+        };
+        assert_eq!(handler.schema().name, schema.name);
+        assert_eq!(handler.execute(serde_json::json!({})).await.unwrap(), "ok");
+    }
 }

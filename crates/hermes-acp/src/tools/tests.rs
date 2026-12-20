@@ -348,4 +348,35 @@ mod tests {
             "failed"
         );
     }
+
+    #[test]
+    fn tool_formatters_handle_empty_batches_plain_skills_and_missing_browser_images() {
+        assert_eq!(
+            tool_title("delegate_task", Some(&json!({"tasks": [], "goal": "ship"}))),
+            "delegate: ship"
+        );
+
+        let plain_skill = format_tool_result(
+            "skill_view",
+            Some(r#"{"name":"s","content":"plain text without headings"}"#),
+        )
+        .expect("plain skill result");
+        assert!(!plain_skill.contains("**Sections**"));
+        let empty_skill =
+            format_tool_result("skill_view", Some(r#"{"name":"s"}"#)).expect("empty skill result");
+        assert!(!empty_skill.contains("**Content:**"));
+
+        let fallback_browser =
+            format_tool_result("browser_get_images", Some(r#"{"title":"Gallery"}"#))
+                .expect("browser fallback");
+        assert_eq!(fallback_browser, "Gallery");
+
+        let delegate_empty_trace = format_tool_result(
+            "delegate_task",
+            Some(r#"{"results":[{"status":"completed","summary":"done","tool_trace":[{}]}]}"#),
+        )
+        .expect("delegate result");
+        assert!(delegate_empty_trace.contains("done"));
+        assert!(!delegate_empty_trace.contains("Tools:"));
+    }
 }

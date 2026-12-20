@@ -279,7 +279,20 @@ fn test_container_backends_bypass_host_guards() {
 
 #[test]
 fn test_yolo_only_bypasses_recoverable_confirmations() {
+    use hermes_core::authority::{
+        ApprovalPolicy, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+        PrincipalId, PrincipalKind, ProfileId,
+    };
+
     let manager = ApprovalManager::new();
+    let yolo_manager = ApprovalManager::new().with_authority(ExecutionAuthority::new(
+        ExecutionOrigin::Cli,
+        PrincipalId::opaque(PrincipalKind::Cli, "test"),
+        ProfileId::default_profile(),
+        ExecutionAttendance::Interactive,
+        ApprovalPolicy::Yolo,
+        NetworkPolicy::Full,
+    ));
     for command in [
         "rm -rf /tmp/x",
         "chmod -R 777 .",
@@ -288,13 +301,26 @@ fn test_yolo_only_bypasses_recoverable_confirmations() {
     ] {
         assert_eq!(
             manager.check_approval_with_context(command, "local", false, false),
-            ApprovalDecision::RequiresConfirmation,
-            "precondition should require confirmation for {command:?}"
+            if command.starts_with("git push") {
+                ApprovalDecision::Denied
+            } else {
+                ApprovalDecision::RequiresConfirmation
+            },
+            "precondition without authority for {command:?}"
         );
         assert_eq!(
             manager.check_approval_with_context(command, "local", true, false),
+            if command.starts_with("git push") {
+                ApprovalDecision::Denied
+            } else {
+                ApprovalDecision::RequiresConfirmation
+            },
+            "yolo without explicit authority must never approve {command:?}"
+        );
+        assert_eq!(
+            yolo_manager.check_approval_with_context(command, "local", true, false),
             ApprovalDecision::Approved,
-            "yolo should bypass recoverable confirmation for {command:?}"
+            "interactive yolo authority should bypass recoverable confirmation for {command:?}"
         );
     }
 
@@ -305,7 +331,7 @@ fn test_yolo_only_bypasses_recoverable_confirmations() {
         "reboot",
     ] {
         assert_eq!(
-            manager.check_approval_with_context(command, "local", true, false),
+            yolo_manager.check_approval_with_context(command, "local", true, false),
             ApprovalDecision::Denied,
             "yolo must not bypass hardline for {command:?}"
         );

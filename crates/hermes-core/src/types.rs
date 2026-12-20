@@ -351,7 +351,7 @@ pub struct AgentResult {
     pub compressed_transcripts: Vec<Vec<Message>>,
     /// Host-only binding. Provider and IPC results carry the regular transcript.
     #[serde(skip)]
-    pub native_memory: Option<NativeMemoryCapture>,
+    pub native_memory: Option<Box<NativeMemoryCapture>>,
 }
 
 // ---------------------------------------------------------------------------

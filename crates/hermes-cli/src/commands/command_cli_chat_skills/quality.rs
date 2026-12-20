@@ -16,9 +16,9 @@
 
             let mut rows: Vec<SkillQualityRow> = Vec::new();
             let weak_regex = Regex::new(r"(?i)\b(todo|fixme|placeholder|stub)\b")
-                .map_err(|e| AgentError::Config(format!("quality regex error: {}", e)))?;
+                .expect("valid static quality regex");
             let risky_regex = Regex::new(r"(?i)\b(rm\s+-rf|mkfs|dd\s+if=|eval\s*\(|exec\s*\()")
-                .map_err(|e| AgentError::Config(format!("quality regex error: {}", e)))?;
+                .expect("valid static quality regex");
 
             if let Ok(entries) = std::fs::read_dir(&skills_dir) {
                 for entry in entries.filter_map(|e| e.ok()) {

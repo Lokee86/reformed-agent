@@ -245,6 +245,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Start an independent reviewer of the work just discussed as a background job (`/review [instructions]`)",
     ),
     (
+        "/refine",
+        "Review this conversation now and save lessons to memory/skills (`/refine [focus]`)",
+    ),
+    (
         "/plan",
         "Queue planning work or inspect planner queue status (`/plan caps ...`, `/plan depth ...`)",
     ),
@@ -383,10 +387,16 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/mouse", "Toggle mouse interactions in the TUI"),
     ("/verbose", "Toggle verbose mode"),
     ("/statusbar", "Toggle status bar visibility"),
+    ("/battery", "Show the battery level in the status bar (`on|off|status`)"),
     ("/footer", "Footer visibility compatibility surface"),
     ("/indicator", "Status indicator compatibility surface"),
     ("/sb", "Alias for /statusbar"),
     ("/yolo", "Toggle auto-approve mode"),
+    (
+        "/approvals",
+        "Show or set the persistent dangerous-command approval mode (`manual|off`)",
+    ),
+    ("/autoprune", "Turn automatic pruning of old sessions on or off (`on|off|status`)"),
     (
         "/browser",
         "Manage local Chrome CDP bridge (`status|connect [ws/http-url]|disconnect`)",
@@ -441,6 +451,8 @@ const SKILLS_HUB_LOCK_VERSION: u32 = 1;
 const SENTRUX_MCP_SERVER_NAME: &str = "sentrux";
 const SENTRUX_MCP_COMMAND: &str = "sentrux";
 const SENTRUX_MCP_ARG: &str = "--mcp";
+const RELIQUARY_MCP_SERVER_NAME: &str = "reliquary";
+const RELIQUARY_MCP_COMMAND: &str = "reliquary";
 const UNREAL_MCP_SERVER_NAME: &str = "unreal-engine";
 const UNREAL_MCP_URL: &str = "http://127.0.0.1:8000/mcp";
 const SKILL_BOOTSTRAP_ALLOWED_EXECUTABLES: &[&str] = &[
@@ -738,16 +750,10 @@ fn parse_explicit_github_skill(spec: &str) -> Option<(String, Option<String>, St
         if segments.len() >= 5 && segments[2] == "tree" {
             let branch = segments[3].to_string();
             let path = segments[4..].join("/");
-            if path.is_empty() {
-                return None;
-            }
             return Some((repo, Some(branch), path));
         }
         if segments.len() > 2 {
             let path = segments[2..].join("/");
-            if path.is_empty() {
-                return None;
-            }
             return Some((repo, None, path));
         }
         return None;
@@ -757,9 +763,6 @@ fn parse_explicit_github_skill(spec: &str) -> Option<(String, Option<String>, St
     if segments.len() >= 3 {
         let repo = format!("{}/{}", segments[0], segments[1]);
         let path = segments[2..].join("/");
-        if path.is_empty() {
-            return None;
-        }
         return Some((repo, None, path));
     }
 
@@ -1236,29 +1239,21 @@ fn hash_skill_bundle(files: &[(String, Bytes)]) -> String {
     format!("sha256:{:x}", h.finalize())
 }
 
+fn skill_io_err(action: &str, path: &Path, e: impl std::fmt::Display) -> AgentError {
+    AgentError::Io(format!("{action} '{}': {e}", path.display()))
+}
+
 fn collect_skill_files_recursive(
     root: &Path,
     dir: &Path,
     out: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), AgentError> {
-    for entry in std::fs::read_dir(dir)
-        .map_err(|e| AgentError::Io(format!("Failed to read dir '{}': {}", dir.display(), e)))?
-    {
-        let entry = entry.map_err(|e| {
-            AgentError::Io(format!(
-                "Failed to read dir entry '{}': {}",
-                dir.display(),
-                e
-            ))
-        })?;
+    for entry in std::fs::read_dir(dir).map_err(|e| skill_io_err("Failed to read dir", dir, e))? {
+        let entry = entry.map_err(|e| skill_io_err("Failed to read dir entry", dir, e))?;
         let path = entry.path();
-        let file_type = entry.file_type().map_err(|e| {
-            AgentError::Io(format!(
-                "Failed to get file type for '{}': {}",
-                path.display(),
-                e
-            ))
-        })?;
+        let file_type = entry
+            .file_type()
+            .map_err(|e| skill_io_err("Failed to get file type for", &path, e))?;
         if file_type.is_dir() {
             collect_skill_files_recursive(root, &path, out)?;
             continue;
@@ -1396,7 +1391,15 @@ fn github_request(client: &reqwest::Client, url: &str, accept: &str) -> reqwest:
 }
 
 async fn github_default_branch(client: &reqwest::Client, repo: &str) -> Result<String, AgentError> {
-    let url = format!("{}/repos/{}", GITHUB_API_BASE, repo);
+    github_default_branch_with_base(client, GITHUB_API_BASE, repo).await
+}
+
+async fn github_default_branch_with_base(
+    client: &reqwest::Client,
+    api_base: &str,
+    repo: &str,
+) -> Result<String, AgentError> {
+    let url = format!("{}/repos/{}", api_base.trim_end_matches('/'), repo);
     let resp = github_request(client, &url, "application/vnd.github+json")
         .timeout(std::time::Duration::from_secs(20))
         .send()
@@ -1422,10 +1425,21 @@ async fn github_repo_tree(
     repo: &str,
     branch: &str,
 ) -> Result<Vec<GitHubTreeEntry>, AgentError> {
+    github_repo_tree_with_base(client, GITHUB_API_BASE, repo, branch).await
+}
+
+async fn github_repo_tree_with_base(
+    client: &reqwest::Client,
+    api_base: &str,
+    repo: &str,
+    branch: &str,
+) -> Result<Vec<GitHubTreeEntry>, AgentError> {
     let encoded_branch = urlencoding::encode(branch);
     let url = format!(
         "{}/repos/{}/git/trees/{}?recursive=1",
-        GITHUB_API_BASE, repo, encoded_branch
+        api_base.trim_end_matches('/'),
+        repo,
+        encoded_branch
     );
     let resp = github_request(client, &url, "application/vnd.github+json")
         .timeout(std::time::Duration::from_secs(30))
@@ -1448,6 +1462,6 @@ async fn github_repo_tree(
 
 include!("command_catalog/skill_resolution.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "command_catalog_coverage_gen.rs"]
 mod coverage_gen_commands_command_catalog;

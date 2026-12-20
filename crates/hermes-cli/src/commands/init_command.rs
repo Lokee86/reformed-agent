@@ -2,7 +2,7 @@
 //! AGENTS.md (upstream `hermes_cli/init_command.py`).
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{emit_command_output, AgentError, App, CommandResult};
 
@@ -102,11 +102,19 @@ pub(super) fn handle_init_command(
     app: &mut App,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
-    match super::diff_command::diff_cwd(std::env::var_os("TERMINAL_CWD")) {
+    handle_init_with_cwd(
+        app,
+        super::diff_command::diff_cwd(std::env::var_os("TERMINAL_CWD")),
+        args,
+    );
+    Ok(CommandResult::Handled)
+}
+
+fn handle_init_with_cwd(app: &mut App, cwd: Result<PathBuf, String>, args: &[&str]) {
+    match cwd {
         Ok(cwd) => queue_init(app, &cwd, &args.join(" ")),
         Err(err) => emit_command_output(app, err),
     }
-    Ok(CommandResult::Handled)
 }
 
 /// Queues the `/init` prompt for the project at `cwd`, or shows why not.
@@ -333,5 +341,39 @@ mod tests {
             let err = init_prompt_for(&project, "").unwrap_err();
             assert!(err.contains("control character"), "{name:?}: {err}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_as_working_directory_reports_metadata_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not-a-dir");
+        std::fs::write(&file, "x").unwrap();
+        let err = init_prompt_for(&file, "").unwrap_err();
+        assert!(err.starts_with("Cannot read "), "{err}");
+    }
+
+    #[tokio::test]
+    async fn handle_init_with_cwd_emits_cwd_error() {
+        use clap::Parser;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let cli = crate::cli::Cli::try_parse_from([
+            "hermes",
+            "-C",
+            &cfg.display().to_string(),
+            "--ignore-user-config",
+            "--ignore-rules",
+        ])
+        .unwrap();
+        let mut app = App::new(cli).await.unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(tx.into()));
+        handle_init_with_cwd(&mut app, Err("no cwd".to_string()), &[]);
+        assert!(app
+            .ui_messages
+            .iter()
+            .any(|m| m.message.content.as_deref() == Some("no cwd")));
     }
 }

@@ -16,6 +16,7 @@ const DEFAULT_CUA_DRIVER_CMD: &str = "cua-driver";
 const DEFAULT_MCP_ARG: &str = "mcp";
 const DEFAULT_MCP_TIMEOUT_SECS: u64 = 20;
 const MANIFEST_TIMEOUT_SECS: u64 = 6;
+const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone)]
 pub struct CuaDriverBackend {
@@ -71,21 +72,15 @@ impl CuaDriverBackend {
                 ))
             })?;
 
-        let mut stdin = child.stdin.take().ok_or_else(|| {
-            ToolError::ExecutionFailed("cua-driver stdin was not available".into())
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ToolError::ExecutionFailed("cua-driver stdout was not available".into())
-        })?;
+        let mut stdin = child.stdin.take().expect("cua-driver stdin piped");
+        let stdout = child.stdout.take().expect("cua-driver stdout piped");
         let mut stdout = BufReader::new(stdout).lines();
-        let stderr_task = child.stderr.take().map(|stderr| {
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr);
-                let mut stderr_text = String::new();
-                let _ =
-                    tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut stderr_text).await;
-                stderr_text
-            })
+        let stderr_pipe = child.stderr.take().expect("cua-driver stderr piped");
+        let mut stderr_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr_pipe);
+            let mut stderr_text = String::new();
+            let _ = tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut stderr_text).await;
+            stderr_text
         });
 
         let run = async {
@@ -121,9 +116,8 @@ impl CuaDriverBackend {
             Ok(result) => result,
             Err(_) => {
                 let _ = child.kill().await;
-                if let Some(task) = stderr_task {
-                    let _ = task.await;
-                }
+                let _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task).await;
+                stderr_task.abort();
                 return Err(ToolError::Timeout(format!(
                     "cua-driver MCP call '{tool}' timed out after {}s",
                     self.timeout.as_secs()
@@ -133,11 +127,7 @@ impl CuaDriverBackend {
         let _ = stdin.shutdown().await;
 
         let status = child.wait().await.ok();
-        let stderr = if let Some(task) = stderr_task {
-            task.await.unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let stderr = stderr_task.await.unwrap_or_default();
 
         let response = response?;
         if let Some(error) = response.get("error") {
@@ -309,6 +299,12 @@ mod tests {
     fn command_available_accepts_existing_absolute_path() {
         let current = std::env::current_exe().expect("current exe");
         assert!(command_available(&current.to_string_lossy()));
+        #[cfg(windows)]
+        {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            std::fs::write(tmp.path().join("fake-cua.cmd"), "@echo off\r\n").expect("write cmd");
+            assert!(executable_candidate_exists(&tmp.path().join("fake-cua")));
+        }
     }
 
     #[test]
@@ -426,5 +422,77 @@ exit 64
             logged.contains("\"name\":\"type_text\"") || logged.contains("\"name\": \"type_text\"")
         );
         assert!(logged.contains("\"text\":\"hello\"") || logged.contains("\"text\": \"hello\""));
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn handles_spawn_timeout_rpc_error_nonzero_exit_and_bad_manifests() {
+        assert!(!command_available("   "));
+
+        let missing = CuaDriverBackend::new("/nonexistent/cua-driver-bin", vec![]);
+        let err = missing.call_tool("click", json!({})).await.unwrap_err();
+        assert!(err.to_string().contains("Failed to start cua-driver"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let slow = tmp.path().join("slow");
+        write_script(&slow, "#!/bin/sh\nsleep 5 &\nwait\n");
+        let mut slow_backend = CuaDriverBackend::new(slow.to_string_lossy().into_owned(), vec![]);
+        slow_backend.timeout = Duration::from_millis(50);
+        let started = std::time::Instant::now();
+        let err = slow_backend
+            .call_tool("click", json!({}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ToolError::Timeout(_)));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "timeout should not block on descendant holding stderr open"
+        );
+
+        let rpc_err = tmp.path().join("rpc-err");
+        write_script(
+            &rpc_err,
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"id":1'*|*'"id": 1'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
+    *'"tools/call"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-1,"message":"boom"}}'; exit 0 ;;
+  esac
+done
+"#,
+        );
+        let err = CuaDriverBackend::new(rpc_err.to_string_lossy().into_owned(), vec![])
+            .call_tool("click", json!({}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("cua-driver MCP error"));
+
+        let bad_exit = tmp.path().join("bad-exit");
+        write_script(
+            &bad_exit,
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"id":1'*|*'"id": 1'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
+    *'"tools/call"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2}'; echo "fatal stderr" >&2; exit 1 ;;
+  esac
+done
+"#,
+        );
+        let err = CuaDriverBackend::new(bad_exit.to_string_lossy().into_owned(), vec![])
+            .call_tool("click", json!({}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("exited unsuccessfully"));
+
+        let bad_json = tmp.path().join("bad-json");
+        write_script(&bad_json, "#!/bin/sh\nprintf 'not-json\\n'\n");
+        let (_, args) = resolve_mcp_invocation(&bad_json.to_string_lossy()).await;
+        assert_eq!(args, vec!["mcp".to_string()]);
+
+        let no_inv = tmp.path().join("no-inv");
+        write_script(&no_inv, "#!/bin/sh\nprintf '{}\\n'\n");
+        let (_, args) = resolve_mcp_invocation(&no_inv.to_string_lossy()).await;
+        assert_eq!(args, vec!["mcp".to_string()]);
     }
 }

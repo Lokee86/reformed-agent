@@ -1,19 +1,25 @@
+#[derive(Clone, Copy)]
+struct CompletionLimits {
+    max_tokens: Option<u32>,
+    #[cfg(feature = "reliquary")]
+    context_chars: usize,
+}
+
 impl AgentLoop {
     async fn request_completion(
         &self,
         provider: &dyn LlmProvider,
         messages: &[Message],
         schemas: &[ToolSchema],
-        max_tokens: Option<u32>,
+        limits: CompletionLimits,
         model: &str,
         extra: Option<&Value>,
-        context_chars: usize,
     ) -> Result<LlmResponse, AgentError> {
         #[cfg(feature = "reliquary")]
         let prepared = crate::native_reliquary::turn::project(
             messages,
             schemas,
-            self.native_request_budget(model, max_tokens, context_chars),
+            self.native_request_budget(model, limits.max_tokens, limits.context_chars),
         )
         .await;
         #[cfg(feature = "reliquary")]
@@ -21,13 +27,11 @@ impl AgentLoop {
             .as_ref()
             .map(|request| (request.messages.as_slice(), request.tools.as_slice()))
             .unwrap_or((messages, schemas));
-        #[cfg(not(feature = "reliquary"))]
-        let _ = context_chars;
         let result = self
             .metered_completion(provider.chat_completion(
                 messages,
                 schemas,
-                max_tokens,
+                limits.max_tokens,
                 self.config.temperature,
                 Some(model),
                 extra,
@@ -83,15 +87,14 @@ impl AgentLoop {
     /// else the primary runtime with the primary's own model.
     fn attempt_runtime(&self, route: Option<&TurnRuntimeRoute>, model: &str) -> AttemptRuntime {
         let (provider_name, model_name) = self.extract_provider_and_model(model);
-        let primary = |provider_name: String, model_name: &str, primary_fallback: bool| {
-            AttemptRuntime {
+        let primary =
+            |provider_name: String, model_name: &str, primary_fallback: bool| AttemptRuntime {
                 wire_model: Self::runtime_wire_model_for_provider(&provider_name, model_name),
                 provider_name,
                 provider: self.llm_provider.clone(),
                 extra_body: self.extra_body_for_api_mode(&self.config.api_mode),
                 primary_fallback,
-            }
-        };
+            };
         let Some(rt) = route else {
             return primary(provider_name, model_name, false);
         };
@@ -107,7 +110,10 @@ impl AgentLoop {
             self.credential_pool_for_route(rt),
         ) {
             Ok(provider) => AttemptRuntime {
-                wire_model: Self::runtime_wire_model_for_provider(&runtime_provider_name, model_name),
+                wire_model: Self::runtime_wire_model_for_provider(
+                    &runtime_provider_name,
+                    model_name,
+                ),
                 provider_name: runtime_provider_name,
                 provider,
                 extra_body: self.extra_body_for_api_mode(mode),
@@ -198,7 +204,11 @@ impl AgentLoop {
     ) -> String {
         let tool_names: HashSet<&str> = tool_schemas.iter().map(|t| t.name.as_str()).collect();
         let mut builder = self.build_mandatory_system_prompt(&tool_names, model_for_prompt);
-        if self.config.prompt_profile == PromptProfile::Minimal {
+        let effective_profile = self
+            .config
+            .harness_profile
+            .resolve_prompt_profile(model_for_prompt, self.config.prompt_profile);
+        if effective_profile == PromptProfile::Minimal {
             return builder.build().to_string();
         }
         builder = builder.with_block(CONVERSATIONAL_SUPPORT_GUIDANCE);
@@ -294,6 +304,15 @@ impl AgentLoop {
             if let Some(block) = user_block {
                 builder = builder.with_block(&block);
             }
+            let workspace_root = std::env::var("TERMINAL_CWD")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from);
+            if let Some(project_block) =
+                crate::context::load_project_memory_snapshot(workspace_root.as_deref())
+            {
+                builder = builder.with_block(&project_block);
+            }
         }
 
         let mem_block = self.memory_system_prompt();
@@ -371,21 +390,6 @@ impl AgentLoop {
         )
     }
 
-    /// Compress when total chars exceed 80% of the context budget (Python auto-compaction).
-    fn auto_compress_if_over_threshold(&self, ctx: &mut ContextManager) {
-        let total_chars = ctx.total_chars();
-        let max_c = ctx.max_context_chars().max(1);
-        let threshold = (max_c as f64 * 0.8) as usize;
-        if total_chars <= threshold || self.prune_before_compression(ctx) {
-            return;
-        }
-        let message = format!(
-            "Context pressure at {}%, triggering compression",
-            (total_chars * 100) / max_c
-        );
-        self.compress_with_status(ctx, &message, false, total_chars);
-    }
-
     /// Compress `ctx`, reporting `message`: past the 80% threshold only, or
     /// whatever its size when `force`. `before_chars` is the size before
     /// any tool-result prune, for the compaction checkpoint.
@@ -408,7 +412,11 @@ impl AgentLoop {
             ctx.compress();
         }
         let after_chars = ctx.total_chars();
+        if after_chars >= before_chars {
+            self.emit_status("lifecycle", "Compaction saved no space. Recent messages, instructions and paired tool results must stay together. Start a new session to reduce context.");
+        }
         self.emit_compaction_contextlattice_checkpoint(before_chars, after_chars, max_c);
+        self.refill_watch().note_compacted();
     }
 
     fn emit_compaction_contextlattice_checkpoint(
@@ -496,6 +504,9 @@ impl AgentLoop {
             );
             return;
         }
+        if !self.compaction_due(ctx) {
+            return;
+        }
         self.emit_status(
             "lifecycle",
             &format!(
@@ -503,7 +514,7 @@ impl AgentLoop {
                 before_pct
             ),
         );
-        self.auto_compress_if_over_threshold(ctx);
+        self.compact_over_threshold(ctx, before);
         let after = ctx.total_chars();
         let after_pct = (after * 100) / max_c;
         self.emit_status(
@@ -692,11 +703,16 @@ impl AgentLoop {
         let (effective_max_retries, effective_base_delay_ms) =
             (retry.max_retries, retry.base_delay_ms);
         let default_extra_body = self.extra_body_for_api_mode(&self.config.api_mode);
-        let effective_max_tokens = max_tokens_override.or(self.config.max_tokens);
+        let limits = CompletionLimits {
+            max_tokens: max_tokens_override.or(self.config.max_tokens),
+            #[cfg(feature = "reliquary")]
+            context_chars: ctx.max_context_chars(),
+        };
 
         // At most one adoption and one OAuth refresh per call.
         let mut unauthorized_retry = OAuthUnauthorizedRetry::default();
-        for attempt in 0..=effective_max_retries {
+        let mut attempt = 0u32;
+        loop {
             self.interrupt.check_interrupt()?;
             // Always try the requested model first. Some providers only reveal tool
             // schema limitations at request time, so proactive substitution hides
@@ -730,10 +746,9 @@ impl AgentLoop {
                         target.provider.as_ref(),
                         &api_messages,
                         tool_schemas,
-                        effective_max_tokens,
+                        limits,
                         &target.wire_model,
                         target.extra_body.as_ref(),
-                        ctx.max_context_chars(),
                     )
                     .await;
                 if let Err(ref e) = result {
@@ -767,11 +782,12 @@ impl AgentLoop {
                 Err(e) => {
                     let err_str = e.to_string();
                     let class = classify_error(&err_str);
+                    let err_preview = &err_str[..err_str.floor_char_boundary(200)];
                     tracing::warn!(
                         attempt,
                         error_class = ?class,
                         "LLM API error: {}",
-                        &err_str[..err_str.floor_char_boundary(200)]
+                        err_preview
                     );
 
                     match class {
@@ -805,7 +821,7 @@ impl AgentLoop {
                                             model_name,
                                             fallback_model_name
                                         );
-                                        let fallback_with_tools = if let Some(rt) = route {
+                                        let built = if let Some(rt) = route {
                                             let mode = rt
                                                 .api_mode
                                                 .as_ref()
@@ -813,7 +829,7 @@ impl AgentLoop {
                                             let extra_body_for_call =
                                                 self.extra_body_for_api_mode(mode);
                                             let pool = self.credential_pool_for_route(rt);
-                                            match self.build_runtime_provider(
+                                            self.build_runtime_provider(
                                                 rt.provider
                                                     .as_deref()
                                                     .unwrap_or(provider_name.as_str()),
@@ -823,23 +839,10 @@ impl AgentLoop {
                                                 None,
                                                 Some(mode),
                                                 pool,
-                                            ) {
-                                                Ok(provider) => {
-                                                    self.request_completion(
-                                                        provider.as_ref(),
-                                                        &api_messages,
-                                                        tool_schemas,
-                                                        effective_max_tokens,
-                                                        &fallback_model_name,
-                                                        extra_body_for_call.as_ref(),
-                                                        ctx.max_context_chars(),
-                                                    )
-                                                    .await
-                                                }
-                                                Err(build_err) => Err(build_err),
-                                            }
+                                            )
+                                            .map(|provider| (provider, extra_body_for_call))
                                         } else {
-                                            match self.build_runtime_provider(
+                                            self.build_runtime_provider(
                                                 provider_name.as_str(),
                                                 &fallback_model_name,
                                                 None,
@@ -847,21 +850,22 @@ impl AgentLoop {
                                                 None,
                                                 None,
                                                 self.primary_credential_pool.as_ref(),
-                                            ) {
-                                                Ok(provider) => {
-                                                    self.request_completion(
-                                                        provider.as_ref(),
-                                                        &api_messages,
-                                                        tool_schemas,
-                                                        effective_max_tokens,
-                                                        &fallback_model_name,
-                                                        default_extra_body.as_ref(),
-                                                        ctx.max_context_chars(),
-                                                    )
-                                                    .await
-                                                }
-                                                Err(build_err) => Err(build_err),
+                                            )
+                                            .map(|provider| (provider, default_extra_body.clone()))
+                                        };
+                                        let fallback_with_tools = match built {
+                                            Ok((provider, extra_body_for_call)) => {
+                                                self.request_completion(
+                                                    provider.as_ref(),
+                                                    &api_messages,
+                                                    tool_schemas,
+                                                    limits,
+                                                    &fallback_model_name,
+                                                    extra_body_for_call.as_ref(),
+                                                )
+                                                .await
                                             }
+                                            Err(build_err) => Err(build_err),
                                         };
                                         match fallback_with_tools {
                                             Ok(resp) => {
@@ -887,76 +891,16 @@ impl AgentLoop {
                                 tracing::warn!(
                                     "LLM rejected tool payload; retrying once without tools"
                                 );
-                                let no_tools_result = if let Some(rt) = route {
-                                    let mode =
-                                        rt.api_mode.as_ref().unwrap_or(&self.config.api_mode);
-                                    let extra_body_for_call = self.extra_body_for_api_mode(mode);
-                                    let pool = self.credential_pool_for_route(rt);
-                                    let runtime_provider_name =
-                                        rt.provider.as_deref().unwrap_or(provider_name.as_str());
-                                    let wire_model_name = Self::runtime_wire_model_for_provider(
-                                        runtime_provider_name,
-                                        model_name,
-                                    );
-                                    match self.build_runtime_provider(
-                                        runtime_provider_name,
-                                        model_name,
-                                        rt.base_url.as_deref(),
-                                        rt.api_key_env.as_deref(),
-                                        None,
-                                        Some(mode),
-                                        pool,
-                                    ) {
-                                        Ok(provider) => {
-                                            self.request_completion(
-                                                provider.as_ref(),
-                                                &api_messages,
-                                                &[],
-                                                effective_max_tokens,
-                                                &wire_model_name,
-                                                extra_body_for_call.as_ref(),
-                                                ctx.max_context_chars(),
-                                            )
-                                            .await
-                                        }
-                                        Err(_) => {
-                                            let (fallback_provider_name, fallback_model_name) = self
-                                                .extract_provider_and_model(
-                                                    self.config.model.as_str(),
-                                                );
-                                            let fallback_wire_model_name =
-                                                Self::runtime_wire_model_for_provider(
-                                                    fallback_provider_name.as_str(),
-                                                    fallback_model_name,
-                                                );
-                                            self.request_completion(
-                                                self.llm_provider.as_ref(),
-                                                &api_messages,
-                                                &[],
-                                                effective_max_tokens,
-                                                &fallback_wire_model_name,
-                                                default_extra_body.as_ref(),
-                                                ctx.max_context_chars(),
-                                            )
-                                            .await
-                                        }
-                                    }
-                                } else {
-                                    let wire_model_name = Self::runtime_wire_model_for_provider(
-                                        provider_name.as_str(),
-                                        model_name,
-                                    );
-                                    self.request_completion(
-                                        self.llm_provider.as_ref(),
+                                let no_tools_result = self
+                                    .request_completion(
+                                        target.provider.as_ref(),
                                         &api_messages,
                                         &[],
-                                        effective_max_tokens,
-                                        &wire_model_name,
-                                        default_extra_body.as_ref(),
-                                        ctx.max_context_chars(),
+                                        limits,
+                                        &target.wire_model,
+                                        target.extra_body.as_ref(),
                                     )
-                                    .await
-                                };
+                                    .await;
                                 match no_tools_result {
                                     Ok(resp) => {
                                         self.emit_status(
@@ -1034,10 +978,9 @@ impl AgentLoop {
                                                 self.llm_provider.as_ref(),
                                                 &api_messages,
                                                 tool_schemas,
-                                                effective_max_tokens,
+                                                limits,
                                                 &fallback_wire_model_name,
                                                 default_extra_body.as_ref(),
-                                                ctx.max_context_chars(),
                                             )
                                             .await;
                                         match fallback_result {
@@ -1070,28 +1013,28 @@ impl AgentLoop {
                                 effective_base_delay_ms,
                                 retry.max_delay_ms,
                             );
+                            let delay_ms = delay.as_millis();
+                            let next_attempt = attempt + 1;
                             tracing::info!(
                                 "Retrying in {}ms (attempt {}/{})",
-                                delay.as_millis(),
-                                attempt + 1,
+                                delay_ms,
+                                next_attempt,
                                 effective_max_retries
                             );
                             self.emit_status(
                                 "lifecycle",
                                 &format!(
                                     "LLM API retry in {}ms (attempt {}/{})",
-                                    delay.as_millis(),
-                                    attempt + 1,
-                                    effective_max_retries
+                                    delay_ms, next_attempt, effective_max_retries
                                 ),
                             );
                             sleep(delay).await;
+                            attempt += 1;
                         }
                     }
                 }
             }
         }
-        unreachable!()
     }
 
     fn assemble_stream_assistant_message(
@@ -1149,7 +1092,7 @@ impl AgentLoop {
         let mut stream_attempt = 0;
         // The provider holding a refreshed token, for the replay that follows.
         let mut replay_target: Option<AttemptRuntime> = None;
-        'stream_attempt: while stream_attempt <= max_stream_retries {
+        'stream_attempt: loop {
             let lifetime_deadline = stream_lifetime
                 .map(|cap| {
                     tokio::time::Instant::now()
@@ -1212,7 +1155,7 @@ impl AgentLoop {
             let mut chunk_received = false;
             let mut stream_scrubber = StreamingContextScrubber::new();
 
-            loop {
+            let early_outcome = loop {
                 // A cancel ends the wait for the next chunk: a stalled stream
                 // would otherwise hold the turn until it sends again.
                 let next = async {
@@ -1224,13 +1167,13 @@ impl AgentLoop {
                 let waited = match lifetime_deadline {
                     Some((cap, deadline)) => match tokio::time::timeout_at(deadline, next).await {
                         Ok(waited) if tokio::time::Instant::now() < deadline => waited,
-                        _ => return Ok(StreamCollectOutcome::LifetimeExceeded(cap)),
+                        _ => break Some(StreamCollectOutcome::LifetimeExceeded(cap)),
                     },
                     None => next.await,
                 };
                 let chunk_result = match waited {
                     Some(Some(chunk_result)) => Some(chunk_result),
-                    Some(None) => break,
+                    Some(None) => break None,
                     // Interrupted while waiting: handled just below.
                     None => None,
                 };
@@ -1240,7 +1183,7 @@ impl AgentLoop {
                         &reasoning_content,
                         &tool_calls,
                     );
-                    return Ok(StreamCollectOutcome::Interrupted(LlmResponse {
+                    break Some(StreamCollectOutcome::Interrupted(LlmResponse {
                         message,
                         usage: last_usage.clone(),
                         model: streamed_model.to_string(),
@@ -1255,7 +1198,16 @@ impl AgentLoop {
                 let chunk = match chunk_result {
                     Ok(chunk) => {
                         #[cfg(feature = "reliquary")]
-                        if chunk.delta.is_some() || chunk.finish_reason.is_some() {
+                        if chunk.finish_reason.is_some()
+                            || chunk.delta.as_ref().is_some_and(|delta| {
+                                delta.content.as_ref().is_some_and(|text| !text.is_empty())
+                                    || delta.tool_calls.as_ref().is_some_and(|calls| !calls.is_empty())
+                                    || delta.extra.as_ref()
+                                        .and_then(|extra| extra.get("thinking"))
+                                        .and_then(|value| value.as_str())
+                                        .is_some_and(|text| !text.is_empty())
+                            })
+                        {
                             if let Some(receipt) = memory_receipt.take() {
                                 receipt.settle(true).await;
                             }
@@ -1303,6 +1255,7 @@ impl AgentLoop {
                         if should_retry_for_partial_tool || should_retry_before_deltas {
                             let next_attempt = stream_attempt + 2;
                             let total_attempts = max_stream_retries + 1;
+                            let failed_attempt = stream_attempt + 1;
                             if should_retry_for_partial_tool {
                                 on_chunk(StreamChunk {
                                     delta: Some(hermes_core::StreamDelta {
@@ -1325,14 +1278,14 @@ impl AgentLoop {
                                 );
                                 tracing::warn!(
                                     "Streaming attempt {}/{} failed after partial tool-call data; retrying: {}",
-                                    stream_attempt + 1,
+                                    failed_attempt,
                                     total_attempts,
                                     err
                                 );
                             } else {
                                 tracing::warn!(
                                     "Streaming attempt {}/{} failed before deltas; retrying: {}",
-                                    stream_attempt + 1,
+                                    failed_attempt,
                                     total_attempts,
                                     err
                                 );
@@ -1348,13 +1301,12 @@ impl AgentLoop {
                 if let Some(ref delta) = chunk.delta {
                     if let Some(ref text) = delta.content {
                         let scrubbed = stream_scrubber.feed(text);
-                        if let Some(ref mut emit_delta) = emit_chunk.delta {
-                            emit_delta.content = if scrubbed.is_empty() {
-                                None
-                            } else {
-                                Some(scrubbed.clone())
-                            };
-                        }
+                        let emit_delta = emit_chunk.delta.as_mut().expect("cloned from Some");
+                        emit_delta.content = if scrubbed.is_empty() {
+                            None
+                        } else {
+                            Some(scrubbed.clone())
+                        };
                         if !scrubbed.is_empty() {
                             deltas_were_sent = true;
                             content.push_str(&scrubbed);
@@ -1363,12 +1315,15 @@ impl AgentLoop {
                             }
                         }
                     }
-                    if let Some(ref extra) = delta.extra {
-                        if let Some(thinking) = extra.get("thinking").and_then(|v| v.as_str()) {
-                            reasoning_content.push_str(thinking);
-                            if let Some(ref cb) = self.callbacks.on_thinking {
-                                cb(thinking);
-                            }
+                    let thinking = delta
+                        .extra
+                        .as_ref()
+                        .and_then(|extra| extra.get("thinking"))
+                        .and_then(|v| v.as_str());
+                    if let Some(thinking) = thinking {
+                        reasoning_content.push_str(thinking);
+                        if let Some(ref cb) = self.callbacks.on_thinking {
+                            cb(thinking);
                         }
                     }
                     if let Some(ref tc_deltas) = delta.tool_calls {
@@ -1432,6 +1387,14 @@ impl AgentLoop {
                 {
                     on_chunk(emit_chunk);
                 }
+            };
+
+            #[cfg(feature = "reliquary")]
+            if let Some(receipt) = memory_receipt.take() {
+                receipt.settle(false).await;
+            }
+            if let Some(outcome) = early_outcome {
+                return Ok(outcome);
             }
 
             let scrubbed_tail = stream_scrubber.flush();
@@ -1474,7 +1437,8 @@ impl AgentLoop {
                 last_usage.as_ref(),
                 sent_at,
             );
-            let cost = last_usage.as_ref()
+            let cost = last_usage
+                .as_ref()
                 .and_then(|usage| estimate_usage_cost_usd(usage, streamed_model, &self.config))
                 .unwrap_or(0.0);
             self.charge_session_budget(cost)?;
@@ -1485,15 +1449,10 @@ impl AgentLoop {
                 finish_reason,
             }));
         }
-
-        Err(AgentError::LlmApi(
-            "streaming failed after retry budget exhausted".to_string(),
-        ))
     }
-
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "methods_prompt_llm_coverage_gen.rs"]
 mod coverage_gen;
 

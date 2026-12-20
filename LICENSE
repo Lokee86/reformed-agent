@@ -1,6 +1,9 @@
-MIT License (Fork Contributions Only)
+MIT License
 
+Copyright (c) 2026 Reformed Agent contributors
 Copyright (c) 2026 Shea Winkler
+Copyright (c) 2026 Lumio Research
+Copyright (c) 2025 Nous Research
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,18 +22,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-Scope and Attribution Notice
----------------------------
-This license applies only to contributions authored in this fork after
-divergence from the upstream repository:
-https://github.com/Lumio-Research/hermes-agent-rs
-
-This file does not relicense, replace, or supersede rights associated with
-upstream-authored code, assets, or documentation.
-
-As of 2026-04-20, upstream repository metadata did not publish a root
-LICENSE file. Treat upstream-originated portions according to upstream's
-published terms when available.
-
-See NOTICE and UPSTREAM_ATTRIBUTION.md for provenance details.

@@ -155,16 +155,16 @@ mod headless_report_tests {
         let _lock = crate::test_env_lock::lock_async().await;
         let repo = tempfile::tempdir().expect("repo");
         let marker = repo.path().join("rolled-back");
-        let rollback = format!("touch '{}'", marker.display());
+        let rollback = "touch rolled-back";
         let report = repo.path().join("out/slo.json");
 
-        let violated = run_slo_rollback_cli(slo(repo.path(), "true", &rollback, false, &report))
+        let violated = run_slo_rollback_cli(slo(repo.path(), "true", rollback, false, &report))
             .await
             .expect("pass");
         assert!(!violated);
         assert!(!marker.exists());
 
-        let violated = run_slo_rollback_cli(slo(repo.path(), "false", &rollback, true, &report))
+        let violated = run_slo_rollback_cli(slo(repo.path(), "false", rollback, true, &report))
             .await
             .expect("dry run");
         assert!(violated);
@@ -173,7 +173,7 @@ mod headless_report_tests {
             serde_json::from_str(&std::fs::read_to_string(&report).expect("report")).expect("json");
         assert_eq!(written["rollback"]["reason"], "dry_run");
 
-        let violated = run_slo_rollback_cli(slo(repo.path(), "false", &rollback, false, &report))
+        let violated = run_slo_rollback_cli(slo(repo.path(), "false", rollback, false, &report))
             .await
             .expect("rollback");
         assert!(violated);
@@ -246,10 +246,7 @@ mod headless_report_tests {
                 flag_or_env(Some("flag".into()), var).as_deref(),
                 Some("flag")
             );
-            assert_eq!(
-                flag_or_env(Some("  ".into()), var).as_deref(),
-                Some("env")
-            );
+            assert_eq!(flag_or_env(Some("  ".into()), var).as_deref(), Some("env"));
             assert_eq!(flag_or_env(None, var).as_deref(), Some("env"));
         }
         {
@@ -345,5 +342,57 @@ mod headless_report_tests {
         assert_eq!(expand_cli_path(Path::new("~")), home);
         assert_eq!(expand_cli_path(Path::new("~/x")), home.join("x"));
         assert_eq!(expand_cli_path(Path::new("a/~")), PathBuf::from("a/~"));
+    }
+
+    #[tokio::test]
+    async fn slo_rollback_requires_rollback_cmd_and_session_eval_defaults_pass() {
+        let _lock = crate::test_env_lock::lock_async().await;
+        {
+            let _outer = ScopedEnvVar::set("HERMES_HEADLESS_RESTORE_CHECK", "a");
+            let _inner = ScopedEnvVar::set("HERMES_HEADLESS_RESTORE_CHECK", "b");
+        }
+        let _unset_rb = ScopedEnvVar::remove("HERMES_SLO_ROLLBACK_CMD");
+        let err = run_slo_rollback_cli(SloRollbackOptions {
+            repo_root: None,
+            check_cmd: Some("true".into()),
+            rollback_cmd: None,
+            dry_run: false,
+            report_path: None,
+            json: false,
+        })
+        .await
+        .expect_err("missing rollback cmd");
+        assert!(err.to_string().contains("HERMES_SLO_ROLLBACK_CMD"), "{err}");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _home = ScopedEnvVar::set("HERMES_HOME", &dir.path().display().to_string());
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join("s1.json"),
+            r#"{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"ok"}]}"#,
+        )
+        .unwrap();
+        run_session_eval_cli(SessionEvalOptions {
+            sessions_dir: Some(sessions.clone()),
+            max_sessions: 5,
+            out_json: None,
+            json: false,
+        })
+        .expect("default session eval report");
+
+        // Add tool activity so report["ok"] == true and prints PASS.
+        std::fs::write(
+            sessions.join("s2.json"),
+            r#"{"messages":[{"role":"user","content":"hi"},{"role":"tool","content":"tool_call ran"},{"role":"assistant","content":"ok"}]}"#,
+        )
+        .unwrap();
+        run_session_eval_cli(SessionEvalOptions {
+            sessions_dir: Some(sessions),
+            max_sessions: 5,
+            out_json: None,
+            json: false,
+        })
+        .expect("passing session eval report");
     }
 }

@@ -1,4 +1,4 @@
-//! Agent Communication Protocol (ACP) adapter.
+//! Agent Client Protocol (ACP) adapter.
 //!
 //! Implements the ACP JSON-RPC interface so that Hermes can be controlled
 //! by external agent orchestrators. Full protocol surface includes:

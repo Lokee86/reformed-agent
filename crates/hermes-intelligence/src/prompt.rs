@@ -301,6 +301,13 @@ mod tests {
 
         // First user message should NOT have cache control
         assert!(messages[1].cache_control.is_none());
+
+        let mut no_system = vec![Message::user("Hello")];
+        builder.add_cache_markers(&mut no_system, 1);
+        assert_eq!(
+            no_system[0].cache_control.as_ref().unwrap().cache_type,
+            CacheType::Ephemeral
+        );
     }
 
     #[test]

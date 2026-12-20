@@ -133,9 +133,11 @@ fn active_provider(config: &GatewayConfig) -> Option<String> {
     }
 
     if config.llm_providers.len() == 1 {
-        if let Some((provider, _)) = config.llm_providers.iter().next() {
-            return normalize_provider_with_credentials_marker(provider);
-        }
+        return config
+            .llm_providers
+            .keys()
+            .next()
+            .and_then(|provider| normalize_provider_with_credentials_marker(provider));
     }
 
     None
@@ -390,5 +392,78 @@ mod tests {
             &["TEXT_GENERATION_WEBUI_API_KEY"]
         );
         assert_eq!(provider_env_key_names("tabbyapi"), &["TABBYAPI_API_KEY"]);
+        assert_eq!(
+            provider_env_key_names("copilot-acp"),
+            &[
+                "COPILOT_GITHUB_TOKEN",
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "GITHUB_COPILOT_TOKEN",
+            ]
+        );
+        assert!(provider_env_key_names("unknown-provider").is_empty());
+    }
+
+    #[test]
+    fn detect_provider_from_config_matches_model_single_provider_and_env_key() {
+        let matched = GatewayConfig {
+            model: Some("custom-model".to_string()),
+            llm_providers: HashMap::from([
+                (
+                    "openrouter".to_string(),
+                    LlmProviderConfig {
+                        model: Some(" custom-model ".to_string()),
+                        api_key: Some("sk-test".to_string()),
+                        ..Default::default()
+                    },
+                ),
+                (
+                    "anthropic".to_string(),
+                    LlmProviderConfig {
+                        model: Some("other-model".to_string()),
+                        ..Default::default()
+                    },
+                ),
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(
+            detect_provider_from_config(&matched).as_deref(),
+            Some("openrouter")
+        );
+
+        let single = GatewayConfig {
+            llm_providers: HashMap::from([(
+                "openrouter".to_string(),
+                LlmProviderConfig {
+                    api_key_env: Some("PATH".to_string()),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        assert_eq!(
+            detect_provider_from_config(&single).as_deref(),
+            Some("openrouter")
+        );
+
+        let unmatched = GatewayConfig {
+            model: Some("unmatched-model".to_string()),
+            llm_providers: HashMap::from([
+                ("openrouter".to_string(), LlmProviderConfig::default()),
+                ("anthropic".to_string(), LlmProviderConfig::default()),
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(detect_provider_from_config(&unmatched), None);
+    }
+
+    #[test]
+    fn runtime_auth_helpers_match_detected_provider() {
+        assert_eq!(has_provider(), detect_provider().is_some());
+        let methods = build_auth_methods();
+        assert!(methods
+            .iter()
+            .any(|method| method.id == TERMINAL_SETUP_AUTH_METHOD_ID));
     }
 }

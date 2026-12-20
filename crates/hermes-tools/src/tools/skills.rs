@@ -57,7 +57,7 @@ impl ToolHandler for SkillsListHandler {
             "names": names,
             "skills": result,
         }))
-        .unwrap_or_else(|_| "[]".to_string()))
+        .expect("Value serialization is infallible"))
     }
 
     fn schema(&self) -> ToolSchema {
@@ -288,14 +288,8 @@ fn find_skill_dir_by_name(root: &Path, name: &str) -> Option<PathBuf> {
             if path.file_name() != Some(OsStr::new("SKILL.md")) {
                 continue;
             }
-            let Some(parent) = path.parent() else {
-                continue;
-            };
-            let Some(dirname) = parent.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if dirname == name {
-                return Some(parent.to_path_buf());
+            if dir.file_name().and_then(|n| n.to_str()) == Some(name) {
+                return Some(dir);
             }
         }
     }
@@ -351,13 +345,9 @@ fn collect_available_skill_files(skill_dir: &Path) -> Value {
             if path.file_name() == Some(OsStr::new("SKILL.md")) {
                 continue;
             }
-            let Ok(rel) = path.strip_prefix(skill_dir) else {
-                continue;
-            };
-            let rel_str = normalize_relative_path(rel);
-            if rel_str.is_empty() {
-                continue;
-            }
+            let rel_str = normalize_relative_path(
+                path.strip_prefix(skill_dir).expect("entry under skill_dir"),
+            );
 
             if rel_str.starts_with("references/") {
                 categories
@@ -854,6 +844,105 @@ mod tests {
             .await
             .unwrap();
         assert!(result.contains("created"));
+
+        let updated = handler
+            .execute(json!({"action": "update", "name": "new_skill", "content": "v2"}))
+            .await
+            .unwrap();
+        assert!(updated.contains("updated"));
+    }
+
+    #[test]
+    fn test_skill_provider_error_propagation_and_missing_dirs() {
+        struct FailingProvider {
+            get_result: Result<Option<Skill>, &'static str>,
+        }
+        #[async_trait]
+        impl SkillProvider for FailingProvider {
+            async fn create_skill(
+                &self,
+                _name: &str,
+                _content: &str,
+                _category: Option<&str>,
+            ) -> Result<Skill, AgentError> {
+                Err(AgentError::Config("create boom".into()))
+            }
+            async fn get_skill(&self, _name: &str) -> Result<Option<Skill>, AgentError> {
+                self.get_result
+                    .clone()
+                    .map_err(|m| AgentError::Config(m.into()))
+            }
+            async fn list_skills(&self) -> Result<Vec<SkillMeta>, AgentError> {
+                Err(AgentError::Config("list boom".into()))
+            }
+            async fn update_skill(&self, _name: &str, _content: &str) -> Result<Skill, AgentError> {
+                Err(AgentError::Config("update boom".into()))
+            }
+            async fn delete_skill(&self, _name: &str) -> Result<(), AgentError> {
+                Err(AgentError::Config("delete boom".into()))
+            }
+        }
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let failing = Arc::new(FailingProvider {
+            get_result: Err("get boom"),
+        });
+        assert!(rt
+            .block_on(SkillsListHandler::new(failing.clone()).execute(json!({})))
+            .is_err());
+
+        let manage = SkillManageHandler::new(failing);
+        for params in [
+            json!({"action": "create", "name": "a", "content": "b"}),
+            json!({"action": "update", "name": "a", "content": "b"}),
+            json!({"action": "auto_create", "name": "a"}),
+            json!({"action": "self_improve", "name": "a"}),
+            json!({"action": "install_builtins"}),
+        ] {
+            assert!(rt.block_on(manage.execute(params)).is_err());
+        }
+
+        // delete error under isolated HERMES_HOME so guard passes.
+        let tmp = tempdir().unwrap();
+        let profile = tmp.path().join("profile");
+        let del_manage = SkillManageHandler::new(Arc::new(FailingProvider {
+            get_result: Err("get boom"),
+        }));
+        let del_res = crate::test_env::with_env(
+            &[
+                ("HERMES_HOME", Some(&profile)),
+                ("REFORMED_AGENT_HOME", None),
+            ],
+            || rt.block_on(del_manage.execute(json!({"action": "delete", "name": "a"}))),
+        );
+        assert!(del_res.is_err());
+
+        // self_improve fails on update_skill when get_skill returns Some.
+        let improve_fail = SkillManageHandler::new(Arc::new(FailingProvider {
+            get_result: Ok(Some(Skill {
+                name: "a".into(),
+                content: "c".into(),
+                category: None,
+                description: None,
+            })),
+        }));
+        assert!(rt
+            .block_on(improve_fail.execute(json!({"action": "self_improve", "name": "a"})))
+            .is_err());
+
+        // install_builtins fails on create_skill when get_skill returns None.
+        let install_fail = SkillManageHandler::new(Arc::new(FailingProvider {
+            get_result: Ok(None),
+        }));
+        assert!(rt
+            .block_on(install_fail.execute(json!({"action": "install_builtins"})))
+            .is_err());
+
+        // Missing/unreadable dirs for helper functions.
+        let missing = tmp.path().join("does-not-exist");
+        assert!(find_skill_dir_by_name(&missing, "x").is_none());
+        let avail = collect_available_skill_files(&missing);
+        assert_eq!(avail, json!({}));
     }
 
     #[cfg(unix)]
@@ -887,6 +976,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "skills_coverage_gen.rs"]
 mod coverage_gen;

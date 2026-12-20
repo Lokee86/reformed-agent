@@ -681,4 +681,17 @@ mod tests {
         let out = format_gateway(&report);
         assert!(!out.contains("**📱 Platforms:**"));
     }
+
+    #[test]
+    fn formatters_omit_activity_sections_when_activity_is_empty() {
+        let report = InsightsReport {
+            days: 7,
+            empty: false,
+            ..Default::default()
+        };
+        let terminal = format_terminal(&report);
+        assert!(!terminal.contains("Activity Patterns"));
+        let gateway = format_gateway(&report);
+        assert!(!gateway.contains("Busiest:**"));
+    }
 }

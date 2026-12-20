@@ -294,3 +294,52 @@ fn a_set_title_reads_back_and_a_blank_or_absent_one_reads_as_none() {
     assert!(!persistence.update_session_title("other", "Plan").unwrap());
     assert_eq!(persistence.get_session_title("other").unwrap(), None);
 }
+
+#[test]
+fn session_io_handles_blank_inputs_unknown_roles_and_corrupt_columns() {
+    let directory = tempfile::tempdir().unwrap();
+    let persistence = SessionPersistence::new(directory.path());
+    assert!(!persistence.update_session_model("", "m").unwrap());
+    assert!(!persistence.update_session_model("s", "   ").unwrap());
+
+    persistence
+        .persist_session(
+            "s",
+            &[hermes_core::Message::user("hi")],
+            Some("model-a"),
+            None,
+            Some("sys"),
+            None,
+        )
+        .unwrap();
+    assert_eq!(persistence.get_session_model("absent").unwrap(), None);
+
+    let db = Connection::open(persistence.db_path()).unwrap();
+    db.execute("UPDATE sessions SET model = X'ff' WHERE id = 's'", [])
+        .unwrap();
+    assert!(persistence.get_session_model("s").is_err());
+
+    db.execute(
+        "UPDATE sessions SET system_prompt = X'ff' WHERE id = 's'",
+        [],
+    )
+    .unwrap();
+    assert!(persistence.get_system_prompt("s").is_err());
+
+    db.execute(
+        "UPDATE messages SET content = X'ff' WHERE session_id = 's' AND role = 'user'",
+        [],
+    )
+    .unwrap();
+    assert!(persistence.rewind_active_user_turns("s", 1).is_err());
+    assert!(persistence.list_recent_user_messages("s", 5).is_err());
+
+    db.execute(
+        "UPDATE messages SET content = 'ok', role = 'custom_role' WHERE session_id = 's'",
+        [],
+    )
+    .unwrap();
+    let loaded = persistence.load_session("s").unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].role, hermes_core::MessageRole::User);
+}

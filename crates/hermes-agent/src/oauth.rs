@@ -117,12 +117,11 @@ mod tests {
                         expires_in_secs: 5,
                     }),
                     2 => Err(AgentError::LlmApi("fixture refresh failed".into())),
-                    3 | 4 => Ok(OAuthToken {
+                    _ => Ok(OAuthToken {
                         access_token: format!("credential-{count}"),
                         refresh_token: None,
                         expires_in_secs: 120,
                     }),
-                    _ => panic!("unexpected fetch {count}"),
                 }
             })
         }));

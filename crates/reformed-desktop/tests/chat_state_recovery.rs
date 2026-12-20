@@ -230,6 +230,9 @@ fn streaming_assistant_updates_single_message_and_guards_completed_admissions() 
     assert!(matches!(chat.submit_state(), SubmitState::Failed { .. }));
 }
 
+#[path = "chat_state_recovery/terminal.rs"]
+mod terminal;
+
 /// 13. Submission timeout -> draft and uncertainty preserved; fresh submit blocked until resolved.
 #[test]
 fn submission_timeout_preserves_draft_and_uncertainty() {

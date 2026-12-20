@@ -206,22 +206,14 @@ fn merged_mcp_records_must_still_load_with_the_runtime_reader() {
         "servers": {"command": "new-server", "args": [], "env": {}}
     });
     let report = import_agent(&fixture.request(SourceAgent::ClaudeCode));
-    match crate::mcp_config::parse_mcp_config_json(&merged.to_string()) {
-        Ok(_) => {
-            assert!(!report.failed, "{:#?}", report.lines);
-            assert_line(&report, "imported     MCP server servers: new-server");
-            assert_eq!(read_records(&records_path).unwrap(), merged);
-        }
-        Err(_) => {
-            assert!(report.failed);
-            assert_line(
-                &report,
-                "error        MCP servers: the imported servers would not load:",
-            );
-            assert_eq!(fs::read_to_string(records_path).unwrap(), original);
-            assert!(!fixture.home.join("config.yaml").exists());
-        }
-    }
+    assert!(crate::mcp_config::parse_mcp_config_json(&merged.to_string()).is_err());
+    assert!(report.failed);
+    assert_line(
+        &report,
+        "error        MCP servers: the imported servers would not load:",
+    );
+    assert_eq!(fs::read_to_string(records_path).unwrap(), original);
+    assert!(!fixture.home.join("config.yaml").exists());
 }
 
 #[test]
@@ -230,10 +222,8 @@ fn null_mcp_records_are_normalized_if_accepted_by_the_runtime_reader() {
     let path = fixture.home.join("mcp_servers.json");
     fs::write(&path, "null").unwrap();
 
-    match crate::mcp_config::parse_mcp_config_json("null") {
-        Ok(_) => assert_eq!(read_records(&path).unwrap(), json!({})),
-        Err(err) => assert_eq!(read_records(&path).unwrap_err(), err),
-    }
+    assert!(crate::mcp_config::parse_mcp_config_json("null").is_ok());
+    assert_eq!(read_records(&path).unwrap(), json!({}));
 }
 
 #[test]
@@ -257,14 +247,16 @@ fn write_servers_reports_an_unreadable_original_before_saving() {
     let config = fixture.home.join("config.yaml");
     fs::create_dir(&records).unwrap();
 
+    let _ = take_recorded_saves();
     let error = write_servers(
         &records,
         "{}",
         &config,
         &hermes_config::GatewayConfig::default(),
-        |_, _| panic!("must not save when the original cannot be read"),
+        record_save,
     )
     .unwrap_err();
+    assert_eq!(take_recorded_saves(), 0);
     assert!(
         error.starts_with("could not read mcp_servers.json:"),
         "{error}"

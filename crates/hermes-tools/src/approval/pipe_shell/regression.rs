@@ -11,11 +11,10 @@ use std::time::{Duration, Instant};
 fn expect(check: fn(&str) -> bool, cases: &[&str], want: bool) {
     let wrong: Vec<&str> = cases.iter().copied().filter(|c| check(c) != want).collect();
     let what = if want { "not caught" } else { "false positive" };
+    let (wrong_len, total) = (wrong.len(), cases.len());
     assert!(
         wrong.is_empty(),
-        "{what} ({} of {}): {wrong:#?}",
-        wrong.len(),
-        cases.len()
+        "{what} ({wrong_len} of {total}): {wrong:#?}"
     );
 }
 
@@ -890,9 +889,6 @@ fn arbitrary_input_never_panics_and_stays_fast() {
         let _ = hits(&command);
         let _ = sources(&command);
     }
-    assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        start.elapsed()
-    );
+    let elapsed = start.elapsed();
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
 }

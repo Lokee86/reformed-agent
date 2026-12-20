@@ -94,7 +94,11 @@ pub async fn start_from(key_env: &str, extra: &str) -> Started {
     )
     .unwrap();
     std::fs::write(home.path().join(".env"), format!("{key_env}=first-key\n")).unwrap();
-    let config = hermes_config::load_config(home.path().to_str()).unwrap();
+    let mut config = load_home(home.path());
+    // The home configures `mock` alone. Start-up adds an entry for a provider key this machine
+    // exports (`OPENAI_API_KEY` adds `openai`), which would list as configured and could take
+    // a turn on a model named without its provider.
+    config.llm_providers.retain(|name, _| name == "mock");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(hermes_desktop_gateway::serve(
@@ -103,6 +107,15 @@ pub async fn start_from(key_env: &str, extra: &str) -> Started {
         hermes_desktop_gateway::Chat::new(config),
     ));
     Started { addr, home, seen }
+}
+
+/// `home`'s configuration as `load_config` gives it, without the workspace index: each turn's
+/// agent would otherwise rebuild it from this crate's sources before calling the model, on the
+/// blocking pool and with no event sent, and the scripted replies never use it.
+fn load_home(home: &Path) -> hermes_config::GatewayConfig {
+    let mut config = hermes_config::load_config(home.to_str()).unwrap();
+    config.agent.code_index_enabled = false;
+    config
 }
 
 pub struct Client {
@@ -218,6 +231,8 @@ pub async fn start_providers(
             .llm_providers
             .insert((*name).into(), serde_json::from_value(entry).unwrap());
     }
+    // As [`load_home`]'s: the scripted replies never use the workspace index.
+    config.agent.code_index_enabled = false;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(hermes_desktop_gateway::serve(
@@ -248,7 +263,7 @@ pub async fn start_home_as(
     let config_yaml = config_yaml.replace("BASE_URL", &url);
     std::fs::write(home.path().join("config.yaml"), config_yaml).unwrap();
     std::fs::write(home.path().join(".env"), env.replace("MODEL_URL", &url)).unwrap();
-    let config = hermes_config::load_config(home.path().to_str()).unwrap();
+    let config = load_home(home.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut chat = hermes_desktop_gateway::Chat::new(config);

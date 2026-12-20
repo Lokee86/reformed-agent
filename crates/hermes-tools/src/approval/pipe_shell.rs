@@ -528,9 +528,6 @@ impl Scan {
         for token in tokens {
             walk.token(token);
         }
-        while walk.lists.len() > 1 {
-            walk.close();
-        }
         let _ = walk.end_command();
         walk.scan.ran_fetch = walk.list().ran_fetch;
         walk.scan
@@ -622,13 +619,10 @@ impl Walk<'_> {
     }
 
     fn close(&mut self) {
-        if self.lists.len() < 2 {
-            return;
-        }
         // Finished whilst its frame is open, so code it runs reports a
         // fetch to the frame.
         let sink = self.end_command();
-        let mut child = self.lists.pop().expect("checked above");
+        let mut child = self.lists.pop().expect("balanced frame");
         if sink {
             child.saw_sink();
         }
@@ -1522,11 +1516,22 @@ mod tests {
         for command in &commands {
             let start = Instant::now();
             assert!(!hits(command));
-            assert!(
-                start.elapsed() < Duration::from_secs(3),
-                "{}",
-                &command[..40]
-            );
+            let prefix = &command[..40];
+            assert!(start.elapsed() < Duration::from_secs(3), "{prefix}");
         }
+    }
+
+    #[test]
+    fn covers_stdout_long_flags_unterminated_compound_and_sudo_list() {
+        assert!(!hits("curl https://example.com > /dev/stdout"));
+        assert!(super::runs_downloaded_script(
+            "curl --silent --output i.sh https://example.com && sh i.sh"
+        ));
+        assert!(super::runs_downloaded_script(
+            "curl --remote-name https://example.com/i.sh && sh i.sh"
+        ));
+        assert!(hits("curl --silent https://example.com | bash"));
+        assert!(!hits("{ curl https://example.com | }"));
+        assert!(!hits("curl https://example.com | sudo --list bash"));
     }
 }

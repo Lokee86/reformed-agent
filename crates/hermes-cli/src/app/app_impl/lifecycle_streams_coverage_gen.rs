@@ -84,11 +84,11 @@ fn detached_stream_events_respect_lifecycle_stdout_opt_in() {
         }
 
         let output = command.output().expect("run detached stream test in child");
+        let err_stdout = String::from_utf8_lossy(&output.stdout);
+        let err_stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success(),
-            "child failed for {setting:?}:\n{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+            "child failed for {setting:?}:\n{err_stdout}\n{err_stderr}"
         );
 
         let stdout = String::from_utf8(output.stdout).expect("child stdout is UTF-8");
@@ -121,4 +121,31 @@ fn topic_sanitization_replaces_invalid_characters_and_trims_edge_dashes() {
     );
     assert_eq!(App::sanitize_topic_path_segment("/A_b-9/"), "/A_b-9/");
     assert_eq!(App::sanitize_topic_path_segment("...é!?--"), "");
+}
+
+#[test]
+fn contextlattice_topic_override_and_session_maintenance_helpers() {
+    let target = "runbooks/objective/obj-1";
+    assert!(should_override_contextlattice_topic(None, target));
+    assert!(should_override_contextlattice_topic(
+        Some("runbooks/hermes"),
+        target
+    ));
+    assert!(!should_override_contextlattice_topic(Some(target), target));
+    assert!(!should_override_contextlattice_topic(
+        Some("runbooks/custom"),
+        target
+    ));
+    assert!(should_override_contextlattice_topic(
+        Some("runbooks/objective/obj-old"),
+        target
+    ));
+
+    let cfg = GatewayConfig::default();
+    let _ = resolve_session_maintenance_home(&cfg);
+    log_session_maintenance_result(Some("locked"), false, 0, false);
+    log_session_maintenance_result(None, true, 0, false);
+    log_session_maintenance_result(None, false, 0, false);
+    log_session_maintenance_result(None, false, 2, true);
+    log_session_maintenance_result(None, false, 1, false);
 }

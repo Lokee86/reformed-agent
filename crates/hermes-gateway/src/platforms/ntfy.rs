@@ -166,14 +166,9 @@ impl NtfyAdapter {
                 "ntfy requires topic (platforms.ntfy.topic or NTFY_TOPIC)".into(),
             ));
         }
-        let base = BasePlatformAdapter::new(config.token.clone().unwrap_or_else(|| {
-            if config.topic.is_empty() {
-                "ntfy".to_string()
-            } else {
-                config.topic.clone()
-            }
-        }))
-        .with_proxy(config.proxy.clone());
+        let base =
+            BasePlatformAdapter::new(config.token.clone().unwrap_or_else(|| config.topic.clone()))
+                .with_proxy(config.proxy.clone());
         let client = base.build_client()?;
         let inner = Arc::new(NtfyInner {
             config,
@@ -716,6 +711,87 @@ mod tests {
         let adapter = NtfyAdapter::new(config).unwrap();
         adapter
             .send_message("hermes-in", "**bold**", None)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ntfy_extra_auth_dedup_stream_and_publish_edge_cases() {
+        let mut extra = HashMap::new();
+        extra.insert("bad".into(), serde_json::json!(null));
+        assert_eq!(extra_bool(&extra, "bad"), None);
+
+        let headers = build_headers(Some("user:pass"), false, false).unwrap();
+        assert!(headers
+            .get(AUTHORIZATION)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("Basic "));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let closed_adapter =
+            NtfyAdapter::new(test_config(format!("http://127.0.0.1:{port}"))).unwrap();
+        assert!(closed_adapter
+            .send_message("topic", "hi", None)
+            .await
+            .is_err());
+
+        // Start and cleanly stop the background stream task so run_stream exits naturally.
+        closed_adapter.start().await.unwrap();
+        closed_adapter.inner.base.mark_stopped();
+        closed_adapter.inner.stop.notify_waiters();
+        let handle = closed_adapter
+            .run_task
+            .write()
+            .await
+            .take()
+            .expect("start spawns run_task");
+        let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
+
+        // Dedup pruning when seen exceeds DEDUP_MAX, and process_event with unset inbound_tx.
+        {
+            let mut seen = closed_adapter.inner.seen.write().await;
+            let now = Instant::now();
+            for i in 0..=DEDUP_MAX {
+                seen.insert(format!("old-{i}"), now);
+            }
+        }
+        assert!(!NtfyAdapter::is_duplicate(&closed_adapter.inner, "fresh").await);
+        let event = NtfyEvent {
+            event: "message".into(),
+            id: Some("unset-tx-id".into()),
+            topic: None,
+            message: Some("hello".into()),
+            tags: vec![],
+            time: None,
+        };
+        assert!(!closed_adapter.handle_event(event).await.unwrap());
+
+        // consume_stream: break immediately when stopped; warn when inbound channel is closed.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/hermes-in/json"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("{\"event\":\"message\",\"id\":\"s1\",\"message\":\"hi\"}\n"),
+            )
+            .mount(&server)
+            .await;
+
+        let adapter = NtfyAdapter::new(test_config(server.uri())).unwrap();
+        adapter.inner.base.mark_stopped();
+        NtfyAdapter::consume_stream(adapter.inner.clone())
+            .await
+            .unwrap();
+
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        adapter.set_inbound_sender(tx).await;
+        adapter.inner.base.mark_running();
+        NtfyAdapter::consume_stream(adapter.inner.clone())
             .await
             .unwrap();
     }

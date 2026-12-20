@@ -25,6 +25,41 @@ pub struct SessionPage {
 }
 
 impl SessionPersistence {
+    /// Most recently active local conversation the caller can resume. Use
+    /// update instants, unlike the sidebar's creation order. Scan only IDs
+    /// and timestamps and never return an empty or superseded conversation.
+    pub fn most_recent_interactive_session(
+        &self,
+        eligible: impl Fn(&str) -> bool,
+    ) -> Result<Option<String>, AgentError> {
+        if !self.db_path.try_exists().map_err(|e| AgentError::Io(e.to_string()))? {
+            return Ok(None);
+        }
+        self.ensure_db()?;
+        let failed = |e: rusqlite::Error| AgentError::Io(format!("Failed to find recent session: {e}"));
+        let conn = Self::connect(&self.db_path).map_err(failed)?;
+        let mut stmt = conn.prepare(
+            "SELECT s.id, s.updated_at FROM sessions s
+             WHERE s.platform IN ('cli', 'tui', 'desktop')
+               AND COALESCE(s.end_reason, '') <> 'compression'
+               AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id
+                           AND m.role = 'user' AND m.active = 1)"
+        ).map_err(failed)?;
+        let mut rows = stmt.query([]).map_err(failed)?;
+        let mut latest = None;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let (Ok(id), Ok(updated)) = (row.get::<_, String>(0), row.get::<_, String>(1)) else {
+                continue;
+            };
+            if eligible(&id) {
+                if let Some(at) = hermes_core::time::parse_rfc3339(&updated) {
+                    latest = latest.max(Some((at, id)));
+                }
+            }
+        }
+        Ok(latest.map(|(_, id)| id))
+    }
+
     /// Up to `limit` sessions after the first `offset`, newest start first. It reads the
     /// `sessions` table for the rows and, for the rows of the page only, the start of each
     /// session's first user message (an index lookup on `session_id`, then the rows of that one

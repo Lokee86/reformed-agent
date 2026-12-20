@@ -149,13 +149,11 @@ fn sampling_settings() -> SamplingConfig {
 }
 
 fn assert_protocol(error: McpError, expected_code: i64, expected_message: &str) {
-    match error {
-        McpError::Protocol { code, message } => {
-            assert_eq!(code, expected_code);
-            assert_eq!(message, expected_message);
-        }
-        other => panic!("expected protocol error, got {other}"),
-    }
+    assert!(matches!(
+        error,
+        McpError::Protocol { code, ref message }
+            if code == expected_code && message == expected_message
+    ));
 }
 
 #[tokio::test]

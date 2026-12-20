@@ -24,9 +24,14 @@ use hermes_provider_runtime::{
 use serde_json::Value;
 
 mod tool_wiring;
+pub mod turn_checkpoints;
 pub use tool_wiring::{
     bind_terminal_approval, bridge_offered_tools_with, bridge_tool_registry_with,
     bridge_tool_schemas,
+};
+pub use turn_checkpoints::{
+    RecoveryAction, RevertJournal, RevertJournalState, RevertOutcome, TurnCheckpointCoordinator,
+    TurnCheckpointEntry, TurnCheckpointError,
 };
 
 pub const QUERY_ALLOW_TOOLS_ENV_KEY: &str = "HERMES_QUERY_ALLOW_TOOLS";
@@ -134,6 +139,17 @@ fn configured_agent_max_tokens(provider_config: Option<&LlmProviderConfig>) -> O
 }
 
 pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
+    build_agent_config_with_reasoning(config, model, None)
+}
+
+/// Builds an [`AgentConfig`] for `model`, optionally merging a validated per-turn
+/// `reasoning_effort` override into `extra_body["reasoning_effort"]` so provider adapters
+/// apply it for this turn without mutating shared gateway config.
+pub fn build_agent_config_with_reasoning(
+    config: &GatewayConfig,
+    model: &str,
+    reasoning_effort: Option<&str>,
+) -> AgentConfig {
     let (resolved_provider, _) = resolve_provider_and_model(config, model);
     let runtime_provider = normalize_runtime_provider_name(resolved_provider.as_str());
     let provider_config = active_llm_provider_config(
@@ -145,6 +161,13 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
     let max_tokens = configured_agent_max_tokens(provider_config);
     let mut extra_body =
         merge_service_tier_extra_body(provider_extra_body, config.agent.normalized_service_tier());
+    if let Some(effort) = reasoning_effort.map(str::trim).filter(|v| !v.is_empty()) {
+        extra_body = Some(with_extra_body_field(
+            extra_body,
+            "reasoning_effort",
+            Value::String(effort.to_string()),
+        ));
+    }
     if config.agent.native_image_input() {
         // The provider strips `supports_vision` from the request and sends image parts.
         extra_body = Some(with_extra_body_field(
@@ -228,6 +251,7 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
         platform: Some("cli".to_string()),
         enabled_skills: config.skills.enabled.clone(),
         disabled_skills: config.skills.disabled.clone(),
+        skills_index_desc_limit: config.skills.index_desc_limit,
         pass_session_id: true,
         runtime_providers: config
             .llm_providers
@@ -274,6 +298,8 @@ pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
         lsp_context_enabled: config.agent.lsp_context_enabled,
         lsp_context_max_chars: config.agent.lsp_context_max_chars,
         prompt_profile: config.prompt.profile,
+        harness_profile: config.harness.profile,
+        turn_resource_meter: config.display.turn_resource_meter,
         prompt_caching: config.prompt_caching,
         ..AgentConfig::default()
     }
@@ -309,10 +335,11 @@ fn with_extra_body_field(extra_body: Option<Value>, key: &str, value: Value) -> 
     Value::Object(map)
 }
 
-pub fn resolve_cli_chat_provider_model_with(
+pub fn resolve_cli_chat_provider_model_for_config_with<S: AsRef<str>>(
     config_model: Option<&str>,
     model_override: Option<&str>,
     provider_override: Option<&str>,
+    configured_providers: &[S],
     normalize_provider_model: impl Fn(&str) -> Result<String, AgentError>,
 ) -> Result<String, AgentError> {
     let provider_override = provider_override
@@ -338,16 +365,41 @@ pub fn resolve_cli_chat_provider_model_with(
         }
     }
     if let Some(provider) = provider_override.as_deref() {
-        if let Some((_, model_name)) = current_model.split_once(':') {
-            current_model = format!("{provider}:{}", model_name.trim());
+        if let Some((_, model_name)) = hermes_core::providers::split_qualified_provider_model(
+            &current_model,
+            configured_providers,
+            Some(provider),
+        ) {
+            current_model = format!("{provider}:{model_name}");
         } else {
             current_model = format!("{provider}:{}", current_model.trim());
         }
     }
-    if !current_model.contains(':') {
+    if hermes_core::providers::split_qualified_provider_model(
+        &current_model,
+        configured_providers,
+        provider_override.as_deref(),
+    )
+    .is_none()
+    {
         current_model = normalize_provider_model(&current_model)?;
     }
     Ok(current_model)
+}
+
+pub fn resolve_cli_chat_provider_model_with(
+    config_model: Option<&str>,
+    model_override: Option<&str>,
+    provider_override: Option<&str>,
+    normalize_provider_model: impl Fn(&str) -> Result<String, AgentError>,
+) -> Result<String, AgentError> {
+    resolve_cli_chat_provider_model_for_config_with(
+        config_model,
+        model_override,
+        provider_override,
+        &[] as &[&str],
+        normalize_provider_model,
+    )
 }
 
 pub fn apply_cli_chat_runtime_env(provider_model: &str) {

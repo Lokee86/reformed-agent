@@ -28,6 +28,7 @@ fn read_lock_pid_handles_empty_numeric_and_json() {
     let json = dir.path().join("json.lock");
     std::fs::write(&json, "{\"pid\": 42}").unwrap();
     assert_eq!(read_interactive_lock_pid(&json), Some(42));
+    assert_eq!(error_text(AgentError::ToolExecution("x".into())), "other");
 }
 
 #[cfg(unix)]
@@ -133,7 +134,8 @@ fn parse_payload_file_errors() {
         let err = parse_resume_payload_file("nomsg".into(), path).unwrap_err();
         let text = error_text(err);
         assert!(
-            text.starts_with("config:") && text.contains("does not contain a valid `messages` array"),
+            text.starts_with("config:")
+                && text.contains("does not contain a valid `messages` array"),
             "{text}"
         );
     }
@@ -160,7 +162,10 @@ fn parse_payload_file_uses_legacy_metadata_and_resolved_id() {
     assert_eq!(payload.session_id, "fallback");
     assert_eq!(payload.model.as_deref(), Some("gpt-x"));
     assert_eq!(payload.personality.as_deref(), Some("fixture-personality"));
-    assert_eq!(payload.session_start.as_deref(), Some("2026-06-05T09:00:00Z"));
+    assert_eq!(
+        payload.session_start.as_deref(),
+        Some("2026-06-05T09:00:00Z")
+    );
     assert_eq!(payload.system_prompt, None);
     assert_eq!(payload.source_path, path);
     assert_eq!(payload.messages, vec![hermes_core::Message::user("hi")]);
@@ -177,7 +182,9 @@ fn latest_nonempty_with_fallback_finds_primary() {
             "messages": [{"role": "user", "content": "hi"}]
         }),
     );
-    let (id, path) = resolve_latest_nonempty_session_file_with_legacy_fallback(dir.path()).unwrap();
+    let (id, path) =
+        resolve_with_legacy_fallback(dir.path(), &mut None, resolve_latest_nonempty_session_file)
+            .unwrap();
     assert_eq!(id, "good");
     assert_eq!(path, dir.path().join("good.json"));
 }
@@ -212,7 +219,12 @@ fn resume_without_home_keeps_profile_lookup_errors() {
     );
     assert_eq!(
         error_text(
-            resolve_latest_nonempty_session_file_with_legacy_fallback(&sessions).unwrap_err()
+            resolve_with_legacy_fallback(
+                &sessions,
+                &mut None,
+                resolve_latest_nonempty_session_file
+            )
+            .unwrap_err()
         ),
         error_text(resolve_latest_nonempty_session_file(&sessions).unwrap_err())
     );
@@ -482,4 +494,39 @@ fn extract_objective_from_system_messages() {
     ];
     assert_eq!(extract_session_objective(&none), None);
     assert_eq!(extract_session_objective(&[]), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn reap_interactive_orphan_falls_back_to_sigkill_and_lock_drop_ignores_missing_file() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "trap '' TERM; echo ready; exec sleep 10"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn sigterm-ignoring shell");
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .expect("read readiness line");
+    assert_eq!(ready.trim(), "ready");
+    let _ = reap_interactive_orphan(child.id());
+    let status = child.wait().expect("wait for reaped child");
+    assert_eq!(status.signal(), Some(9), "expected SIGKILL, got {status:?}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let cli = <Cli as clap::Parser>::try_parse_from([
+        "reformed",
+        "-C",
+        &dir.path().display().to_string(),
+    ])
+    .unwrap();
+    let guard = InteractiveSessionLockGuard::acquire(&cli)
+        .unwrap()
+        .expect("lock acquired");
+    std::fs::remove_file(&guard.lock_path).unwrap();
+    drop(guard);
 }

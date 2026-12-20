@@ -22,6 +22,22 @@ use hermes_config::hermes_home;
 use hermes_core::time::checked_plus_secs;
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError, ToolHandler};
 
+mod graph_backend;
+mod store_records;
+mod subscriptions;
+
+pub use graph_backend::{
+    select_preferred_transcript, MicrosoftGraphClient, MicrosoftGraphTeamsBackend,
+};
+pub use store_records::{
+    MeetingArtifact, TeamsMeetingPipelineJob, TeamsMeetingRef, TeamsMeetingSummaryPayload,
+    TeamsPipelineStore,
+};
+pub use subscriptions::{
+    default_change_type_for_resource, expected_client_state, maintain_graph_subscriptions,
+    sync_graph_subscription_record,
+};
+
 pub const DEFAULT_TEAMS_PIPELINE_STORE_FILENAME: &str = "teams_pipeline_store.json";
 
 pub const TERMINAL_PIPELINE_STATES: &[&str] = &["completed", "failed", "retry_scheduled"];
@@ -238,8 +254,6 @@ pub struct GraphSubscription {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
 }
-
-include!("teams_pipeline/store_records.rs");
 
 #[cfg(test)]
 #[path = "teams_pipeline/record_tests.rs"]
@@ -860,13 +874,7 @@ impl TeamsTranscriber for TranscriptionToolTeamsTranscriber {
             .await?;
         let _ = tokio::fs::remove_dir_all(&run_dir).await;
         let parsed: Value = serde_json::from_str(&response)?;
-        let transcript = parsed
-            .get("text")
-            .and_then(Value::as_str)
-            .or_else(|| parsed.get("transcript").and_then(Value::as_str))
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let transcript = extract_stt_transcript(&parsed);
         if transcript.is_empty() {
             return Err(TeamsPipelineError::Retryable(
                 "STT returned an empty transcript.".into(),
@@ -874,6 +882,16 @@ impl TeamsTranscriber for TranscriptionToolTeamsTranscriber {
         }
         Ok(transcript)
     }
+}
+
+fn extract_stt_transcript(parsed: &Value) -> String {
+    parsed
+        .get("text")
+        .and_then(Value::as_str)
+        .or_else(|| parsed.get("transcript").and_then(Value::as_str))
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 fn safe_file_name(value: &str) -> String {
@@ -1014,10 +1032,12 @@ pub fn parse_summary_json(content: &str) -> TeamsPipelineResult<SummaryParts> {
     if text.is_empty() {
         return Ok(heuristic_summary(""));
     }
-    if let (Some(start), Some(end)) = (text.find('{'), text.rfind('}')) {
-        if end > start {
-            text = text[start..=end].to_string();
-        }
+    let bounds = text
+        .find('{')
+        .zip(text.rfind('}'))
+        .filter(|(start, end)| end > start);
+    if let Some((start, end)) = bounds {
+        text = text[start..=end].to_string();
     }
     let payload: Value = serde_json::from_str(&text)?;
     Ok(SummaryParts {
@@ -1210,7 +1230,10 @@ pub fn build_summary_prompt(
 pub fn render_summary_markdown(payload: &TeamsMeetingSummaryPayload) -> String {
     fn list_or_none(items: &[String]) -> Vec<String> {
         if items.is_empty() {
-            vec!["- None".into()]
+            vec![format!(
+                "- {}",
+                hermes_config::i18n::t("platform.teams.summary.none_item", &[])
+            )]
         } else {
             items.iter().map(|item| format!("- {item}")).collect()
         }
@@ -1221,21 +1244,33 @@ pub fn render_summary_markdown(payload: &TeamsMeetingSummaryPayload) -> String {
             payload
                 .title
                 .clone()
-                .unwrap_or_else(|| format!("Meeting {}", payload.meeting_ref.meeting_id))
+                .unwrap_or_else(|| hermes_config::i18n::t(
+                    "platform.teams.summary.title",
+                    &[("meeting_id", &payload.meeting_ref.meeting_id)],
+                ))
         ),
         "".into(),
-        "## Summary".into(),
+        format!(
+            "## {}",
+            hermes_config::i18n::t("platform.teams.summary.heading", &[])
+        ),
         payload
             .summary
             .clone()
-            .unwrap_or_else(|| "No summary available.".into()),
+            .unwrap_or_else(|| hermes_config::i18n::t("platform.teams.summary.empty", &[])),
         "".into(),
         "## Key Decisions".into(),
     ];
     lines.extend(list_or_none(&payload.key_decisions));
     lines.extend(["".into(), "## Action Items".into()]);
     lines.extend(list_or_none(&payload.action_items));
-    lines.extend(["".into(), "## Risks".into()]);
+    lines.extend([
+        "".into(),
+        format!(
+            "## {}",
+            hermes_config::i18n::t("platform.teams.summary.risks", &[])
+        ),
+    ]);
     lines.extend(list_or_none(&payload.risks));
     lines.extend([
         "".into(),
@@ -1275,16 +1310,30 @@ struct CachedGraphToken {
     expires_at: Timestamp,
 }
 
-include!("teams_pipeline/graph_backend.rs");
-
-include!("teams_pipeline/subscriptions.rs");
-
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
+pub(crate) fn run_exact_test_in_child(
+    test: &str,
+    configure: impl FnOnce(&mut std::process::Command),
+) {
+    let (_, test_name) = test.split_once("::").unwrap();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.arg("--exact").arg(test_name).arg("--nocapture");
+    configure(&mut command);
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success()
+            && stdout
+                .lines()
+                .any(|line| line.starts_with("test result: ok. 1 passed;")),
+        "isolated test {test} failed or did not run:\n{stdout}\n{stderr}"
+    );
+}
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "teams_pipeline_coverage_gen.rs"]
 mod coverage_gen_teams_pipeline;
-
-#[cfg(test)]
-pub(crate) use coverage_gen_teams_pipeline::run_exact_test_in_child;

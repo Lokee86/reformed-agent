@@ -73,15 +73,28 @@ fn os_entry(entry: &str) -> keyring_core::Result<keyring_core::Entry> {
     windows_native_keyring_store::Store::new()?.build(ENTRY_SERVICE, entry, Some(&local))
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn map_keyring_get(res: keyring_core::Result<String>) -> Result<Option<String>, String> {
+    match res {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
+        // The store's messages name the failure, never the stored bytes.
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn map_keyring_delete(res: keyring_core::Result<()>) -> Result<(), String> {
+    match res {
+        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 #[cfg(all(not(test), any(target_os = "macos", target_os = "windows")))]
 impl KeyVault for OsKeyVault {
     fn get(&self, entry: &str) -> Result<Option<String>, String> {
-        match os_entry(entry).and_then(|e| e.get_password()) {
-            Ok(value) => Ok(Some(value)),
-            Err(keyring_core::Error::NoEntry) => Ok(None),
-            // The store's messages name the failure, never the stored bytes.
-            Err(e) => Err(e.to_string()),
-        }
+        map_keyring_get(os_entry(entry).and_then(|e| e.get_password()))
     }
 
     fn set(&self, entry: &str, value: &str) -> Result<(), String> {
@@ -91,10 +104,7 @@ impl KeyVault for OsKeyVault {
     }
 
     fn delete(&self, entry: &str) -> Result<(), String> {
-        match os_entry(entry).and_then(|e| e.delete_credential()) {
-            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e.to_string()),
-        }
+        map_keyring_delete(os_entry(entry).and_then(|e| e.delete_credential()))
     }
 
     fn on_by_default(&self) -> bool {
@@ -176,13 +186,6 @@ pub(crate) async fn load(
             }
         }
     }
-    let parent = store
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    tokio::fs::create_dir_all(parent)
-        .await
-        .map_err(|e| AgentError::Io(e.to_string()))?;
     let lock = lock_store_file(store).await?;
     let store = store.to_path_buf();
     // The lock goes with the lookup: if this future is dropped, the lookup still runs to its end,
@@ -549,4 +552,28 @@ fn confirm_key_file(key_path: &Path, key: &StoreKey) -> Result<(), AgentError> {
 
 fn encode(key: &StoreKey) -> String {
     base64::engine::general_purpose::STANDARD.encode(key)
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
+mod keyring_map_tests {
+    use super::{map_keyring_delete, map_keyring_get};
+
+    #[test]
+    fn map_keyring_helpers_cover_ok_no_entry_and_error() {
+        assert_eq!(
+            map_keyring_get(Ok("k".to_string())),
+            Ok(Some("k".to_string()))
+        );
+        assert_eq!(map_keyring_get(Err(keyring_core::Error::NoEntry)), Ok(None));
+        let get_err = map_keyring_get(Err(keyring_core::Error::NoDefaultStore)).unwrap_err();
+        assert!(!get_err.is_empty());
+
+        assert_eq!(map_keyring_delete(Ok(())), Ok(()));
+        assert_eq!(
+            map_keyring_delete(Err(keyring_core::Error::NoEntry)),
+            Ok(())
+        );
+        let del_err = map_keyring_delete(Err(keyring_core::Error::NoDefaultStore)).unwrap_err();
+        assert!(!del_err.is_empty());
+    }
 }

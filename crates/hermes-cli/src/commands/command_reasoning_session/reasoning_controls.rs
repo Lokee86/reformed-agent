@@ -76,10 +76,7 @@ fn openai_reasoning_effort_for_level(effort: &str) -> &'static str {
 
 fn set_provider_reasoning_effort(cfg: &mut GatewayConfig, provider: &str, effort: Option<&str>) {
     let provider_key = resolve_provider_key(cfg, provider);
-    let provider_cfg = cfg
-        .llm_providers
-        .entry(provider_key.clone())
-        .or_default();
+    let provider_cfg = cfg.llm_providers.entry(provider_key.clone()).or_default();
 
     let mut body_map = provider_cfg
         .extra_body
@@ -329,4 +326,65 @@ fn handle_reasoning_command(app: &mut App, args: &[&str]) -> Result<CommandResul
         }
     }
     Ok(CommandResult::Handled)
+}
+
+#[cfg(test)]
+mod reasoning_controls_unit_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn reasoning_effort_fallbacks_and_google_cleanup_work() {
+        assert_eq!(gemini_thinking_level_for_effort("other"), "medium");
+        assert_eq!(openai_reasoning_effort_for_level("other"), "medium");
+
+        let mut cfg = GatewayConfig::default();
+        set_provider_reasoning_effort(&mut cfg, "google", Some("high"));
+        set_provider_reasoning_effort(&mut cfg, "google", None);
+        assert!(cfg.llm_providers["google"].extra_body.is_none());
+
+        set_provider_reasoning_effort(&mut cfg, "openrouter", Some("high"));
+        set_provider_reasoning_effort(&mut cfg, "openrouter", None);
+        assert!(cfg.llm_providers["openrouter"].extra_body.is_none());
+        cfg.llm_providers.get_mut("openrouter").unwrap().extra_body =
+            Some(serde_json::json!({"reasoning": {"effort": "high", "keep": true}}));
+        set_provider_reasoning_effort(&mut cfg, "openrouter", None);
+        assert!(cfg.llm_providers["openrouter"].extra_body.is_some());
+        cfg.llm_providers.get_mut("openrouter").unwrap().extra_body =
+            Some(serde_json::json!({"other": 1}));
+        set_provider_reasoning_effort(&mut cfg, "openrouter", None);
+        assert!(cfg.llm_providers["openrouter"].extra_body.is_some());
+    }
+
+    #[tokio::test]
+    async fn reasoning_status_reports_on_when_display_enabled() {
+        if !crate::isolated_test_profile::enter(
+            "commands::reasoning_controls_unit_tests::reasoning_status_reports_on_when_display_enabled",
+        ) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let cli = crate::cli::Cli::try_parse_from([
+            "hermes",
+            "-C",
+            &cfg.display().to_string(),
+            "--ignore-user-config",
+            "--ignore-rules",
+        ])
+        .unwrap();
+        let mut app = App::new(cli).await.unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(tx.into()));
+
+        set_reasoning_display(true);
+        let _ = handle_reasoning_command(&mut app, &["status"]).unwrap();
+        assert!(app.ui_messages.iter().any(|m| m
+            .message
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("display: ON")));
+    }
 }

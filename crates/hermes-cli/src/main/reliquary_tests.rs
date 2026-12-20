@@ -1,5 +1,38 @@
 #[cfg(feature = "reliquary")]
 #[test]
+fn reliquary_gateway_cannot_fall_back_to_a_route_when_ownership_is_unknown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(tmp.path());
+    let ctx = GatewayRuntimeContext {
+        home: Some(tmp.path().to_string_lossy().into_owned()),
+        session_key: "fixture:route".into(),
+        logical_session_id: Some("fixture-logical".into()),
+        platform: "fixture".into(),
+        ..Default::default()
+    };
+    let result = hermes_core::AgentResult {
+        messages: vec![hermes_core::Message::user("sensitive fixture")],
+        ..Default::default()
+    };
+    let db = rusqlite::Connection::open(store.db_path()).unwrap();
+    db.execute("CREATE TABLE reliquary_capture_sources (source TEXT)", [])
+        .unwrap();
+    assert!(
+        hermes_agent::native_reliquary::owns_gateway_session(tmp.path(), "fixture-logical").is_err()
+    );
+    persist_admitted_gateway_result(&ctx, &GatewayConfig::default(), &result, "model");
+    db.execute("DROP TABLE reliquary_capture_sources", []).unwrap();
+    assert!(store.load_session("fixture:route").unwrap().is_empty());
+    assert!(store.load_session("fixture-logical").unwrap().is_empty());
+    persist_admitted_gateway_result(&ctx, &GatewayConfig::default(), &result, "model");
+    assert_eq!(
+        store.load_session("fixture:route").unwrap()[0].content,
+        result.messages[0].content
+    );
+}
+
+#[cfg(feature = "reliquary")]
+#[test]
 fn reliquary_gateway_persistence_uses_the_admitted_logical_session() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path();
@@ -28,6 +61,9 @@ fn reliquary_gateway_persistence_uses_the_admitted_logical_session() {
     );
     assert!(saved("fixture:route").is_empty());
 
+    std::fs::write(path.join(".memory_disabled"), []).unwrap();
+    persist_admitted_gateway_result(&ctx, &config, &result("current turn"), "fixture-model");
+    assert!(saved("fixture:route").is_empty(), "disabled capture switched sessions");
     generation.retire();
     persist_admitted_gateway_result(&ctx, &config, &result("retired turn"), "fixture-model");
     assert_eq!(

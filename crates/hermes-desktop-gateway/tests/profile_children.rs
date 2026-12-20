@@ -26,6 +26,10 @@ const BIN: &str = env!("CARGO_BIN_EXE_hermes-desktop-gateway");
 const KEY_ENV: &str = "DESKTOP_PROFILE_CHILDREN_TEST_KEY";
 /// A key only the parent has (the root's `.env`); no named profile sets it.
 const PARENT_KEY_ENV: &str = "DESKTOP_PROFILE_CHILDREN_PARENT_ONLY_KEY";
+/// How long these tests give a child to report ready, not the 20 seconds a parent gives. A
+/// freshly linked debug binary can take longer to launch the first time, when several start
+/// at once and real-time malware scanning reads each new executable before it runs.
+const CHILD_START: Duration = Duration::from_secs(120);
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -75,7 +79,11 @@ async fn start_at(limit: Option<usize>, at: &str) -> Started {
 /// As [`start_at`], with children running `program`.
 async fn start_running(limit: Option<usize>, at: &str, program: &Path) -> Started {
     // As the binary does: the child environment is taken before any configuration is loaded.
-    let children = limit.map(|limit| ChildGateways::new(program.to_path_buf()).with_limit(limit));
+    let children = limit.map(|limit| {
+        ChildGateways::new(program.to_path_buf())
+            .with_limit(limit)
+            .with_start_timeout(CHILD_START)
+    });
     let keys = Arc::new(Mutex::new(Vec::new()));
     let model_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let model_addr = model_listener.local_addr().unwrap();

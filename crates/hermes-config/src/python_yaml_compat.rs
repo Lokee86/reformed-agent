@@ -58,7 +58,7 @@ fn normalized_base_url(value: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn canonical_custom_provider_name(provider: &str) -> String {
+pub(crate) fn canonical_custom_provider_name(provider: &str) -> String {
     provider
         .trim()
         .strip_prefix("custom:")
@@ -105,6 +105,35 @@ fn lift_toolsets_to_tools(map: &mut Mapping) {
     }
 }
 
+/// Use the same alias precedence when reading and editing a Python model block.
+pub(crate) struct ModelDefault<'a> {
+    pub field: &'static str,
+    pub nested_field: Option<&'static str>,
+    pub name: &'a str,
+    pub provider: Option<&'a str>,
+}
+
+pub(crate) fn model_default(block: &Mapping) -> Option<ModelDefault<'_>> {
+    ["default", "name", "model"]
+        .into_iter()
+        .find_map(|field| match block.get(key(field))? {
+            Value::Mapping(nested) => ["model", "default"].into_iter().find_map(|inner| {
+                Some(ModelDefault {
+                    field,
+                    nested_field: Some(inner),
+                    name: trimmed_str(nested.get(key(inner)))?,
+                    provider: trimmed_str(nested.get(key("provider"))),
+                })
+            }),
+            scalar => Some(ModelDefault {
+                field,
+                nested_field: None,
+                name: trimmed_str(Some(scalar))?,
+                provider: None,
+            }),
+        })
+}
+
 /// Python `model: { default|name|model, provider, base_url, ... }` →
 /// `model: "provider:default"` + `llm_providers`.
 fn normalize_model_block(map: &mut Mapping) {
@@ -132,20 +161,10 @@ fn normalize_model_block(map: &mut Mapping) {
                 switch_map.insert(key("persist_switch_by_default"), persist);
                 map.insert(switch_key, Value::Mapping(switch_map));
             }
-            // A mapping-valued default pairs the model with the provider it is
-            // routed through; that provider outranks the outer one (often `auto`).
-            let (default, nested_provider) = ["default", "name", "model"]
-                .iter()
-                .find_map(|field| match m.get(key(field))? {
-                    // A mapping that names no model is skipped, as an empty scalar is.
-                    Value::Mapping(nested) => {
-                        let model = trimmed_str(nested.get(key("model")))
-                            .or_else(|| trimmed_str(nested.get(key("default"))))?;
-                        Some((Some(model), trimmed_str(nested.get(key("provider")))))
-                    }
-                    scalar => trimmed_str(Some(scalar)).map(|model| (Some(model), None)),
-                })
-                .unwrap_or((None, None));
+            // A nested provider outranks the outer one (often `auto`).
+            let selection = model_default(&m);
+            let default = selection.as_ref().map(|s| s.name);
+            let nested_provider = selection.and_then(|s| s.provider);
             let outer_provider = trimmed_str(m.get(key("provider")));
             let provider = nested_provider.or(outer_provider);
             let base_url = m.get(key("base_url")).and_then(normalized_base_url);
@@ -164,8 +183,12 @@ fn normalize_model_block(map: &mut Mapping) {
                 (Some(p), Some(d)) => format!("{}:{d}", canonical_custom_provider_name(p)),
                 (None, Some(d)) => d.to_string(),
                 (Some(p), None) => format!("{}:", canonical_custom_provider_name(p)),
+                // `model: {}`, which Python reads as unset, sets nothing; any other
+                // block without a route is kept as written and fails to load.
                 (None, None) => {
-                    map.insert(model_key, Value::Mapping(m));
+                    if m.keys().any(|k| *k != key("persist_switch_by_default")) {
+                        map.insert(model_key, Value::Mapping(m));
+                    }
                     return;
                 }
             };
@@ -364,6 +387,21 @@ fn merge_fallback_provider_metadata(map: &mut Mapping, provider: &str, entry: &M
     map.insert(llm_key, Value::Mapping(llm));
 }
 
+fn configured_yaml_providers(map: &Mapping) -> Vec<String> {
+    map.get(key("llm_providers"))
+        .and_then(Value::as_mapping)
+        .map(|providers| {
+            providers
+                .keys()
+                .filter_map(as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn push_fallback_spec(spec: String, chain: &mut Vec<Value>, seen: &mut HashSet<String>) {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
@@ -405,13 +443,20 @@ fn collect_fallback_entries(
             };
 
             let spec = match provider {
-                Some(provider) if !model.contains(':') => {
-                    merge_fallback_provider_metadata(map, provider, &entry);
-                    format!("{provider}:{model}")
-                }
                 Some(provider) => {
                     merge_fallback_provider_metadata(map, provider, &entry);
-                    model.to_string()
+                    let configured = configured_yaml_providers(map);
+                    if hermes_core::providers::split_qualified_provider_model(
+                        model,
+                        &configured,
+                        Some(provider),
+                    )
+                    .is_some()
+                    {
+                        model.to_string()
+                    } else {
+                        format!("{provider}:{model}")
+                    }
                 }
                 None => model.to_string(),
             };
@@ -581,7 +626,7 @@ pub(crate) fn drop_written_default_platform_toolsets(
 }
 
 /// Python often declares `telegram:` / `discord:` at the **root** instead of under `platforms:`.
-fn lift_root_platform_blocks(map: &mut Mapping) {
+pub(crate) fn lift_root_platform_blocks(map: &mut Mapping, include: impl Fn(&str) -> bool) {
     const NAMES: &[&str] = &[
         "telegram",
         "discord",
@@ -608,7 +653,7 @@ fn lift_root_platform_blocks(map: &mut Mapping) {
 
     for name in NAMES {
         let nk = key(name);
-        if platforms.contains_key(&nk) {
+        if !include(name) || platforms.contains_key(&nk) {
             continue;
         }
         if let Some(block) = map.remove(&nk) {
@@ -633,7 +678,7 @@ pub(crate) fn normalize_config_yaml_root(map: &mut Mapping) {
     lift_toolsets_to_tools(map);
     normalize_platform_toolsets(map);
     normalize_session_reset(map);
-    lift_root_platform_blocks(map);
+    lift_root_platform_blocks(map, |_| true);
 }
 
 #[cfg(test)]
@@ -1099,13 +1144,15 @@ session_reset:
   at_hour: 4
 "#;
         let cfg = parse_fixture(raw);
-        match cfg.session.reset_policy {
-            crate::session::SessionResetPolicy::Both { daily, idle } => {
-                assert_eq!(daily.at_hour, 4);
-                assert_eq!(idle.timeout_minutes, 1440);
+        assert_eq!(
+            cfg.session.reset_policy,
+            crate::session::SessionResetPolicy::Both {
+                daily: crate::session::DailyReset { at_hour: 4 },
+                idle: crate::session::IdleReset {
+                    timeout_minutes: 1440
+                },
             }
-            other => panic!("expected Both, got {:?}", other),
-        }
+        );
     }
 
     #[test]
@@ -1173,6 +1220,23 @@ platform_toolsets:
     }
 
     #[test]
+    fn a_model_block_choosing_nothing_loads_as_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        for raw in [
+            "model: {}\n",
+            "model: {persist_switch_by_default: true}\nmax_turns: 7\n",
+        ] {
+            std::fs::write(&path, raw).unwrap();
+            let cfg = crate::load_user_config_file(&path).expect(raw);
+            assert_eq!(cfg.model, None, "{raw}");
+        }
+        // A block that sets something without a route is still refused, not dropped.
+        std::fs::write(&path, "model: {base_url: 'https://x.invalid/v1'}\n").unwrap();
+        assert!(crate::load_user_config_file(&path).is_err());
+    }
+
+    #[test]
     fn platform_toolsets_hold_only_the_entries_the_config_sets() {
         assert!(load("model: x\n").platform_toolsets.is_empty());
         assert!(crate::config::GatewayConfig::default()
@@ -1234,6 +1298,7 @@ custom_providers:
   - ignored
   - { base_url: "https://unused.invalid/v1" }
   - { name: fixture, base_url: " https://first.invalid/v1/ " }
+  - { name: secondary, base_url: "https://secondary.invalid/v1/" }
 fallback_models:
   - "primary:stable"
   - "  "
@@ -1313,6 +1378,77 @@ fallback_model:
                 .get("nous")
                 .and_then(|p| p.api_key_env.as_deref()),
             Some("NOUS_API_KEY")
+        );
+    }
+
+    #[test]
+    fn fallback_providers_and_legacy_model_preserve_colon_bearing_model_ids() {
+        let raw = r#"
+fallback_providers:
+  - provider: bf16
+    model: bf16/auto:fast
+  - provider: bf16
+    model: bf16/auto:coding
+  - provider: bf16
+    model: bf16:bf16/auto:fast
+  - provider: bf16
+    model: bf16.ai:bf16/auto:coding
+  - provider: custom-gw
+    model: bf16/auto:fast
+  - provider: custom-gw
+    model: custom-gw:bf16/auto:coding
+fallback_model:
+  provider: bf16
+  model: bf16/auto:reasoning
+"#;
+        let cfg = parse_fixture(raw);
+
+        assert_eq!(
+            cfg.fallback_models,
+            vec![
+                "bf16:bf16/auto:fast".to_string(),
+                "bf16:bf16/auto:coding".to_string(),
+                "bf16.ai:bf16/auto:coding".to_string(),
+                "custom-gw:bf16/auto:fast".to_string(),
+                "custom-gw:bf16/auto:coding".to_string(),
+                "bf16:bf16/auto:reasoning".to_string(),
+            ]
+        );
+        assert_eq!(cfg.fallback_model.as_deref(), Some("bf16:bf16/auto:fast"));
+    }
+
+    #[test]
+    fn non_mapping_llm_provider_entries_and_blank_fallback_provider_are_ignored() {
+        let mut root: Value = serde_yaml::from_str(
+            r#"
+llm_providers:
+  p1: not-a-mapping
+model:
+  provider: p1
+  default: m1
+  base_url: https://example.invalid/v1
+custom_providers:
+  - name: p1
+    base_url: https://example.invalid/v2
+providers:
+  p1:
+    base_url: https://example.invalid/v3
+fallback_model:
+  provider: p1
+  model: m2
+  base_url: https://example.invalid/v4
+"#,
+        )
+        .unwrap();
+        let map = root.as_mapping_mut().expect("mapping");
+        normalize_config_yaml_root(map);
+        merge_fallback_provider_metadata(map, "   ", &Mapping::new());
+        assert_eq!(
+            map.get(key("llm_providers"))
+                .and_then(Value::as_mapping)
+                .and_then(|m| m.get(key("p1")))
+                .and_then(Value::as_str),
+            Some("not-a-mapping")
         );
     }
 }

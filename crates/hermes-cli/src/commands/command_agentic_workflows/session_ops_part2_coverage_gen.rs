@@ -180,7 +180,8 @@ async fn copy_and_paste_report_clipboard_outcomes() {
         "copy_and_paste_report_clipboard_outcomes",
         &[("HERMES_TEST_CLIPBOARD_TEXT", &mock)],
         |home, output| {
-            assert_eq!(output.len(), 4);
+            assert_eq!(output.len(), 5);
+            assert_eq!(output[4], "Clipboard is empty.");
             assert_eq!(
                 output[0],
                 "Copy skipped: no assistant message content available yet."
@@ -232,6 +233,13 @@ async fn copy_and_paste_report_clipboard_outcomes() {
         Err(arboard::Error::ClipboardNotSupported)
     }));
     handled(handle_paste_command(&mut app, &["SHOW"]));
+    handled(handle_paste_command_with(&mut app, &[], || {
+        Ok("   ".to_string())
+    }));
+    assert!(handle_paste_command_with(&mut app, &[], || {
+        Err(AgentError::Config("unavailable".to_string()))
+    })
+    .is_err());
 }
 
 #[tokio::test]
@@ -240,23 +248,32 @@ async fn quota_diagnostics_report_credential_names_without_values() {
         return;
     }
 
-    let Some(_home) = isolated_home(
+    let Some(home) = isolated_home(
         "quota_diagnostics_report_credential_names_without_values",
         &[("GOOGLE_API_KEY", "mock-key-not-for-display")],
         |_, output| {
-            assert_eq!(output.len(), 1);
+            assert_eq!(output.len(), 2);
             let report = output[0];
             assert!(report.contains("  - active provider: google-gemini-cli\n"));
             assert!(report.contains("  - gemini creds in env: yes (GOOGLE_API_KEY)\n"));
             assert!(report.contains("  - oauth state file: missing\n"));
             assert!(!report.contains("mock-key-not-for-display"));
             assert!(!report.contains("token expiry:"));
+            assert!(output[1].contains("  - oauth state file: present\n"));
+            assert!(output[1].contains("  - token expiry: 2023-11-14T22:13:20+00:00"));
         },
     ) else {
         return;
     };
     let mut app = test_app().await;
     app.current_model = " Google-Gemini-CLI :gemini-test".to_string();
+    handled(handle_gquota_command(&mut app, &[]).await);
+    let _ = home;
+    crate::auth::save_provider_auth_state(
+        "google-gemini-cli",
+        serde_json::json!({"expires_at_ms": 1_700_000_000_000_i64}),
+    )
+    .expect("save oauth state");
     handled(handle_gquota_command(&mut app, &[]).await);
 }
 
@@ -266,11 +283,11 @@ async fn pairing_commands_report_an_empty_store_and_unknown_devices() {
         return;
     }
 
-    let Some(_home) = isolated_home(
+    let Some(home) = isolated_home(
         "pairing_commands_report_an_empty_store_and_unknown_devices",
         &[],
         |_, output| {
-            assert_eq!(output.len(), 6);
+            assert_eq!(output.len(), 8);
             assert_eq!(
                 output[0],
                 "No pending devices to approve. Use `hermes pairing list` for full inventory."
@@ -287,6 +304,8 @@ async fn pairing_commands_report_an_empty_store_and_unknown_devices() {
             );
             assert_eq!(output[4], "Removed 0 pending device(s).");
             assert!(output[5].starts_with("Deny failed: "));
+            assert_eq!(output[6], "Approved 1 pending device(s).");
+            assert!(output[7].starts_with("Failed clearing pending devices: "));
         },
     ) else {
         return;
@@ -299,10 +318,21 @@ async fn pairing_commands_report_an_empty_store_and_unknown_devices() {
     handled(handle_deny_command(&mut app, &["LIST"]));
     handled(handle_deny_command(&mut app, &["clear-pending"]));
     handled(handle_deny_command(&mut app, &["absent-device"]));
-    assert!(PairingStore::open_default()
-        .list()
-        .expect("list devices")
-        .is_empty());
+    let store = PairingStore::open_default();
+    assert!(store.list().expect("list devices").is_empty());
+    store
+        .save(&[crate::pairing_store::PairedDevice {
+            device_id: "dev-1".to_string(),
+            name: Some("phone".to_string()),
+            status: PairingStatus::Pending,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            last_seen: None,
+            shared_secret: None,
+        }])
+        .expect("seed pending device");
+    handled(handle_approve_command(&mut app, &["ALL"]));
+    fs::write(home.join("pairing.json"), "{invalid").expect("corrupt pairing store");
+    handled(handle_deny_command(&mut app, &["pending"]));
 }
 
 #[tokio::test]
@@ -330,17 +360,6 @@ async fn mouse_status_validation_and_both_setting_forms_update_consistently() {
     ) else {
         return;
     };
-    struct RestoreMouseEnv(Option<std::ffi::OsString>);
-    impl Drop for RestoreMouseEnv {
-        fn drop(&mut self) {
-            match &self.0 {
-                Some(value) => std::env::set_var("HERMES_TUI_MOUSE", value),
-                None => std::env::remove_var("HERMES_TUI_MOUSE"),
-            }
-        }
-    }
-
-    let _restore_mouse = RestoreMouseEnv(std::env::var_os("HERMES_TUI_MOUSE"));
     let mut app = test_app().await;
     app.set_mouse_enabled(false);
 
@@ -369,17 +388,109 @@ fn run_isolated(test: &str) -> bool {
         return false;
     }
     let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
+    let name = path
+        .split_once("::")
+        .map_or(path.as_str(), |(_, rest)| rest);
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
+}
+
+#[tokio::test]
+async fn integrations_probe_and_update_command_cover_remaining_branches() {
+    if run_isolated("integrations_probe_and_update_command_cover_remaining_branches") {
+        return;
+    }
+
+    let Some(home) = isolated_home(
+        "integrations_probe_and_update_command_cover_remaining_branches",
+        &[("NO_PROXY", "127.0.0.1")],
+        |_, output| {
+            assert!(output[0].contains("oauth_manifest: n/a\n"));
+            assert!(output[0].contains("probe: PASS ("));
+            assert!(output[1].contains("probe: WARN (") && output[1].contains("status=503"));
+            assert!(output[1].contains("remediation: upgrade runtime and retry auth."));
+            assert!(output[2].contains("mode: check-only") && output[2].contains("v1.0.0"));
+            assert!(output[3].contains("Update status") && !output[3].contains("mode: check-only"));
+        },
+    ) else {
+        return;
+    };
+    let mut app = test_app().await;
+
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/health"))
+        .respond_with(wiremock::ResponseTemplate::new(200))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/health"))
+        .respond_with(wiremock::ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    std::env::set_var("CONTEXTLATTICE_ORCHESTRATOR_URL", server.uri());
+
+    app.current_model = "ollama:llama3".to_string();
+    handled(handle_integrations_command(&mut app, &["all"]).await);
+
+    fs::write(
+        home.join("oauth-gate-manifest.json"),
+        r#"{"default_min_version":"99.99.99","required_oauth_provider_ids":["google-gemini-cli"]}"#,
+    )
+    .expect("write strict oauth gate manifest");
+    app.current_model = "google-gemini-cli:gemini-test".to_string();
+    handled(handle_integrations_command(&mut app, &["all"]).await);
+
+    handled(
+        handle_update_command_with(&mut app, &["--check"], async {
+            Ok("  v1.0.0  ".to_string())
+        })
+        .await,
+    );
+    handled(handle_update_command_with(&mut app, &[], async { Ok("v1.0.0".to_string()) }).await);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind local reject listener");
+    let proxy = format!("http://{}", listener.local_addr().expect("listener addr"));
+    drop(listener);
+    std::env::set_var("HTTPS_PROXY", &proxy);
+    std::env::remove_var("NO_PROXY");
+    assert!(handle_update_command(&mut app, &[]).await.is_err());
+    let fallback_calls = std::cell::Cell::new(0usize);
+    let fallback = || {
+        fallback_calls.set(fallback_calls.get() + 1);
+        Ok("system".to_string())
+    };
+    let from_override = resolve_clipboard_text_with(Some("  clip  ".to_string()), fallback)
+        .expect("non-empty override should bypass fallback");
+    assert_eq!(from_override, "clip");
+    assert_eq!(fallback_calls.get(), 0);
+    for blank_or_missing in [Some(String::new()), Some("   ".to_string()), None] {
+        let before = fallback_calls.get();
+        let from_fallback = resolve_clipboard_text_with(blank_or_missing, fallback)
+            .expect("blank or missing override should call fallback");
+        assert_eq!(from_fallback, "system");
+        assert_eq!(fallback_calls.get(), before + 1);
+    }
+    std::env::remove_var("HERMES_TEST_CLIPBOARD_TEXT");
+    let _ = handle_paste_command(&mut app, &[]);
+
+    let repair = render_integrations_repair_steps("openai", true, Some((true, "ok".into())), "ok");
+    assert!(repair.contains("- oauth runtime gate: PASS (ok)"));
+
+    handled(handle_walkthrough_command(&mut app, &["start", "quick"]));
+    handled(handle_walkthrough_command(&mut app, &["reset"]));
+    handled(handle_walkthrough_command(&mut app, &["reset"]));
 }

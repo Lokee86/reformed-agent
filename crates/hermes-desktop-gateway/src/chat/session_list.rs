@@ -28,7 +28,9 @@
 //! is refused (4000); an `offset` pages, as this store keeps no cursor; sessions the tools ran
 //! are left out.
 //!
-//! Cost: one query on `sessions.db`, which sorts the session rows and reads `offset + limit + 1`
+//! A restricted caller pages through allowed rows only. This can scan the catalogue in
+//! bounded chunks, keeping at most one output page. An unrestricted caller uses one query
+//! on `sessions.db`, which sorts the session rows and reads `offset + limit + 1`
 //! of them; the preview is read for the rows of the page only, by an index lookup on the
 //! session and a scan of that session's rows up to its first user message, so no call reads
 //! every transcript. A home with thousands of sessions costs a sort of that many short rows,
@@ -48,7 +50,39 @@ use serde_json::{json, Map, Value};
 use super::history::{visible_words, MAX_TITLE_CHARS};
 use super::{valid_session_id, Handler, Request, RpcError, INVALID_PARAMS};
 
-pub(super) const METHODS: &[(&str, Handler)] = &[("session.list", |r| Box::pin(list(r)))];
+pub(super) const METHODS: &[(&str, Handler)] = &[
+    ("session.list", |r| Box::pin(list(r))),
+    ("session.most_recent", |r| Box::pin(most_recent(r))),
+];
+
+async fn read_sessions(
+    method: &'static str,
+    read: impl FnOnce() -> Result<Value, RpcError> + Send + 'static,
+) -> Result<Value, RpcError> {
+    tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|_| (READ_FAILED, format!("{method} stopped unexpectedly")))?
+}
+
+async fn most_recent(req: Request) -> Result<Value, RpcError> {
+    tokio::task::yield_now().await;
+    let Request { chat, conn, .. } = req;
+    read_sessions("session.most_recent", move || {
+        let allowed = conn.auth_gate.caller().allowed_sessions.as_ref();
+        let id = SessionPersistence::new(chat.home())
+            .most_recent_interactive_session(|id| {
+                valid_session_id(id) && allowed.is_none_or(|ids| ids.contains(id))
+            })
+            .map_err(|_| {
+                (
+                    READ_FAILED,
+                    "the sessions database cannot be read".to_string(),
+                )
+            })?;
+        Ok(json!({"session_id": id}))
+    })
+    .await
+}
 
 /// Upstream's code for a read that stopped unexpectedly or a store that cannot be read.
 const READ_FAILED: i64 = 5000;
@@ -59,12 +93,21 @@ async fn list(req: Request) -> Result<Value, RpcError> {
     // A request answered busy is dropped after this first poll, and a task spawned before it
     // would outlive it (`Handler`): start nothing until the handler has yielded.
     tokio::task::yield_now().await;
-    let Request { chat, params, .. } = req;
+    let Request {
+        chat, conn, params, ..
+    } = req;
+    let gate = conn.auth_gate;
     let limit = count(&params, "limit", DEFAULT_LIMIT, 1, "a positive integer")?.min(MAX_LIMIT);
     let offset = count(&params, "offset", 0, 0, "a non-negative integer")?;
-    tokio::task::spawn_blocking(move || page(chat.home(), limit, offset))
-        .await
-        .unwrap_or_else(|_| Err((READ_FAILED, "session.list stopped unexpectedly".into())))
+    read_sessions("session.list", move || {
+        page(
+            chat.home(),
+            limit,
+            offset,
+            gate.caller().allowed_sessions.as_ref(),
+        )
+    })
+    .await
 }
 
 /// A count parameter: absent or null is `default`; anything else must be an integer of at
@@ -86,15 +129,57 @@ fn count(
     }
 }
 
-fn page(home: &Path, limit: usize, offset: usize) -> Result<Value, RpcError> {
-    let page = SessionPersistence::new(home)
-        .list_session_page(limit, offset)
-        .map_err(|error| {
+fn page(
+    home: &Path,
+    limit: usize,
+    offset: usize,
+    allowed_sessions: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Value, RpcError> {
+    let store = SessionPersistence::new(home);
+    let Some(allowed) = allowed_sessions else {
+        let page = store.list_session_page(limit, offset).map_err(|error| {
             tracing::warn!("the sessions database was not listed: {error}");
             (READ_FAILED, "the sessions database cannot be read".into())
         })?;
-    let sessions: Vec<Value> = page.sessions.into_iter().filter_map(entry).collect();
-    Ok(json!({"sessions": sessions, "next_offset": page.next_offset}))
+        let sessions: Vec<Value> = page.sessions.into_iter().filter_map(entry).collect();
+        return Ok(json!({"sessions": sessions, "next_offset": page.next_offset}));
+    };
+
+    // Session-scoped callers paginate strictly over authorized rows so unauthorized
+    // sessions cannot leak through `next_offset` or create misleading empty pages.
+    let mut sessions = Vec::new();
+    if offset >= allowed.len() {
+        return Ok(json!({"sessions": [], "next_offset": null}));
+    }
+    let mut skip = offset;
+    let mut db_offset = 0usize;
+    loop {
+        let chunk = store
+            .list_session_page(MAX_LIMIT, db_offset)
+            .map_err(|error| {
+                tracing::warn!("the sessions database was not listed: {error}");
+                (READ_FAILED, "the sessions database cannot be read".into())
+            })?;
+        for item in chunk
+            .sessions
+            .into_iter()
+            .filter(|s| allowed.contains(&s.id))
+            .filter_map(entry)
+        {
+            if skip > 0 {
+                skip -= 1;
+            } else if sessions.len() == limit {
+                return Ok(json!({"sessions": sessions, "next_offset": offset + limit}));
+            } else {
+                sessions.push(item);
+            }
+        }
+        match chunk.next_offset {
+            Some(next) if next > db_offset => db_offset = next,
+            _ => break,
+        }
+    }
+    Ok(json!({"sessions": sessions, "next_offset": null}))
 }
 
 /// One session's entry; `None` for a row that is not one a client can open.

@@ -5,7 +5,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Output},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const REPOSITORY_ID_KEY: &str = "warlock.repositoryId";
@@ -56,11 +55,9 @@ pub fn snapshot_git_project_file(
     if !full_object_id(&blob) {
         return Err("Git returned an invalid file blob identity".into());
     }
-    let temp_index = temporary_index(&root)?;
-    let result = snapshot_with_index(&root, &current.revision, path, &blob, &temp_index);
-    let _ = fs::remove_file(&temp_index);
-    let _ = fs::remove_file(lock_path(&temp_index));
-    let revision = result?;
+    let dir = temporary_index_dir(&root)?;
+    let index = plain_windows_path(&dir.path().join("index"));
+    let revision = snapshot_with_index(&root, &current.revision, path, &blob, &index)?;
     Ok(ProjectRevisionRef {
         repository: current.repository,
         revision,
@@ -95,26 +92,14 @@ fn snapshot_with_index(
     Ok(tree)
 }
 
-fn temporary_index(root: &Path) -> Result<PathBuf, String> {
+fn temporary_index_dir(root: &Path) -> Result<tempfile::TempDir, String> {
     let raw = git_text(root, &["rev-parse", "--git-path", "index"])?;
     let index = resolve_git_path(root, &raw);
     let parent = index
         .parent()
         .ok_or_else(|| "Git index has no parent directory".to_string())?;
-    let suffix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_nanos();
-    Ok(plain_windows_path(&parent.join(format!(
-        "project-snapshot-{}-{suffix}.index",
-        std::process::id()
-    ))))
-}
-
-fn lock_path(index: &Path) -> PathBuf {
-    let mut value = index.as_os_str().to_os_string();
-    value.push(".lock");
-    PathBuf::from(value)
+    tempfile::tempdir_in(parent)
+        .map_err(|error| format!("failed to create a private Git index directory: {error}"))
 }
 
 #[cfg(windows)]

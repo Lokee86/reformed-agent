@@ -56,12 +56,10 @@ fn fts_table_exists_reports_presence() {
 #[test]
 fn ensure_fts_schema_without_messages_table_fails() {
     let conn = Connection::open_in_memory().unwrap();
-    match SqliteSessionSearchBackend::ensure_fts_schema(&conn, "mem") {
-        Ok(enabled) => assert!(!enabled),
-        Err(e) => assert!(e
-            .to_string()
-            .contains("Failed to ensure session FTS schema")),
-    }
+    let e = SqliteSessionSearchBackend::ensure_fts_schema(&conn, "mem").unwrap_err();
+    assert!(e
+        .to_string()
+        .contains("Failed to ensure session FTS schema"));
 }
 
 #[test]
@@ -247,10 +245,9 @@ fn search_sessions_by_id_edge_cases() {
             .unwrap()
             .is_empty()
     );
-    let err = match SqliteSessionSearchBackend::search_sessions_by_id(&conn, "abc", 3) {
-        Ok(_) => panic!("expected prepare failure"),
-        Err(e) => e,
-    };
+    let err = SqliteSessionSearchBackend::search_sessions_by_id(&conn, "abc", 3)
+        .err()
+        .expect("expected prepare failure");
     assert!(err
         .to_string()
         .contains("Failed to prepare session id search query"));
@@ -259,10 +256,9 @@ fn search_sessions_by_id_edge_cases() {
 #[test]
 fn load_summary_task_prepare_failure() {
     let conn = Connection::open_in_memory().unwrap();
-    let err = match SqliteSessionSearchBackend::load_summary_task(&conn, "s", "q", true) {
-        Ok(_) => panic!("expected failure"),
-        Err(e) => e,
-    };
+    let err = SqliteSessionSearchBackend::load_summary_task(&conn, "s", "q", true)
+        .err()
+        .expect("expected failure");
     assert!(err.to_string().contains("Failed to prepare messages query"));
 }
 
@@ -401,10 +397,9 @@ fn new_fails_when_parent_is_a_file() {
     let file = dir.path().join("file.txt");
     std::fs::write(&file, b"x").unwrap();
     let db = file.join("sub").join("sessions.db");
-    let err = match SqliteSessionSearchBackend::new(db.to_str().unwrap()) {
-        Ok(_) => panic!("expected failure"),
-        Err(e) => e,
-    };
+    let err = SqliteSessionSearchBackend::new(db.to_str().unwrap())
+        .err()
+        .expect("expected failure");
     assert!(err
         .to_string()
         .contains("Failed to create session db directory"));
@@ -413,15 +408,11 @@ fn new_fails_when_parent_is_a_file() {
 #[test]
 fn new_fails_when_path_is_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let err = match SqliteSessionSearchBackend::new(dir.path().to_str().unwrap()) {
-        Ok(_) => panic!("expected failure"),
-        Err(e) => e,
-    };
+    let err = SqliteSessionSearchBackend::new(dir.path().to_str().unwrap())
+        .err()
+        .expect("expected failure");
     let msg = err.to_string();
-    assert!(
-        msg.contains("Failed to open sessions DB")
-            || msg.contains("Failed to ensure session schema")
-    );
+    assert!(msg.contains("Failed to open sessions DB"), "{msg}");
 }
 
 #[test]
@@ -433,10 +424,9 @@ fn new_fails_on_incompatible_schema() {
         conn.execute_batch("CREATE TABLE messages (id INTEGER PRIMARY KEY);")
             .unwrap();
     }
-    let err = match SqliteSessionSearchBackend::new(db.to_str().unwrap()) {
-        Ok(_) => panic!("expected failure"),
-        Err(e) => e,
-    };
+    let err = SqliteSessionSearchBackend::new(db.to_str().unwrap())
+        .err()
+        .expect("expected failure");
     assert!(err.to_string().contains("Failed to ensure session schema"));
 }
 
@@ -550,4 +540,60 @@ async fn query_mode_role_filter() {
         assert_eq!(v["search_degraded"], "fts5_unavailable");
         assert!(results.is_empty());
     }
+}
+
+#[test]
+fn session_search_fts_error_openrouter_key_default_path_and_preview_edges() {
+    let tmp = tempfile::tempdir().unwrap();
+    let corrupt = tmp.path().join("corrupt.db");
+    std::fs::write(&corrupt, b"not a valid sqlite database").unwrap();
+    let conn = Connection::open(&corrupt).unwrap();
+    assert!(SqliteSessionSearchBackend::fts_table_exists(&conn)
+        .unwrap_err()
+        .to_string()
+        .contains("Failed to inspect messages_fts availability"));
+
+    let fts5_err = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(1),
+        Some("no such module: fts5".into()),
+    );
+    assert!(!SqliteSessionSearchBackend::classify_fts_schema_result(Err(fts5_err), "mem").unwrap());
+
+    let empty = Connection::open_in_memory().unwrap();
+    assert!(
+        SqliteSessionSearchBackend::search_message_rows(&empty, "q", "q", None)
+            .err()
+            .expect("expected query error")
+            .to_string()
+            .contains("Session search query failed")
+    );
+
+    assert!(SqliteSessionSearchBackend::new("/").is_err());
+
+    let blocking = tmp.path().join("file");
+    std::fs::write(&blocking, b"x").unwrap();
+    let blocked_home = blocking.join("nested");
+    crate::test_env::with_env(&[("HERMES_HOME", Some(blocked_home.as_path()))], || {
+        assert!(SqliteSessionSearchBackend::default_path().is_err());
+    });
+
+    crate::test_env::with_env(
+        &[
+            ("HERMES_SESSION_SEARCH_SUMMARY_API_KEY", None),
+            ("HERMES_OPENAI_API_KEY", None),
+            ("OPENAI_API_KEY", None),
+            (
+                "HERMES_SESSION_SEARCH_SUMMARY_BASE_URL",
+                Some(std::path::Path::new("https://openrouter.ai/api/v1")),
+            ),
+            ("OPENROUTER_API_KEY", Some(std::path::Path::new("or-key"))),
+        ],
+        || {
+            let client = SqliteSessionSearchBackend::summary_client_from_env().unwrap();
+            assert_eq!(client.api_key, "or-key");
+        },
+    );
+
+    assert!(SqliteSessionSearchBackend::fallback_summary_preview("   ")
+        .contains("No preview available."));
 }

@@ -72,6 +72,12 @@ Deployed example-worker triggers
      https://example-worker.example-name.workers.dev
 "#;
     let facts = parse_temporary_deploy_output(SAMPLE);
+    verify_selftest_facts(&facts)?;
+    println!("selftest: OK");
+    Ok(())
+}
+
+fn verify_selftest_facts(facts: &TemporaryDeployFacts) -> Result<(), AgentError> {
     if facts.live_url.as_deref() != Some("https://example-worker.example-name.workers.dev")
         || facts.claim_url.as_deref()
             != Some("https://dash.cloudflare.com/claim-preview?claimToken=abc123XYZ")
@@ -85,7 +91,6 @@ Deployed example-worker triggers
             facts
         )));
     }
-    println!("selftest: OK");
     Ok(())
 }
 
@@ -210,8 +215,39 @@ To continue without logging in, rerun this command with `--temporary`.
             Some("https://dash.cloudflare.com/claim-preview?claimToken=tok")
         );
     }
+
+    #[test]
+    fn verify_selftest_facts_rejects_mismatched_output() {
+        let empty = parse_temporary_deploy_output("");
+        assert!(verify_selftest_facts(&empty).is_err());
+    }
+
+    #[test]
+    fn handle_parse_action_reads_stdin_and_errors_when_live_url_missing() {
+        const TEST: &str =
+            "cloudflare::tests::handle_parse_action_reads_stdin_and_errors_when_live_url_missing";
+        if !crate::isolated_test_profile::enter_with_input(
+            TEST,
+            b"Deployed demo\nhttps://demo.temp.workers.dev\n",
+        ) {
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            handle_cli_cloudflare(Some("parse".to_string()), false)
+                .await
+                .expect("first read from stdin should parse live URL");
+            let err = handle_cli_cloudflare(Some("parse".to_string()), false)
+                .await
+                .expect_err("second read at EOF should fail");
+            assert!(err.to_string().contains("workers.dev live URL"), "{err}");
+        });
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "cloudflare_coverage_gen.rs"]
 mod coverage_gen_cloudflare;

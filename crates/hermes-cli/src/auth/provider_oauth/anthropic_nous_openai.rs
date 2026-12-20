@@ -79,9 +79,7 @@ pub async fn login_anthropic_oauth(
             AgentError::AuthFailed(format!("Anthropic OAuth token exchange failed: {}", e))
         })?;
     let status = response.status();
-    let body = response.text().await.map_err(|e| {
-        AgentError::AuthFailed(format!("Anthropic OAuth response read failed: {}", e))
-    })?;
+    let body = read_oauth_response_text(response, "Anthropic OAuth").await?;
     if !status.is_success() {
         let detail = extract_error_message(&body).unwrap_or(body);
         return Err(AgentError::AuthFailed(format!(
@@ -256,11 +254,7 @@ pub async fn login_nous_device_code(
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_NOUS_SCOPE)
         .to_string();
-    let timeout_secs = if options.timeout_seconds.is_finite() {
-        options.timeout_seconds.clamp(5.0, 120.0)
-    } else {
-        15.0
-    };
+    let timeout_secs = default_http_timeout_seconds(options.timeout_seconds, 15.0);
     let client = reqwest::Client::builder()
         .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout_secs))
@@ -337,21 +331,12 @@ pub async fn login_nous_device_code(
     println!("  1. Open: {}", verification_uri);
     println!("  2. If prompted, enter code: {}", user_code);
     println!("  3. Click Connect/Refresh in Nous Portal before the code expires.");
-    if options.open_browser && !crate::browser_open_disabled() {
-        match try_open_url(&verification_uri) {
-            Ok(_) => println!("  (Opened browser for verification)"),
-            Err(err) => println!("  Could not open browser automatically: {}", err),
-        }
-    }
+    maybe_open_browser(&verification_uri, options.open_browser);
     println!("Waiting for approval (polling every {}s)...", poll_interval);
 
     let deadline = Instant::now() + Duration::from_secs(expires_in);
     let token_payload = loop {
-        if Instant::now() >= deadline {
-            return Err(AgentError::AuthFailed(
-                "timed out waiting for Nous device authorization".into(),
-            ));
-        }
+        check_device_auth_deadline(deadline)?;
         tokio::time::sleep(Duration::from_secs(poll_interval)).await;
 
         let mut token_form: std::collections::HashMap<String, String> =
@@ -370,9 +355,7 @@ pub async fn login_nous_device_code(
             .await
             .map_err(|e| AgentError::AuthFailed(format!("token poll request failed: {}", e)))?;
         let status = token_resp.status();
-        let body = token_resp.text().await.map_err(|e| {
-            AgentError::AuthFailed(format!("token poll response read failed: {}", e))
-        })?;
+        let body = read_oauth_response_text(token_resp, "token poll").await?;
         if status.is_success() {
             let payload: NousTokenResponse = serde_json::from_str(&body)
                 .map_err(|e| AgentError::AuthFailed(format!("invalid token response: {}", e)))?;
@@ -471,11 +454,7 @@ pub async fn login_nous_device_code(
 pub async fn login_openai_codex_device_code(
     options: CodexDeviceCodeOptions,
 ) -> Result<CodexAuthState, AgentError> {
-    let timeout_secs = if options.timeout_seconds.is_finite() {
-        options.timeout_seconds.clamp(5.0, 120.0)
-    } else {
-        15.0
-    };
+    let timeout_secs = default_http_timeout_seconds(options.timeout_seconds, 15.0);
     let client = reqwest::Client::builder()
         .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs_f64(timeout_secs))
@@ -507,9 +486,7 @@ async fn login_codex_device_code_with_client(
             AgentError::AuthFailed(format!("failed to request codex device code: {}", e))
         })?;
     let usercode_status = usercode_resp.status();
-    let usercode_body = usercode_resp.text().await.map_err(|e| {
-        AgentError::AuthFailed(format!("failed reading codex device code response: {}", e))
-    })?;
+    let usercode_body = read_oauth_response_text(usercode_resp, "codex device code").await?;
     if !usercode_status.is_success() {
         let detail = extract_error_message(&usercode_body).unwrap_or(usercode_body);
         return Err(AgentError::AuthFailed(format!(
@@ -548,9 +525,7 @@ async fn login_codex_device_code_with_client(
     println!("\n  2. Enter this code:");
     println!("     {}", user_code);
     println!("\nWaiting for sign-in... (press Ctrl+C to cancel)");
-    if open_browser {
-        let _ = try_open_url(&verify_url);
-    }
+    maybe_open_browser(&verify_url, open_browser);
 
     let deadline = Instant::now() + Duration::from_secs(15 * 60);
     let mut code_payload: Option<CodexDevicePollResponse> = None;
@@ -567,9 +542,7 @@ async fn login_codex_device_code_with_client(
             .map_err(|e| AgentError::AuthFailed(format!("codex device poll failed: {}", e)))?;
         match poll_resp.status().as_u16() {
             200 => {
-                let body = poll_resp.text().await.map_err(|e| {
-                    AgentError::AuthFailed(format!("codex poll response read failed: {}", e))
-                })?;
+                let body = read_oauth_response_text(poll_resp, "codex poll").await?;
                 let payload: CodexDevicePollResponse =
                     serde_json::from_str(&body).map_err(|e| {
                         AgentError::AuthFailed(format!("invalid codex poll response: {}", e))
@@ -666,10 +639,26 @@ async fn login_codex_device_code_with_client(
     })
 }
 
-pub async fn login_openai_device_code(
-    options: CodexDeviceCodeOptions,
-) -> Result<CodexAuthState, AgentError> {
-    let mut state = login_openai_codex_device_code(options).await?;
+async fn read_oauth_response_text(
+    response: reqwest::Response,
+    label: &str,
+) -> Result<String, AgentError> {
+    response
+        .text()
+        .await
+        .map_err(|e| AgentError::AuthFailed(format!("{label} response read failed: {e}")))
+}
+
+fn check_device_auth_deadline(deadline: Instant) -> Result<(), AgentError> {
+    if Instant::now() >= deadline {
+        return Err(AgentError::AuthFailed(
+            "timed out waiting for Nous device authorization".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn finalize_openai_device_state(mut state: CodexAuthState) -> CodexAuthState {
     state.base_url = std::env::var("HERMES_OPENAI_OAUTH_BASE_URL")
         .ok()
         .map(|v| v.trim().trim_end_matches('/').to_string())
@@ -677,7 +666,15 @@ pub async fn login_openai_device_code(
         .unwrap_or_else(|| DEFAULT_CODEX_BASE_URL.to_string());
     state.auth_mode = Some("chatgpt".to_string());
     state.source = Some("device_code".to_string());
-    Ok(state)
+    state
+}
+
+pub async fn login_openai_device_code(
+    options: CodexDeviceCodeOptions,
+) -> Result<CodexAuthState, AgentError> {
+    login_openai_codex_device_code(options)
+        .await
+        .map(finalize_openai_device_state)
 }
 
 /// Human-readable line after a successful non-OAuth LLM login (API key stored in token store).
@@ -695,6 +692,6 @@ pub async fn logout(provider: &str) -> Result<String, AgentError> {
     ))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "anthropic_nous_openai_coverage_gen.rs"]
 mod coverage_gen_auth_provider_oauth_anthropic_nous_openai;

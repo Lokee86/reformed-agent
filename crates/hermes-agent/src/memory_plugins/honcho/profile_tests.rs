@@ -339,7 +339,6 @@ mod tests {
         let hermes_home = tmp.path().join("profile-home");
         let global_dir = tmp.path().join(".honcho");
         std::fs::create_dir_all(&global_dir).expect("mkdir global");
-        let _home = EnvGuard::set("HOME", tmp.path());
         let _hermes_home = EnvGuard::set("HERMES_HOME", &hermes_home);
         let _profile = EnvGuard::remove("HERMES_PROFILE");
         let _api = EnvGuard::remove("HONCHO_API_KEY");
@@ -350,7 +349,7 @@ mod tests {
         )
         .expect("write global config");
 
-        let cfg = HonchoConfig::from_config_file(&hermes_home.to_string_lossy());
+        let cfg = HonchoConfig::from_config_file_in(&hermes_home.to_string_lossy(), Some(tmp.path()));
 
         assert_eq!(cfg.base_url, "https://honcho.example.com");
         assert_eq!(cfg.timeout_secs, 45.0);

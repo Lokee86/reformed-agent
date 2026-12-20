@@ -44,6 +44,17 @@ pub fn deep_merge(base: &mut Value, overlay: &Value) {
 // merge_configs
 // ---------------------------------------------------------------------------
 
+/// A non-string YAML route key must not prevent other settings from reaching
+/// the managed overlay, later merges or the credential redactor. Callers that
+/// round-trip the config retain the original routes outside the JSON bridge.
+pub(crate) fn config_as_json(config: &GatewayConfig) -> Result<Value, serde_json::Error> {
+    serde_json::to_value(config).or_else(|_| {
+        let mut copy = config.clone();
+        copy.gateway.profile_routes = None;
+        serde_json::to_value(copy)
+    })
+}
+
 /// Merge a YAML-sourced config with a JSON-sourced config.
 ///
 /// The `yaml_config` takes priority over `json_config`. The result
@@ -53,8 +64,8 @@ pub fn deep_merge(base: &mut Value, overlay: &Value) {
 /// After the merge, validation is applied (e.g. DailyReset at_hour clamping).
 pub fn merge_configs(yaml_config: &GatewayConfig, json_config: &GatewayConfig) -> GatewayConfig {
     // Serialize both to JSON values, deep-merge yaml over json, then deserialize.
-    let mut base = serde_json::to_value(json_config).unwrap_or(Value::Null);
-    let overlay = serde_json::to_value(yaml_config).unwrap_or(Value::Null);
+    let mut base = config_as_json(json_config).unwrap_or(Value::Null);
+    let overlay = config_as_json(yaml_config).unwrap_or(Value::Null);
 
     if !overlay.is_null() {
         deep_merge(&mut base, &overlay);
@@ -71,6 +82,12 @@ pub fn merge_configs(yaml_config: &GatewayConfig, json_config: &GatewayConfig) -
 
     // Validate session reset policies
     let mut merged = merged;
+    merged.gateway.profile_routes = yaml_config
+        .gateway
+        .profile_routes
+        .as_ref()
+        .or(json_config.gateway.profile_routes.as_ref())
+        .cloned();
     // Preserve non-serialized `api_key_env_source` provenance across JSON round-trip.
     for (name, provider) in &mut merged.llm_providers {
         let yaml_src = yaml_config.llm_providers.get(name);
@@ -228,5 +245,29 @@ mod tests {
             merged.session.session_type_overrides[&SessionType::Dm],
             reset
         );
+    }
+
+    #[test]
+    fn merge_configs_falls_back_to_yaml_when_merged_value_cannot_deserialize() {
+        let mut bad_aux = crate::config::AuxiliaryTaskConfig::default();
+        bad_aux
+            .extra
+            .insert("timeout".into(), serde_json::json!("not-a-number"));
+        let mut yaml_cfg = GatewayConfig {
+            personality: Some("fallback".into()),
+            ..GatewayConfig::default()
+        };
+        yaml_cfg.auxiliary.insert("broken".into(), bad_aux);
+        let mut json_cfg = GatewayConfig::default();
+        json_cfg.llm_providers.insert(
+            "json-only".into(),
+            crate::config::LlmProviderConfig {
+                api_key: Some("json-key".into()),
+                ..crate::config::LlmProviderConfig::default()
+            },
+        );
+        let merged = merge_configs(&yaml_cfg, &json_cfg);
+        assert_eq!(merged.personality.as_deref(), Some("fallback"));
+        assert!(!merged.llm_providers.contains_key("json-only"));
     }
 }

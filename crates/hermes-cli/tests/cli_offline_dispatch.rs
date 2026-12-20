@@ -6,6 +6,182 @@ use std::time::Duration;
 
 use support::isolated_hermes;
 
+// Under Windows coverage a single model query can take longer than 15 seconds.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 30 } else { 15 });
+
+async fn run_prune(home: &Path, flags: &[&str]) -> std::process::Output {
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        isolated_hermes(home)
+            .args(["sessions", "prune", "--yes"])
+            .args(flags)
+            .output(),
+    )
+    .await
+    .expect("sessions prune timed out")
+    .unwrap()
+}
+
+#[tokio::test]
+async fn sessions_prune_reports_failed_removals_and_keeps_successes() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let sessions = sandbox.path().join("hermes/sessions");
+    let failed = sessions.join("blocked.json");
+    std::fs::create_dir_all(&failed).unwrap();
+    let removed = sessions.join("removable.json");
+    std::fs::write(&removed, "{}").unwrap();
+
+    let output = run_prune(sandbox.path(), &["--older-than", "0"]).await;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(failed.is_dir());
+    assert!(!removed.exists());
+    assert!(stdout.contains("Pruned: removable"), "{stdout}");
+    assert!(stdout.contains("Pruned 1 session(s)."), "{stdout}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr.contains("Failed to prune 1 session(s)"), "{stderr}");
+    assert!(stderr.contains("blocked"), "{stderr}");
+}
+
+#[tokio::test]
+async fn sessions_prune_only_offers_ended_sessions_for_confirmation() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let sessions = home.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    for id in ["live", "ended"] {
+        std::fs::write(sessions.join(format!("{id}.json")), "{}").unwrap();
+    }
+    rusqlite::Connection::open(home.join("sessions.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, ended_at TEXT);
+             INSERT INTO sessions VALUES ('live', NULL), ('ended', '2026-01-01');",
+        )
+        .unwrap();
+
+    let preview = tokio::time::timeout(
+        Duration::from_secs(20),
+        isolated_hermes(sandbox.path())
+            .args(["sessions", "prune", "0"])
+            .stdin(std::process::Stdio::null())
+            .output(),
+    )
+    .await
+    .expect("prune preview timed out")
+    .unwrap();
+    assert!(preview.status.success(), "{preview:?}");
+    let stdout = String::from_utf8_lossy(&preview.stdout);
+    assert!(stdout.contains("1 session(s) match"), "{stdout}");
+    assert!(stdout.contains("Cancelled."), "{stdout}");
+    assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 2);
+
+    let confirmed = run_prune(sandbox.path(), &["0"]).await;
+    assert!(confirmed.status.success(), "{confirmed:?}");
+    assert!(sessions.join("live.json").is_file());
+    assert!(!sessions.join("ended.json").exists());
+}
+
+#[tokio::test]
+async fn sessions_prune_honours_positional_and_explicit_age_cutoffs() {
+    use std::fs::{File, FileTimes};
+    use std::time::SystemTime;
+
+    for args in [&["365"][..], &["--older-than", "365"]] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let sessions = sandbox.path().join("hermes/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        for (name, days) in [("keep.json", 120), ("old.json", 400)] {
+            let modified = SystemTime::now() - Duration::from_secs(days * 86_400);
+            File::create(sessions.join(name))
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(modified))
+                .unwrap();
+        }
+
+        let output = run_prune(sandbox.path(), args).await;
+        assert!(output.status.success(), "{output:?}");
+        assert!(!sessions.join("old.json").exists(), "{output:?}");
+        assert!(sessions.join("keep.json").is_file(), "{output:?}");
+    }
+}
+
+#[tokio::test]
+async fn sessions_prune_validates_filters_and_distinguishes_missing_from_empty() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let invalid = run_prune(sandbox.path(), &["--source", " "]).await;
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("cannot be blank"));
+    let missing = run_prune(sandbox.path(), &[]).await;
+    assert!(missing.status.success(), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("No sessions directory."));
+
+    std::fs::create_dir_all(sandbox.path().join("hermes/sessions")).unwrap();
+    let empty = run_prune(sandbox.path(), &[]).await;
+    assert!(empty.status.success(), "{empty:?}");
+    assert!(String::from_utf8_lossy(&empty.stdout).contains("0 session(s) match."));
+}
+
+#[tokio::test]
+async fn sessions_prune_rejects_invalid_filters_before_removing_files() {
+    let mut failures = Vec::new();
+    for args in [
+        &["--source", "  "][..],
+        &["--source", "cron", "bad-days"],
+        &["--older-than", "18446744073709551615"],
+        &["--older-than", "125000000000000"],
+        &["365", "--older-than", "0"],
+        &["--name", "0", "365"],
+        &["--id", "other", "--older-than", "0"],
+        &["--session-id", "other", "--older-than", "0"],
+        &["--source", "cron", "--only", "user-prompts"],
+        &["--source", "cron", "--format", "json"],
+        &["--source", "cron", "--output", "export.md"],
+        &["--source", "cron", "--redact"],
+    ] {
+        let sandbox = tempfile::tempdir().unwrap();
+        let sessions = sandbox.path().join("hermes/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let kept = sessions.join("keep.json");
+        std::fs::write(&kept, r#"{"source":"cron"}"#).unwrap();
+        let output = run_prune(sandbox.path(), args).await;
+        if !kept.is_file() || output.status.code() != Some(1) || output.stderr.is_empty() {
+            failures.push(format!("{args:?} {output:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[tokio::test]
+async fn sessions_prune_accepts_a_trimmed_source_without_an_age_limit() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let sessions = sandbox.path().join("hermes/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let kept = sessions.join("keep.json");
+    let removed = sessions.join("cron.json");
+    std::fs::write(&kept, r#"{"source":"cli"}"#).unwrap();
+    std::fs::write(&removed, r#"{"source":"cron"}"#).unwrap();
+    let output = run_prune(sandbox.path(), &["--source", " Cron "]).await;
+    assert!(output.status.success(), "{output:?}");
+    assert!(!removed.exists());
+    assert!(kept.is_file());
+}
+
+#[tokio::test]
+async fn isolated_child_resolves_the_machine_policy_location() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        isolated_hermes(sandbox.path())
+            .args(["policy", "status"])
+            .output(),
+    )
+    .await
+    .expect("policy status timed out")
+    .unwrap();
+    assert!(output.status.success(), "policy status: {output:?}");
+}
+
 #[tokio::test]
 async fn offline_oneshot_app_and_chat_stdin_print_the_model_reply() {
     use serde_json::json;
@@ -34,7 +210,7 @@ async fn offline_oneshot_app_and_chat_stdin_print_the_model_reply() {
         .env("HERMES_ONESHOT_APP_RUNTIME", "1")
         .env("HTTPS_PROXY", "http://127.0.0.1:0")
         .args(["--oneshot", "Where did the heron nest?"]);
-    let output = tokio::time::timeout(Duration::from_secs(15), oneshot.output())
+    let output = tokio::time::timeout(QUERY_TIMEOUT, oneshot.output())
         .await
         .expect("one-shot app query timed out")
         .unwrap();
@@ -59,7 +235,7 @@ async fn offline_oneshot_app_and_chat_stdin_print_the_model_reply() {
         .await
         .unwrap();
     drop(input);
-    let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+    let output = tokio::time::timeout(QUERY_TIMEOUT, child.wait_with_output())
         .await
         .expect("chat stdin query timed out")
         .unwrap();
@@ -214,7 +390,7 @@ async fn offline_chat_prints_tool_preview_and_completion() {
         "--query",
         prompt,
     ]);
-    let output = tokio::time::timeout(Duration::from_secs(15), chat.output())
+    let output = tokio::time::timeout(QUERY_TIMEOUT, chat.output())
         .await
         .expect("query with a fixture tool timed out")
         .unwrap();
@@ -1607,10 +1783,16 @@ async fn offline_update_apply_trusts_only_the_built_in_repository() {
     });
     let rollback = concat!(env!("CARGO_BIN_EXE_reformed"), ".previous");
     let ignored = "HERMES_UPDATE_REPO is set (attacker/evil), and `update --apply` ignores it";
+    // Windows has no release build, so it refuses before looking for cosign.
+    let refused = if cfg!(windows) {
+        "no release build for this platform"
+    } else {
+        "cosign is not on PATH"
+    };
     for (variable, dotenv, expected) in [
         (Some("attacker/evil"), false, ignored),
         (None, true, ignored),
-        (None, false, "cosign is not on PATH"),
+        (None, false, refused),
     ] {
         let sandbox = tempfile::tempdir().unwrap();
         if dotenv {

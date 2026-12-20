@@ -446,9 +446,9 @@ class FeedbackBuffer:
             new = np.zeros((h, w, 3), dtype=np.uint8)
             new[m:m+small.shape[0], n:n+small.shape[1]] = small
             buf = new.astype(np.float32) / 255.0
-        elif transform == "rotate_cw":
-            # Small clockwise rotation via affine
-            angle = amt * 10  # amt=0.005 -> 0.05 degrees per frame
+        elif transform in ("rotate_cw", "rotate_ccw"):
+            # The angle is in radians. An amount of 0.005 gives 0.05 radians per frame.
+            angle = amt * (10 if transform == "rotate_cw" else -10)
             cy, cx = h / 2, w / 2
             Y = np.arange(h, dtype=np.float32)[:, None]
             X = np.arange(w, dtype=np.float32)[None, :]
@@ -458,33 +458,18 @@ class FeedbackBuffer:
             sx = np.clip(sx.astype(int), 0, w - 1)
             sy = np.clip(sy.astype(int), 0, h - 1)
             buf = buf[sy, sx]
-        elif transform == "rotate_ccw":
-            angle = -amt * 10
-            cy, cx = h / 2, w / 2
-            Y = np.arange(h, dtype=np.float32)[:, None]
-            X = np.arange(w, dtype=np.float32)[None, :]
-            cos_a, sin_a = np.cos(angle), np.sin(angle)
-            sx = (X - cx) * cos_a + (Y - cy) * sin_a + cx
-            sy = -(X - cx) * sin_a + (Y - cy) * cos_a + cy
-            sx = np.clip(sx.astype(int), 0, w - 1)
-            sy = np.clip(sy.astype(int), 0, h - 1)
-            buf = buf[sy, sx]
-        elif transform == "shift_up":
+        elif transform in ("shift_up", "shift_down"):
             pixels = max(1, int(h * amt))
-            buf = np.roll(buf, -pixels, axis=0)
-            buf[-pixels:] = 0  # black fill at bottom
-        elif transform == "shift_down":
-            pixels = max(1, int(h * amt))
-            buf = np.roll(buf, pixels, axis=0)
-            buf[:pixels] = 0
+            up = transform == "shift_up"
+            buf = np.roll(buf, -pixels if up else pixels, axis=0)
+            blank = slice(-pixels, None) if up else slice(pixels)
+            buf[blank] = 0
         elif transform == "mirror_h":
             buf = buf[:, ::-1]
         return buf
 
     def _hue_shift(self, buf, amount):
         """Rotate hues of the feedback buffer. Operates on float32 [0,1]."""
-        rgb = np.clip(buf * 255, 0, 255).astype(np.uint8)
-        hsv = np.zeros_like(buf)
         # Simple approximate RGB->HSV->shift->RGB
         r, g, b = buf[:,:,0], buf[:,:,1], buf[:,:,2]
         mx = np.maximum(np.maximum(r, g), b)

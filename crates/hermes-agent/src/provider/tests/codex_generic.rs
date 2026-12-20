@@ -428,3 +428,69 @@ async fn generic_and_anthropic_bench_a_pooled_key_that_gets_429() {
     assert_eq!(pool.get_key(), "key-b");
     assert_eq!(pool.get_key(), "key-b");
 }
+
+#[test]
+fn generic_provider_covers_strict_tool_call_sanitization_entry() {
+    let mut asst = Message::assistant("hi");
+    asst.tool_calls = Some(vec![hermes_core::ToolCall {
+        id: "c1".into(),
+        function: hermes_core::FunctionCall {
+            name: "f".into(),
+            arguments: "{}".into(),
+        },
+        extra_content: None,
+    }]);
+    let _ = GenericProvider::sanitize_messages_for_api(&[asst], true, "m", None, None, None);
+}
+
+#[tokio::test]
+async fn generic_provider_covers_sanitization_probe_and_truncated_error_edges() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    let provider = GenericProvider::new("https://opencode.ai/zen/go", "k", "deepseek-reasoner");
+    provider.force_close_tcp_sockets();
+    // Non-recoverable probe error updates client_refreshed_at (lines 317-318) and fails fast (line 622).
+    *provider.client_refreshed_at.lock().unwrap() = Instant::now() - Duration::from_secs(600);
+    provider.maybe_refresh_stale_client("://invalid-url").await;
+    assert!(provider
+        .send_with_dead_connection_recovery("://invalid-url", "k", &serde_json::json!({}))
+        .await
+        .is_err());
+    // reasoning_effort already set alongside reasoning object (line 229).
+    let mut body = serde_json::json!({
+        "model": "deepseek-reasoner",
+        "reasoning_effort": "high",
+        "reasoning": {"enabled": true, "effort": "low"}
+    });
+    provider.apply_opencode_go_reasoning_controls(&mut body, "deepseek-reasoner");
+    // Moonshot / Gemini tool & schema sanitizers (lines 675, 699, 703, 715, 719, 742, 775).
+    assert!(!is_moonshot_model("   "));
+    let mut non_arr = serde_json::json!(1);
+    sanitize_gemini_tools_value(&mut non_arr);
+    sanitize_moonshot_tools_value(&mut non_arr);
+    let mut no_fn = serde_json::json!([{"type": "function"}]);
+    sanitize_gemini_tools_value(&mut no_fn);
+    sanitize_moonshot_tools_value(&mut no_fn);
+    let mut non_obj_node = serde_json::json!("x");
+    sanitize_moonshot_schema_node(&mut non_obj_node, true);
+    let mut any_of_non_obj = serde_json::json!({"anyOf": ["not-an-object"]});
+    sanitize_moonshot_schema_node(&mut any_of_non_obj, false);
+
+    // Truncated 500 body in chat_completion (line 936).
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = sock.read(&mut buf).await;
+        let _ = sock
+            .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\n\r\nhi")
+            .await;
+    });
+    let bad = GenericProvider::new(format!("http://{addr}"), "k", "m");
+    assert!(bad
+        .chat_completion(&[Message::user("hi")], &[], None, None, None, None)
+        .await
+        .is_err());
+    srv.await.unwrap();
+}

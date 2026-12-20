@@ -171,8 +171,10 @@ fn bridge_end_to_end_ambiguous_submit_replay_reconnect_and_epoch_change() {
 
     // Submit prompt -> gateway drops connection before reply -> Uncertain.
     assert_eq!(bridge.submit_prompt("Ambiguous prompt"), Ok(()));
-    wait_until("uncertain after drop", || {
-        matches!(bridge.chat_snapshot().submit, SubmitState::Uncertain { .. })
+    // The submit future can fail before the event consumer sees the disconnect.
+    wait_until("uncertain and disconnected after drop", || {
+        matches!(bridge.status(), Status::Starting)
+            && matches!(bridge.chat_snapshot().submit, SubmitState::Uncertain { .. })
     });
 
     // Reconnect via Bridge::reconnect() (same run, same epoch) -> replays sess-live without create!

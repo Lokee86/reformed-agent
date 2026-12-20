@@ -11,10 +11,24 @@ use hermes_core::{AgentError, LlmProvider, LlmResponse, Message, StreamChunk, To
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
+#[derive(Clone, Copy, Default)]
+enum Reply {
+    #[default]
+    Chat,
+    Stream,
+    Empty,
+    EmptyDelta,
+    UsageOnly,
+    Interrupted,
+    Stalled,
+}
+
 #[derive(Default)]
 struct ScriptedChat {
     requests: Mutex<Vec<(Vec<Message>, Vec<ToolSchema>)>>,
     first_tool: Option<&'static str>,
+    reply: Reply,
+    interrupt: crate::InterruptController,
 }
 
 #[async_trait::async_trait]
@@ -71,6 +85,29 @@ impl LlmProvider for ScriptedChat {
         _extra_body: Option<&Value>,
     ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
         let mut requests = self.requests.lock().unwrap();
+        if !requests.is_empty() && !matches!(self.reply, Reply::Stream | Reply::Chat) {
+            requests.push((messages.to_vec(), tools.to_vec()));
+            return match self.reply {
+                Reply::UsageOnly | Reply::EmptyDelta => stream::iter([Ok(StreamChunk {
+                    delta: matches!(self.reply, Reply::EmptyDelta).then(|| {
+                        hermes_core::StreamDelta {
+                            content: Some(String::new()),
+                            tool_calls: None,
+                            extra: Some(json!({"role": "assistant"})),
+                        }
+                    }),
+                    finish_reason: None,
+                    usage: Some(Default::default()),
+                })])
+                .boxed(),
+                Reply::Interrupted => {
+                    self.interrupt.interrupt(None);
+                    stream::pending().boxed()
+                }
+                Reply::Stalled => stream::pending().boxed(),
+                _ => stream::empty().boxed(),
+            };
+        }
         let (delta, reason) = if let Some(name) = self.first_tool.filter(|_| requests.is_empty()) {
             (
                 hermes_core::StreamDelta {
@@ -293,16 +330,42 @@ pub(super) fn runtime() -> Arc<ConfiguredRuntime> {
 
 #[tokio::test]
 async fn native_reliquary_projects_only_current_turn_context_to_the_model() {
-    check_delivery("memory_context_retrieval", true, false).await;
-    check_delivery("memory_context_retrieval", true, true).await;
+    check_delivery("memory_context_retrieval", true, Reply::Chat).await;
+    check_delivery("memory_context_retrieval", true, Reply::Stream).await;
 }
 
 #[tokio::test]
 async fn native_reliquary_direct_recall_confirms_the_scoped_result() {
-    check_delivery("memory_recall", false, false).await;
+    check_delivery("memory_recall", false, Reply::Chat).await;
+    check_delivery("memory_recall", false, Reply::Stream).await;
 }
 
-async fn check_delivery(tool: &'static str, context: bool, streaming: bool) {
+#[tokio::test]
+async fn native_reliquary_empty_stream_rejects_receipt() {
+    check_delivery("memory_recall", false, Reply::Empty).await;
+}
+
+#[tokio::test]
+async fn native_reliquary_empty_delta_rejects_receipt() {
+    check_delivery("memory_recall", false, Reply::EmptyDelta).await;
+}
+
+#[tokio::test]
+async fn native_reliquary_usage_only_stream_rejects_receipt() {
+    check_delivery("memory_context_retrieval", true, Reply::UsageOnly).await;
+}
+
+#[tokio::test]
+async fn native_reliquary_interrupted_stream_rejects_receipt() {
+    check_delivery("memory_recall", false, Reply::Interrupted).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_reliquary_stalled_stream_rejects_receipt() {
+    check_delivery("memory_context_retrieval", true, Reply::Stalled).await;
+}
+
+async fn check_delivery(tool: &'static str, context: bool, reply: Reply) {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let rel = home.join("fixture.rel");
@@ -319,27 +382,51 @@ async fn check_delivery(tool: &'static str, context: bool, streaming: bool) {
         .unwrap();
     let provider = Arc::new(ScriptedChat {
         first_tool: Some(tool),
+        reply,
         ..Default::default()
     });
-    let agent = AgentLoop::new(
+    let agent = AgentLoop::with_interrupt(
         AgentConfig {
             hermes_home: Some(home.to_string_lossy().into_owned()),
             session_id: Some("context-session".into()),
             model: "fixture".into(),
             skip_context_files: true,
+            max_turns: 3,
+            empty_content_max_retries: 0,
+            stream_max_lifetime: matches!(reply, Reply::Stalled).then_some(2.0),
             ..Default::default()
         },
         Arc::new(ToolRegistry::new()),
         provider.clone(),
+        provider.interrupt.clone(),
     )
     .with_native_reliquary_caller(Caller::Local);
     let messages = vec![Message::user("Which bit does Quasar set?")];
-    let result = if streaming {
-        agent.run_stream(messages, None, None).await.unwrap()
+    let result = if matches!(reply, Reply::Chat) {
+        agent.run(messages, None).await
     } else {
-        agent.run(messages, None).await.unwrap()
+        agent
+            .run_stream(messages, None, Some(Box::new(|_| {})))
+            .await
     };
-    assert!(result.finished_naturally);
+    if !matches!(reply, Reply::Chat | Reply::Stream) {
+        assert!(provider.requests.lock().unwrap().len() >= 2);
+        if matches!(reply, Reply::Stalled) {
+            assert!(matches!(result, Err(AgentError::Timeout(_))));
+        }
+        let db = capture::connection(home).unwrap();
+        let receipts: (i64, i64) = db
+            .query_row(
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE received = 0 AND applied = 0)
+                 FROM reliquary_model_receipts",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(receipts, (1, 1));
+        return;
+    }
+    assert!(result.unwrap().finished_naturally);
     {
         let requests = provider.requests.lock().unwrap();
         assert!(!requests[0].1.iter().any(|tool| tool.name == "archive_read"));

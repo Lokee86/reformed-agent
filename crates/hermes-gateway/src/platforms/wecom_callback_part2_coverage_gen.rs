@@ -1,3 +1,5 @@
+use super::*;
+
 #[test]
 fn decrypt_xml_rejects_bad_ciphertext() {
     let app = make_app("a", "ww_test", 3);
@@ -521,4 +523,80 @@ async fn handler_post_bad_requests_return_400() {
     let r = exchange(&apps, req.as_bytes(), inbound, seen).await;
     assert!(r.starts_with("HTTP/1.1 400"), "{r}");
     assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn expired_token_none_inbound_tx_and_proxied_image_download() {
+    use tokio::io::AsyncWriteExt;
+
+    let app = make_app("a", "ww_test", 1);
+    let apps = vec![app.clone()];
+
+    // inbound_tx == None still acknowledges valid encrypted text XML
+    let none_inbound: Arc<RwLock<Option<mpsc::Sender<IncomingMessage>>>> =
+        Arc::new(RwLock::new(None));
+    let seen = Arc::new(RwLock::new(HashMap::new()));
+    let xml = "<xml><FromUserName>alice</FromUserName><MsgType>text</MsgType><Content>hi</Content><MsgId>77</MsgId></xml>";
+    let r = exchange(&apps, &post_request(&app, 1, xml), none_inbound, seen).await;
+    assert!(r.ends_with("success"), "{r}");
+
+    // Expired cached access token falls through to HTTP refresh
+    let mut adapter =
+        WeComCallbackAdapter::new(make_config("127.0.0.1", 0, vec![app.clone()])).expect("adapter");
+    adapter.api_base = "http://127.0.0.1:1".into();
+    adapter.access_tokens.write().await.insert(
+        app.name.clone(),
+        ("stale-tok".into(), Instant::now() - Duration::from_secs(5)),
+    );
+    assert!(adapter.get_access_token_for_app(&app).await.is_err());
+
+    // Proxy-assisted send_image_url downloads image and extracts suffix
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(&mut sock);
+        let mut req = String::new();
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).await.unwrap();
+            assert!(n > 0, "unexpected EOF reading proxy headers");
+            req.push_str(&line);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let raw = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPNG!";
+        let _ = reader.into_inner().write_all(raw.as_bytes()).await;
+        req
+    });
+    let mut cfg = make_config("127.0.0.1", 0, vec![app]);
+    cfg.proxy = AdapterProxyConfig {
+        http_proxy: Some(format!("http://{addr}")),
+        socks_proxy: None,
+    };
+    let mut proxied = WeComCallbackAdapter::new(cfg).expect("proxied");
+    proxied.api_base = "http://127.0.0.1:1".into();
+    proxied.client = Client::builder().no_proxy().build().unwrap();
+    let (send_res, req_res) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let res = proxied
+            .send_image_url("ww_test:u1", "http://93.184.216.34/pic.png", None)
+            .await;
+        let req = server.await.unwrap();
+        (res, req)
+    })
+    .await
+    .expect("proxy exchange timed out");
+    assert!(
+        req_res.starts_with("GET http://93.184.216.34/pic.png "),
+        "unexpected proxy req: {req_res}"
+    );
+    assert!(
+        matches!(
+            &send_res,
+            Err(GatewayError::Auth(msg)) if msg.starts_with("WeCom callback gettoken failed:")
+        ),
+        "unexpected downstream error: {send_res:?}"
+    );
 }

@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::OpenFlags;
 
 /// Held, in `state-snapshots`, for the length of a restore.
 const RESTORE_LOCK: &str = ".restore.lock";
@@ -117,10 +117,7 @@ fn restore_locked(home: &Path, root: &Path, id: &str) -> Result<String, String> 
 
 /// `Ok` when SQLite's quick check passes on the database at `path`, else what it found.
 fn sound_db(path: &Path) -> Result<(), String> {
-    let verdict = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|db| db.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0)))
-        .map_err(|e| e.to_string())?;
-    (verdict == "ok").then_some(()).ok_or(verdict)
+    super::db_guard::verify_untrusted_sqlite_db(path)
 }
 
 /// One file a restore puts back: its manifest path, its snapshot copy, its home path and whether

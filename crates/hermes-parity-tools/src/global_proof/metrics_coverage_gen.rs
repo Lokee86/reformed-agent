@@ -3,10 +3,7 @@ use super::*;
 fn load(text: &str) -> Py {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("report.json"), text).unwrap();
-    match read_json(dir.path(), "report.json") {
-        Ok(value) => value,
-        Err(_) => panic!("failed to parse test json"),
-    }
+    read_json(dir.path(), "report.json").expect("failed to parse test json")
 }
 
 fn sample() -> Py {
@@ -78,10 +75,8 @@ fn row_count_read_variants() {
         RowCount::read(&report, "b"),
         Ok(RowCount::Float(v)) if v == 2.5
     ));
-    match RowCount::read(&report, "e") {
-        Err(err) => assert_eq!(err, "e must be numeric"),
-        Ok(_) => panic!("expected error"),
-    }
+    let err = RowCount::read(&report, "e").err().expect("expected error");
+    assert_eq!(err, "e must be numeric");
     assert!(RowCount::read(&report, "missing").is_err());
 }
 
@@ -89,10 +84,11 @@ fn row_count_read_variants() {
 fn row_count_subtract_and_as_float() {
     let result = RowCount::Integer(5).subtract(RowCount::Integer(2));
     assert!(matches!(result, Ok(RowCount::Integer(3))));
-    match RowCount::Integer(i128::MIN).subtract(RowCount::Integer(1)) {
-        Err(err) => assert_eq!(err, "coverage count exceeds the integer range"),
-        Ok(_) => panic!("expected overflow error"),
-    }
+    let err = RowCount::Integer(i128::MIN)
+        .subtract(RowCount::Integer(1))
+        .err()
+        .expect("expected overflow error");
+    assert_eq!(err, "coverage count exceeds the integer range");
     let mixed = RowCount::Integer(5).subtract(RowCount::Float(1.5));
     assert!(matches!(mixed, Ok(RowCount::Float(v)) if v == 3.5));
     assert_eq!(RowCount::Integer(4).as_float(), 4.0);

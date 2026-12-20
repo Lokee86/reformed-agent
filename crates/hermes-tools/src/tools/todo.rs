@@ -179,10 +179,28 @@ mod tests {
     async fn test_todo_create() {
         let handler = TodoHandler::new(Arc::new(MockTodoBackend));
         let result = handler
-            .execute(json!({"action": "create", "title": "Test task"}))
+            .execute(json!({
+                "action": "create",
+                "title": "Test task",
+                "description": "Details",
+                "priority": "high"
+            }))
             .await
             .unwrap();
         assert!(result.contains("Created"));
+
+        let updated = handler
+            .execute(json!({
+                "action": "update",
+                "id": "1",
+                "title": "Updated",
+                "description": "New details",
+                "status": "completed",
+                "priority": "low"
+            }))
+            .await
+            .unwrap();
+        assert!(updated.contains("Updated todo: 1"));
     }
 
     #[tokio::test]

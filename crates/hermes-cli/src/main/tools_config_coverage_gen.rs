@@ -52,10 +52,10 @@ fn invoke(root: &Path, request: &[&str]) -> String {
 
     let output = command.output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "request {request:?} failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        "request {request:?} failed:\n{stdout}\n{stderr}"
     );
     assert!(
         stdout.contains("coverage command result: "),
@@ -91,9 +91,7 @@ fn printed_json(stdout: &str) -> Value {
 #[tokio::test]
 #[ignore = "subprocess entry point for tools/config coverage tests"]
 async fn coverage_command_child() {
-    let Ok(request) = std::env::var(REQUEST) else {
-        return;
-    };
+    let request = std::env::var(REQUEST).expect("coverage request env var");
     let request: Vec<String> = serde_json::from_str(&request).unwrap();
     let (command, args) = request.split_first().unwrap();
     let arg = |index: usize| args.get(index).filter(|text| !text.is_empty()).cloned();
@@ -109,19 +107,22 @@ async fn coverage_command_child() {
     };
 
     println!("coverage command output:");
-    let result = match command.as_str() {
-        "config" => run_config(cli(), arg(0), arg(1), arg(2)),
-        "tools" => run_tools(cli(), arg(0), arg(1), arg(2), flag(3)).await,
-        "computer-use" => {
-            run_computer_use(
-                arg(0),
-                flag(1),
-                arg(2).into_iter().collect(),
-                arg(3).into_iter().collect(),
-            )
-            .await
-        }
-        _ => panic!("unknown coverage request: {request:?}"),
+    let result = if command == "config" {
+        run_config(cli(), arg(0), arg(1), arg(2))
+    } else if command == "tools" {
+        run_tools(cli(), arg(0), arg(1), arg(2), flag(3)).await
+    } else {
+        assert_eq!(
+            command, "computer-use",
+            "unknown coverage request: {request:?}"
+        );
+        run_computer_use(
+            arg(0),
+            flag(1),
+            arg(2).into_iter().collect(),
+            arg(3).into_iter().collect(),
+        )
+        .await
     };
     match result {
         Ok(()) => println!("{OK}"),
@@ -408,11 +409,10 @@ fn computer_use_install_aliases_print_platform_hint_and_unknown_actions_fail() {
     let hint = computer_use_install_hint();
     assert!(hint.starts_with("Install cua-driver with:\n"));
     assert!(hint.ends_with("Then run:\n  hermes computer-use doctor"));
-    let script = if cfg!(windows) {
-        "install.ps1"
-    } else {
-        "install.sh"
-    };
+    #[cfg(windows)]
+    let script = "install.ps1";
+    #[cfg(not(windows))]
+    let script = "install.sh";
     assert!(hint.contains(script));
 
     for action in ["install", "install-hint"] {
@@ -528,7 +528,13 @@ esac"#,
 
     let text = invoke_ok(
         root,
-        &["computer-use", "doctor", "false", "display", "accessibility"],
+        &[
+            "computer-use",
+            "doctor",
+            "false",
+            "display",
+            "accessibility",
+        ],
     );
     assert_line(&text, "cua-driver 1.0.0 on fixture: ready");
     assert_line(&text, "  - display: pass - Fixture display selected");
@@ -586,4 +592,26 @@ fn computer_use_report_falls_back_to_text_and_handles_unwrapped_reports() {
         render_computer_use_health_report(&unwrapped),
         "cua-driver unknown-version on unknown-platform: ok"
     );
+}
+
+#[test]
+fn run_config_check_reports_validation_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let cli_ok = <Cli as clap::Parser>::try_parse_from([
+        "reformed",
+        "-C",
+        &dir.path().display().to_string(),
+    ])
+    .unwrap();
+    run_config(cli_ok, Some("check".into()), None, None).unwrap();
+
+    std::fs::write(dir.path().join("config.yaml"), "max_turns: 0\n").unwrap();
+    let cli = <Cli as clap::Parser>::try_parse_from([
+        "reformed",
+        "-C",
+        &dir.path().display().to_string(),
+    ])
+    .unwrap();
+    let err = run_config(cli, Some("check".into()), None, None).unwrap_err();
+    assert!(err.to_string().contains("max_turns"), "{err}");
 }

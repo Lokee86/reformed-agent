@@ -14,7 +14,7 @@ Control LLM output with regex and grammars, guarantee valid JSON/XML/code genera
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/mlops/guidance` |
+| Source | Optional — install with `reformed skills install yungSNAT/reformed-agent/optional-skills/mlops/guidance` |
 | Path | `optional-skills/mlops/guidance` |
 | Version | `1.0.0` |
 | Author | Orchestra Research |
@@ -26,8 +26,10 @@ Control LLM output with regex and grammars, guarantee valid JSON/XML/code genera
 ## Reference: full SKILL.md
 
 :::info
-The following is the complete skill definition that Hermes loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
+The following is the complete skill definition that Reformed Agent loads when this skill is triggered. This is what the agent sees as instructions when the skill is active.
 :::
+
+The commands, `~/.hermes` paths and Python below are the skill's own instructions, written for upstream Hermes Agent.
 
 # Guidance: Constrained LLM Generation
 

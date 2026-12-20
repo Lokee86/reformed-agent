@@ -100,6 +100,18 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
 }
 
 #[test]
+fn cache_warning_requires_a_session_and_a_known_expiry() {
+    let (agent, _, _home) = prune_agent("");
+    assert!(!agent.prompt_cache_expiring());
+    let id = "prune-expiry-warning";
+    let (agent, _, _home) = prune_agent(id);
+    tool_result_prune::record_cache_touch(id);
+    assert!(!agent.prompt_cache_expiring());
+    tool_result_prune::record_cache_touch_at(id, Instant::now() - Duration::from_secs(285));
+    assert!(agent.prompt_cache_expiring());
+}
+
+#[test]
 fn a_turn_after_the_prompt_cache_expired_archives_old_tool_results() {
     // Needs the local terminal backend; other tests set these variables.
     let _env = env_test_lock();

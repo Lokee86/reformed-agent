@@ -157,6 +157,35 @@ mod tests {
     }
 
     #[test]
+    fn version_at_least_rejects_unparsable_versions() {
+        assert_eq!(parse_version_triplet("x.1"), None);
+        assert_eq!(parse_version_triplet("1.y"), None);
+        assert_eq!(parse_version_triplet("1.2.beta"), None);
+        assert!(!version_at_least("dev", "0.1.0"));
+        assert!(!version_at_least("9.9.9", "latest"));
+    }
+
+    #[test]
+    fn manifest_normalization_drops_blank_provider_entries() {
+        let manifest = normalize_oauth_runtime_gate_manifest(OAuthRuntimeGateManifest {
+            default_min_version: "1.0.0".to_string(),
+            required_oauth_provider_ids: vec!["  ".to_string(), "nous".to_string()],
+            provider_min_versions: HashMap::from([
+                (" ".to_string(), "2.0.0".to_string()),
+                ("nous".to_string(), "  ".to_string()),
+                ("codex".to_string(), " 3.0.0 ".to_string()),
+            ]),
+        });
+
+        assert_eq!(manifest.default_min_version, "1.0.0");
+        assert_eq!(manifest.required_oauth_provider_ids, vec!["nous"]);
+        assert_eq!(
+            manifest.provider_min_versions,
+            HashMap::from([("openai-codex".to_string(), "3.0.0".to_string())])
+        );
+    }
+
+    #[test]
     fn manifest_normalization_canonicalizes_provider_aliases() {
         let manifest = normalize_oauth_runtime_gate_manifest(OAuthRuntimeGateManifest {
             default_min_version: "".to_string(),

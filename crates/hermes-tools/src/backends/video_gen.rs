@@ -853,10 +853,8 @@ fn expand_user_path(value: &str) -> PathBuf {
     if value == "~" {
         return user_home_dir().unwrap_or_else(|| PathBuf::from(value));
     }
-    if let Some(stripped) = value.strip_prefix("~/") {
-        if let Some(home) = user_home_dir() {
-            return home.join(stripped);
-        }
+    if let (Some(stripped), Some(home)) = (value.strip_prefix("~/"), user_home_dir()) {
+        return home.join(stripped);
     }
     PathBuf::from(value)
 }
@@ -1240,6 +1238,6 @@ fn extract_video(value: &Value) -> Option<VideoArtifact> {
 
 include!("video_gen/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "video_gen_coverage_gen.rs"]
 mod coverage_gen;

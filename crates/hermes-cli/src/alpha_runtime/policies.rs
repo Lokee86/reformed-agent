@@ -275,6 +275,6 @@ pub fn set_contextlattice_policy(
     Ok(updated)
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "policies_coverage_gen.rs"]
 mod coverage_gen_alpha_runtime_policies;

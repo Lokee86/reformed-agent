@@ -32,7 +32,7 @@ Plugin engines are **never auto-activated** — the user must explicitly set `co
 
 Configure via `hermes plugins` → Provider Plugins → Context Engine, or edit `config.yaml` directly.
 
-For building a context engine plugin, see [Context Engine Plugins](/docs/developer-guide/context-engine-plugin).
+For building a context engine plugin, see Context Engine Plugins.
 
 ## Dual Compression System
 
@@ -347,7 +347,7 @@ the wire. Keep-alive requests live in
 `crates/hermes-agent/src/context/cache_keep_alive.rs`, one task per session
 id for the whole process, because the gateway builds a new agent for every
 message. Costs and stop rules are in the
-[configuration guide](/docs/user-guide/configuration#prompt-caching).
+[configuration guide](/user-guide/configuration#prompt-caching).
 
 The CLI shows caching status at startup:
 ```

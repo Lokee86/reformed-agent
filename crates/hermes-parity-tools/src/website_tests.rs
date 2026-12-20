@@ -109,6 +109,53 @@ fn legacy_catalogue_classifies_entries_with_non_string_tags() {
 }
 
 #[test]
+fn cached_index_preserves_non_empty_category_label_and_fills_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("skills/index-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("a-agents.json"),
+        r#"{"agents":[
+            {"identifier":"curated-agent","categoryLabel":"Curated Agents","meta":{"tags":["notes"]}},
+            {"identifier":"derived-agent","meta":{"tags":["custom-topic"]}}
+        ]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        cache.join("b-list.json"),
+        r#"[
+            {"name":"curated-entry","categoryLabel":"Curated List"},
+            {"name":"empty-entry","categoryLabel":""},
+            {"name":"missing-entry"}
+        ]"#,
+    )
+    .unwrap();
+
+    let entries = extract_cached_index_skills(root.path());
+    assert_eq!(entries.len(), 5);
+    assert_eq!(
+        entries[0].get("categoryLabel"),
+        Some(&"Curated Agents".into())
+    );
+    assert_eq!(
+        entries[1].get("categoryLabel"),
+        Some(&"Custom Topic".into())
+    );
+    assert_eq!(
+        entries[2].get("categoryLabel"),
+        Some(&"Curated List".into())
+    );
+    assert_eq!(
+        entries[3].get("categoryLabel"),
+        Some(&"Uncategorized".into())
+    );
+    assert_eq!(
+        entries[4].get("categoryLabel"),
+        Some(&"Uncategorized".into())
+    );
+}
+
+#[test]
 fn unified_catalogue_uses_install_placeholder_for_a_numeric_name() {
     let root = tempfile::tempdir().unwrap();
     let api = root.path().join("website/static/api");

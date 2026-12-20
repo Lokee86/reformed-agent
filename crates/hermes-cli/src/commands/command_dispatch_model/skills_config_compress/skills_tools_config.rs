@@ -123,8 +123,17 @@ async fn run_skills_subcommand_via_cli(
         .output()
         .await
         .map_err(|e| AgentError::Io(format!("Failed to execute skills command: {}", e)))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Ok(format_skills_cli_output(
+        output.status.success(),
+        &output.status.to_string(),
+        &output.stdout,
+        &output.stderr,
+    ))
+}
+
+fn format_skills_cli_output(success: bool, status: &str, stdout: &[u8], stderr: &[u8]) -> String {
+    let stdout = String::from_utf8_lossy(stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(stderr).trim().to_string();
     let mut combined = String::new();
     if !stdout.is_empty() {
         combined.push_str(&stdout);
@@ -136,16 +145,16 @@ async fn run_skills_subcommand_via_cli(
         combined.push_str(&format!("stderr:\n{}", stderr));
     }
     if combined.is_empty() {
-        combined = if output.status.success() {
+        combined = if success {
             "No output.".to_string()
         } else {
-            format!("Command failed with status {}.", output.status)
+            format!("Command failed with status {}.", status)
         };
     }
-    if !output.status.success() {
-        combined = format!("(exit: {})\n{}", output.status, combined);
+    if !success {
+        combined = format!("(exit: {})\n{}", status, combined);
     }
-    Ok(combined)
+    combined
 }
 
 async fn handle_skills_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
@@ -315,24 +324,20 @@ fn handle_tools_toggle_command(app: &mut App, args: &[&str]) -> Result<CommandRe
     }
 
     let cfg_path = app.state_root.join("config.yaml");
-    let mut disk = hermes_config::load_user_config_file(&cfg_path)
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
         .map_err(|e| AgentError::Config(e.to_string()))?;
-    match action.as_str() {
-        "enable" => {
-            if !disk.tools_config.enabled.iter().any(|t| t == tool_name) {
-                disk.tools_config.enabled.push(tool_name.to_string());
-            }
-            disk.tools_config.disabled.retain(|t| t != tool_name);
+    if action == "enable" {
+        if !disk.tools_config.enabled.iter().any(|t| t == tool_name) {
+            disk.tools_config.enabled.push(tool_name.to_string());
         }
-        "disable" => {
-            if !disk.tools_config.disabled.iter().any(|t| t == tool_name) {
-                disk.tools_config.disabled.push(tool_name.to_string());
-            }
-            disk.tools_config.enabled.retain(|t| t != tool_name);
+        disk.tools_config.disabled.retain(|t| t != tool_name);
+    } else {
+        if !disk.tools_config.disabled.iter().any(|t| t == tool_name) {
+            disk.tools_config.disabled.push(tool_name.to_string());
         }
-        _ => unreachable!("validated tools action"),
+        disk.tools_config.enabled.retain(|t| t != tool_name);
     }
-    hermes_config::save_config_yaml(&cfg_path, &disk)
+    edit.save(&disk)
         .map_err(|e| AgentError::Config(e.to_string()))?;
 
     {
@@ -456,6 +461,52 @@ fn set_config_value(app: &mut App, key: &str, value: &str) -> bool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "skills_tools_config_coverage_gen.rs"]
 mod coverage_gen_commands_command_dispatch_model_skills_config_compress_skills_tools_config;
+
+#[cfg(test)]
+mod skills_tools_config_unit_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn format_skills_cli_output_covers_failure_without_output() {
+        let out = format_skills_cli_output(false, "exit status: 1", b"", b"");
+        assert_eq!(
+            out,
+            "(exit: exit status: 1)\nCommand failed with status exit status: 1."
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_skills_command_dispatches_invalid_and_cli_subcommands() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let cli = crate::cli::Cli::try_parse_from([
+            "hermes",
+            "-C",
+            &cfg.display().to_string(),
+            "--ignore-user-config",
+            "--ignore-rules",
+        ])
+        .unwrap();
+        let mut app = App::new(cli).await.unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(tx.into()));
+
+        assert!(matches!(
+            handle_skills_command(&mut app, &["bogus"]).await,
+            Ok(CommandResult::Handled)
+        ));
+        assert!(matches!(
+            handle_skills_command(
+                &mut app,
+                &["opt-out", "--exact", "nonexistent_zzz_skill_test"]
+            )
+            .await,
+            Ok(CommandResult::Handled)
+        ));
+    }
+}

@@ -23,10 +23,13 @@ fn request(model: &str) -> VideoGenerateRequest {
 }
 
 fn execution_error<T: std::fmt::Debug>(result: Result<T, ToolError>) -> String {
-    match result.unwrap_err() {
-        ToolError::ExecutionFailed(message) => message,
-        other => panic!("expected an execution error, got {other:?}"),
-    }
+    let error = result.unwrap_err();
+    assert!(matches!(error, ToolError::ExecutionFailed(_)), "{error:?}");
+    error
+        .to_string()
+        .strip_prefix("Tool execution failed: ")
+        .expect("ToolError::ExecutionFailed display prefix")
+        .to_string()
 }
 
 // Keep home and provider settings out of the environment shared by parallel tests.
@@ -73,11 +76,11 @@ fn isolated_home(test_name: &str, settings: &[(&str, &str)]) -> Option<PathBuf> 
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed;"),
-        "isolated test {test_name} ({})\n{stdout}\n{}",
+        "isolated test {test_name} ({})\n{stdout}\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
     None
 }
@@ -331,9 +334,10 @@ fn local_image_references_preserve_unsupported_or_missing_paths() {
 fn unreadable_image_reference_falls_back_to_the_path() {
     // This optional procfs entry looks like a regular file but has no read operation.
     let write_only = Path::new("/proc/self/clear_refs");
-    if !write_only.is_file() {
-        return;
-    }
+    assert!(
+        write_only.is_file(),
+        "expected /proc/self/clear_refs to exist on Linux"
+    );
     let temp = tempfile::tempdir().unwrap();
     let image = temp.path().join("unreadable.png");
     std::os::unix::fs::symlink(write_only, &image).unwrap();

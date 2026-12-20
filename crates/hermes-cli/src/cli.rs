@@ -3,7 +3,6 @@
 //! Defines the command-line interface for the hermes binaries.
 
 use clap::{Args, Parser, Subcommand};
-use std::path::PathBuf;
 
 // ---------------------------------------------------------------------------
 // CliCommand
@@ -83,6 +82,9 @@ pub enum CliCommand {
 
     /// Inspect implemented system surfaces: release, replay, MCP, ACP, handoff, providers, provenance.
     Systems(SystemsArgs),
+
+    /// Inspect or validate machine-level managed policy (`status`, `effective`, `validate`).
+    Policy(PolicyArgs),
 
     /// Verify signed provenance sidecar for an artifact.
     VerifyProvenance(VerifyProvenanceArgs),
@@ -205,11 +207,14 @@ pub enum CliCommand {
     /// OpenClaw migration utilities.
     Claw(ClawArgs),
 
-    /// ACP (Agent Communication Protocol) server.
+    /// ACP (Agent Client Protocol) server.
     Acp(AcpArgs),
 
     /// Backup configuration and sessions.
     Backup(BackupArgs),
+
+    /// Show local storage usage breakdown for the active profile home.
+    Storage(StorageArgs),
 
     /// Import configuration from backup.
     Import(ImportArgs),
@@ -217,14 +222,21 @@ pub enum CliCommand {
     /// Convert a Hermes JSONL session export into resumable snapshots in a new profile.
     ImportHermesSessions(ImportHermesSessionsArgs),
 
+    /// Independent offline audit ledger inspection and verification.
+    Audit(AuditArgs),
+
     /// Move a Hermes Agent home into this one: config, .env, sessions, memories,
     /// skills, SOUL.md, plugins, cron jobs and scripts. A dry run unless --apply.
     Migrate(MigrateArgs),
 
-    /// Import another coding agent's setup (Claude Code or Codex): its
-    /// instructions as memory entries, its MCP servers and its skills. A plan
+    /// Import another coding agent's setup (Claude Code, Codex or Cursor): its
+    /// instructions/rules as memory entries, its MCP servers and its skills. A plan
     /// unless --apply.
     ImportAgent(ImportAgentArgs),
+
+    /// Run a deterministic offline micro-benchmark of config load, skill-guard scanning,
+    /// secret redaction and binary footprint.
+    Bench(BenchArgs),
 
     /// Show version information.
     Version,
@@ -309,8 +321,8 @@ pub struct ConfigArgs {
 #[derive(Debug, Clone, Args)]
 pub struct GatewayArgs {
     /// Action: "run", "start", "stop", "restart", "status", "install", "uninstall", "setup",
-    /// "migrate-legacy", or "ensure" (find or start the gateway Hermes Desktop's local mode attaches
-    /// to and print its verdict as one JSON line).
+    /// "migrate-legacy", "migrate" (with --multiplex), or "ensure" (find or start the gateway
+    /// Hermes Desktop's local mode attaches to and print its verdict as one JSON line).
     pub action: Option<String>,
     /// Compatibility flag for stale upstream docs; gateway lifecycle commands operate on all configured adapters.
     #[arg(long, hide = true)]
@@ -333,6 +345,10 @@ pub struct GatewayArgs {
     /// Dry-run for migration/install checks.
     #[arg(long)]
     pub dry_run: bool,
+    /// `migrate`: plan serving every profile (each `--profile <name>`) from the default
+    /// profile's gateway. Read-only: only the --dry-run plan exists so far.
+    #[arg(long)]
+    pub multiplex: bool,
     /// Skip confirmation prompts.
     #[arg(short = 'y', long)]
     pub yes: bool,
@@ -340,6 +356,7 @@ pub struct GatewayArgs {
     #[arg(long)]
     pub deep: bool,
     /// `ensure`: print the verdict as one JSON line (it always does; upstream's flag).
+    /// `migrate --multiplex`: print the plan as JSON.
     #[arg(long)]
     pub json: bool,
     /// `ensure`: seconds to wait for the gateway to answer.
@@ -466,6 +483,21 @@ pub struct VerifyProvenanceArgs {
 #[derive(Debug, Clone, Args)]
 pub struct RotateProvenanceKeyArgs {
     /// Print compact machine-readable JSON only.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct PolicyArgs {
+    /// Action: status (default), effective or validate.
+    pub action: Option<String>,
+    /// Policy JSON file path for `policy validate --file <path>`.
+    #[arg(long)]
+    pub file: Option<std::path::PathBuf>,
+    /// Requested permission mode for `policy effective --mode <mode>`.
+    #[arg(long)]
+    pub mode: Option<String>,
+    /// Print machine-readable JSON.
     #[arg(long)]
     pub json: bool,
 }
@@ -921,7 +953,11 @@ pub struct PluginsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct MemoryArgs {
-    /// Action: setup/status/off/reset, or Reliquary pause/resume/retry/archive/archive-tree/identity.
+    /// Action: setup/status/off/reset.
+    #[cfg_attr(
+        feature = "reliquary",
+        doc = "Reliquary also supports pause/resume/retry/archive/archive-tree/identity."
+    )]
     pub action: Option<String>,
     /// Provider for `memory setup` (e.g. mem0) or reset target (all|memory|user).
     pub target: Option<String>,
@@ -938,11 +974,13 @@ pub struct MemoryArgs {
     #[arg(long = "api-key")]
     pub api_key: Option<String>,
     /// Attach an existing REL when enrolling Reliquary.
+    #[cfg(feature = "reliquary")]
     #[arg(long)]
-    pub rel: Option<PathBuf>,
+    pub rel: Option<std::path::PathBuf>,
     /// Attach an existing PHY when enrolling Reliquary.
+    #[cfg(feature = "reliquary")]
     #[arg(long)]
-    pub phy: Option<PathBuf>,
+    pub phy: Option<std::path::PathBuf>,
     /// Show the provider setup plan without writing config or env files.
     #[arg(long)]
     pub dry_run: bool,
@@ -1087,6 +1125,13 @@ pub struct BackupArgs {
 }
 
 #[derive(Debug, Clone, Args)]
+pub struct StorageArgs {
+    /// Output storage usage as machine-readable JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Args)]
 pub struct ImportArgs {
     /// Path to backup archive.
     pub path: String,
@@ -1099,6 +1144,28 @@ pub struct ImportHermesSessionsArgs {
     /// New profile directory under an existing private directory.
     #[arg(long)]
     pub profile_dir: std::path::PathBuf,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct AuditArgs {
+    #[command(subcommand)]
+    pub command: AuditSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum AuditSubcommand {
+    /// Independently verify a canonical NDJSON decision ledger offline.
+    #[command(name = "verify-ledger")]
+    VerifyLedger {
+        /// Path to the canonical NDJSON decision ledger file.
+        path: std::path::PathBuf,
+        /// Optional path to an externally trusted JSON checkpoint file.
+        #[arg(long)]
+        expected_checkpoint: Option<std::path::PathBuf>,
+        /// Emit a single machine-readable JSON verification document.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1122,12 +1189,22 @@ pub struct ImportAgentArgs {
     /// The agent to import from.
     #[arg(value_enum)]
     pub agent: crate::agent_import::SourceAgent,
-    /// The agent's folder [default: ~/.claude for Claude Code, ~/.codex for Codex].
+    /// The agent's folder [default: ~/.claude, ~/.codex or ~/.cursor].
     #[arg(long)]
     pub source: Option<std::path::PathBuf>,
     /// Write the import; without it the command only prints the plan.
     #[arg(long)]
     pub apply: bool,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct BenchArgs {
+    /// Number of iterations per micro-benchmark (1..=1000).
+    #[arg(long, default_value_t = crate::commands::DEFAULT_BENCH_ITERATIONS)]
+    pub iterations: u32,
+    /// Emit machine-readable JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1149,6 +1226,12 @@ pub struct UninstallArgs {
     /// Confirm destructive cleanup.
     #[arg(long)]
     pub yes: bool,
+    /// Accepted for compatibility; never weakens protected-path, symlink or ownership checks.
+    #[arg(long)]
+    pub force: bool,
+    /// Also remove preserved user data (named profiles, skills, sessions, state DBs and credentials).
+    #[arg(long)]
+    pub purge_data: bool,
 }
 
 #[derive(Debug, Clone, Args)]

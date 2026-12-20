@@ -11,6 +11,7 @@
 //! For the common case where no customisation is needed, the parent module
 //! exposes `default_client()` which is a process-wide singleton.
 
+use hermes_core::sync::RwLockExt;
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -136,7 +137,7 @@ impl ModelsDevClient {
     /// tests; the disk cache is **not** touched.
     #[doc(hidden)]
     pub fn seed_cache(&self, data: Value) {
-        let mut state = self.state.write().expect("cache lock poisoned");
+        let mut state = self.state.write_or_recover();
         state.data = data;
         let now = Instant::now();
         state.last_refresh = Some(now);
@@ -152,7 +153,7 @@ impl ModelsDevClient {
     /// 4. Empty object (caller decides how to handle).
     pub async fn fetch(&self, force_refresh: bool) -> Value {
         if !force_refresh {
-            let state = self.state.read().expect("cache lock poisoned");
+            let state = self.state.read_or_recover();
             if state.is_fresh() && state.is_populated() {
                 return state.data.clone();
             }
@@ -164,7 +165,7 @@ impl ModelsDevClient {
                 if resp.status().is_success() {
                     match resp.json::<Value>().await {
                         Ok(v) if v.is_object() && !v.as_object().unwrap().is_empty() => {
-                            let mut state = self.state.write().expect("cache lock poisoned");
+                            let mut state = self.state.write_or_recover();
                             state.data = v.clone();
                             let now = Instant::now();
                             state.last_refresh = Some(now);
@@ -187,12 +188,12 @@ impl ModelsDevClient {
 
         // Try disk fallback only if in-memory cache is empty.
         let already_populated = {
-            let state = self.state.read().expect("cache lock poisoned");
+            let state = self.state.read_or_recover();
             state.is_populated()
         };
         if !already_populated {
             if let Some(disk) = cache::load(&self.cache_path) {
-                let mut state = self.state.write().expect("cache lock poisoned");
+                let mut state = self.state.write_or_recover();
                 state.data = disk.clone();
                 let now = Instant::now();
                 state.last_refresh = Some(now);
@@ -206,7 +207,7 @@ impl ModelsDevClient {
         // Return whatever we have (possibly empty). Normalise the
         // never-populated `Value::Null` to an empty object so callers can
         // always rely on `is_object()` regardless of failure path.
-        let state = self.state.read().expect("cache lock poisoned");
+        let state = self.state.read_or_recover();
         if state.data.is_null() {
             Value::Object(Map::new())
         } else {
@@ -217,7 +218,7 @@ impl ModelsDevClient {
     /// Synchronous read of the in-memory cache without triggering network.
     /// Returns an empty `Value::Object` if the cache is unpopulated.
     pub fn snapshot(&self) -> Value {
-        let state = self.state.read().expect("cache lock poisoned");
+        let state = self.state.read_or_recover();
         if state.data.is_null() {
             Value::Object(Map::new())
         } else {
@@ -343,16 +344,14 @@ impl ModelsDevClient {
         // Phase 1: substring matches.
         for (prov, mid, entry) in &candidates {
             if mid.to_lowercase().contains(&query_lower) {
-                let key = (prov.clone(), mid.clone());
-                if seen.insert(key) {
-                    results.push(SearchHit {
-                        provider: prov.clone(),
-                        model_id: mid.clone(),
-                        entry: entry.clone(),
-                    });
-                    if results.len() >= limit {
-                        return results;
-                    }
+                seen.insert((prov.clone(), mid.clone()));
+                results.push(SearchHit {
+                    provider: prov.clone(),
+                    model_id: mid.clone(),
+                    entry: entry.clone(),
+                });
+                if results.len() >= limit {
+                    return results;
                 }
             }
         }
@@ -371,16 +370,13 @@ impl ModelsDevClient {
         scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
         for (_, (prov, mid, entry)) in scored {
-            let key = (prov.clone(), mid.clone());
-            if seen.insert(key) {
-                results.push(SearchHit {
-                    provider: prov.clone(),
-                    model_id: mid.clone(),
-                    entry: entry.clone(),
-                });
-                if results.len() >= limit {
-                    break;
-                }
+            results.push(SearchHit {
+                provider: prov.clone(),
+                model_id: mid.clone(),
+                entry: entry.clone(),
+            });
+            if results.len() >= limit {
+                break;
             }
         }
 
@@ -770,6 +766,11 @@ mod tests {
         assert!(client
             .search("claude-sonet-4-5", Some("anthropic"), 0)
             .is_empty());
+        let under_limit = client.search("claude-sonet-4-5", Some("anthropic"), 5);
+        assert!(!under_limit.is_empty());
+        assert!(client.search("claude", Some("groq"), 5).is_empty());
+        let default_client = ModelsDevClient::default();
+        assert_eq!(default_client.base_url, MODELS_DEV_URL);
     }
 
     #[tokio::test]

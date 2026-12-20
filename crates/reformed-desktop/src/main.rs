@@ -12,6 +12,10 @@ struct Cli {
     /// Draw one frame, report the graphics back end on stderr, then exit.
     #[arg(long, hide = true)]
     exit_after_first_frame: bool,
+    /// Attach to an already-running persistent local gateway for this home instead of
+    /// spawning an owned child gateway. Closing the window leaves the shared gateway running.
+    #[arg(long)]
+    attach_gateway: bool,
 }
 
 fn main() -> ExitCode {
@@ -41,12 +45,14 @@ fn main() -> ExitCode {
         ui::TITLE,
         app::native_options(),
         Box::new(move |creation| {
-            Ok(Box::new(DesktopApp::build(
+            let app = DesktopApp::build_for_mode(
                 &creation.egui_ctx,
                 fonts,
                 &home,
+                cli.attach_gateway,
                 cli.exit_after_first_frame,
-            )))
+            );
+            Ok(Box::new(app))
         }),
     );
     match result {

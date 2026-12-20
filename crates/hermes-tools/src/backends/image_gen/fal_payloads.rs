@@ -13,15 +13,13 @@ fn resolve_fal_model_path() -> String {
             return value;
         }
     }
-    if let Some(cfg) = load_image_gen_config() {
-        if let Some(fal_cfg) = yaml_get(&cfg, "fal") {
-            if let Some(value) = yaml_get_str(fal_cfg, "model").and_then(normalize_fal_model_path) {
-                return value;
-            }
-        }
-        if let Some(value) = yaml_get_str(&cfg, "model").and_then(normalize_fal_model_path) {
-            return value;
-        }
+    if let Some(value) = load_image_gen_config().and_then(|cfg| {
+        yaml_get(&cfg, "fal")
+            .and_then(|fal_cfg| yaml_get_str(fal_cfg, "model"))
+            .and_then(normalize_fal_model_path)
+            .or_else(|| yaml_get_str(&cfg, "model").and_then(normalize_fal_model_path))
+    }) {
+        return value;
     }
     DEFAULT_FAL_MODEL_PATH.to_string()
 }
@@ -619,6 +617,6 @@ fn fal_model_spec(model_path: &str) -> Option<FalModelSpec> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "fal_payloads_coverage_gen.rs"]
 mod coverage_gen;

@@ -121,6 +121,34 @@ fn streaming_raw_deltas_record_only_one_first_token() {
 }
 
 #[test]
+fn streaming_counts_metadata_without_inventing_reply_text() {
+    if !crate::isolated_test_profile::enter(
+        "tui::tests::streaming_counts_metadata_without_inventing_reply_text",
+    ) {
+        return;
+    }
+    let mut app = build_test_app(&hermes_config::hermes_home());
+    let mut state = TuiState::default();
+    for (extra, count) in [
+        (serde_json::Value::Null, 0),
+        (serde_json::json!({}), 0),
+        (serde_json::json!("progress"), 1),
+        (serde_json::json!({"ui_event": "future_event"}), 2),
+        (serde_json::json!({"ui_event": "thinking"}), 3),
+        (
+            serde_json::json!({"ui_event": "moa_reference", "text": "  "}),
+            4,
+        ),
+    ] {
+        process_stream_lane_event(&mut app, &mut state, stream_chunk_event(None, extra, None));
+        assert_eq!(state.stream_chunk_count, count);
+        assert_eq!(state.stream_char_count, 0);
+        assert!(state.stream_buffer.is_empty());
+        assert!(state.live_thinking.is_empty());
+    }
+}
+
+#[test]
 fn streaming_tracks_tools_thinking_phases_fallbacks_and_usage() {
     if !crate::isolated_test_profile::enter(
         "tui::tests::streaming_tracks_tools_thinking_phases_fallbacks_and_usage",
@@ -180,6 +208,17 @@ fn streaming_tracks_tools_thinking_phases_fallbacks_and_usage() {
             "ui_event": "status", "event_type": "fixture", "message": "ready",
         }),
     );
+    send(
+        &mut app,
+        &mut state,
+        serde_json::json!({
+            "ui_event": "lifecycle", "message": "   ",
+        }),
+    );
+    state.scroll_offset = 1;
+    state.refresh_sticky_prompt(&app);
+    assert!(state.sticky_prompt.is_empty());
+    state.scroll_offset = 0;
     send(
         &mut app,
         &mut state,

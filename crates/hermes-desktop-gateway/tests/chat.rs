@@ -87,14 +87,15 @@ async fn start(pieces: Vec<&'static str>, delay: Duration) -> Started {
     start_with(pieces, delay, None, "").await
 }
 
-/// As [`start`], with the gateway's socket write timeout when given and `extra_config` appended
-/// to `config.yaml`. Its turns are offered no tools (`platform_toolsets` turns the desktop's
-/// off): these tests follow the turn itself, and `chat/tools_tests.rs` its tools.
+const NATIVE_IMAGES: &str = "  image_input_mode: native\n";
+
+/// As [`start`], with optional socket timeout and agent settings. These tests follow
+/// the turn itself. Tool and index tests exercise the workspace separately.
 async fn start_with(
     pieces: Vec<&'static str>,
     delay: Duration,
     write_timeout: Option<Duration>,
-    extra_config: &str,
+    agent_config: &str,
 ) -> Started {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let gate = Arc::new(tokio::sync::Semaphore::new(GATE_PERMITS as usize));
@@ -118,7 +119,7 @@ async fn start_with(
             "model:\n  default: mock-model\n  provider: mock\nproviders:\n  mock:\n    \
              api: http://{model_addr}/v1\n    name: Mock\n    api_mode: chat_completions\n    \
              key_env: DESKTOP_CHAT_TEST_KEY\n    models:\n      mock-model: {{}}\n\
-             platform_toolsets:\n  desktop: []\n{extra_config}"
+             platform_toolsets:\n  desktop: []\nagent:\n  code_index_enabled: false\n{agent_config}"
         ),
     )
     .unwrap();
@@ -787,7 +788,7 @@ async fn wait_for_saved_reply(db: &rusqlite::Connection, session: &str) {
 /// A finished turn keeps its slot until its events are written, so readers that stop reading
 /// cannot pile up finished replies past the turn cap; a write that waits past the timeout
 /// closes the connection and frees the slot.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn a_stalled_reader_holds_its_turn_slot_until_it_is_closed() {
     // 4 MiB streamed and the same again in message.complete: more than a loopback socket's
     // buffers hold, so each stalled connection's writes stop. The reply streams as 4 frames
@@ -816,8 +817,12 @@ async fn a_stalled_reader_holds_its_turn_slot_until_it_is_closed() {
     let reply = client.submit(2, &session, "hi").await;
     assert_eq!(reply["error"]["code"], 4090, "{reply}");
 
-    // Once the stalled writes time out, their connections close and the slots free.
+    // Use real time until all 8 replies are saved and a ninth turn is refused.
+    // Advance only the write timeout, then let the sockets close in real time.
     let deadline = tokio::time::Instant::now() + timeout * 4;
+    tokio::time::pause();
+    tokio::time::advance(timeout).await;
+    tokio::time::resume();
     let mut id = 3;
     let mut reply = client.submit(id, &session, "hi").await;
     while reply["result"]["status"] != "streaming" {
@@ -984,8 +989,7 @@ fn staged_images(home: &std::path::Path) -> Vec<std::path::PathBuf> {
 #[tokio::test]
 async fn an_attached_image_goes_to_the_model_with_the_next_prompt() {
     // As the spec's backend: mock-model has no vision support, so only `native` sends the parts.
-    let native = "agent:\n  image_input_mode: native\n";
-    let started = start_with(vec!["saw it"], Duration::ZERO, None, native).await;
+    let started = start_with(vec!["saw it"], Duration::ZERO, None, NATIVE_IMAGES).await;
     let mut client = connect(started.addr).await;
     let session = client.create().await;
     let image = png("client-only");
@@ -1052,8 +1056,7 @@ async fn an_attached_image_goes_to_the_model_with_the_next_prompt() {
 /// A failed turn with an image keeps its prompt as text, as a turn that completes does.
 #[tokio::test]
 async fn a_failed_image_turn_keeps_its_prompt_as_text() {
-    let native = "agent:\n  image_input_mode: native\n";
-    let started = start_with(vec!["x"], Duration::ZERO, None, native).await;
+    let started = start_with(vec!["x"], Duration::ZERO, None, NATIVE_IMAGES).await;
     let mut client = connect(started.addr).await;
     let session = client.create().await;
     let params = json!({"session_id": session, "content_base64": b64(&png("x"))});
@@ -1167,8 +1170,7 @@ async fn an_empty_content_base64_gives_way_to_data() {
 /// the session keeps the prompt's words, as for any failed turn.
 #[tokio::test]
 async fn an_unreadable_staged_image_fails_the_turn_and_keeps_its_words() {
-    let native = "agent:\n  image_input_mode: native\n";
-    let started = start_with(vec!["x"], Duration::ZERO, None, native).await;
+    let started = start_with(vec!["x"], Duration::ZERO, None, NATIVE_IMAGES).await;
     let mut client = connect(started.addr).await;
     let session = client.create().await;
     let params = json!({"session_id": session, "content_base64": b64(&png("gone"))});
@@ -1191,8 +1193,7 @@ async fn an_unreadable_staged_image_fails_the_turn_and_keeps_its_words() {
 /// a turn included.
 #[tokio::test]
 async fn staged_images_go_with_their_own_sessions_next_prompt_once() {
-    let native = "agent:\n  image_input_mode: native\n";
-    let started = start_with(vec!["ok"], Duration::from_millis(1000), None, native).await;
+    let started = start_with(vec!["ok"], Duration::from_millis(1000), None, NATIVE_IMAGES).await;
     let mut client = connect(started.addr).await;
     let (a, b) = (client.create().await, client.create().await);
     let attach =
@@ -1302,13 +1303,7 @@ async fn events_since_replays_what_a_client_missed() {
 
 #[tokio::test]
 async fn session_status_reports_the_requested_sessions_model_title_and_running_turn() {
-    let started = start_with(
-        vec!["done"],
-        Duration::ZERO,
-        None,
-        "agent:\n  code_index_enabled: false\n",
-    )
-    .await;
+    let started = start(vec!["done"], Duration::ZERO).await;
     let held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
     let mut client = connect(started.addr).await;
     let active = client.create().await;
@@ -1571,4 +1566,50 @@ async fn a_seventeenth_staged_image_is_refused() {
     let reply = client.call(20, "image.attach_bytes", params).await;
     assert_eq!(reply["error"]["code"], 4018, "{reply}");
     assert_eq!(staged_images(started.home.path()).len(), 16);
+}
+
+/// When saving a completed turn fails, message.complete carries a warning and GET messages is 500.
+#[tokio::test]
+async fn an_unwritable_session_store_warns_on_complete_and_returns_500_on_history() {
+    let started = start(vec!["saved-later"], Duration::ZERO).await;
+    let held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
+    let mut client = connect(started.addr).await;
+    let session = client.create().await;
+    let reply = client
+        .call(
+            2,
+            "prompt.submit",
+            json!({"session_id": session, "text": "hi"}),
+        )
+        .await;
+    assert_eq!(reply["result"]["status"], "streaming", "{reply}");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while started.requests.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("model request arrived");
+    let db = started.home.path().join("sessions.db");
+    let _ = std::fs::remove_file(&db);
+    std::fs::create_dir(&db).unwrap();
+    drop(held);
+    let events = client.turn_events(&session).await;
+    let complete = events
+        .iter()
+        .find(|(kind, _, _)| kind == "message.complete")
+        .expect("message.complete event");
+    assert_eq!(complete.1["status"], "complete");
+    assert!(complete.1["warning"].is_string(), "{}", complete.1);
+
+    let history = reqwest::Client::new()
+        .get(format!(
+            "http://{}/api/sessions/{session}/messages",
+            started.addr
+        ))
+        .header("X-Hermes-Session-Token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(history.status(), 500);
 }

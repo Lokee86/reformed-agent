@@ -32,19 +32,15 @@ async fn handle_swarm_command(app: &mut App, args: &[&str]) -> Result<CommandRes
                 "quorum_policy=enabled:{} voters:{} models:{} armed_once:{}",
                 policy.enabled,
                 policy.voters,
-                if policy.models.is_empty() {
-                    "(current model)".to_string()
-                } else {
-                    policy.models.join(", ")
-                },
+                join_or(&policy.models, "(current model)"),
                 app.quorum_armed_once
             );
             let _ = writeln!(out, "latest_artifact={}", artifact_path);
-            if !runtime.notes.is_empty() {
-                let _ = writeln!(out, "notes:");
-                for note in runtime.notes {
-                    let _ = writeln!(out, "- {}", note);
+            for (index, note) in runtime.notes.iter().enumerate() {
+                if index == 0 {
+                    let _ = writeln!(out, "notes:");
                 }
+                let _ = writeln!(out, "- {}", note);
             }
             emit_command_output(app, out.trim_end());
         }
@@ -316,9 +312,7 @@ fn normalize_repo_relative_path(repo_root: &Path, raw: &str) -> Option<String> {
 }
 
 fn extract_marker_paths(text: &str) -> Vec<String> {
-    let Ok(re) = Regex::new(r"(?:path|file)=([^\s\],;]+)") else {
-        return Vec::new();
-    };
+    let re = Regex::new(r"(?:path|file)=([^\s\],;]+)").expect("valid marker path regex");
     re.captures_iter(text)
         .filter_map(|caps| caps.get(1).map(|m| m.as_str().to_string()))
         .collect()
@@ -346,14 +340,21 @@ async fn count_git_tracked_files(repo_root: &Path) -> Result<usize, AgentError> 
     Ok(count)
 }
 
-async fn handle_heatmap_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    let repo_root = if let Some(path) = args.first() {
+fn resolve_heatmap_repo_root(
+    arg: Option<&str>,
+    discover: impl FnOnce() -> Option<PathBuf>,
+) -> PathBuf {
+    if let Some(path) = arg {
         PathBuf::from(path)
-    } else if let Some(root) = discover_repo_root_for_about() {
+    } else if let Some(root) = discover() {
         root
     } else {
         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-    };
+    }
+}
+
+async fn handle_heatmap_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
+    let repo_root = resolve_heatmap_repo_root(args.first().copied(), discover_repo_root_for_about);
     if !repo_root.exists() {
         emit_command_output(
             app,
@@ -446,15 +447,12 @@ fn read_replay_export_rows(path: &Path) -> Result<Vec<serde_json::Value>, AgentE
 }
 
 async fn handle_studio_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    if args.is_empty() {
-        emit_command_output(
-            app,
-            "Usage: /studio replay [status|verify [path]|diff <export_a.json> <export_b.json>]",
-        );
-        return Ok(CommandResult::Handled);
-    }
-    let section = args[0].trim().to_ascii_lowercase();
-    if section != "replay" {
+    if args
+        .first()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+        != Some("replay")
+    {
         emit_command_output(
             app,
             "Usage: /studio replay [status|verify [path]|diff <export_a.json> <export_b.json>]",
@@ -630,8 +628,14 @@ mod swarm_git_tests {
             .expect("the tracked file count hung");
         assert_eq!(count.unwrap(), 0);
     }
+
+    #[test]
+    fn resolve_heatmap_repo_root_falls_back_to_current_dir() {
+        let fallback = resolve_heatmap_repo_root(None, || None);
+        assert!(fallback.exists());
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "swarm_specpatch_studio_coverage_gen.rs"]
 mod coverage_gen_commands_command_agentic_workflows_swarm_specpatch_studio;

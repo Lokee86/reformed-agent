@@ -329,6 +329,15 @@ fn import_records(
     sessions: &Path,
     store: &SessionImport<'_>,
 ) -> Result<HermesHistorySummary, AgentError> {
+    import_records_with_limit(input, sessions, store, MAX_RECORD_BYTES)
+}
+
+fn import_records_with_limit(
+    input: impl Read,
+    sessions: &Path,
+    store: &SessionImport<'_>,
+    max_record_bytes: u64,
+) -> Result<HermesHistorySummary, AgentError> {
     let mut importer = SessionImporter::new(Some((sessions, store)));
     let mut reader = BufReader::new(input);
     let mut bytes = Vec::new();
@@ -337,7 +346,7 @@ fn import_records(
         bytes.clear();
         let read = reader
             .by_ref()
-            .take(MAX_RECORD_BYTES + 1)
+            .take(max_record_bytes + 1)
             .read_until(b'\n', &mut bytes)
             .map_err(io_error)?;
         if read == 0 {
@@ -346,7 +355,7 @@ fn import_records(
         line += 1;
         let invalid =
             |reason: &str| AgentError::Config(format!("Hermes export line {line}: {reason}"));
-        if read as u64 > MAX_RECORD_BYTES {
+        if read as u64 > max_record_bytes {
             return Err(invalid("session exceeds the 64 MiB record limit"));
         }
         if bytes.iter().all(u8::is_ascii_whitespace) {
@@ -364,6 +373,26 @@ fn io_error(error: io::Error) -> AgentError {
 }
 
 #[cfg(windows)]
+fn win32_result(success: i32) -> io::Result<()> {
+    (success != 0)
+        .then_some(())
+        .ok_or_else(io::Error::last_os_error)
+}
+
+#[cfg(windows)]
+fn require_persistent_acls(volume_flags: u32) -> io::Result<()> {
+    use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
+
+    if volume_flags & FILE_PERSISTENT_ACLS == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "profile volume does not support persistent ACLs",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
@@ -377,7 +406,6 @@ pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         CreateDirectoryW, GetVolumeInformationByHandleW, FILE_FLAG_BACKUP_SEMANTICS,
     };
-    use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let directory = fs::OpenOptions::new()
@@ -386,7 +414,7 @@ pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
         .open(parent)?;
     let mut volume_flags = 0;
     // The directory handle and flags buffer remain valid for the call.
-    if unsafe {
+    let queried = unsafe {
         GetVolumeInformationByHandleW(
             directory.as_raw_handle(),
             null_mut(),
@@ -397,16 +425,9 @@ pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
             null_mut(),
             0,
         )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if volume_flags & FILE_PERSISTENT_ACLS == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "profile volume does not support persistent ACLs",
-        ));
-    }
+    };
+    win32_result(queried)?;
+    require_persistent_acls(volume_flags)?;
 
     let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
     if name.contains(&0) {
@@ -427,9 +448,7 @@ pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
             null_mut(),
         )
     };
-    if converted == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    win32_result(converted)?;
     let security = SECURITY_ATTRIBUTES {
         nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor,
@@ -437,10 +456,10 @@ pub(crate) fn create_private_profile(path: &Path) -> io::Result<()> {
     };
     // Both arguments remain valid for the synchronous directory creation.
     let created = unsafe { CreateDirectoryW(name.as_ptr(), &security) };
-    let error = (created == 0).then(io::Error::last_os_error);
+    let result = win32_result(created);
     // The descriptor was allocated by the Windows conversion function.
     unsafe { LocalFree(descriptor) };
-    error.map_or(Ok(()), Err)
+    result
 }
 
 #[cfg(unix)]
@@ -510,4 +529,65 @@ pub fn import_hermes_sessions(
         let _ = fs::remove_dir(&profile);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_device_ports_and_missing_profile_leaf_are_rejected() {
+        assert!(!safe_session_id("com1"));
+        assert!(!safe_session_id("lpt2"));
+        assert!(safe_session_id("com10"));
+        assert_eq!(
+            new_profile_path(Path::new("/")).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_profiles_reject_invalid_names_and_existing_destinations() {
+        assert_eq!(
+            require_persistent_acls(0).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        let root = tempfile::tempdir().unwrap();
+        for name in ["bad*name", "control\nname", "trailing.", "com1"] {
+            assert_eq!(
+                new_profile_path(&root.path().join(name))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        let profile = new_profile_path(&root.path().join("valid")).unwrap();
+        create_private_profile(&profile).unwrap();
+        assert!(profile.is_dir());
+        assert_eq!(
+            create_private_profile(&profile).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            create_private_profile(&root.path().join("bad\0name"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn import_records_rejects_oversized_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        let store = SessionPersistence::new(dir.path());
+        let err = store
+            .import_sessions(|import| {
+                import_records_with_limit(io::Cursor::new(b"123456789\n"), &sessions, import, 4)
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("64 MiB record limit"), "{err}");
+    }
 }

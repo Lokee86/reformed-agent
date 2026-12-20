@@ -3,18 +3,16 @@ impl App {
         shared: &Arc<StdMutex<Option<StreamHandle>>>,
         payload: serde_json::Value,
     ) {
-        if let Ok(guard) = shared.lock() {
-            if let Some(handle) = guard.clone() {
-                handle.send_chunk(hermes_core::StreamChunk {
-                    delta: Some(hermes_core::StreamDelta {
-                        content: None,
-                        tool_calls: None,
-                        extra: Some(payload),
-                    }),
-                    finish_reason: None,
-                    usage: None,
-                });
-            }
+        if let Ok(Some(handle)) = shared.lock().map(|guard| guard.clone()) {
+            handle.send_chunk(hermes_core::StreamChunk {
+                delta: Some(hermes_core::StreamDelta {
+                    content: None,
+                    tool_calls: None,
+                    extra: Some(payload),
+                }),
+                finish_reason: None,
+                usage: None,
+            });
         }
     }
 
@@ -208,7 +206,16 @@ impl App {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    fn objective_pid_is_alive(pid: u32) -> bool {
+        use winsafe::{co, prelude::*, HPROCESS};
+
+        HPROCESS::OpenProcess(co::PROCESS::SYNCHRONIZE, false, pid)
+            .and_then(|process| process.WaitForSingleObject(Some(0)))
+            .is_ok_and(|status| status == co::WAIT::TIMEOUT)
+    }
+
+    #[cfg(not(any(unix, windows)))]
     fn objective_pid_is_alive(_pid: u32) -> bool {
         false
     }
@@ -231,13 +238,14 @@ impl App {
             .tool_registry
             .dispatch_async("process", json!({"action":"poll","session_id":session_id}))
             .await;
-        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-            return false;
-        };
-        value
-            .get("status")
-            .and_then(Value::as_str)
-            .map(|status| status.eq_ignore_ascii_case("running"))
+        serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(|status| status.eq_ignore_ascii_case("running"))
+            })
             .unwrap_or(false)
     }
 
@@ -352,9 +360,8 @@ impl App {
             reason
         )
     }
-
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "objective_runtime_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_objective_runtime;

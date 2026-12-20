@@ -38,7 +38,8 @@ use keys::{
     config_keys, env_file_values, env_value, env_write, home_env_names, managed_config_keys,
     PROJECT,
 };
-use options::{key_vars, literal_source, option_rows, parse_switch, reference, row, sets_key};
+pub(super) use options::parse_switch;
+use options::{key_vars, literal_source, option_rows, reference, row, sets_key};
 
 use super::{ready, Chat, Handler, Origin, Reply, Request, RpcError, SESSION_NOT_FOUND};
 
@@ -59,7 +60,9 @@ const LOCAL_ONLY: i64 = 4031;
 pub(super) const METHODS: &[(&str, Handler)] = &[
     ("model.options", |r| {
         let include_unconfigured = flag(&r.params, "include_unconfigured");
+        let conn = r.conn.clone();
         local(r, OPTIONS_FAILED, move |chat| {
+            chat.catalog_watchers.subscribe(&conn);
             Ok(chat.model_options(include_unconfigured))
         })
     }),
@@ -557,6 +560,8 @@ impl Chat {
         self.keys.set(var, Some(key.to_string()));
         self.keys.saw_in_home_file([env_name_key(var)]);
         drop(_write);
+        self.catalog_watchers
+            .notify(self.replay_epoch(), "key_saved", Some(slug), None);
         Ok(json!({ "provider": self.save_reply_row(slug) }))
     }
 
@@ -591,6 +596,12 @@ impl Chat {
         if !cleared {
             return Err((NOTHING_SAVED, format!("no credentials found for {slug}")));
         }
+        self.catalog_watchers.notify(
+            self.replay_epoch(),
+            "provider_disconnected",
+            Some(slug),
+            None,
+        );
         Ok(json!({"slug": slug, "name": slug, "disconnected": true}))
     }
 
@@ -629,6 +640,10 @@ impl Chat {
             })
             .count();
         self.keys.saw_in_home_file(home_names.unwrap_or_default());
+        if changed > 0 {
+            self.catalog_watchers
+                .notify(self.replay_epoch(), "env_reloaded", None, Some(changed));
+        }
         changed
     }
 
@@ -669,7 +684,7 @@ impl Chat {
             session.choose_model(chosen_for, |model| {
                 self.admissions
                     .get()
-                    .map_or(Ok(()), |store| store.choose(&session_id, Some(model)))
+                    .map_or(Ok(None), |store| store.choose(&session_id, Some(model)))
             })
         });
         if let Err(error) = recorded {

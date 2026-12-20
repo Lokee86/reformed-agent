@@ -49,17 +49,17 @@ async fn adapter_with_token() -> FeishuAdapter {
 }
 
 fn assert_send_failed(err: GatewayError, needle: &str) {
-    match err {
-        GatewayError::SendFailed(m) => assert!(m.contains(needle), "unexpected message: {m}"),
-        other => panic!("expected SendFailed, got {other:?}"),
-    }
+    assert!(
+        matches!(&err, GatewayError::SendFailed(m) if m.contains(needle)),
+        "expected SendFailed({needle:?}), got {err:?}"
+    );
 }
 
 fn assert_platform(err: GatewayError, needle: &str) {
-    match err {
-        GatewayError::Platform(m) => assert!(m.contains(needle), "unexpected message: {m}"),
-        other => panic!("expected Platform, got {other:?}"),
-    }
+    assert!(
+        matches!(&err, GatewayError::Platform(m) if m.contains(needle)),
+        "expected Platform({needle:?}), got {err:?}"
+    );
 }
 
 fn no_proxy_client() -> Client {
@@ -73,13 +73,14 @@ fn cached_token_expiry() {
         obtained_at: Instant::now(),
     };
     assert!(!fresh.is_expired());
-    if let Some(old) = Instant::now().checked_sub(Duration::from_secs(TOKEN_EXPIRY_SECS)) {
-        let stale = CachedToken {
-            value: "b".into(),
-            obtained_at: old,
-        };
-        assert!(stale.is_expired());
-    }
+    let old = Instant::now()
+        .checked_sub(Duration::from_secs(TOKEN_EXPIRY_SECS))
+        .expect("monotonic clock");
+    let stale = CachedToken {
+        value: "b".into(),
+        obtained_at: old,
+    };
+    assert!(stale.is_expired());
 }
 
 #[test]
@@ -193,10 +194,10 @@ fn card_builder_default_and_button_grouping() {
         Some("primary"),
     );
     assert_eq!(card.elements.len(), 1);
-    match &card.elements[0] {
-        CardElement::Action { actions } => assert_eq!(actions.len(), 2),
-        other => panic!("unexpected element {other:?}"),
-    }
+    assert!(matches!(
+        &card.elements[0],
+        CardElement::Action { actions } if actions.len() == 2
+    ));
 }
 
 #[test]
@@ -271,4 +272,5 @@ async fn tenant_token_cached_and_invalidated() {
     }
 }
 
-include!("feishu_part2_coverage_gen.rs");
+#[path = "feishu_part2_coverage_gen.rs"]
+mod feishu_part2_coverage_gen;

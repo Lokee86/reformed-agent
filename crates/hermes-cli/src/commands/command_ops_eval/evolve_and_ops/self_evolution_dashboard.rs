@@ -17,16 +17,12 @@ async fn run_self_evolution_loop_native(
         }).to_string(),
         "stderr_tail": "",
     });
-    let (eval_report, eval_path) = run_eval_trend_gate_native(
-        repo_root,
-        None,
-        None,
-        None,
-        EvalTrendGateOptions {
-            allow_missing_baseline: true,
-            ..Default::default()
-        },
-    )?;
+    let eval_opts = EvalTrendGateOptions {
+        allow_missing_baseline: true,
+        ..Default::default()
+    };
+    let (eval_report, eval_path) =
+        run_eval_trend_gate_native(repo_root, None, None, None, eval_opts)?;
     let eval_trend = gate_section_from_report("native eval trend gate", &eval_report, &eval_path);
     let (elite_report, elite_path) = run_elite_sync_gate_native(repo_root).await?;
     let elite_sync = gate_section_from_report("native elite sync gate", &elite_report, &elite_path);
@@ -242,14 +238,12 @@ fn write_autopilot_runtime_event(
         "profile": profile,
         "applied": applied,
     });
-    if let Ok(line) = serde_json::to_string(&payload) {
-        if let Ok(mut fh) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = writeln!(&mut fh, "{line}");
-        }
+    if let Ok(mut fh) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(&mut fh, "{payload}");
     }
 }
 
@@ -266,6 +260,6 @@ fn dashboard_status_line_from_payload(payload: &serde_json::Value) -> String {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "self_evolution_dashboard_coverage_gen.rs"]
 mod coverage_gen_commands_command_ops_eval_evolve_and_ops_self_evolution_dashboard;

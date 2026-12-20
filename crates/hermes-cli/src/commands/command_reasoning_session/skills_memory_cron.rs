@@ -386,10 +386,10 @@ fn collect_local_skill_summaries_rec(root: &Path, dir: &Path, out: &mut Vec<Loca
         return;
     };
 
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
+    for (entry, file_type) in entries
+        .flatten()
+        .filter_map(|entry| entry.file_type().ok().map(|ft| (entry, ft)))
+    {
         let path = entry.path();
         // A linked skill folder lists, as the skill store loads it, when its
         // SKILL.md stays inside the link's target.
@@ -501,7 +501,7 @@ fn handle_memory_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
             emit_command_output(app, render_memory_backend_status(&app.state_root));
         }
         "pending" => {
-            let mut out = String::from("memory.write_approval = off\n\nNo pending memory writes.");
+            let mut out = String::from("This CLI does not expose a memory write approval queue.");
             out.push_str("\n\n");
             out.push_str(&render_memory_backend_status(&app.state_root));
             emit_command_output(app, out.trim_end());
@@ -525,22 +525,7 @@ fn handle_reload_command(app: &mut App, cmd: &str) -> Result<CommandResult, Agen
         if let Some(err) = refresh.rebuild_error {
             return Err(AgentError::Config(err));
         }
-        let mut out = format!(
-            "MCP reload complete: refreshed agent tool snapshot ({} -> {} tools).",
-            refresh.before_count, refresh.after_count
-        );
-        if refresh.changed() {
-            if !refresh.added.is_empty() {
-                let _ = write!(out, "\nAdded: {}", refresh.added.join(", "));
-            }
-            if !refresh.removed.is_empty() {
-                let _ = write!(out, "\nRemoved: {}", refresh.removed.join(", "));
-            }
-        } else {
-            out.push_str("\nNo tool changes detected.");
-        }
-        out.push_str("\nConnector renegotiation still requires a process restart.");
-        emit_command_output(app, out);
+        emit_command_output(app, format_mcp_reload_summary(&refresh));
     } else if cmd == "/reload-skills" {
         let config = SkillCommandResolverConfig {
             enabled: app.config.skills.enabled.clone(),
@@ -654,35 +639,7 @@ async fn handle_blueprint_command(
             emit_command_output(app, text);
         }
         Ok(BlueprintCommandAction::Filled(spec)) => {
-            let Some(deliver) = blueprint_deliver_config(&spec.deliver) else {
-                emit_command_output(
-                    app,
-                    format!(
-                        "Blueprint `{}` has unsupported deliver target `{}`.",
-                        spec.key, spec.deliver
-                    ),
-                );
-                return Ok(CommandResult::Handled);
-            };
-
-            let mut job = CronJob::new(spec.schedule.clone(), spec.prompt.clone());
-            job.name = Some(spec.title.clone());
-            if !spec.skills.is_empty() {
-                job.skills = Some(spec.skills.clone());
-            }
-            job.deliver = Some(deliver);
-            let job_id = app
-                .cron_scheduler
-                .create_job(job)
-                .await
-                .map_err(|e| AgentError::Config(format!("blueprint cron create: {e}")))?;
-            emit_command_output(
-                app,
-                format!(
-                    "Scheduled `{}` from blueprint `{}`.\nJob: {}\nSchedule: {}\nDeliver: {}\nManage it with `hermes cron list` or `/cron`.",
-                    spec.title, spec.key, job_id, spec.schedule, spec.deliver
-                ),
-            );
+            schedule_filled_blueprint(app, spec).await?;
         }
         Err(err) => {
             emit_command_output(
@@ -740,11 +697,18 @@ fn cron_job_from_suggestion_spec(spec: &SuggestionJobSpec) -> Result<CronJob, St
     Ok(job)
 }
 
+fn local_automation_job(app: &App, job: CronJob) -> Result<CronJob, AgentError> {
+    let owner = crate::runtime_tool_wiring::local_cron_owner(&app.config);
+    hermes_cron::validate_owner_identity_and_delivery(Some(&owner), job.deliver.as_ref())
+        .map_err(|err| AgentError::Config(err.to_string()))?;
+    Ok(job.with_owner(owner))
+}
+
 async fn handle_suggestions_command(
     app: &mut App,
     args: &[&str],
 ) -> Result<CommandResult, AgentError> {
-    let store = hermes_cron::SuggestionStore::default();
+    let store = hermes_cron::SuggestionStore::for_cron_dir(app.state_root.join("cron"));
     let sub = args
         .first()
         .map(|arg| arg.to_ascii_lowercase())
@@ -784,6 +748,7 @@ async fn handle_suggestions_command(
                     return Ok(CommandResult::Handled);
                 }
             };
+            let job = local_automation_job(app, job)?;
             let job_id = app
                 .cron_scheduler
                 .create_job(job)
@@ -1038,6 +1003,62 @@ fn handle_agents_command(app: &mut App, args: &[&str]) -> Result<CommandResult, 
     Ok(CommandResult::Handled)
 }
 
-#[cfg(test)]
+fn format_mcp_reload_summary(refresh: &crate::app::AgentToolSnapshotRefresh) -> String {
+    let mut out = format!(
+        "MCP reload complete: refreshed agent tool snapshot ({} -> {} tools).",
+        refresh.before_count, refresh.after_count
+    );
+    if refresh.changed() {
+        if !refresh.added.is_empty() {
+            let _ = write!(out, "\nAdded: {}", refresh.added.join(", "));
+        }
+        if !refresh.removed.is_empty() {
+            let _ = write!(out, "\nRemoved: {}", refresh.removed.join(", "));
+        }
+    } else {
+        out.push_str("\nNo tool changes detected.");
+    }
+    out.push_str("\nConnector renegotiation still requires a process restart.");
+    out
+}
+
+async fn schedule_filled_blueprint(
+    app: &mut App,
+    spec: hermes_cron::BlueprintJobSpec,
+) -> Result<(), AgentError> {
+    let Some(deliver) = blueprint_deliver_config(&spec.deliver) else {
+        emit_command_output(
+            app,
+            format!(
+                "Blueprint `{}` has unsupported deliver target `{}`.",
+                spec.key, spec.deliver
+            ),
+        );
+        return Ok(());
+    };
+
+    let mut job = CronJob::new(spec.schedule.clone(), spec.prompt.clone());
+    job.name = Some(spec.title.clone());
+    if !spec.skills.is_empty() {
+        job.skills = Some(spec.skills.clone());
+    }
+    job.deliver = Some(deliver);
+    let job = local_automation_job(app, job)?;
+    let job_id = app
+        .cron_scheduler
+        .create_job(job)
+        .await
+        .map_err(|e| AgentError::Config(format!("blueprint cron create: {e}")))?;
+    emit_command_output(
+        app,
+        format!(
+            "Scheduled `{}` from blueprint `{}`.\nJob: {}\nSchedule: {}\nDeliver: {}\nManage it with `hermes cron list` or `/cron`.",
+            spec.title, spec.key, job_id, spec.schedule, spec.deliver
+        ),
+    );
+    Ok(())
+}
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "skills_memory_cron_coverage_gen.rs"]
 mod coverage_gen_commands_command_reasoning_session_skills_memory_cron;

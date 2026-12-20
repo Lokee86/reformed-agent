@@ -262,9 +262,16 @@ COMMAND_REGISTRY = [
     CommandDef("x", "Set gateway_only=True to hide", "Info"),
     CommandDef("y", "uses aliases=('fake',) in text", "Info", aliases=("why",)),
     CommandDef("z", 'name="nope" here', "Info"),
+    CommandDef("e", "escaped \" quote", "Info"),
 ]
 "#;
-        assert_eq!(names(src), set(&["/why", "/x", "/y", "/z"]));
+        assert_eq!(names(src), set(&["/e", "/why", "/x", "/y", "/z"]));
+        assert!(names(r#"COMMAND_REGISTRY = [CommandDef("unclosed""#).is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let py_dir = dir.path().join("hermes_cli");
+        std::fs::create_dir_all(&py_dir).unwrap();
+        std::fs::write(py_dir.join("commands.py"), "COMMANDS = []\n").unwrap();
+        assert!(super::parse_upstream_commands(dir.path()).is_err());
     }
 
     #[test]

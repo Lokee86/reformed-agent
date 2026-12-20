@@ -371,14 +371,35 @@
                 return;
             };
             assert_eq!(hermes_config::hermes_home(), state);
-            let sentinel = state.join("sentinel");
-            fs::write(&sentinel, "keep on dry run").unwrap();
+            let sentinel = state.join("config.yaml");
+            fs::write(state.join(".reformed-install"), "reformed-agent\n").unwrap();
+            fs::write(&sentinel, "model: keep on dry run\n").unwrap();
 
-            run_uninstall(false).await.unwrap();
-            assert_eq!(fs::read_to_string(&sentinel).unwrap(), "keep on dry run");
-            run_uninstall(true).await.unwrap();
+            run_uninstall(hermes_cli::uninstall::UninstallOptions {
+                yes: false,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                fs::read_to_string(&sentinel).unwrap(),
+                "model: keep on dry run\n"
+            );
+            run_uninstall(hermes_cli::uninstall::UninstallOptions {
+                yes: true,
+                purge_data: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
             assert!(!state.exists());
-            run_uninstall(true).await.unwrap();
+            run_uninstall(hermes_cli::uninstall::UninstallOptions {
+                yes: true,
+                purge_data: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
             assert!(!state.exists());
         }
 

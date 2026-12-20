@@ -98,11 +98,7 @@ fn fixture_git(repo: &Path, args: &[&str]) {
         .args(args)
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(output.status.success(), "git {args:?} failed");
 }
 
 fn fixture_commit(repo: &Path, message: &str) {
@@ -267,34 +263,15 @@ fn gate_writes_and_prints_guard_ref_and_worktree_reports() {
     let sandbox = py::resolve(dir.path());
     let home = sandbox.join("home");
     fs::create_dir(&home).unwrap();
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let mut child = Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            child.env_remove(key);
-        }
-    }
-    let output = child
-        .arg("--exact")
-        .arg(format!(
-            "{module}::gate_writes_and_prints_guard_ref_and_worktree_reports"
-        ))
-        .arg("--nocapture")
-        .env(SANDBOX, &sandbox)
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env("XDG_CONFIG_HOME", &home)
-        .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
+    let output = crate::script_helpers::rerun_test_isolated(
+        module_path!(),
+        "gate_writes_and_prints_guard_ref_and_worktree_reports",
+        &home,
+        &[(SANDBOX, sandbox.as_os_str())],
+    );
 
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        output.status.success(),
-        "fixture test failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(output.status.success(), "fixture test failed:\n{stdout}");
     assert!(stdout.contains("[upstream-surface-coverage] FAILED (missing=1 checked=3)"));
     assert!(stdout.contains("[upstream-surface-coverage] PASSED (missing=0 checked=4)"));
     let worktree_path = py::join(&sandbox, "reports/worktree.json");

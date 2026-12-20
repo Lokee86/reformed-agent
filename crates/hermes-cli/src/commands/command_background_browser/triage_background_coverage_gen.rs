@@ -32,11 +32,11 @@ fn sandbox_home(test_name: &str, mode: &str) -> Option<PathBuf> {
         .unwrap();
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed; 0 failed"),
-        "sandboxed test {test_name}: {}\n{stdout}\n{}",
+        "sandboxed test {test_name}: {}\n{stdout}\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
     None
 }
@@ -164,20 +164,112 @@ fn relaxed_mode_and_subconscious_scoring() {
     assert_eq!(quiet.severity, -1);
     assert_eq!(quiet.decision, TriggerTriageDecision::Drop);
 
-    // Include every available contract term without assuming the sandbox
-    // comes with a particular default contract.
+    // Seed an objective contract so utility_terms_from_contract() returns terms.
+    crate::alpha_runtime::upsert_objective_contract(
+        "improve wallet profit and verify latency",
+        false,
+    )
+    .expect("seed objective contract");
     let mut prompt = "VERIFY WALLET".to_owned();
     let mut overlap = 0.0_f64;
-    if let Ok(terms) = utility_terms_from_contract() {
-        for (term, weight) in terms {
-            prompt.push(' ');
-            prompt.push_str(&term);
-            overlap += weight.max(0.0);
-        }
+    for (term, weight) in utility_terms_from_contract().expect("utility terms") {
+        prompt.push(' ');
+        prompt.push_str(&term);
+        overlap += weight.max(0.0);
     }
     let expected = 3.0 + overlap.min(2.5);
     assert!((score_subconscious_task(&prompt) - expected).abs() < 1e-10);
     assert!((score_subconscious_task(&prompt.to_ascii_lowercase()) - expected).abs() < 1e-10);
+
+    // Corrupt objective contract so utility_terms_from_contract() returns Err (line 345).
+    let contract_path = crate::alpha_runtime::alpha_state_dir().join("objective_contract.json");
+    fs::write(&contract_path, "{invalid json").expect("corrupt contract");
+    assert!((score_subconscious_task("verify wallet") - 3.0).abs() < 1e-10);
+}
+
+#[tokio::test]
+async fn triage_background_terminate_finish_and_subconscious_clear_edges() {
+    let Some(home) = sandbox_home(
+        "triage_background_terminate_finish_and_subconscious_clear_edges",
+        "off",
+    ) else {
+        return;
+    };
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+    let mut app = App::new(cli).await.unwrap();
+
+    // /subconscious clear error when state path is a directory
+    let sub_path = subconscious_state_path();
+    fs::create_dir_all(&sub_path).unwrap();
+    assert!(handle_subconscious_command(&mut app, &["clear"]).is_err());
+    fs::remove_dir_all(&sub_path).unwrap();
+    assert!(handle_subconscious_command(&mut app, &["clear"]).is_ok());
+
+    // terminate_background_job on empty JSON map + terminate_pid error branch
+    let jobs_dir = home.join("background_jobs");
+    fs::create_dir_all(&jobs_dir).unwrap();
+    let empty_status = jobs_dir.join("empty-job.json");
+    fs::write(&empty_status, "{}").unwrap();
+    assert!(terminate_background_job("empty-job")
+        .unwrap()
+        .contains("not found"));
+    let empty_record = BackgroundJobRecord {
+        id: "empty-job".into(),
+        status: "running".into(),
+        task: String::new(),
+        pid: None,
+        attempts: 0,
+        created_at: String::new(),
+        started_at: String::new(),
+        finished_at: String::new(),
+        log_path: jobs_dir.join("empty-job.log"),
+        status_path: empty_status,
+    };
+    assert!(terminate_resolved_background_job(empty_record, |_| false, |_| Ok(())).is_err());
+
+    fs::write(
+        jobs_dir.join("err-job.json"),
+        r#"{"id":"err-job","status":"running","pid":99999}"#,
+    )
+    .unwrap();
+    let msg = terminate_background_job_with(
+        "err-job",
+        |_| true,
+        |_| Err(std::io::Error::other("denied")),
+    )
+    .unwrap();
+    assert!(msg.contains("Failed to terminate pid 99999"));
+
+    // finish_background_job_output success + io error branches
+    let status_path = jobs_dir.join("fin-job.json");
+    let log_path = jobs_dir.join("fin-job.log");
+    let mut queued = serde_json::Map::new();
+    queued.insert("task".into(), serde_json::Value::String("echo hi".into()));
+    let ok_out = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+        .arg("--help")
+        .output()
+        .unwrap();
+    finish_background_job_output(&status_path, &log_path, &queued, "now", Ok(ok_out)).await;
+    assert_eq!(
+        read_json_map(&status_path)
+            .get("status")
+            .and_then(|v| v.as_str()),
+        Some("completed")
+    );
+    finish_background_job_output(
+        &status_path,
+        &log_path,
+        &queued,
+        "now",
+        Err(std::io::Error::other("wait failed")),
+    )
+    .await;
+    assert_eq!(
+        read_json_map(&status_path)
+            .get("status")
+            .and_then(|v| v.as_str()),
+        Some("failed")
+    );
 }
 
 #[test]

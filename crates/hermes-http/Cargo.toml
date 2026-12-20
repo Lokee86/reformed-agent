@@ -7,6 +7,7 @@ repository = { workspace = true }
 description = "HTTP/WebSocket API server for Hermes Agent"
 
 [features]
+coverage-gen = []
 default = []
 otlp = ["hermes-telemetry/otlp"]
 
@@ -36,6 +37,7 @@ url = { workspace = true }
 uuid = { workspace = true }
 hmac = "0.12"
 sha2 = "0.10"
+subtle = "2.6"
 reqwest = { workspace = true, features = ["json"] }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["trace", "cors", "limit"] }
@@ -46,3 +48,7 @@ http-body-util = "0.1"
 tracing-subscriber = { workspace = true }
 tempfile = "3"
 aws-lc-rs = "1"
+pkcs8 = "0.11"
+
+[lints]
+workspace = true

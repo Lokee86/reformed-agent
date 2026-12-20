@@ -198,7 +198,13 @@ async fn isolated_fallback_and_provider_env_cases() {
             .env(CASE, case)
             .envs(environment.iter().copied())
             .args(["--exact", &test_name]);
-        for key in ["LLVM_PROFILE_FILE", "SystemRoot"] {
+        for key in [
+            "LLVM_PROFILE_FILE",
+            "SystemRoot",
+            "SystemDrive",
+            "ProgramData",
+            "ALLUSERSPROFILE",
+        ] {
             if let Some(value) = std::env::var_os(key) {
                 command.env(key, value);
             }

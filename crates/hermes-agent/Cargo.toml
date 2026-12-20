@@ -6,9 +6,6 @@ license.workspace = true
 repository.workspace = true
 description = "Agent loop engine for Hermes Agent"
 
-[features]
-reliquary = ["dep:reliquary-memory"]
-
 [dependencies]
 hermes-config = { workspace = true }
 hermes-core = { workspace = true }
@@ -42,8 +39,10 @@ hex = "0.4"
 hmac = "0.12"
 jsonwebtoken = { workspace = true }
 zip = { version = "9", default-features = false, features = ["deflate"] }
-
 reliquary-memory = { git = "https://github.com/Lokee86/Reliquary.git", rev = "421953348dc879e7a4cdf9b46f31caaf69bf18f9", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 # Commit hooks let tests refuse a commit.
@@ -52,3 +51,10 @@ tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber = { workspace = true }
 wiremock = "0.6"
+
+[features]
+coverage-gen = []
+reliquary = ["dep:reliquary-memory"]
+
+[lints]
+workspace = true

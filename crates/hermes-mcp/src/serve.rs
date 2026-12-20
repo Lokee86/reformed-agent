@@ -14,8 +14,8 @@
 //!   - `approve`      — approve a pending permission request
 //!   - `deny`         — deny a pending permission request
 
+use hermes_core::sync::MutexExt;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -46,7 +46,6 @@ pub struct BridgeEvent {
 /// The Rust equivalent of Python's `EventBridge`.
 pub struct EventBridge {
     queue: Mutex<Vec<BridgeEvent>>,
-    cursor: AtomicU64,
     notify: tokio::sync::Notify,
 }
 
@@ -54,21 +53,20 @@ impl EventBridge {
     pub fn new() -> Self {
         Self {
             queue: Mutex::new(Vec::new()),
-            cursor: AtomicU64::new(0),
             notify: tokio::sync::Notify::new(),
         }
     }
 
     /// Push an event into the queue. Sets `cursor` automatically.
     pub fn push(&self, event_type: &str, session_key: &str, data: HashMap<String, Value>) {
-        let cursor = self.cursor.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut q = self.queue.lock_or_recover();
+        let cursor = q.last().map_or(1, |event| event.cursor + 1);
         let event = BridgeEvent {
             cursor,
             event_type: event_type.to_string(),
             session_key: session_key.to_string(),
             data,
         };
-        let mut q = self.queue.lock().unwrap();
         q.push(event);
         while q.len() > QUEUE_LIMIT {
             q.remove(0);
@@ -84,7 +82,7 @@ impl EventBridge {
         session_key: Option<&str>,
         limit: usize,
     ) -> (Vec<BridgeEvent>, u64) {
-        let q = self.queue.lock().unwrap();
+        let q = self.queue.lock_or_recover();
         let events: Vec<BridgeEvent> = q
             .iter()
             .filter(|e| e.cursor > after_cursor)
@@ -107,7 +105,7 @@ impl EventBridge {
 
         loop {
             {
-                let q = self.queue.lock().unwrap();
+                let q = self.queue.lock_or_recover();
                 for e in q.iter() {
                     if e.cursor > after_cursor && session_key.is_none_or(|sk| e.session_key == sk) {
                         return Some(e.clone());
@@ -115,10 +113,9 @@ impl EventBridge {
                 }
             }
 
-            let remaining = deadline.checked_duration_since(Instant::now())?;
-            if remaining.is_zero() {
-                return None;
-            }
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|d| !d.is_zero())?;
 
             tokio::select! {
                 _ = self.notify.notified() => {},
@@ -132,7 +129,10 @@ impl EventBridge {
     }
 
     pub fn current_cursor(&self) -> u64 {
-        self.cursor.load(Ordering::Relaxed)
+        self.queue
+            .lock_or_recover()
+            .last()
+            .map_or(0, |event| event.cursor)
     }
 }
 
@@ -193,13 +193,12 @@ impl InMemorySessionStore {
     }
 
     pub fn add_session(&self, entry: SessionEntry) {
-        self.sessions.lock().unwrap().push(entry);
+        self.sessions.lock_or_recover().push(entry);
     }
 
     pub fn add_message(&self, session_id: &str, msg: SessionMessage) {
         self.messages
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .entry(session_id.to_string())
             .or_default()
             .push(msg);
@@ -214,11 +213,11 @@ impl Default for InMemorySessionStore {
 
 impl SessionStore for InMemorySessionStore {
     fn list_sessions(&self) -> Vec<SessionEntry> {
-        self.sessions.lock().unwrap().clone()
+        self.sessions.lock_or_recover().clone()
     }
 
     fn get_messages(&self, session_id: &str, limit: usize) -> Vec<SessionMessage> {
-        let map = self.messages.lock().unwrap();
+        let map = self.messages.lock_or_recover();
         match map.get(session_id) {
             Some(msgs) => {
                 let start = msgs.len().saturating_sub(limit);
@@ -259,21 +258,19 @@ impl ApprovalStore {
 
     pub fn add_pending(&self, approval: PendingApproval) {
         self.pending
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .insert(approval.id.clone(), approval);
     }
 
     pub fn list_pending(&self) -> Vec<PendingApproval> {
-        self.pending.lock().unwrap().values().cloned().collect()
+        self.pending.lock_or_recover().values().cloned().collect()
     }
 
     pub fn resolve(&self, id: &str, decision: &str) -> Option<PendingApproval> {
-        let removed = self.pending.lock().unwrap().remove(id);
+        let removed = self.pending.lock_or_recover().remove(id);
         if let Some(ref approval) = removed {
             self.resolved
-                .lock()
-                .unwrap()
+                .lock_or_recover()
                 .push((approval.id.clone(), decision.to_string()));
         }
         removed
@@ -309,6 +306,16 @@ pub struct HermesMcpServe {
     pub session_store: Arc<dyn SessionStore>,
     pub approval_store: Arc<ApprovalStore>,
     server_version: String,
+}
+
+/// The 4 MCP behaviour hints a host reads before it calls a tool.
+fn hints(read_only: bool, destructive: bool, idempotent: bool, open_world: bool) -> Value {
+    json!({
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": open_world,
+    })
 }
 
 impl HermesMcpServe {
@@ -351,6 +358,7 @@ impl HermesMcpServe {
             json!({
                 "name": "session_list",
                 "description": "List active Hermes conversations/sessions.",
+                "annotations": hints(true, false, true, false),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -363,6 +371,7 @@ impl HermesMcpServe {
             json!({
                 "name": "session_read",
                 "description": "Read recent messages from a session.",
+                "annotations": hints(true, false, true, false),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -375,6 +384,8 @@ impl HermesMcpServe {
             json!({
                 "name": "session_send",
                 "description": "Send a message into a session.",
+                // The message reaches an agent and the chat platform its session is on.
+                "annotations": hints(false, false, false, true),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -387,6 +398,7 @@ impl HermesMcpServe {
             json!({
                 "name": "events_poll",
                 "description": "Poll for new events since a cursor.",
+                "annotations": hints(true, false, true, false),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -399,6 +411,7 @@ impl HermesMcpServe {
             json!({
                 "name": "events_wait",
                 "description": "Long-poll for the next event. Blocks until event or timeout.",
+                "annotations": hints(true, false, true, false),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -411,6 +424,8 @@ impl HermesMcpServe {
             json!({
                 "name": "approve",
                 "description": "Approve a pending permission request.",
+                // Approval releases a held action, which may change or delete anything.
+                "annotations": hints(false, true, true, true),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -422,6 +437,7 @@ impl HermesMcpServe {
             json!({
                 "name": "deny",
                 "description": "Deny a pending permission request.",
+                "annotations": hints(false, false, true, false),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -642,6 +658,31 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_producers_leave_no_gaps_for_single_event_pages() {
+        let bridge = EventBridge::new();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for producer in ["first", "second"] {
+                let (bridge, start) = (&bridge, &start);
+                scope.spawn(move || {
+                    for i in 0..100 {
+                        start.wait();
+                        bridge.push(&format!("{producer}-{i}"), "s", HashMap::new());
+                    }
+                });
+            }
+        });
+        let mut names = std::collections::HashSet::new();
+        for cursor in 0..200 {
+            let (events, next) = bridge.poll(cursor, None, 1);
+            assert_eq!(next, cursor + 1);
+            assert!(names.insert(events[0].event_type.clone()));
+        }
+        assert_eq!(bridge.current_cursor(), 200);
+        assert!(bridge.poll(200, None, 1).0.is_empty());
+    }
+
+    #[test]
     fn test_event_bridge_queue_limit() {
         let bridge = EventBridge::new();
         for i in 0..QUEUE_LIMIT + 50 {
@@ -760,6 +801,33 @@ mod tests {
         assert_eq!(result["count"], 1);
     }
 
+    #[test]
+    fn every_tool_states_whether_it_reads_changes_or_reaches_outside() {
+        let serve = HermesMcpServe::new(Arc::new(InMemorySessionStore::new()));
+        let hint = |tool: &Value, name: &str| tool["annotations"][name].as_bool().unwrap();
+        let mut writers = Vec::new();
+        for tool in serve.tool_definitions() {
+            assert!(hint(&tool, "idempotentHint") || tool["name"] == "session_send");
+            if !hint(&tool, "readOnlyHint") {
+                writers.push((
+                    tool["name"].as_str().unwrap().to_owned(),
+                    hint(&tool, "destructiveHint"),
+                    hint(&tool, "openWorldHint"),
+                ));
+            } else {
+                assert!(!hint(&tool, "destructiveHint") && !hint(&tool, "openWorldHint"));
+            }
+        }
+        assert_eq!(
+            writers,
+            [
+                ("session_send".to_owned(), false, true),
+                ("approve".to_owned(), true, true),
+                ("deny".to_owned(), false, false),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn test_events_poll() {
         let store = Arc::new(InMemorySessionStore::new());
@@ -839,5 +907,16 @@ mod tests {
         let text = result["content"][0]["text"].as_str().unwrap_or("");
         let payload: Value = serde_json::from_str(text).expect("tool result json");
         assert_eq!(payload["events"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_handle_tool_call_unknown_tool_returns_method_not_found() {
+        let store = Arc::new(InMemorySessionStore::new());
+        let serve = HermesMcpServe::new(store);
+        let err = serve
+            .handle_tool_call("unknown_tool", json!({}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, McpError::MethodNotFound(name) if name == "unknown_tool"));
     }
 }

@@ -41,6 +41,7 @@ fn store_env(portal: &str) -> StoreEnv {
         EnvVarGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json")),
         EnvVarGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json")),
         EnvVarGuard::set("HERMES_PORTAL_BASE_URL", portal),
+        EnvVarGuard::set("HERMES_NO_BROWSER", "1"),
     ];
     StoreEnv {
         _guards: guards,
@@ -166,13 +167,11 @@ fn from_state_rejects_blank_access_token() {
     }
 
     let state = sample_state("   ", "https://portal.example".to_string());
-    match NousBillingClient::from_state(&state) {
-        Ok(_) => panic!("blank token must be rejected"),
-        Err(err) => {
-            assert_eq!(err.kind, BillingErrorKind::Auth);
-            assert_eq!(err.message, "Not logged into Nous Portal.");
-        }
-    }
+    let err = NousBillingClient::from_state(&state)
+        .err()
+        .expect("blank token must be rejected");
+    assert_eq!(err.kind, BillingErrorKind::Auth);
+    assert_eq!(err.message, "Not logged into Nous Portal.");
 }
 
 #[test]
@@ -260,6 +259,102 @@ fn announce_charge_key_succeeds() {
     }
 
     assert!(announce_charge_key("fixture-key").is_ok());
+
+    struct FailingWriter;
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "closed",
+            ))
+        }
+    }
+    let err = announce_charge_key_to(&mut FailingWriter, "fixture-key-2")
+        .expect_err("broken writer must cancel charge");
+    assert!(err
+        .to_string()
+        .contains("Could not display the idempotency key"));
+}
+
+#[tokio::test]
+async fn step_up_charge_missing_id_and_portal_env_override() {
+    if run_isolated("step_up_charge_missing_id_and_portal_env_override") {
+        return;
+    }
+
+    let server = MockServer::start().await;
+    let _env = store_env(&format!("{}/", server.uri()));
+    assert_eq!(resolve_portal_base_url(None), server.uri());
+
+    let exp = jiff::Timestamp::now().as_second() + 900;
+    let granted_jwt = encoded_token(&json!({
+        "exp": exp,
+        "scope": format!("{DEFAULT_NOUS_SCOPE} {BILLING_MANAGE_SCOPE}"),
+    }));
+    let ungranted_jwt = encoded_token(&json!({
+        "exp": exp,
+        "scope": DEFAULT_NOUS_SCOPE,
+    }));
+
+    Mock::given(method("POST"))
+        .and(path("/api/oauth/device/code"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "device_code": "dc-1",
+            "user_code": "UC-1",
+            "verification_uri": format!("{}/verify", server.uri()),
+            "interval": 0,
+            "expires_in": 60
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": granted_jwt,
+            "refresh_token": "ref-1",
+            "token_type": "Bearer",
+            "scope": format!("{DEFAULT_NOUS_SCOPE} {BILLING_MANAGE_SCOPE}"),
+            "expires_in": 900
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/oauth/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": ungranted_jwt,
+            "refresh_token": "ref-2",
+            "token_type": "Bearer",
+            "scope": DEFAULT_NOUS_SCOPE,
+            "expires_in": 900
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/billing/charge"))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+
+    let granted_msg = run_billing_step_up().await.expect("step-up granted");
+    assert!(granted_msg.contains("Billing permission granted"));
+
+    let ungranted_msg = run_billing_step_up().await.expect("step-up ungranted");
+    assert!(ungranted_msg.contains("billing:manage was not granted"));
+
+    save_nous_auth_state(&sample_state(&granted_jwt, server.uri())).expect("save state");
+    let err = run_charge_command(&[
+        "charge".into(),
+        "10".into(),
+        "--confirm".into(),
+        "--idempotency-key=k-missing-id".into(),
+    ])
+    .await
+    .expect_err("charge response without chargeId must fail");
+    assert!(err.to_string().contains("Check the charge in Nous Portal"));
 }
 
 #[tokio::test]

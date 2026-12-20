@@ -149,11 +149,11 @@ fn route_state_paths_follow_the_hermes_home_override() {
         .output()
         .expect("run isolated path assertions");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains(VERIFIED),
-        "isolated test {}:\nstdout:\n{stdout}\nstderr:\n{}",
+        "isolated test {}:\nstdout:\n{stdout}\nstderr:\n{stderr}",
         output.status,
-        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -207,4 +207,91 @@ async fn current_command_returns_io_error_when_process_cannot_be_spawned() {
         matches!(&error, AgentError::Io(message) if message.starts_with("run current hermes command failed: ")),
         "unexpected error: {error:?}"
     );
+}
+
+#[tokio::test]
+async fn ops_evolve_gate_qos_and_autopilot_edge_branches_are_covered() {
+    use clap::Parser;
+
+    // Non-zero exit with stderr output hits line 115.
+    let err_out = run_current_hermes_cli_command(&["--not-a-real-libtest-flag-xyz"])
+        .await
+        .expect("non-zero libtest invocation");
+    assert!(err_out.starts_with("(exit: "), "{err_out}");
+
+    assert_eq!(format_applied_autopilot_keys(&[]), "(none)");
+    assert!(parse_dashboard_status_line("not json").contains("OFF"));
+    assert_eq!(
+        format_ops_gate_status(None),
+        "unavailable (non-source checkout)"
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cfg = dir.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let cli = crate::cli::Cli::try_parse_from([
+        "hermes",
+        "-C",
+        &cfg.display().to_string(),
+        "--ignore-user-config",
+        "--ignore-rules",
+    ])
+    .unwrap();
+    let mut app = App::new(cli).await.unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(tx.into()));
+
+    let _lock = crate::test_env_lock::lock_async().await;
+    let _env_guard = crate::test_env_lock::EnvGuard::capture(&[
+        "HERMES_HOME",
+        "HERMES_SKILLS_TIER_BYPASS",
+        "HERMES_REPLAY_ENABLED",
+    ]);
+    std::env::set_var("HERMES_HOME", dir.path());
+    std::env::set_var("HERMES_SKILLS_TIER_BYPASS", "1");
+    std::env::set_var("HERMES_REPLAY_ENABLED", "1");
+
+    // /ops eval usage, /qos status with autotune env present + usage, /ops skills-tier status, /ops cockpit, /ops status.
+    let autotune_env = route_autotune_env_path();
+    if let Some(parent) = autotune_env.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    std::fs::write(&autotune_env, "K=V\n").unwrap();
+    let _ = handle_ops_eval_command(&mut app, &["unknown"])
+        .await
+        .unwrap();
+    let _ = handle_qos_command(&mut app, &["status"]).await.unwrap();
+    let _ = handle_qos_command(&mut app, &["help"]).await.unwrap();
+    let _ = handle_ops_skills_tier_command(&mut app, &["status"]).unwrap();
+    let _ = handle_ops_cockpit_command(&mut app, &[]).await.unwrap();
+    let _ = handle_ops_command(&mut app, &["status"]).await.unwrap();
+
+    // Outside source checkout branches for gate, evolve, autopilot.
+    for sub in ["status", "eval", "elite", "slo", "unknown"] {
+        let _ = handle_ops_gate_with_root(&mut app, &[sub], None)
+            .await
+            .unwrap();
+    }
+    let _ = handle_ops_evolve_with_root(&mut app, &["status"], None)
+        .await
+        .unwrap();
+    let _ = handle_ops_autopilot_with_root(&mut app, &["status"], None)
+        .await
+        .unwrap();
+
+    // Inside a minimal synthetic repo root: usage arms + elite + autopilot run.
+    let fake_repo = dir.path().join("repo");
+    std::fs::create_dir_all(fake_repo.join(".sync-reports")).unwrap();
+    let _ = handle_ops_evolve_with_root(&mut app, &["unknown"], Some(fake_repo.clone()))
+        .await
+        .unwrap();
+    let _ = handle_ops_autopilot_with_root(&mut app, &["unknown"], Some(fake_repo.clone()))
+        .await
+        .unwrap();
+    let _ = handle_ops_gate_with_root(&mut app, &["elite"], Some(fake_repo.clone()))
+        .await
+        .unwrap();
+    let _ = handle_ops_autopilot_with_root(&mut app, &["run"], Some(fake_repo))
+        .await
+        .unwrap();
 }

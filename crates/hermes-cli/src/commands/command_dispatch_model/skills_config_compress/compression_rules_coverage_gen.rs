@@ -296,11 +296,34 @@ fn status_reports_discovered_planes_and_project_precedence() {
             .output()
             .expect("run isolated status test");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success() && stdout.contains(CONFIRMED),
-            "{scenario} status test failed ({}):\n{stdout}\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+            "{scenario} status test failed ({}):\n{stdout}\n{stderr}",
+            output.status
         );
     }
+}
+
+#[tokio::test]
+async fn save_plane_parentless_and_compress_persist_warning_are_handled() {
+    assert!(
+        save_compression_plane(Path::new("/"), &CompressionRulePlaneConfig::default()).is_err()
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let blocked_state = tmp.path().join("blocked-state");
+    std::fs::write(&blocked_state, "not a dir").unwrap();
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+    let mut app = App::new(cli).await.unwrap();
+    app.state_root = blocked_state;
+    for i in 0..24 {
+        app.messages.push(hermes_core::Message::user(format!(
+            "user message {i} with enough content to trigger context compression"
+        )));
+        app.messages.push(hermes_core::Message::assistant(format!(
+            "assistant reply {i} with enough content to trigger context compression"
+        )));
+    }
+    handle_compress_command(&mut app, &[]).unwrap();
 }

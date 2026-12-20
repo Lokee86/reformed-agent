@@ -26,11 +26,11 @@ fn run_isolated_case(test: &str, case: &str, cwd: &Path, key: &str, value: Optio
 
     let output = command.output().expect("run the isolated unit test");
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("1 passed;"),
-        "{test} ({case}) exited with {}\nstdout:\n{stdout}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        "{test} ({case}) exited with {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
     );
 }
 
@@ -70,8 +70,10 @@ fn governance_mode_reads_environment_and_defaults_to_advisory() {
         let expected = match case.as_str() {
             "unset" | "invalid" => CompactionGovernanceMode::Advisory,
             "disabled" => CompactionGovernanceMode::Off,
-            "strict" => CompactionGovernanceMode::Enforce,
-            _ => panic!("unexpected governance case: {case}"),
+            other => {
+                assert_eq!(other, "strict");
+                CompactionGovernanceMode::Enforce
+            }
         };
         assert_eq!(compaction_governance_mode(), expected);
         return;
@@ -103,8 +105,10 @@ fn repo_discovery_uses_override_then_checkout_probes() {
                 let cwd = std::env::current_dir().expect("read fixture working directory");
                 Some(cwd.parent().expect("fixture checkout root").to_path_buf())
             }
-            "manifest" => source_checkout_root(Path::new(env!("CARGO_MANIFEST_DIR"))),
-            _ => panic!("unexpected repository discovery case: {case}"),
+            other => {
+                assert_eq!(other, "manifest");
+                source_checkout_root(Path::new(env!("CARGO_MANIFEST_DIR")))
+            }
         };
         assert_eq!(discover_repo_root_for_about(), expected);
         return;
@@ -233,4 +237,30 @@ fn sync_report_metadata_stops_at_the_end_of_the_first_pending_block() {
         parse_sync_report_metadata(&temp.path().join("missing.txt"));
     assert!(missing_metadata.is_empty());
     assert_eq!(missing_pending, 0);
+}
+
+#[tokio::test]
+async fn stop_and_about_commands_cover_interrupt_mcp_and_absent_repo() {
+    let mut out = String::new();
+    render_about_parity_snapshot(&mut out, None);
+    assert!(out.contains("Parity Snapshot: unavailable"));
+
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"]).unwrap();
+    let mut app = App::new(cli).await.unwrap();
+    handle_stop_command(&mut app).unwrap();
+    assert!(app.interrupt_controller.is_interrupted());
+
+    std::sync::Arc::make_mut(&mut app.config)
+        .mcp_servers
+        .push(hermes_config::McpServerEntry {
+            name: "contextlattice-local".into(),
+            command: None,
+            stdio_mode: None,
+            modern_http: None,
+            url: Some("http://127.0.0.1:9999/contextlattice".into()),
+            headers: Default::default(),
+            supports_parallel_tool_calls: false,
+            keepalive_interval: None,
+        });
+    handle_about_command(&mut app).unwrap();
 }

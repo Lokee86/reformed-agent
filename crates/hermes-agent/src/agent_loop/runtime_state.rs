@@ -2,6 +2,8 @@
 // TurnMetrics
 // ---------------------------------------------------------------------------
 
+use hermes_core::sync::MutexExt;
+
 /// Timing and usage metrics for a single agent turn.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TurnMetrics {
@@ -167,13 +169,33 @@ fn has_status_code(lower: &str, code: &str) -> bool {
     })
 }
 
-fn classify_error(err: &str) -> ErrorClass {
+const MODEL_NOT_FOUND_PHRASES: &[&str] = &[
+    "model not found",
+    "invalid model",
+    "no such model",
+    "unknown model",
+];
+
+const CONTEXT_OVERFLOW_PHRASES: &[&str] = &[
+    "payload too large",
+    "request too large",
+    "context length",
+    "maximum context",
+    "context window",
+    "token limit",
+    "context_length_exceeded",
+    "input is too long",
+    "prompt is too long",
+    "reduce the length",
+];
+
+pub(crate) fn classify_error(err: &str) -> ErrorClass {
     let lower = err.to_lowercase();
+    if lower.contains(crate::provider::CROSS_ORIGIN_REDIRECT_ERR_LOWER) {
+        return ErrorClass::Fatal;
+    }
     let status = |code| has_status_code(&lower, code);
-    let model_not_found = lower.contains("model not found")
-        || lower.contains("invalid model")
-        || lower.contains("no such model")
-        || lower.contains("unknown model");
+    let model_not_found = MODEL_NOT_FOUND_PHRASES.iter().any(|p| lower.contains(p));
     let openrouter_privacy_guardrail =
         lower.contains("privacy guardrail") || lower.contains("openrouter privacy");
 
@@ -189,18 +211,7 @@ fn classify_error(err: &str) -> ErrorClass {
         } else {
             ErrorClass::Retryable
         }
-    } else if status("413")
-        || lower.contains("payload too large")
-        || lower.contains("request too large")
-        || lower.contains("context length")
-        || lower.contains("maximum context")
-        || lower.contains("context window")
-        || lower.contains("token limit")
-        || lower.contains("context_length_exceeded")
-        || lower.contains("input is too long")
-        || lower.contains("prompt is too long")
-        || lower.contains("reduce the length")
-    {
+    } else if status("413") || CONTEXT_OVERFLOW_PHRASES.iter().any(|p| lower.contains(p)) {
         ErrorClass::ContextOverflow
     } else if status("401")
         || status("403")
@@ -281,9 +292,12 @@ fn preferred_tool_payload_fallback_model(provider_hint: &str, model_name: &str) 
     Some("nousresearch/hermes-4-70b".to_string())
 }
 
-fn is_transient_stream_error(err: &AgentError) -> bool {
+pub(crate) fn is_transient_stream_error(err: &AgentError) -> bool {
     fn has_transient_phrase(msg: &str) -> bool {
         let lower = msg.to_lowercase();
+        if lower.contains(crate::provider::CROSS_ORIGIN_REDIRECT_ERR_LOWER) {
+            return false;
+        }
         lower.contains("timeout")
             || lower.contains("connection")
             || lower.contains("disconnected")
@@ -489,7 +503,7 @@ impl ReplayRecorder {
         let canonical_payload =
             serde_json::to_string(&redacted).unwrap_or_else(|_| "{}".to_string());
         let (seq, prev_hash, event_hash, trace_id) = {
-            let mut guard = state.lock().unwrap();
+            let mut guard = state.lock_or_recover();
             guard.seq = guard.seq.saturating_add(1);
             let seq = guard.seq;
             let prev_hash = guard.prev_hash.clone();

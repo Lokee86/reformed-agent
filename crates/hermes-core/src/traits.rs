@@ -512,3 +512,71 @@ pub trait SkillProvider: Send + Sync {
     /// Delete a skill by name.
     async fn delete_skill(&self, name: &str) -> Result<(), AgentError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct DummyTerminal {
+        written: Mutex<Option<(String, String)>>,
+    }
+
+    #[async_trait]
+    impl TerminalBackend for DummyTerminal {
+        async fn execute_command(
+            &self,
+            _command: &str,
+            _timeout: Option<u64>,
+            _workdir: Option<&str>,
+            _background: bool,
+            _pty: bool,
+        ) -> Result<CommandOutput, AgentError> {
+            Ok(CommandOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+
+        async fn read_file(
+            &self,
+            _path: &str,
+            _offset: Option<u64>,
+            _limit: Option<u64>,
+        ) -> Result<String, AgentError> {
+            Ok(String::new())
+        }
+
+        async fn write_file(&self, path: &str, content: &str) -> Result<(), AgentError> {
+            *self.written.lock().unwrap() = Some((path.to_string(), content.to_string()));
+            Ok(())
+        }
+
+        async fn file_exists(&self, _path: &str) -> Result<bool, AgentError> {
+            Ok(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_backend_default_write_file_for_tool_delegates_under_lock() {
+        let backend = DummyTerminal {
+            written: Mutex::new(None),
+        };
+        backend.write_file_for_tool("a.txt", "hello").await.unwrap();
+        assert_eq!(
+            *backend.written.lock().unwrap(),
+            Some(("a.txt".to_string(), "hello".to_string()))
+        );
+        assert_eq!(
+            backend
+                .execute_command("true", None, None, false, false)
+                .await
+                .unwrap()
+                .exit_code,
+            0
+        );
+        assert_eq!(backend.read_file("a.txt", None, None).await.unwrap(), "");
+        assert!(backend.file_exists("a.txt").await.unwrap());
+    }
+}

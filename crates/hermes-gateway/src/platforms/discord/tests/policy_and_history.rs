@@ -2,7 +2,7 @@ use super::*;
 
 // -- existing tests (preserved) -----------------------------------------
 
-fn test_config() -> DiscordConfig {
+pub(super) fn test_config() -> DiscordConfig {
     DiscordConfig {
         token: "test-token".into(),
         application_id: None,
@@ -331,6 +331,11 @@ fn bot_message_filter_matches_upstream_contract() {
     assert!(DiscordAdapter::should_accept_message(
         &human,
         Some("self"),
+        DiscordBotMessagePolicy::None
+    ));
+    assert!(DiscordAdapter::should_accept_message(
+        &human,
+        None,
         DiscordBotMessagePolicy::None
     ));
 

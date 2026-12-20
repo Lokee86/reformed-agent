@@ -187,13 +187,10 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
             current_op = None;
             current_hunk = None;
         } else if line.starts_with("@@") {
-            if current_op.is_some() {
-                // Save current hunk if it has lines
-                if let Some(ref mut op) = current_op {
-                    if let Some(hunk) = current_hunk.take() {
-                        if !hunk.lines.is_empty() {
-                            op.hunks.push(hunk);
-                        }
+            if let Some(ref mut op) = current_op {
+                if let Some(hunk) = current_hunk.take() {
+                    if !hunk.lines.is_empty() {
+                        op.hunks.push(hunk);
                     }
                 }
                 let hint = hint_re.captures(line).map(|c| c[1].to_string());
@@ -204,34 +201,30 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
             }
         } else if current_op.is_some() && !line.is_empty() {
             // Parse hunk line
-            if current_hunk.is_none() {
-                current_hunk = Some(Hunk::default());
-            }
-            if let Some(ref mut hunk) = current_hunk {
-                if let Some(content) = line.strip_prefix('+') {
-                    hunk.lines.push(HunkLine {
-                        prefix: '+',
-                        content: content.to_string(),
-                    });
-                } else if let Some(content) = line.strip_prefix('-') {
-                    hunk.lines.push(HunkLine {
-                        prefix: '-',
-                        content: content.to_string(),
-                    });
-                } else if let Some(content) = line.strip_prefix(' ') {
-                    hunk.lines.push(HunkLine {
-                        prefix: ' ',
-                        content: content.to_string(),
-                    });
-                } else if line.starts_with('\\') {
-                    // "\ No newline at end of file" — skip
-                } else {
-                    // Treat as context line (implicit space prefix)
-                    hunk.lines.push(HunkLine {
-                        prefix: ' ',
-                        content: line.to_string(),
-                    });
-                }
+            let hunk = current_hunk.get_or_insert_with(Hunk::default);
+            if let Some(content) = line.strip_prefix('+') {
+                hunk.lines.push(HunkLine {
+                    prefix: '+',
+                    content: content.to_string(),
+                });
+            } else if let Some(content) = line.strip_prefix('-') {
+                hunk.lines.push(HunkLine {
+                    prefix: '-',
+                    content: content.to_string(),
+                });
+            } else if let Some(content) = line.strip_prefix(' ') {
+                hunk.lines.push(HunkLine {
+                    prefix: ' ',
+                    content: content.to_string(),
+                });
+            } else if line.starts_with('\\') {
+                // "\ No newline at end of file" — skip
+            } else {
+                // Treat as context line (implicit space prefix)
+                hunk.lines.push(HunkLine {
+                    prefix: ' ',
+                    content: line.to_string(),
+                });
             }
         }
 
@@ -566,5 +559,17 @@ Heading
         }
         assert_eq!(parse_v4a_patch("").0.len(), 0);
         assert!(parse_v4a_patch("").1.is_none());
+        let (ops, err) = parse_v4a_patch("*** Begin Patch\n@@ stray @@\n*** End Patch");
+        assert!(ops.is_empty() && err.is_none());
+        assert_eq!(
+            hunk_to_search_replace(&Hunk {
+                context_hint: None,
+                lines: vec![HunkLine {
+                    prefix: '?',
+                    content: "ignored".to_owned(),
+                }],
+            }),
+            (String::new(), String::new())
+        );
     }
 }

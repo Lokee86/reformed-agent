@@ -71,14 +71,10 @@ pub struct ListenConfig {
 /// The addresses `--host` names, resolved once: the listener binds the first
 /// of the addresses [`check_secret`] approved that it can.
 pub fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
-    let addrs: Vec<SocketAddr> = (host, port)
+    (host, port)
         .to_socket_addrs()
-        .map_err(|e| format!("could not resolve --host {host}: {e}"))?
-        .collect();
-    if addrs.is_empty() {
-        return Err(format!("could not resolve --host {host}: no addresses"));
-    }
-    Ok(addrs)
+        .map_err(|e| format!("could not resolve --host {host}: {e}"))
+        .map(Iterator::collect)
 }
 
 /// Refuses an empty secret unless unsigned deliveries were asked for and
@@ -125,9 +121,8 @@ pub fn verify_signature(body: &[u8], secret: &str, header: Option<&[u8]>) -> boo
     for (byte, pair) in digest.iter_mut().zip(hex.chunks(2)) {
         *byte = (nibble(pair[0]) << 4) | nibble(pair[1]);
     }
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
-        return false;
-    };
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes a key of any length");
     mac.update(body);
     mac.verify_slice(&digest).is_ok()
 }
@@ -175,6 +170,15 @@ struct Shared {
 }
 
 impl Shared {
+    fn new(config: ListenConfig, queue: Arc<dyn Publisher>) -> Arc<Self> {
+        Arc::new(Shared {
+            config,
+            queue,
+            slots: Arc::new(Semaphore::new(MAX_SLOTS)),
+            peer_slots: PerPeer::new(),
+        })
+    }
+
     /// One of the peer's group's slots, then one of all; `None` after
     /// [`SLOT_WAIT`].
     async fn take_slot(&self, peer: IpAddr) -> Option<[OwnedSemaphorePermit; 2]> {
@@ -197,62 +201,93 @@ pub async fn serve(
     let listener = tokio::net::TcpListener::bind(addrs)
         .await
         .map_err(|e| format!("could not listen on {}:{}: {e}", config.host, config.port))?;
-    run(listener, config, queue).await
+    run(listener, config, queue, tokio::signal::ctrl_c()).await
 }
 
-pub async fn run(
+trait Accept {
+    fn local_port(&self) -> Option<u16>;
+    fn accept(
+        &mut self,
+    ) -> impl std::future::Future<Output = std::io::Result<(tokio::net::TcpStream, SocketAddr)>> + Send;
+}
+
+impl Accept for tokio::net::TcpListener {
+    fn local_port(&self) -> Option<u16> {
+        self.local_addr().ok().map(|addr| addr.port())
+    }
+
+    fn accept(
+        &mut self,
+    ) -> impl std::future::Future<Output = std::io::Result<(tokio::net::TcpStream, SocketAddr)>> + Send
+    {
+        tokio::net::TcpListener::accept(self)
+    }
+}
+
+pub async fn run<S>(
     listener: tokio::net::TcpListener,
     config: ListenConfig,
     queue: Arc<dyn Publisher>,
-) -> Result<(), String> {
-    let bound_port = listener
-        .local_addr()
-        .map_or(config.port, |addr| addr.port());
+    shutdown: S,
+) -> Result<(), String>
+where
+    S: std::future::Future<Output = std::io::Result<()>> + Send,
+{
+    run_with(
+        listener,
+        Shared::new(config, queue),
+        shutdown,
+        Duration::from_secs(1),
+    )
+    .await
+}
+
+async fn run_with<A, S>(
+    mut listener: A,
+    shared: Arc<Shared>,
+    shutdown: S,
+    accept_backoff: Duration,
+) -> Result<(), String>
+where
+    A: Accept + Send,
+    S: std::future::Future<Output = std::io::Result<()>> + Send,
+{
+    let bound_port = listener.local_port().unwrap_or(shared.config.port);
     log(
         Level::Info,
         &format!(
             "webhook server listening on http://{}:{}{} backend={} expected={} {}",
-            config.host,
+            shared.config.host,
             bound_port,
-            config.path,
-            config.backend_name,
-            config.expected_repo,
-            config.expected_ref
+            shared.config.path,
+            shared.config.backend_name,
+            shared.config.expected_repo,
+            shared.config.expected_ref
         ),
     );
-    let shared = Arc::new(Shared {
-        config,
-        queue,
-        slots: Arc::new(Semaphore::new(MAX_SLOTS)),
-        peer_slots: PerPeer::new(),
-    });
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let peer_connections = PerPeer::<()>::new();
-    let interrupted = tokio::signal::ctrl_c();
-    tokio::pin!(interrupted);
+    tokio::pin!(shutdown);
     loop {
         // At the cap, new connections wait in the listen backlog.
-        let open = tokio::select! {
-            open = Arc::clone(&connections).acquire_owned() => match open {
-                Ok(open) => open,
-                Err(_) => return Ok(()),
-            },
-            _ = &mut interrupted => {
-                log(Level::Info, "webhook server interrupted; exiting");
-                return Ok(());
-            }
+        let next = async {
+            let open = Arc::clone(&connections)
+                .acquire_owned()
+                .await
+                .expect("the connection semaphore is never closed");
+            listener.accept().await.map(|accepted| (open, accepted))
         };
-        let (stream, peer) = tokio::select! {
-            accepted = listener.accept() => match accepted {
+        let (open, (stream, peer)) = tokio::select! {
+            accepted = next => match accepted {
                 Ok(accepted) => accepted,
                 Err(e) => {
                     // Out of file descriptors, most likely: let some close.
                     log(Level::Warning, &format!("could not accept a connection: {e}"));
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    tokio::time::sleep(accept_backoff).await;
                     continue;
                 }
             },
-            _ = &mut interrupted => {
+            _ = &mut shutdown => {
                 log(Level::Info, "webhook server interrupted; exiting");
                 return Ok(());
             }

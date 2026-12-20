@@ -1017,6 +1017,75 @@ async fn codex_device_login_reports_service_and_incomplete_code_responses() {
     assert_eq!(server.received_requests().await.unwrap().len(), 4);
 }
 
+#[tokio::test]
+async fn codex_device_login_stops_on_invalid_approval_or_failed_exchange() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (poll, exchange_expected, expected) in [
+        (
+            ResponseTemplate::new(429),
+            false,
+            "poll failed with status 429",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_string("{"),
+            false,
+            "invalid codex poll response",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_json(json!({"authorization_code": " "})),
+            false,
+            "missing authorization_code",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_json(json!({
+                "authorization_code": "fixture-code", "code_verifier": "fixture-verifier"
+            })),
+            true,
+            "token exchange failed (400 Bad Request): expired grant",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/accounts/deviceauth/usercode"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "device_auth_id": "fixture-device", "user_code": "FIXTURE", "interval": 1
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/accounts/deviceauth/token"))
+            .respond_with(poll)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(400).set_body_json(json!({"error": "expired grant"})),
+            )
+            .expect(u64::from(exchange_expected))
+            .mount(&server)
+            .await;
+        let error = tokio::time::timeout(
+            Duration::from_secs(10),
+            login_codex_device_code_with_client(
+                &client,
+                &server.uri(),
+                &format!("{}/oauth/token", server.uri()),
+                false,
+            ),
+        )
+        .await
+        .expect("device sign-in fixture timed out")
+        .unwrap_err();
+        assert!(error.to_string().contains(expected), "expected {expected}");
+    }
+}
+
 #[test]
 fn codex_oauth_numeric_fields_accept_number_or_string() {
     let device_from_number: CodexDeviceUserCodeResponse =
@@ -1044,6 +1113,38 @@ fn codex_oauth_numeric_fields_accept_number_or_string() {
     }))
     .expect("string expires_in");
     assert_eq!(token_from_string.expires_in, Some(3600));
+
+    for value in [Value::Null, json!("   ")] {
+        let token: CodexTokenResponse =
+            serde_json::from_value(json!({"expires_in": value})).unwrap();
+        assert_eq!(token.expires_in, None);
+    }
+    for value in [json!(false), json!(2.5), json!("not a duration")] {
+        assert!(
+            serde_json::from_value::<CodexTokenResponse>(json!({"expires_in": value})).is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn unreadable_anthropic_state_reports_a_redacted_signed_out_status() {
+    if !crate::isolated_test_profile::enter(
+        "auth::tests::unreadable_anthropic_state_reports_a_redacted_signed_out_status",
+    ) {
+        return;
+    }
+    let path = auth_json_path();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Keep the macOS keychain helper out of reach even if status starts discovery.
+    std::env::set_var("PATH", path.parent().unwrap());
+    let invalid = "synthetic-value-in-version";
+    std::fs::write(&path, json!({"version": invalid}).to_string()).unwrap();
+    let status = get_anthropic_oauth_status().await;
+    assert!(!status.logged_in);
+    assert!(status.source.is_none() && status.api_key.is_none() && status.expires_at_ms.is_none());
+    let detail = status.error.unwrap();
+    assert!(detail.contains("parse"));
+    assert!(!detail.contains(invalid));
 }
 
 #[test]

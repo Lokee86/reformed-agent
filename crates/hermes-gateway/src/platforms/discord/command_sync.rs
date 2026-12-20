@@ -111,23 +111,6 @@ fn normalize_command_payload(payload: &serde_json::Value) -> serde_json::Value {
     json_to_sorted(&serde_json::Value::Object(normalized))
 }
 
-fn command_patchable_view(payload: &serde_json::Value) -> serde_json::Value {
-    let mut map = match normalize_command_payload(payload) {
-        serde_json::Value::Object(map) => map,
-        _ => serde_json::Map::new(),
-    };
-    for key in [
-        "nsfw",
-        "dm_permission",
-        "default_member_permissions",
-        "contexts",
-        "integration_types",
-    ] {
-        map.remove(key);
-    }
-    serde_json::Value::Object(map)
-}
-
 fn command_requires_recreate(desired: &serde_json::Value, existing: &serde_json::Value) -> bool {
     let desired = normalize_command_payload(desired);
     let existing = normalize_command_payload(existing);
@@ -168,15 +151,11 @@ pub fn plan_discord_command_sync(
     // Discord rejects upserts that would briefly exceed the 100-command cap,
     // so remove obsolete commands before creating replacement commands.
     for key in obsolete_keys {
-        if let Some(existing_payload) = existing_by_key.remove(&key) {
-            let name = command_key(existing_payload)
-                .map(|(name, _)| name)
-                .unwrap_or_else(|| key.0.clone());
-            summary.deleted += 1;
-            summary
-                .mutations
-                .push(DiscordCommandSyncMutation::Delete { name });
-        }
+        existing_by_key.remove(&key);
+        summary.deleted += 1;
+        summary
+            .mutations
+            .push(DiscordCommandSyncMutation::Delete { name: key.0 });
     }
 
     for desired_payload in desired {
@@ -204,17 +183,11 @@ pub fn plan_discord_command_sync(
                     .mutations
                     .push(DiscordCommandSyncMutation::Recreate { name });
             }
-            Some(existing_payload)
-                if command_patchable_view(desired_payload)
-                    != command_patchable_view(existing_payload) =>
-            {
+            Some(_) => {
                 summary.updated += 1;
                 summary
                     .mutations
                     .push(DiscordCommandSyncMutation::Update { name });
-            }
-            Some(_) => {
-                summary.unchanged += 1;
             }
         }
     }
@@ -229,4 +202,17 @@ pub fn discord_command_fingerprint(commands: &[serde_json::Value]) -> String {
         .collect::<Vec<_>>();
     normalized.sort_by_key(command_key);
     serde_json::to_string(&normalized).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod cov_tests {
+    use super::*;
+
+    #[test]
+    fn command_sync_edge_cases() {
+        assert!(command_key(&serde_json::json!({"name": "  "})).is_none());
+        assert!(normalize_command_payload(&serde_json::json!(42)).is_object());
+        let sync = plan_discord_command_sync(&[serde_json::json!({"name": " "})], &[]);
+        assert_eq!(sync.created, 0);
+    }
 }

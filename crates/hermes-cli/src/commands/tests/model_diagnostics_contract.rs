@@ -406,7 +406,8 @@ async fn model_catalog_guard_rejects_unknown_models_and_persists_a_resolved_alia
         persisted["model"]["default"].as_str(),
         Some("fixture/kestrel")
     );
-    assert_eq!(persisted["model"]["base_url"].as_str(), Some(endpoint));
+    // The endpoint stays with the provider, never copied beside the model.
+    assert!(persisted["model"].get("base_url").is_none());
 }
 
 #[tokio::test]

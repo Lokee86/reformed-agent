@@ -4,6 +4,7 @@
 //! process-wide token-bucket model so concurrent gateway sessions pace uploads
 //! before the server starts returning 429s.
 
+use hermes_core::sync::MutexExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -167,7 +168,7 @@ impl SignalAttachmentScheduler {
 }
 
 pub fn get_scheduler() -> Arc<AsyncMutex<SignalAttachmentScheduler>> {
-    let mut guard = SCHEDULER.lock().expect("signal scheduler lock poisoned");
+    let mut guard = SCHEDULER.lock_or_recover();
     guard
         .get_or_insert_with(|| Arc::new(AsyncMutex::new(SignalAttachmentScheduler::default())))
         .clone()
@@ -313,8 +314,30 @@ mod tests {
     fn singleton_can_be_reset_for_tests() {
         reset_scheduler();
         let first = get_scheduler();
+        assert!(Arc::ptr_eq(&first, &get_scheduler()));
         reset_scheduler();
         let second = get_scheduler();
         assert!(!Arc::ptr_eq(&first, &second));
+    }
+
+    #[tokio::test]
+    async fn edge_cases_cover_zero_wait_sleep_refill_zero_rate_and_format_wait() {
+        let mut scheduler = SignalAttachmentScheduler {
+            capacity: 5.0,
+            tokens: 0.0,
+            refill_rate: 1000.0,
+            last_refill: Instant::now(),
+        };
+        assert_eq!(scheduler.estimate_wait(0), 0.0);
+        scheduler.report_rpc_duration(Duration::ZERO, 0);
+        let waited = scheduler.acquire(1).await.expect("acquire after refill");
+        assert!(waited > 0.0);
+
+        scheduler.refill_rate = 0.0;
+        assert!(scheduler.state().refill_seconds_per_token.is_infinite());
+
+        assert_eq!(format_wait(-5.0), "0s");
+        assert_eq!(format_wait(30.0), "30s");
+        assert_eq!(format_wait(120.0), "2 min");
     }
 }

@@ -246,7 +246,7 @@ pub fn sanitize_tool_id(tool_id: &str) -> String {
     if tool_id.is_empty() {
         return "tool_0".to_string();
     }
-    let sanitized: String = tool_id
+    tool_id
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
@@ -255,12 +255,7 @@ pub fn sanitize_tool_id(tool_id: &str) -> String {
                 '_'
             }
         })
-        .collect();
-    if sanitized.is_empty() {
-        "tool_0".to_string()
-    } else {
-        sanitized
-    }
+        .collect()
 }
 
 /// Convert OpenAI tool definitions to Anthropic format.
@@ -408,16 +403,18 @@ pub fn convert_messages_to_anthropic(
                     cache_control: m.get("cache_control").cloned(),
                 };
 
-                if let Some(last) = result.last_mut() {
-                    if last.role == "user" {
-                        if let AnthropicContent::Blocks(ref mut blocks) = last.content {
-                            if blocks.first().is_some_and(|b| {
-                                matches!(b, AnthropicContentBlock::ToolResult { .. })
-                            }) {
-                                blocks.push(tool_result);
-                                continue;
-                            }
-                        }
+                if let Some(AnthropicMessage {
+                    role,
+                    content: AnthropicContent::Blocks(blocks),
+                }) = result.last_mut()
+                {
+                    if role == "user"
+                        && blocks
+                            .first()
+                            .is_some_and(|b| matches!(b, AnthropicContentBlock::ToolResult { .. }))
+                    {
+                        blocks.push(tool_result);
+                        continue;
                     }
                 }
 
@@ -1092,8 +1089,51 @@ mod tests {
         assert!(fast_mode_request_beta_list(Some("https://example.com/v1"), false).is_none());
         assert!(fast_mode_request_beta_list(None, false).is_some());
     }
+
+    #[test]
+    fn convert_and_cleanup_handle_non_block_assistant_and_non_tool_user_blocks() {
+        let messages = vec![
+            serde_json::json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "hello"}]
+            }),
+            serde_json::json!({
+                "role": "tool",
+                "tool_call_id": "orphan_1",
+                "content": "result"
+            }),
+            serde_json::json!({
+                "role": "assistant",
+                "content": null
+            }),
+        ];
+        let (_system, converted) = convert_messages_to_anthropic(&messages, None);
+        assert_eq!(converted.len(), 2);
+        assert_eq!(converted[0].role, "user");
+        assert_eq!(converted[1].role, "assistant");
+
+        let leading_tool = vec![serde_json::json!({
+            "role": "tool",
+            "tool_call_id": "first_tool",
+            "content": "ok"
+        })];
+        let (_system, converted_tool) = convert_messages_to_anthropic(&leading_tool, None);
+        assert_eq!(converted_tool.len(), 1);
+        assert_eq!(converted_tool[0].role, "user");
+
+        let mut plain_assistant = vec![AnthropicMessage {
+            role: "assistant".to_string(),
+            content: AnthropicContent::Text("plain".to_string()),
+        }];
+        strip_orphaned_blocks(&mut plain_assistant);
+        strip_stale_thinking_blocks(&mut plain_assistant, Some("https://example.com/v1"));
+        assert!(matches!(
+            plain_assistant[0].content,
+            AnthropicContent::Text(ref t) if t == "plain"
+        ));
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "anthropic_adapter_coverage_gen.rs"]
 mod coverage_gen;

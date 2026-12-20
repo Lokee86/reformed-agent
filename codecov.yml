@@ -10,3 +10,9 @@ coverage:
         target: 100%
         threshold: 0%
 comment: false
+# CI and the macOS workflow upload under their own flags. When main's run of one is cancelled
+# behind a newer push, or fails before its upload, the commit keeps that flag's coverage from its
+# parent instead of reading as a fall to the other upload's share.
+flag_management:
+  default_rules:
+    carryforward: true

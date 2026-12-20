@@ -30,7 +30,6 @@ tokio::task_local! {
 }
 
 pub(crate) struct Turn {
-    profile: Arc<Profile>,
     scope: Arc<Scope>,
     caller: Caller,
     source: String,
@@ -42,6 +41,8 @@ pub(crate) struct Turn {
     hint: Option<String>,
     identity: Option<String>,
     standing: String,
+    // Keep the mount registered until the scope and router release their handles.
+    profile: Arc<Profile>,
 }
 
 struct State {
@@ -86,7 +87,7 @@ pub(crate) async fn admitted_run(
     };
     let mut result = ACTIVE.scope(turn.clone(), run).await?;
     if let Some(turn) = turn {
-        result.native_memory = turn.capture(&result);
+        result.native_memory = turn.capture(&result).map(Box::new);
     }
     Ok(result)
 }

@@ -122,29 +122,34 @@ async fn folder_reference_success_and_errors() {
         .any(|w| w.starts_with("@folder:../:") && w.contains("outside the allowed workspace")));
 }
 
+use super::tests::in_isolated_env;
+
 #[tokio::test]
 async fn folder_reference_blocks_sensitive_home_dir() {
-    let Some(home) = home_dir() else {
-        return;
-    };
-    let home_c = canonicalize_or_normalize(&home);
-    let reference = mk_ref("folder", ".ssh/zz_coverage_missing_dir");
-    let (warning, block) = expand_folder_reference(&reference, &home_c, &home_c).await;
-    if home_dir().as_deref() != Some(home.as_path()) {
-        return;
-    }
-    assert!(block.is_none());
-    let warning = warning.expect("warning expected");
-    assert!(
-        warning.contains("sensitive credential or internal Hermes path"),
-        "{warning}"
-    );
+    in_isolated_env(
+        module_path!(),
+        "folder_reference_blocks_sensitive_home_dir",
+        |home| async move {
+            let home_c = canonicalize_or_normalize(&home);
+            let reference = mk_ref("folder", ".ssh/zz_coverage_missing_dir");
+            let (warning, block) = expand_folder_reference(&reference, &home_c, &home_c).await;
+            assert!(block.is_none());
+            let warning = warning.expect("warning expected");
+            assert!(
+                warning.contains("sensitive credential or internal Hermes path"),
+                "{warning}"
+            );
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn unsupported_reference_kind_warns() {
     let reference = mk_ref("bogus", "x");
-    let (warning, block) = expand_reference(&reference, Path::new("."), Path::new(".")).await;
+    let mut budget = UrlExpansionBudget::default_budget();
+    let (warning, block) =
+        expand_reference(&reference, Path::new("."), Path::new("."), &mut budget).await;
     assert!(block.is_none());
     assert_eq!(
         warning.as_deref(),
@@ -161,9 +166,9 @@ async fn git_reference_outside_repository_warns() {
     let w = &result.warnings[0];
     assert!(w.starts_with("@staged: "), "{w}");
     assert!(
-        w.contains("git diff failed")
-            || w.contains("could not be run safely")
-            || w.contains("timed out"),
+        ["git diff failed", "could not be run safely", "timed out"]
+            .iter()
+            .any(|needle| w.contains(needle)),
         "{w}"
     );
     assert!(!result.message.contains("Attached Context"));
@@ -174,17 +179,14 @@ async fn diff_in_clean_repository_reports_no_output() {
     let td = tempdir().unwrap();
     let repo = td.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    let Ok(out) = std::process::Command::new("git")
+    let out = std::process::Command::new("git")
         .arg("-C")
         .arg(&repo)
         .args(["init", "-q"])
         .output()
-    else {
-        return;
-    };
-    if !out.status.success() || read_only_git(&repo).is_none() {
-        return;
-    }
+        .expect("git init");
+    assert!(out.status.success());
+    assert!(read_only_git(&repo).is_some());
     let result = preprocess_context_references_async("@diff", &repo, 100_000, None).await;
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert!(
@@ -199,11 +201,37 @@ async fn diff_in_clean_repository_reports_no_output() {
 async fn url_reference_empty_and_invalid() {
     let (warning, block) = expand_url_reference(&mk_ref("url", "   ")).await;
     assert!(block.is_none());
-    assert_eq!(warning.as_deref(), Some("@url:   : empty URL"));
+    assert_eq!(warning.as_deref(), Some("@url: empty URL"));
 
     let (warning, block) = expand_url_reference(&mk_ref("url", "not a valid url")).await;
     assert!(block.is_none());
-    assert!(warning.unwrap().contains("failed to fetch URL ("));
+    let msg = warning.unwrap();
+    assert!(msg.starts_with("@url: blocked ("));
+    assert!(!msg.contains("not a valid url"));
+}
+
+#[tokio::test]
+async fn url_reference_blocks_loopback_without_hitting_server() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(url_path("/ok"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<p>secret</p>"))
+        .mount(&server)
+        .await;
+    let loopback = mk_ref("url", &format!("{}/ok?tok=CANARY_LOOPBACK", server.uri()));
+    let mut default_budget = UrlExpansionBudget::default_budget();
+    let (warning, block) = expand_reference(
+        &loopback,
+        Path::new("."),
+        Path::new("."),
+        &mut default_budget,
+    )
+    .await;
+    assert!(block.is_none());
+    let msg = warning.unwrap();
+    assert!(msg.starts_with("@url: blocked ("));
+    assert!(!msg.contains("CANARY_LOOPBACK"));
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -228,35 +256,58 @@ async fn url_reference_fetches_from_mock_server() {
         .mount(&server)
         .await;
 
-    let ok = mk_ref("url", &format!("{}/ok", server.uri()));
-    let (warning, block) = expand_reference(&ok, Path::new("."), Path::new(".")).await;
-    assert!(warning.is_none(), "{warning:?}");
+    let port = server.address().port();
+    let mut budget = UrlExpansionBudget::default_budget();
+    budget.client = Some(super::tests::url_fetch_tests::client_for(*server.address()));
+
+    let ok = mk_ref(
+        "url",
+        &format!("http://fetch.example.test:{port}/ok?tok=CANARY_OK"),
+    );
+    let (warning, block) = expand_reference(&ok, Path::new("."), Path::new("."), &mut budget).await;
+    assert!(warning.is_none());
     let block = block.unwrap();
-    assert!(block.starts_with("🌐 @url:"));
-    assert!(block.contains("Hello World"));
-    assert!(!block.contains("var x"));
-    assert!(!block.contains("color:red"));
+    assert!(block.starts_with("🌐 URL context (") && block.contains("Hello World"));
+    assert!(!block.contains("fetch.example.test") && !block.contains("CANARY_OK"));
+    assert!(!block.contains("var x") && !block.contains("color:red"));
 
-    let empty = mk_ref("url", &format!("{}/empty", server.uri()));
-    let (warning, block) = expand_reference(&empty, Path::new("."), Path::new(".")).await;
-    assert!(block.is_none());
-    assert!(warning.unwrap().ends_with(": no content extracted"));
+    let empty = mk_ref("url", &format!("http://fetch.example.test:{port}/empty"));
+    let (w_empty, b_empty) =
+        expand_reference(&empty, Path::new("."), Path::new("."), &mut budget).await;
+    assert!(b_empty.is_none() && w_empty.as_deref() == Some("@url: no content extracted"));
 
-    let missing = mk_ref("url", &format!("{}/missing", server.uri()));
-    let (warning, block) = expand_reference(&missing, Path::new("."), Path::new(".")).await;
-    assert!(block.is_none());
-    assert!(warning.unwrap().contains("failed to fetch URL (HTTP 404"));
+    let missing = mk_ref(
+        "url",
+        &format!("http://fetch.example.test:{port}/missing?tok=CANARY_404"),
+    );
+    let (w_miss, b_miss) =
+        expand_reference(&missing, Path::new("."), Path::new("."), &mut budget).await;
+    assert!(b_miss.is_none() && w_miss.as_deref() == Some("@url: failed to fetch URL (HTTP 404)"));
 }
 
 #[test]
 fn sanitize_html_strips_and_truncates() {
-    assert_eq!(
-        sanitize_html_to_text("<script>a()</script><style>b{}</style><p>Hi \n\n <i>there</i></p>"),
-        "Hi there"
-    );
+    for (html, expected) in [
+        (
+            "<script>a()</script ><style>b{}</style\t\n><p>Hi \n\n <i>there</i></p>",
+            "Hi there",
+        ),
+        (
+            "<script>a()</script\u{00A0}>leaked</script><style>b{}</style\u{00A0}>leak</style><p>ok</p>",
+            "ok",
+        ),
+        ("<p>kept</p><script>evil</script\u{00A0}>tail\nmore", "kept"),
+        ("<p>kept</p><style>body{}</style\u{00A0}>tail\nmore", "kept"),
+        (
+            "<scripting>tag</scripting><stylesheet>css</stylesheet>",
+            "tag css",
+        ),
+        ("<br/>", ""),
+    ] {
+        assert_eq!(sanitize_html_to_text(html), expected);
+    }
     let long = "a".repeat(MAX_URL_CHARS + 500);
     assert_eq!(sanitize_html_to_text(&long).len(), MAX_URL_CHARS);
-    assert_eq!(sanitize_html_to_text("<br/>"), "");
 }
 
 #[test]
@@ -276,24 +327,15 @@ fn resolve_path_without_allowed_root() {
 
 #[test]
 fn expand_user_path_handles_home_forms() {
-    let before = home_dir();
-    let tilde = expand_user_path("~");
-    let slash = expand_user_path("~/");
-    let nested = expand_user_path("~/docs/notes.txt");
-    if home_dir() != before {
-        return;
-    }
-    match before {
-        Some(home) => {
-            assert_eq!(tilde, home);
-            assert_eq!(slash, home);
-            assert_eq!(nested, home.join("docs/notes.txt"));
-        }
-        None => {
-            assert_eq!(tilde, PathBuf::from("~"));
-            assert_eq!(slash, PathBuf::from("~/"));
-        }
-    }
+    let td = tempdir().unwrap();
+    let home = td.path().to_path_buf();
+    assert_eq!(expand_user_path_with_home("~", Some(home.clone())), home);
+    assert_eq!(expand_user_path_with_home("~/", Some(home.clone())), home);
+    assert_eq!(
+        expand_user_path_with_home("~/docs/notes.txt", Some(home.clone())),
+        home.join("docs/notes.txt")
+    );
+    assert_eq!(expand_user_path_with_home("~", None), PathBuf::from("~"));
 }
 
 #[test]
@@ -313,55 +355,42 @@ fn expand_user_path_rejects_invalid_and_unknown_users() {
     assert_eq!(expand_user_path("plain/path"), PathBuf::from("plain/path"));
 }
 
-#[test]
-fn expand_user_path_for_current_user() {
-    let Some(user) = current_username() else {
-        return;
-    };
-    assert!(!user.trim().is_empty());
-    if !is_valid_username(&user) {
-        return;
-    }
-    let before = home_dir();
-    let got = expand_user_path(&format!("~{user}/sub"));
-    let got_bare = expand_user_path(&format!("~{user}"));
-    if home_dir() != before || current_username().as_deref() != Some(user.as_str()) {
-        return;
-    }
-    if let Some(home) = before {
-        assert_eq!(got, home.join("sub"));
-        assert_eq!(got_bare, home);
-    }
+#[tokio::test]
+async fn expand_user_path_for_current_user() {
+    in_isolated_env(
+        module_path!(),
+        "expand_user_path_for_current_user",
+        |home| async move {
+            let user = current_username().expect("current_username");
+            assert_eq!(user, "cov_test_user");
+            assert!(is_valid_username(&user));
+            assert_eq!(expand_user_path(&format!("~{user}/sub")), home.join("sub"));
+            assert_eq!(expand_user_path(&format!("~{user}")), home);
+            assert_eq!(lookup_home_for_username(&user), Some(home));
+        },
+    )
+    .await;
 }
 
 #[cfg(unix)]
 #[test]
 fn expand_user_path_reads_passwd_entry() {
-    let Ok(passwd) = std::fs::read_to_string("/etc/passwd") else {
-        return;
-    };
-    let Some(line) = passwd
-        .lines()
-        .find(|l| !l.is_empty() && !l.starts_with('#'))
-    else {
-        return;
-    };
-    let fields: Vec<&str> = line.split(':').collect();
-    if fields.len() < 6 {
-        return;
-    }
-    let user = fields[0];
-    if !is_valid_username(user) || current_username().as_deref() == Some(user) {
-        return;
-    }
+    let fixture = "\
+# comment line
+
+alice:x:1000:1000:Alice:/home/alice:/bin/sh
+bob:x:1001:1001:Bob:/home/bob:/bin/zsh
+";
     assert_eq!(
-        expand_user_path(&format!("~{user}/abc")),
-        PathBuf::from(fields[5]).join("abc")
+        lookup_home_in_passwd(fixture, "alice"),
+        Some(PathBuf::from("/home/alice"))
     );
     assert_eq!(
-        lookup_home_for_username(user),
-        Some(PathBuf::from(fields[5]))
+        lookup_home_in_passwd(fixture, "bob"),
+        Some(PathBuf::from("/home/bob"))
     );
+    assert_eq!(lookup_home_in_passwd(fixture, "charlie"), None);
+    assert_eq!(lookup_home_in_passwd("malformed:line", "alice"), None);
 }
 
 #[test]

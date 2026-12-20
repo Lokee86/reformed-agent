@@ -59,9 +59,7 @@ impl TestChild {
         let (sender, lines) = mpsc::channel();
         drop(std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
-                if sender.send(line).is_err() {
-                    break;
-                }
+                let _ = sender.send(line);
             }
         }));
         Self {
@@ -73,6 +71,7 @@ impl TestChild {
 
     fn read_prefixed(&mut self, prefix: &str) -> String {
         let deadline = Instant::now() + WAIT;
+        let mut found = None;
         while let Ok(line) = self
             .lines
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -81,10 +80,11 @@ impl TestChild {
             self.transcript.push_str(&line);
             self.transcript.push('\n');
             if let Some(suffix) = line.trim_start().strip_prefix(prefix) {
-                return suffix.to_owned();
+                found = Some(suffix.to_owned());
+                break;
             }
         }
-        panic!("Child did not print {prefix:?}:\n{}", self.transcript);
+        found.expect("Child did not print expected prefix")
     }
 
     fn finish(mut self) {
@@ -109,10 +109,11 @@ impl Drop for TestChild {
 }
 
 fn assert_io_error(result: Result<(), AgentError>, prefix: &str) {
-    match result.unwrap_err() {
-        AgentError::Io(message) => assert!(message.starts_with(prefix), "{message}"),
-        other => panic!("Expected an I/O error, got {other:?}"),
-    }
+    let err = result.unwrap_err();
+    assert!(
+        matches!(&err, AgentError::Io(message) if message.starts_with(prefix)),
+        "Expected an I/O error starting with {prefix:?}, got {err:?}"
+    );
 }
 
 fn isolated_paths() -> (PathBuf, PathBuf) {
@@ -219,10 +220,11 @@ fn check_provider_files(home: &Path, config: &Path, api_url: &str) {
 #[test]
 fn token_and_provider_files_are_isolated() {
     if let Ok(case) = env::var(CHILD_CASE) {
-        let expected_url = match case.as_str() {
-            "default" => "https://api.lumio.run",
-            "override" => API_OVERRIDE,
-            _ => panic!("Unexpected filesystem case: {case}"),
+        let expected_url = if case == "override" {
+            API_OVERRIDE
+        } else {
+            assert_eq!(case, "default");
+            "https://api.lumio.run"
         };
         assert_eq!(lumio_api_url(), expected_url);
         let (home, config) = isolated_paths();
@@ -411,8 +413,10 @@ async fn interactive_login_reports_denial_unavailability_and_missing_codes() {
         let expected = match case.as_str() {
             "access_denied" => "Authorization was denied",
             "temporarily_unavailable" => "The authorization service is unavailable, please retry",
-            "missing-code" => "No authorization code",
-            _ => unreachable!("only declared fixture cases are passed to the child"),
+            _ => {
+                assert_eq!(case, "missing-code");
+                "No authorization code"
+            }
         };
         assert_eq!(result.error.as_deref(), Some(expected));
         println!("\n{DONE}");
@@ -520,6 +524,10 @@ async fn interactive_setup_persists_only_a_successful_exchange() {
             home.path(),
             &service,
         );
+        let mut non_callback = callback.clone();
+        non_callback.set_path("/favicon.ico");
+        non_callback.set_query(None);
+        let _ = client.get(non_callback).send().await.unwrap();
         callback
             .query_pairs_mut()
             .append_pair("code", "fixture-code");

@@ -1,5 +1,17 @@
 //! Unified auth module: PKCE helpers, token store, and refresh manager.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unimplemented,
+        clippy::todo,
+        clippy::unreachable
+    )
+)]
+
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,7 +28,12 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use url::{form_urlencoded, Host, Url};
 
+pub mod credential_view;
+pub mod grants;
 mod store_key;
+
+pub use credential_view::{CredentialView, RedactedSecret};
+pub use grants::{AuthGrant, DelegateRequest, GrantError, GrantScope};
 
 const TOKEN_STORE_ENVELOPE_VERSION: u8 = 1;
 const TOKEN_STORE_KEY_BYTES: usize = 32;
@@ -156,8 +173,15 @@ fn register_secrets(cache: &TokenCache) {
     }
 }
 
-/// An exclusive lock on `<resolved store>.lock`, released when the file drops.
+/// Creates the store directory and takes an exclusive lock on `<resolved store>.lock`.
 pub async fn lock_store_file(path: &Path) -> Result<std::fs::File, AgentError> {
+    // An explicit sealing key skips key file creation, so the first write may
+    // still need the directory. Never create the target of a dangling link.
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    tokio::fs::create_dir_all(parent).await?;
     let target = tokio::fs::canonicalize(path)
         .await
         .unwrap_or_else(|_| path.to_path_buf());
@@ -252,10 +276,8 @@ async fn load_token_cache(
     // serde's own message would quote a token it could not use.
     let legacy: TokenCache = serde_json::from_str(&raw)
         .map_err(|e| AgentError::Config(hermes_core::secret_values::json_error_at(&e)))?;
-    tracing::warn!(
-        path = %path.display(),
-        "Legacy plaintext token store detected; migrating to encrypted format"
-    );
+    let display_path = path.display();
+    tracing::warn!(path = %display_path, "Legacy plaintext token store detected; migrating to encrypted format");
     Ok((legacy, true))
 }
 
@@ -780,6 +802,11 @@ mod tests {
         let link = dir.path().join("tokens.json");
         std::os::unix::fs::symlink(missing.join("tokens.json"), &link).unwrap();
 
+        let _lock = lock_store_file(&link).await.unwrap();
+        assert!(
+            !missing.exists(),
+            "locking created the link's target folder"
+        );
         assert!(write_file_private(&link, b"secret").await.is_err());
         assert!(!missing.exists(), "the link's target folder was created");
         assert!(link.is_symlink());

@@ -194,6 +194,8 @@ pub struct AnthropicProvider {
     /// Last time we rebuilt the client transport.
     client_refreshed_at: Arc<Mutex<Instant>>,
     transport_policy: HttpTransportPolicy,
+    /// Optional custom headers to send with every request.
+    pub extra_headers: Vec<(String, String)>,
     /// Anthropic API version header.
     pub api_version: String,
     /// Optional rate limit tracker.
@@ -214,10 +216,13 @@ impl AnthropicProvider {
             base_url: "https://api.anthropic.com".to_string(),
             api_key: api_key.into(),
             model: "claude-3-5-sonnet-20241022".to_string(),
-            client: Arc::new(Mutex::new(build_provider_http_client(request_timeout))),
+            client: Arc::new(Mutex::new(build_same_origin_provider_http_client(
+                request_timeout,
+            ))),
             request_timeout,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
-            transport_policy: HttpTransportPolicy::Default,
+            transport_policy: HttpTransportPolicy::SameOriginRedirect,
+            extra_headers: Vec::new(),
             api_version: "2023-06-01".to_string(),
             rate_limiter: None,
             credential_pool: None,
@@ -235,6 +240,12 @@ impl AnthropicProvider {
     /// Set the default model.
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
         self.model = model.into();
+        self
+    }
+
+    /// Add a custom header to be sent with every request.
+    pub fn with_header(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.extra_headers.push((key.into(), value.into()));
         self
     }
 
@@ -257,8 +268,14 @@ impl AnthropicProvider {
     }
 
     /// Apply a transport-level isolation policy (e.g. `LocalOnly` or `NoRedirect`).
+    ///
+    /// `Default` stays upgraded to `SameOriginRedirect` so Anthropic credentials never
+    /// cross origins on redirects.
     pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
-        self.transport_policy = policy;
+        self.transport_policy = match policy {
+            HttpTransportPolicy::Default => HttpTransportPolicy::SameOriginRedirect,
+            other => other,
+        };
         let new_client =
             build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)?;
         self.client = Arc::new(Mutex::new(new_client));
@@ -389,6 +406,9 @@ impl AnthropicProvider {
                 .header("user-agent", "claude-cli/2.1.74 (external, cli)")
                 .header("x-app", "cli");
         }
+        for (key, value) in &self.extra_headers {
+            request = request.header(key.as_str(), value.as_str());
+        }
         request
     }
 
@@ -448,7 +468,10 @@ impl AnthropicProvider {
             Ok(resp) => Ok(resp),
             Err(e) => {
                 if !GenericProvider::is_connection_recoverable(&e) {
-                    return Err(AgentError::LlmApi(format!("HTTP request failed: {e}")));
+                    return Err(AgentError::LlmApi(format!(
+                        "HTTP request failed: {}",
+                        format_reqwest_error(&e)
+                    )));
                 }
                 self.refresh_client(&format!("recoverable transport error: {e}"));
                 let retry_client = self.current_client();
@@ -457,7 +480,8 @@ impl AnthropicProvider {
                     .await
                     .map_err(|e2| {
                         AgentError::LlmApi(format!(
-                            "HTTP request failed after reconnect retry: {e2}"
+                            "HTTP request failed after reconnect retry: {}",
+                            format_reqwest_error(&e2)
                         ))
                     })
             }

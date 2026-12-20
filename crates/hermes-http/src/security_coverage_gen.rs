@@ -314,12 +314,30 @@ fn request_auth_rejects_missing_bearer_or_oidc_session() {
             let (status, reason) = request_auth_rejection(&security, "/v1/rpc", &HeaderMap::new())
                 .expect("an OIDC-protected route must reject a missing session");
 
-            if security.dashboard_auth.oidc.is_some() {
+            if let Some(ref oidc) = security.dashboard_auth.oidc {
                 assert_eq!(status, StatusCode::UNAUTHORIZED);
                 let session_error = reason
                     .strip_prefix("dashboard OIDC session required: ")
                     .expect("the rejection should explain that a session is required");
                 assert!(!session_error.is_empty());
+
+                let session = dashboard_oidc::DashboardSessionClaims {
+                    sub: "ops-user".to_owned(),
+                    email: Some("ops@example.test".to_owned()),
+                    name: Some("Ops".to_owned()),
+                    iss: oidc.issuer.clone(),
+                    exp: jiff::Timestamp::now().as_second() + 300,
+                };
+                let token = dashboard_oidc::sign_json(&session, oidc.session_secret());
+                let mut valid_headers = HeaderMap::new();
+                valid_headers.insert(
+                    axum::http::header::COOKIE,
+                    HeaderValue::from_str(&format!("hermes_dashboard_session={token}")).unwrap(),
+                );
+                assert_eq!(
+                    request_auth_rejection(&security, "/v1/rpc", &valid_headers),
+                    None
+                );
             } else {
                 assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
                 assert_eq!(
@@ -363,8 +381,29 @@ fn request_auth_rejects_missing_bearer_or_oidc_session() {
                     ),
                 ],
             );
+            run_env_case(test, "oidc", &[("HERMES_DASHBOARD_AUTH_MODE", "oidc")]);
             return;
         }
     }
     println!("{ENV_CHECKED}");
+}
+
+#[test]
+fn mutation_admin_accepts_valid_header_when_key_is_configured() {
+    let security = PolicyGuardConfig {
+        require_admin: true,
+        export_require_admin: false,
+        admin_key: Some(Arc::from("policy-secret")),
+        allowed_actors: Vec::new(),
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-hermes-policy-admin",
+        HeaderValue::from_static("policy-secret"),
+    );
+    assert_eq!(security.check_mutation_admin(&headers), Ok(()));
+    assert_eq!(
+        PolicyGuardConfig::default().check_mutation_admin(&HeaderMap::new()),
+        Ok(())
+    );
 }

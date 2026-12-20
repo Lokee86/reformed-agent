@@ -39,6 +39,12 @@ pub struct AgentLoop {
     /// guard counts it against `max_cost_usd`.
     session_spent_usd: std::sync::atomic::AtomicU64,
     session_budget_root: Option<std::path::PathBuf>,
+    /// Per-turn resource meter snapshot recorded on each completed run (C2C-1).
+    last_turn_meter: Arc<Mutex<Option<crate::resource_meter::TurnResourceMeter>>>,
+    /// Cached formatted skill index invalidated whenever `skills_index_desc_limit` or skills change.
+    skill_index_cache: Arc<Mutex<hermes_skills::SkillIndexCache>>,
+    /// Rapid-refill guard over automatic compaction (per agent, so a rebuilt agent starts unarmed).
+    compaction_refill_watch: Mutex<RefillWatch>,
 }
 
 #[derive(Debug, Clone)]

@@ -371,6 +371,18 @@ mod tests {
             .await
             .expect("execute");
         assert!(out.contains("Summarize this video and list key visual events."));
+
+        let asked = handler
+            .execute(json!({
+                "video_url": "/tmp/demo.mp4",
+                "question": "Count cars"
+            }))
+            .await
+            .expect("execute");
+        assert!(asked.contains("Count cars"));
+
+        let missing = handler.execute(json!({})).await.unwrap_err();
+        assert!(matches!(missing, ToolError::InvalidParams(msg) if msg.contains("video_url")));
     }
 
     #[tokio::test]
@@ -383,7 +395,9 @@ mod tests {
                 "image_url": " https://example.com/start.png ",
                 "reference_image_urls": [" https://example.com/ref.png ", "", 123],
                 "duration": "8",
-                "aspect_ratio": "9:16"
+                "aspect_ratio": "9:16",
+                "audio": true,
+                "seed": "42"
             }))
             .await
             .expect("execute");

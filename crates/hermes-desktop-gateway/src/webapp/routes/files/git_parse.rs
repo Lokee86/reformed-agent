@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use super::roots::{blocked_entry, relative_under, RefusedEntry, SENSITIVE_DIRS, SENSITIVE_FILES};
+use super::roots::{
+    blocked_entry, relative_under, RefusedEntry, SENSITIVE_DIRS, SENSITIVE_EXTENSIONS,
+    SENSITIVE_FILES,
+};
 
 #[cfg(test)]
 use super::fs::open_dir_walk;
@@ -42,6 +45,14 @@ fn push_sensitive_pathspecs(specs: &mut Vec<OsString>) {
     for name in SENSITIVE_FILES {
         specs.push(OsString::from(format!(
             ":(top,exclude,icase,glob)**/{name}"
+        )));
+    }
+    for ext in SENSITIVE_EXTENSIONS {
+        specs.push(OsString::from(format!(
+            ":(top,exclude,icase,glob)**/*.{ext}"
+        )));
+        specs.push(OsString::from(format!(
+            ":(top,exclude,icase,glob)**/*.{ext}/**"
         )));
     }
     for seq in SENSITIVE_DIRS {

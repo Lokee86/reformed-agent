@@ -15,6 +15,7 @@
 //!   - `HINDSIGHT_RETAIN_OBSERVATION_SCOPES` (per_tag/combined/all_combinations or JSON scopes)
 //!   - `$HERMES_HOME/hindsight/config.json` overrides
 
+use hermes_core::sync::MutexExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -118,6 +119,11 @@ struct HindsightConfig {
 
 impl HindsightConfig {
     fn load(hermes_home: &str) -> Self {
+        let legacy_path = dirs::home_dir().map(|h| h.join(".hindsight").join("config.json"));
+        Self::load_with_legacy(hermes_home, legacy_path)
+    }
+
+    fn load_with_legacy(hermes_home: &str, legacy_path: Option<std::path::PathBuf>) -> Self {
         let mut config = Self {
             api_key: std::env::var("HINDSIGHT_API_KEY").unwrap_or_default(),
             api_url: std::env::var("HINDSIGHT_API_URL").ok().unwrap_or_default(),
@@ -155,7 +161,6 @@ impl HindsightConfig {
         let profile_path = std::path::Path::new(hermes_home)
             .join("hindsight")
             .join("config.json");
-        let legacy_path = dirs::home_dir().map(|h| h.join(".hindsight").join("config.json"));
 
         let content = std::fs::read_to_string(&profile_path)
             .ok()
@@ -186,10 +191,12 @@ impl HindsightConfig {
                     if let Some(bid) = banks.get("bankId").and_then(|v| v.as_str()) {
                         config.bank_id = bid.to_string();
                     }
-                    if let Some(budget) = banks.get("budget").and_then(|v| v.as_str()) {
-                        if VALID_BUDGETS.contains(&budget) {
-                            config.budget = budget.to_string();
-                        }
+                    if let Some(budget) = banks
+                        .get("budget")
+                        .and_then(|v| v.as_str())
+                        .filter(|b| VALID_BUDGETS.contains(b))
+                    {
+                        config.budget = budget.to_string();
                     }
                 }
                 if let Some(budget) = raw
@@ -313,22 +320,21 @@ impl HindsightPlugin {
 
     fn memory_mode(&self) -> String {
         self.config
-            .lock()
-            .unwrap()
+            .lock_or_recover()
             .as_ref()
             .map(|c| c.memory_mode.clone())
             .unwrap_or_else(|| "hybrid".to_string())
     }
 
     fn next_retain_document_id(&self) -> String {
-        let document_id = self.document_id.lock().unwrap().clone();
-        let mut counter = self.retain_batch_counter.lock().unwrap();
+        let document_id = self.document_id.lock_or_recover().clone();
+        let mut counter = self.retain_batch_counter.lock_or_recover();
         *counter = counter.saturating_add(1);
         format!("{}-batch-{}", document_id, *counter)
     }
 
     fn take_pending_turns(&self) -> Vec<String> {
-        let mut turns = self.session_turns.lock().unwrap();
+        let mut turns = self.session_turns.lock_or_recover();
         if turns.is_empty() {
             Vec::new()
         } else {
@@ -337,7 +343,7 @@ impl HindsightPlugin {
     }
 
     fn flush_pending_turns(&self, reason: &'static str) {
-        let cfg = match self.config.lock().unwrap().clone() {
+        let cfg = match self.config.lock_or_recover().clone() {
             Some(c) => c,
             None => return,
         };
@@ -345,7 +351,7 @@ impl HindsightPlugin {
         if turns.is_empty() {
             return;
         }
-        let sid = self.session_id.lock().unwrap().clone();
+        let sid = self.session_id.lock_or_recover().clone();
         let fallback_document_id = self.next_retain_document_id();
         std::thread::spawn(move || {
             retain_hindsight_turns(&cfg, &sid, &fallback_document_id, &turns, reason);
@@ -424,16 +430,16 @@ impl MemoryProviderPlugin for HindsightPlugin {
             config.budget,
             config.memory_mode
         );
-        *self.session_id.lock().unwrap() = session_id.to_string();
-        *self.document_id.lock().unwrap() = scoped_document_id(session_id);
-        *self.turn_counter.lock().unwrap() = 0;
-        *self.retain_batch_counter.lock().unwrap() = 0;
-        self.session_turns.lock().unwrap().clear();
-        *self.config.lock().unwrap() = Some(config);
+        *self.session_id.lock_or_recover() = session_id.to_string();
+        *self.document_id.lock_or_recover() = scoped_document_id(session_id);
+        *self.turn_counter.lock_or_recover() = 0;
+        *self.retain_batch_counter.lock_or_recover() = 0;
+        self.session_turns.lock_or_recover().clear();
+        *self.config.lock_or_recover() = Some(config);
     }
 
     fn system_prompt_block(&self) -> String {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock_or_recover();
         let config = match config.as_ref() {
             Some(c) => c,
             None => return String::new(),
@@ -465,7 +471,7 @@ impl MemoryProviderPlugin for HindsightPlugin {
 
     fn prefetch(&self, _query: &str, _session_id: &str) -> String {
         let result = {
-            let mut lock = self.prefetch_result.lock().unwrap();
+            let mut lock = self.prefetch_result.lock_or_recover();
             let r = lock.clone();
             lock.clear();
             r
@@ -474,7 +480,7 @@ impl MemoryProviderPlugin for HindsightPlugin {
             return String::new();
         }
 
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock_or_recover();
         let preamble = config
             .as_ref()
             .and_then(|c| {
@@ -495,7 +501,7 @@ impl MemoryProviderPlugin for HindsightPlugin {
     }
 
     fn queue_prefetch(&self, query: &str, _session_id: &str) {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock_or_recover();
         let config = match config.as_ref() {
             Some(c) => c,
             None => return,
@@ -512,55 +518,12 @@ impl MemoryProviderPlugin for HindsightPlugin {
         let cfg = config.clone();
         let out = Arc::clone(&self.prefetch_result);
         std::thread::spawn(move || {
-            let client = match Client::builder()
-                .timeout(Duration::from_secs(cfg.timeout_secs))
-                .build()
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::debug!("Hindsight prefetch client build failed: {}", e);
-                    return;
-                }
-            };
-            let base = cfg.api_url.trim_end_matches('/').to_string();
-            let bank = urlencode_path(&cfg.bank_id);
-            let text = if cfg.prefetch_method == "reflect" {
-                match hindsight_reflect(&client, &base, &bank, &cfg.api_key, &q, &cfg.budget) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        tracing::debug!("Hindsight reflect prefetch failed: {}", e);
-                        return;
-                    }
-                }
-            } else {
-                match hindsight_recall(
-                    &client,
-                    HindsightRecallRequest {
-                        base: &base,
-                        bank: &bank,
-                        api_key: &cfg.api_key,
-                        query: &q,
-                        budget: &cfg.budget,
-                        max_tokens: cfg.recall_max_tokens,
-                        recall_types: &cfg.recall_types,
-                    },
-                ) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        tracing::debug!("Hindsight recall prefetch failed: {}", e);
-                        return;
-                    }
-                }
-            };
-            if !text.is_empty() {
-                let mut lock = out.lock().unwrap();
-                *lock = text;
-            }
+            run_hindsight_prefetch(cfg, q, out, build_hindsight_client);
         });
     }
 
     fn sync_turn(&self, user_content: &str, assistant_content: &str, session_id: &str) {
-        let config = self.config.lock().unwrap();
+        let config = self.config.lock_or_recover();
         let config = match config.as_ref() {
             Some(c) => c,
             None => return,
@@ -571,9 +534,9 @@ impl MemoryProviderPlugin for HindsightPlugin {
 
         let now = hermes_core::time::now_rfc3339();
         let turn = hindsight_turn_payload(user_content, assistant_content, &now);
-        self.session_turns.lock().unwrap().push(turn);
+        self.session_turns.lock_or_recover().push(turn);
 
-        let mut counter = self.turn_counter.lock().unwrap();
+        let mut counter = self.turn_counter.lock_or_recover();
         *counter += 1;
         if !counter.is_multiple_of(config.retain_every_n_turns) {
             return;
@@ -583,9 +546,6 @@ impl MemoryProviderPlugin for HindsightPlugin {
         let sid = session_id.to_string();
         let fallback_document_id = self.next_retain_document_id();
         let turns = self.take_pending_turns();
-        if turns.is_empty() {
-            return;
-        }
 
         std::thread::spawn(move || {
             retain_hindsight_turns(&cfg, &sid, &fallback_document_id, &turns, "sync_turn");
@@ -600,89 +560,16 @@ impl MemoryProviderPlugin for HindsightPlugin {
     }
 
     fn handle_tool_call(&self, tool_name: &str, args: &Value) -> String {
-        let cfg = match self.config.lock().unwrap().clone() {
+        let cfg = match self.config.lock_or_recover().clone() {
             Some(c) => c,
             None => return json!({"error": "Hindsight not initialized"}).to_string(),
         };
-
-        let client = match Client::builder()
-            .timeout(Duration::from_secs(cfg.timeout_secs))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => return json!({"error": format!("HTTP client: {}", e)}).to_string(),
-        };
-        let base = cfg.api_url.trim_end_matches('/').to_string();
-        let bank = urlencode_path(&cfg.bank_id);
-
-        match tool_name {
-            "hindsight_retain" => {
-                let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                if content.is_empty() {
-                    return json!({"error": "Missing required parameter: content"}).to_string();
-                }
-                let ctx = args.get("context").and_then(|v| v.as_str());
-                let call_tags = args
-                    .get("tags")
-                    .and_then(parse_retain_tags_value)
-                    .unwrap_or_default();
-                let retain_tags = merge_retain_tags(&cfg.retain_tags, &call_tags);
-                match hindsight_retain(
-                    &client,
-                    HindsightRetainRequest {
-                        base: &base,
-                        bank: &bank,
-                        api_key: &cfg.api_key,
-                        content,
-                        context: ctx,
-                        async_mode: cfg.retain_async,
-                        retain_tags: &retain_tags,
-                        observation_scopes: cfg.observation_scopes.as_ref(),
-                    },
-                ) {
-                    Ok(()) => json!({"result": "Memory stored successfully."}).to_string(),
-                    Err(e) => json!({"error": e}).to_string(),
-                }
-            }
-            "hindsight_recall" => {
-                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-                if query.is_empty() {
-                    return json!({"error": "Missing required parameter: query"}).to_string();
-                }
-                match hindsight_recall(
-                    &client,
-                    HindsightRecallRequest {
-                        base: &base,
-                        bank: &bank,
-                        api_key: &cfg.api_key,
-                        query,
-                        budget: &cfg.budget,
-                        max_tokens: cfg.recall_max_tokens,
-                        recall_types: &cfg.recall_types,
-                    },
-                ) {
-                    Ok(text) if !text.is_empty() => json!({"result": text}).to_string(),
-                    Ok(_) => json!({"result": "No relevant memories found."}).to_string(),
-                    Err(e) => json!({"error": e}).to_string(),
-                }
-            }
-            "hindsight_reflect" => {
-                let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-                if query.is_empty() {
-                    return json!({"error": "Missing required parameter: query"}).to_string();
-                }
-                match hindsight_reflect(&client, &base, &bank, &cfg.api_key, query, &cfg.budget) {
-                    Ok(text) if !text.is_empty() => json!({"result": text}).to_string(),
-                    Ok(_) => json!({"result": "No relevant memories found."}).to_string(),
-                    Err(e) => json!({"error": e}).to_string(),
-                }
-            }
-            _ => json!({"error": format!("Unknown tool: {}", tool_name)}).to_string(),
-        }
+        dispatch_hindsight_tool_call(&cfg, tool_name, args)
+            .unwrap_or_else(|e| json!({"error": e}).to_string())
     }
 
     fn on_turn_start(&self, turn_number: u32, _message: &str) {
-        *self.turn_counter.lock().unwrap() = turn_number;
+        *self.turn_counter.lock_or_recover() = turn_number;
     }
 
     fn on_session_end(&self, _messages: &[Value]) {
@@ -696,12 +583,12 @@ impl MemoryProviderPlugin for HindsightPlugin {
             return;
         }
         self.flush_pending_turns("session_switch");
-        *self.prefetch_result.lock().unwrap() = String::new();
-        *self.session_id.lock().unwrap() = new_session_id.to_string();
-        *self.document_id.lock().unwrap() = scoped_document_id(new_session_id);
-        *self.turn_counter.lock().unwrap() = 0;
-        *self.retain_batch_counter.lock().unwrap() = 0;
-        self.session_turns.lock().unwrap().clear();
+        *self.prefetch_result.lock_or_recover() = String::new();
+        *self.session_id.lock_or_recover() = new_session_id.to_string();
+        *self.document_id.lock_or_recover() = scoped_document_id(new_session_id);
+        *self.turn_counter.lock_or_recover() = 0;
+        *self.retain_batch_counter.lock_or_recover() = 0;
+        self.session_turns.lock_or_recover().clear();
         tracing::debug!(
             "Hindsight session switch: new_session={} parent={} reset={}",
             new_session_id,
@@ -1001,6 +888,137 @@ fn hindsight_sync_turn_body(
     body
 }
 
+fn build_hindsight_client(timeout_secs: u64) -> Result<Client, String> {
+    let builder = Client::builder();
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    builder
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| format!("HTTP client: {e}"))
+}
+
+fn dispatch_hindsight_tool_call(
+    cfg: &HindsightConfig,
+    tool_name: &str,
+    args: &Value,
+) -> Result<String, String> {
+    let client = build_hindsight_client(cfg.timeout_secs)?;
+    let base = cfg.api_url.trim_end_matches('/').to_string();
+    let bank = urlencode_path(&cfg.bank_id);
+
+    match tool_name {
+        "hindsight_retain" => {
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            if content.is_empty() {
+                return Err("Missing required parameter: content".to_string());
+            }
+            let ctx = args.get("context").and_then(|v| v.as_str());
+            let call_tags = args
+                .get("tags")
+                .and_then(parse_retain_tags_value)
+                .unwrap_or_default();
+            let retain_tags = merge_retain_tags(&cfg.retain_tags, &call_tags);
+            hindsight_retain(
+                &client,
+                HindsightRetainRequest {
+                    base: &base,
+                    bank: &bank,
+                    api_key: &cfg.api_key,
+                    content,
+                    context: ctx,
+                    async_mode: cfg.retain_async,
+                    retain_tags: &retain_tags,
+                    observation_scopes: cfg.observation_scopes.as_ref(),
+                },
+            )?;
+            Ok(json!({"result": "Memory stored successfully."}).to_string())
+        }
+        "hindsight_recall" => {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            if query.is_empty() {
+                return Err("Missing required parameter: query".to_string());
+            }
+            let text = hindsight_recall(
+                &client,
+                HindsightRecallRequest {
+                    base: &base,
+                    bank: &bank,
+                    api_key: &cfg.api_key,
+                    query,
+                    budget: &cfg.budget,
+                    max_tokens: cfg.recall_max_tokens,
+                    recall_types: &cfg.recall_types,
+                },
+            )?;
+            if !text.is_empty() {
+                Ok(json!({"result": text}).to_string())
+            } else {
+                Ok(json!({"result": "No relevant memories found."}).to_string())
+            }
+        }
+        "hindsight_reflect" => {
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            if query.is_empty() {
+                return Err("Missing required parameter: query".to_string());
+            }
+            let text = hindsight_reflect(&client, &base, &bank, &cfg.api_key, query, &cfg.budget)?;
+            if !text.is_empty() {
+                Ok(json!({"result": text}).to_string())
+            } else {
+                Ok(json!({"result": "No relevant memories found."}).to_string())
+            }
+        }
+        _ => Err(format!("Unknown tool: {}", tool_name)),
+    }
+}
+
+fn run_hindsight_prefetch(
+    cfg: HindsightConfig,
+    q: String,
+    out: Arc<Mutex<String>>,
+    build_client: fn(u64) -> Result<Client, String>,
+) {
+    if let Ok(client) = build_client(cfg.timeout_secs)
+        .inspect_err(|e| tracing::debug!("Hindsight prefetch client build failed: {e}"))
+    {
+        let base = cfg.api_url.trim_end_matches('/').to_string();
+        let bank = urlencode_path(&cfg.bank_id);
+        let text = if cfg.prefetch_method == "reflect" {
+            match hindsight_reflect(&client, &base, &bank, &cfg.api_key, &q, &cfg.budget) {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::debug!("Hindsight reflect prefetch failed: {}", e);
+                    return;
+                }
+            }
+        } else {
+            match hindsight_recall(
+                &client,
+                HindsightRecallRequest {
+                    base: &base,
+                    bank: &bank,
+                    api_key: &cfg.api_key,
+                    query: &q,
+                    budget: &cfg.budget,
+                    max_tokens: cfg.recall_max_tokens,
+                    recall_types: &cfg.recall_types,
+                },
+            ) {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::debug!("Hindsight recall prefetch failed: {}", e);
+                    return;
+                }
+            }
+        };
+        if !text.is_empty() {
+            let mut lock = out.lock_or_recover();
+            *lock = text;
+        }
+    }
+}
+
 fn retain_hindsight_turns(
     cfg: &HindsightConfig,
     session_id: &str,
@@ -1008,66 +1026,80 @@ fn retain_hindsight_turns(
     turns: &[String],
     reason: &str,
 ) {
+    retain_hindsight_turns_with_client(
+        cfg,
+        session_id,
+        fallback_document_id,
+        turns,
+        reason,
+        build_hindsight_client,
+    );
+}
+
+fn retain_hindsight_turns_with_client(
+    cfg: &HindsightConfig,
+    session_id: &str,
+    fallback_document_id: &str,
+    turns: &[String],
+    reason: &str,
+    build_client: fn(u64) -> Result<Client, String>,
+) {
     if turns.is_empty() {
         return;
     }
-    let client = match Client::builder()
-        .timeout(Duration::from_secs(cfg.timeout_secs))
-        .build()
+    if let Ok(client) = build_client(cfg.timeout_secs)
+        .inspect_err(|e| tracing::debug!("Hindsight sync client: {e}"))
     {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::debug!("Hindsight sync client: {}", e);
-            return;
+        let base = cfg.api_url.trim_end_matches('/').to_string();
+        let bank = urlencode_path(&cfg.bank_id);
+        let (document_id, update_mode) = hindsight_retain_target(
+            &client,
+            &base,
+            &cfg.api_key,
+            session_id,
+            fallback_document_id,
+        );
+        let content = format!("[{}]", turns.join(","));
+        let url = format!("{}/v1/default/banks/{}/memories", base, bank);
+        let lineage_tags = nonempty_str(session_id)
+            .map(|session_id| vec![format!("session:{session_id}")])
+            .unwrap_or_default();
+        let retain_tags = merge_retain_tags(&cfg.retain_tags, &lineage_tags);
+        let body = hindsight_sync_turn_body(
+            &content,
+            &cfg.retain_context,
+            cfg.retain_async,
+            nonempty_str(&document_id),
+            update_mode,
+            &retain_tags,
+            cfg.observation_scopes.as_ref(),
+        );
+        let mut req = client.post(&url).json(&body);
+        if !cfg.api_key.is_empty() {
+            req = req.bearer_auth(&cfg.api_key);
         }
-    };
-    let base = cfg.api_url.trim_end_matches('/').to_string();
-    let bank = urlencode_path(&cfg.bank_id);
-    let (document_id, update_mode) = hindsight_retain_target(
-        &client,
-        &base,
-        &cfg.api_key,
-        session_id,
-        fallback_document_id,
-    );
-    let content = format!("[{}]", turns.join(","));
-    let url = format!("{}/v1/default/banks/{}/memories", base, bank);
-    let lineage_tags = nonempty_str(session_id)
-        .map(|session_id| vec![format!("session:{session_id}")])
-        .unwrap_or_default();
-    let retain_tags = merge_retain_tags(&cfg.retain_tags, &lineage_tags);
-    let body = hindsight_sync_turn_body(
-        &content,
-        &cfg.retain_context,
-        cfg.retain_async,
-        nonempty_str(&document_id),
-        update_mode,
-        &retain_tags,
-        cfg.observation_scopes.as_ref(),
-    );
-    let mut req = client.post(&url).json(&body);
-    if !cfg.api_key.is_empty() {
-        req = req.bearer_auth(&cfg.api_key);
-    }
-    match req.send() {
-        Ok(resp) if resp.status().is_success() => {
-            tracing::debug!(
-                "Hindsight retain_batch ok for session {} (reason={}, turns={}, update_mode={:?})",
-                session_id,
-                reason,
-                turns.len(),
-                update_mode
-            );
+        match req.send() {
+            Ok(resp) if resp.status().is_success() => {
+                let turn_count = turns.len();
+                tracing::debug!(
+                    "Hindsight retain_batch ok for session {} (reason={}, turns={}, update_mode={:?})",
+                    session_id,
+                    reason,
+                    turn_count,
+                    update_mode
+                );
+            }
+            Ok(resp) => {
+                let status = resp.status();
+                tracing::debug!(
+                    "Hindsight retain_batch HTTP {} for session {} (reason={})",
+                    status,
+                    session_id,
+                    reason
+                );
+            }
+            Err(e) => tracing::debug!("Hindsight retain_batch error (reason={}): {}", reason, e),
         }
-        Ok(resp) => {
-            tracing::debug!(
-                "Hindsight retain_batch HTTP {} for session {} (reason={})",
-                resp.status(),
-                session_id,
-                reason
-            );
-        }
-        Err(e) => tracing::debug!("Hindsight retain_batch error (reason={}): {}", reason, e),
     }
 }
 
@@ -1092,7 +1124,7 @@ fn hindsight_api_supports_append(client: &Client, base: &str, api_key: &str) -> 
         return false;
     }
     let cache = APPEND_CAPABILITY_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(cached) = cache.lock().unwrap().get(&base).copied() {
+    if let Some(cached) = cache.lock_or_recover().get(&base).copied() {
         return cached;
     }
 
@@ -1115,7 +1147,7 @@ fn hindsight_api_supports_append(client: &Client, base: &str, api_key: &str) -> 
         });
     let supported =
         hindsight_version_meets_minimum(version.as_deref(), MIN_VERSION_FOR_UPDATE_MODE_APPEND);
-    cache.lock().unwrap().insert(base.clone(), supported);
+    cache.lock_or_recover().insert(base.clone(), supported);
     if !supported {
         tracing::warn!(
             "Hindsight API at {} does not report {}+ append support; using unique batch document ids",
@@ -1281,6 +1313,6 @@ fn hindsight_retain(client: &Client, request: HindsightRetainRequest<'_>) -> Res
 
 include!("hindsight/tests.rs");
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "hindsight_coverage_gen.rs"]
 mod coverage_gen;

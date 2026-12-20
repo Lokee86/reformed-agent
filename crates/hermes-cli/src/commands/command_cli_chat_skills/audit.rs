@@ -86,14 +86,16 @@
             let mut total_critical = 0u32;
 
             fn scan_dir_recursive(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
-                if let Ok(entries) = std::fs::read_dir(dir) {
-                    for entry in entries.filter_map(|e| e.ok()) {
-                        let p = entry.path();
-                        if p.is_dir() {
-                            scan_dir_recursive(&p, files);
-                        } else if p.is_file() {
-                            files.push(p);
-                        }
+                for entry in std::fs::read_dir(dir)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e.ok())
+                {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        scan_dir_recursive(&p, files);
+                    } else if p.is_file() {
+                        files.push(p);
                     }
                 }
             }

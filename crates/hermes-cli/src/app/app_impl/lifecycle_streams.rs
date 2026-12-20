@@ -187,19 +187,8 @@ impl App {
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
-        let should_override = match current_topic.as_deref() {
-            None => true,
-            Some("runbooks/hermes") => true,
-            Some(existing)
-                if existing.eq_ignore_ascii_case(target_topic.as_str())
-                    || !existing
-                        .to_ascii_lowercase()
-                        .starts_with("runbooks/objective/") =>
-            {
-                false
-            }
-            Some(_) => true,
-        };
+        let should_override =
+            should_override_contextlattice_topic(current_topic.as_deref(), &target_topic);
         if should_override {
             std::env::set_var("CONTEXTLATTICE_TOPIC_PATH", &target_topic);
             Self::emit_lifecycle_event(
@@ -217,9 +206,23 @@ impl App {
             );
         }
     }
-
 }
 
-#[cfg(test)]
+fn should_override_contextlattice_topic(current: Option<&str>, target: &str) -> bool {
+    match current {
+        None | Some("runbooks/hermes") => true,
+        Some(existing)
+            if existing.eq_ignore_ascii_case(target)
+                || !existing
+                    .to_ascii_lowercase()
+                    .starts_with("runbooks/objective/") =>
+        {
+            false
+        }
+        Some(_) => true,
+    }
+}
+
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "lifecycle_streams_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_lifecycle_streams;

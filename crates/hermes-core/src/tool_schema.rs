@@ -75,6 +75,23 @@ pub fn tool_schema(
     ToolSchema::new(name, description, params_schema)
 }
 
+/// Names Hermes Agent v1.0 gave existing tools, each paired with the name this
+/// build registers, so a call by either name reaches the same tool.
+pub const V1_TOOL_NAME_ALIASES: [(&str, &str); 3] = [
+    ("cronjob_manage", "cronjob"),
+    ("process_manage", "process"),
+    ("todo_list", "todo"),
+];
+
+/// The registered name for `name`: its target in [`V1_TOOL_NAME_ALIASES`], or
+/// `name` itself.
+pub fn canonical_tool_name(name: &str) -> &str {
+    V1_TOOL_NAME_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == name)
+        .map_or(name, |(_, target)| target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +117,16 @@ mod tests {
     fn test_tool_schema_creation() {
         let ts = tool_schema("read_file", "Read a file", JsonSchema::new("object"));
         assert_eq!(ts.name, "read_file");
+    }
+
+    #[test]
+    fn v1_tool_names_resolve_to_the_registered_names() {
+        assert_eq!(canonical_tool_name("cronjob_manage"), "cronjob");
+        assert_eq!(canonical_tool_name("process_manage"), "process");
+        assert_eq!(canonical_tool_name("todo_list"), "todo");
+        for name in ["process", "todo", "cronjob", "read_file", "Todo_List", ""] {
+            assert_eq!(canonical_tool_name(name), name);
+        }
     }
 
     #[test]

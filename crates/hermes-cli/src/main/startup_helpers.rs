@@ -76,64 +76,65 @@ fn infer_oauth_provider_from_error_message(message: &str) -> Option<String> {
     None
 }
 
-async fn run_fresh_openai_oneshot_login(cli: &Cli, provider: &str) -> Result<(), AgentError> {
+async fn run_fresh_openai_oneshot_login_with<F, Fut>(
+    cli: &Cli,
+    provider: &str,
+    login: F,
+) -> Result<(), AgentError>
+where
+    F: FnOnce(&str) -> Fut,
+    Fut: std::future::Future<Output = Result<hermes_cli::auth::CodexAuthState, AgentError>>,
+{
     let provider = normalize_auth_provider(provider);
     let token_store = FileTokenStore::new(secret_vault_path_for_cli(cli)).await?;
     token_store.remove(&provider).await?;
     let _ = clear_provider_auth_state_async(&provider).await?;
     let manager = AuthManager::new(token_store);
-    match provider.as_str() {
-        "openai" => {
-            let state = login_openai_device_code(CodexDeviceCodeOptions::default()).await?;
-            let auth_path = save_openai_auth_state(&state)?;
-            let expires_at = state
-                .tokens
-                .expires_in
-                .filter(|secs| *secs > 0)
-                .map(hermes_core::time::now_plus_secs);
-            manager
-                .save_credential(OAuthCredential {
-                    provider,
-                    access_token: state.tokens.access_token,
-                    refresh_token: state.tokens.refresh_token,
-                    token_type: "bearer".to_string(),
-                    scope: None,
-                    expires_at,
-                })
-                .await?;
-            println!("OpenAI OAuth fresh login complete; credential saved as provider 'openai'.");
-            println!("Saved OAuth state: {}", auth_path.display());
-            Ok(())
+    type SaveAuthStateFn = fn(&hermes_cli::auth::CodexAuthState) -> Result<PathBuf, AgentError>;
+    let (label, save_state): (&str, SaveAuthStateFn) = match provider.as_str() {
+        "openai" => ("OpenAI OAuth", save_openai_auth_state),
+        "openai-codex" => ("OpenAI Codex OAuth", save_codex_auth_state),
+        _ => {
+            return Err(AgentError::Config(format!(
+                "fresh OpenAI one-shot login does not support provider '{}'",
+                provider
+            )));
         }
-        "openai-codex" => {
-            let state = login_openai_codex_device_code(CodexDeviceCodeOptions::default()).await?;
-            let auth_path = save_codex_auth_state(&state)?;
-            let expires_at = state
-                .tokens
-                .expires_in
-                .filter(|secs| *secs > 0)
-                .map(hermes_core::time::now_plus_secs);
-            manager
-                .save_credential(OAuthCredential {
-                    provider,
-                    access_token: state.tokens.access_token,
-                    refresh_token: state.tokens.refresh_token,
-                    token_type: "bearer".to_string(),
-                    scope: None,
-                    expires_at,
-                })
-                .await?;
-            println!(
-                "OpenAI Codex OAuth fresh login complete; credential saved as provider 'openai-codex'."
-            );
-            println!("Saved OAuth state: {}", auth_path.display());
-            Ok(())
+    };
+    let state = login(&provider).await?;
+    let auth_path = save_state(&state)?;
+    let expires_at = state
+        .tokens
+        .expires_in
+        .filter(|secs| *secs > 0)
+        .map(hermes_core::time::now_plus_secs);
+    manager
+        .save_credential(OAuthCredential {
+            provider: provider.clone(),
+            access_token: state.tokens.access_token,
+            refresh_token: state.tokens.refresh_token,
+            token_type: "bearer".to_string(),
+            scope: None,
+            expires_at,
+        })
+        .await?;
+    println!("{label} fresh login complete; credential saved as provider '{provider}'.");
+    println!("Saved OAuth state: {}", auth_path.display());
+    Ok(())
+}
+
+async fn run_fresh_openai_oneshot_login(cli: &Cli, provider: &str) -> Result<(), AgentError> {
+    run_fresh_openai_oneshot_login_with(cli, provider, |p| {
+        let is_openai = p == "openai";
+        async move {
+            if is_openai {
+                login_openai_device_code(CodexDeviceCodeOptions::default()).await
+            } else {
+                login_openai_codex_device_code(CodexDeviceCodeOptions::default()).await
+            }
         }
-        _ => Err(AgentError::Config(format!(
-            "fresh OpenAI one-shot login does not support provider '{}'",
-            provider
-        ))),
-    }
+    })
+    .await
 }
 
 async fn run_oneshot_oauth_login_repair(
@@ -174,6 +175,23 @@ fn env_truthy(key: &str) -> bool {
         .unwrap_or(false)
 }
 
+// These commands run before the one-shot branch, so -z does not turn them into queries.
+// `gateway migrate` also skips the start-up that loads `.env` and writes under the home: its
+// plan is read-only.
+fn runs_before_oneshot(command: &CliCommand) -> bool {
+    matches!(
+        command,
+        CliCommand::ImportHermesSessions(_)
+            | CliCommand::Audit(_)
+            | CliCommand::Migrate(_)
+            | CliCommand::ImportAgent(_)
+            | CliCommand::Bench(_)
+            | CliCommand::SloRollback(_)
+            | CliCommand::SessionEval(_)
+            | CliCommand::Policy(_)
+    ) || matches!(command, CliCommand::Gateway(args) if args.action.as_deref() == Some("migrate"))
+}
+
 fn oneshot_should_use_app_runtime(query: &str) -> bool {
     !query_is_local_slash_command(query)
         && (env_truthy("HERMES_ONESHOT_APP_RUNTIME") || env_truthy("HERMES_QUORUM_AUTO_ARM"))
@@ -181,16 +199,12 @@ fn oneshot_should_use_app_runtime(query: &str) -> bool {
 
 fn print_app_oneshot_result(app: &App) {
     if let Some(reply) = app.messages.iter().rev().find_map(|message| {
-        if message.role == MessageRole::Assistant {
-            message
-                .content
-                .as_deref()
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(str::to_string)
-        } else {
-            None
-        }
+        (message.role == MessageRole::Assistant)
+            .then_some(message.content.as_deref())
+            .flatten()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string)
     }) {
         println!("{}", reply);
     }
@@ -268,6 +282,6 @@ fn oneshot_auto_verify_oauth_provider(
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "startup_helpers_coverage_gen.rs"]
 mod coverage_gen_main_startup_helpers;

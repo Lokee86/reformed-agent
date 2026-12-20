@@ -72,6 +72,69 @@ fn error(reply: &Value) -> (i64, String) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn most_recent_resumes_the_latest_interactive_conversation_by_activity() {
+    let empty = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(empty.path());
+    assert_eq!(
+        store.most_recent_interactive_session(|_| true).unwrap(),
+        None
+    );
+    assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+    let (mut client, home) = start().await;
+    let recent = client.call(1, "session.most_recent", json!({})).await;
+    assert_eq!(recent["result"], json!({"session_id": null}));
+    let store = SessionPersistence::new(home.path());
+    for (id, platform, updated) in [
+        ("older-start", "desktop", 20),
+        ("later-start", "cli", 10),
+        ("tool-job", "tool", 45),
+        ("background", "cron", 50),
+        ("superseded", "tui", 55),
+        ("malformed", "cli", 60),
+    ] {
+        store
+            .persist_session(
+                id,
+                &[hermes_core::Message::user("hello")],
+                None,
+                Some(platform),
+                None,
+                None,
+            )
+            .unwrap();
+        database(home.path())
+            .execute(
+                "UPDATE sessions SET created_at = ?1, updated_at = ?2 WHERE id = ?3",
+                rusqlite::params![at(if id == "older-start" { 0 } else { 5 }), at(updated), id],
+            )
+            .unwrap();
+    }
+    database(home.path())
+        .execute(
+            "UPDATE sessions SET end_reason = 'compression' WHERE id = 'superseded'",
+            [],
+        )
+        .unwrap();
+    database(home.path())
+        .execute(
+            "UPDATE sessions SET updated_at = x'ff' WHERE id = 'malformed'",
+            [],
+        )
+        .unwrap();
+    add(home.path(), "empty", None, 52, 0, "desktop");
+    let recent = client.call(2, "session.most_recent", json!({})).await;
+    assert_eq!(
+        recent["result"],
+        json!({"session_id": "older-start"}),
+        "{recent}"
+    );
+    let resumed = client
+        .call(3, "session.resume", recent["result"].clone())
+        .await;
+    assert_eq!(resumed["result"]["session_id"], "older-start", "{resumed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sessions_are_listed_newest_first_and_paged_across_the_boundary() {
     let (mut client, home) = start().await;
     // Inserted out of order: the order is the start time, not the insertion.
@@ -295,6 +358,11 @@ async fn a_store_that_cannot_be_read_is_refused_without_saying_why() {
         "PROBE-SECRET is not a database",
     )
     .unwrap();
+    let recent = client.call(8, "session.most_recent", json!({})).await;
+    assert_eq!(
+        error(&recent),
+        (5000, "the sessions database cannot be read".into())
+    );
     let reply = list(&mut client, json!({})).await;
     assert_eq!(
         error(&reply),

@@ -68,60 +68,23 @@ fn sort_by_preferred_order(
 /// Checks each provider's `is_available()` without making network calls.
 /// Returns them in priority order (API-first, then CLI/local).
 pub fn discover_available_providers() -> Vec<Arc<dyn MemoryProviderPlugin>> {
+    let candidates: Vec<Arc<dyn MemoryProviderPlugin>> = vec![
+        Arc::new(honcho::HonchoMemoryPlugin::new()),
+        Arc::new(contextlattice::ContextLatticeMemoryPlugin::new()),
+        Arc::new(hindsight::HindsightPlugin::new()),
+        Arc::new(retaindb::RetainDbMemoryPlugin::new()),
+        Arc::new(openviking::OpenVikingMemoryPlugin::new()),
+        Arc::new(byterover::ByteRoverPlugin::new()),
+        Arc::new(mem0::Mem0MemoryPlugin::new()),
+        Arc::new(supermemory::SupermemoryMemoryPlugin::new()),
+        Arc::new(holographic::HolographicMemoryPlugin::new()),
+    ];
     let mut providers: Vec<Arc<dyn MemoryProviderPlugin>> = Vec::new();
-
-    let honcho = honcho::HonchoMemoryPlugin::new();
-    if honcho.is_available() {
-        tracing::info!("Discovered memory provider: honcho");
-        providers.push(Arc::new(honcho));
-    }
-
-    let contextlattice = contextlattice::ContextLatticeMemoryPlugin::new();
-    if contextlattice.is_available() {
-        tracing::info!("Discovered memory provider: contextlattice");
-        providers.push(Arc::new(contextlattice));
-    }
-
-    let hindsight = hindsight::HindsightPlugin::new();
-    if hindsight.is_available() {
-        tracing::info!("Discovered memory provider: hindsight");
-        providers.push(Arc::new(hindsight));
-    }
-
-    let retaindb = retaindb::RetainDbMemoryPlugin::new();
-    if retaindb.is_available() {
-        tracing::info!("Discovered memory provider: retaindb");
-        providers.push(Arc::new(retaindb));
-    }
-
-    let openviking = openviking::OpenVikingMemoryPlugin::new();
-    if openviking.is_available() {
-        tracing::info!("Discovered memory provider: openviking");
-        providers.push(Arc::new(openviking));
-    }
-
-    let brv = byterover::ByteRoverPlugin::new();
-    if brv.is_available() {
-        tracing::info!("Discovered memory provider: byterover");
-        providers.push(Arc::new(brv));
-    }
-
-    let mem0 = mem0::Mem0MemoryPlugin::new();
-    if mem0.is_available() {
-        tracing::info!("Discovered memory provider: mem0");
-        providers.push(Arc::new(mem0));
-    }
-
-    let sm = supermemory::SupermemoryMemoryPlugin::new();
-    if sm.is_available() {
-        tracing::info!("Discovered memory provider: supermemory");
-        providers.push(Arc::new(sm));
-    }
-
-    let holo = holographic::HolographicMemoryPlugin::new();
-    if holo.is_available() {
-        tracing::info!("Discovered memory provider: holographic");
-        providers.push(Arc::new(holo));
+    for provider in candidates {
+        if provider.is_available() {
+            tracing::info!("Discovered memory provider: {}", provider.name());
+            providers.push(provider);
+        }
     }
 
     sort_by_preferred_order(providers)
@@ -155,10 +118,7 @@ pub fn build_initialized_memory_manager(
     nudge_threshold: u32,
 ) -> Option<Arc<Mutex<MemoryManager>>> {
     let mut manager = MemoryManager::new().with_nudge_threshold(nudge_threshold.max(1));
-    let names = auto_register_providers(&mut manager);
-    if names.is_empty() {
-        return None;
-    }
+    let _ = auto_register_providers(&mut manager);
     for provider in manager.providers() {
         provider.initialize(session_id, hermes_home);
     }
@@ -257,12 +217,14 @@ mod tests {
                 .map(|provider| provider.name())
                 .filter(|name| matches!(*name, "contextlattice" | "holographic"))
                 .collect();
-            match case.as_str() {
-                "disabled" => assert_eq!(providers, ["holographic"]),
-                "enabled" => assert_eq!(providers, ["contextlattice", "holographic"]),
-                "custom-order" => assert_eq!(providers, ["holographic", "contextlattice"]),
-                _ => panic!("unknown fixture case {case}"),
-            }
+            let expected: &[&str] = match case.as_str() {
+                "disabled" => &["holographic"],
+                "enabled" => &["contextlattice", "holographic"],
+                _ => &["holographic", "contextlattice"],
+            };
+            assert_eq!(providers, expected);
+            let mut single = MemoryManager::new();
+            assert!(auto_register_provider(&mut single).is_some());
             if case != "disabled" {
                 assert_eq!(
                     hermes_config::contextlattice_checkpoint_project(),

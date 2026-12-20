@@ -371,3 +371,30 @@ async fn a_tool_registered_after_the_gateway_is_removed_gets_no_pass_through() {
         assert!(registry.deregister(MCP_GATEWAY_TOOL));
     }
 }
+
+#[tokio::test]
+async fn stringified_arguments_and_scoped_handler_schema_work() {
+    let registry = text_registry(ToolRegistry::new(), "ok");
+    let ok = gateway(
+        &registry,
+        json!({"action": "call", "tool": "mcp_docs_page", "arguments": "{\"q\":\"hi\"}"}),
+    )
+    .await;
+    assert_eq!(ok["result"], "ok");
+
+    let bad = gateway(
+        &registry,
+        json!({"action": "call", "tool": "mcp_docs_page", "arguments": "{bad"}),
+    )
+    .await;
+    assert!(
+        bad["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("not a JSON object")),
+        "{bad}"
+    );
+
+    let scoped = scoped_mcp_gateway_handler(&registry, Arc::new(|_: &ToolRegistry| HashSet::new()))
+        .expect("scoped handler");
+    assert_eq!(scoped.schema().name, MCP_GATEWAY_TOOL);
+}

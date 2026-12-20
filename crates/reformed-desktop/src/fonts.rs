@@ -1,6 +1,8 @@
-//! The system's own UI font, with CJK and emoji fallbacks; no font ships with
-//! the app.
+//! The system's own UI font, with multilingual script and emoji fallbacks;
+//! no font ships with the app.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
@@ -11,34 +13,108 @@ use skrifa::MetadataProvider as _;
 pub const NO_FONT_MESSAGE: &str = "No system font was found, so text may not show. \
      Install a common font such as Noto Sans or DejaVu Sans, then restart Reformed Agent Desktop.";
 
-/// The first family found in each list is loaded, in this order. Colour-only
-/// emoji fonts are left out: egui draws outlines.
-const FALLBACK_CHAINS: [&[&str]; 3] = [
-    &[
-        "Segoe UI",
-        "Helvetica Neue",
-        "Cantarell",
-        "Noto Sans",
-        "Ubuntu",
-        "DejaVu Sans",
-        "Liberation Sans",
-        "Arial",
-    ],
-    &[
-        "Microsoft YaHei",
-        "PingFang SC",
-        "Hiragino Sans",
-        "Noto Sans CJK SC",
-        "Source Han Sans SC",
-        "WenQuanYi Micro Hei",
-    ],
-    &[
-        "Segoe UI Emoji",
-        "Segoe UI Symbol",
-        "Apple Symbols",
-        "Noto Emoji",
-        "Noto Sans Symbols 2",
-    ],
+type SharedBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
+struct FallbackChain {
+    families: &'static [&'static str],
+    required_char: Option<char>,
+}
+
+/// Primary UI families (Latin / Cyrillic / Greek), tried in order.
+const UI_FAMILIES: &[&str] = &[
+    "Segoe UI",
+    "Helvetica Neue",
+    "Cantarell",
+    "Noto Sans",
+    "Ubuntu",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "Arial",
+];
+
+/// Script and emoji fallback chains loaded after the UI face, in this order.
+/// Colour-only emoji fonts are left out: egui draws outlines.
+const SCRIPT_FALLBACKS: &[FallbackChain] = &[
+    // Simplified Chinese & Japanese
+    FallbackChain {
+        families: &[
+            "Microsoft YaHei",
+            "PingFang SC",
+            "Hiragino Sans",
+            "Noto Sans CJK SC",
+            "Source Han Sans SC",
+            "WenQuanYi Micro Hei",
+        ],
+        required_char: Some('中'),
+    },
+    // Traditional Chinese
+    FallbackChain {
+        families: &[
+            "Microsoft JhengHei",
+            "PingFang TC",
+            "Noto Sans CJK TC",
+            "Source Han Sans TC",
+        ],
+        required_char: Some('繁'),
+    },
+    // Korean
+    FallbackChain {
+        families: &[
+            "Malgun Gothic",
+            "Apple SD Gothic Neo",
+            "Noto Sans CJK KR",
+            "Source Han Sans KR",
+            "UnDotum",
+        ],
+        required_char: Some('한'),
+    },
+    // Thai
+    FallbackChain {
+        families: &[
+            "Leelawadee UI",
+            "Thonburi",
+            "Noto Sans Thai",
+            "Loma",
+            "Garuda",
+        ],
+        required_char: Some('ก'),
+    },
+    // Arabic
+    FallbackChain {
+        families: &["Segoe UI", "Geeza Pro", "Noto Sans Arabic", "DejaVu Sans"],
+        required_char: Some('ا'),
+    },
+    // Devanagari
+    FallbackChain {
+        families: &[
+            "Nirmala UI",
+            "Kohinoor Devanagari",
+            "Noto Sans Devanagari",
+            "Lohit Devanagari",
+        ],
+        required_char: Some('अ'),
+    },
+    // Hebrew
+    FallbackChain {
+        families: &[
+            "Segoe UI",
+            "Arial Hebrew",
+            "Noto Sans Hebrew",
+            "DejaVu Sans",
+        ],
+        required_char: Some('א'),
+    },
+    // Emoji & symbols
+    FallbackChain {
+        families: &[
+            "Segoe UI Emoji",
+            "Segoe UI Symbol",
+            "Apple Symbols",
+            "Noto Emoji",
+            "Noto Sans Symbols 2",
+        ],
+        required_char: None,
+    },
 ];
 
 /// The installed fonts, read once at start-up.
@@ -50,18 +126,21 @@ pub fn system_ui_fonts() -> Option<FontDefinitions> {
 
 /// One font from each fallback chain that `database` holds, used for both
 /// proportional and monospace text. If the preferred UI family is missing,
-/// try the system sans-serif or another face before the CJK and emoji fonts.
+/// try the system sans-serif or another face before the script and emoji fallbacks.
 pub fn ui_font_definitions(database: &Database) -> Option<FontDefinitions> {
-    let [ui, cjk, emoji] = FALLBACK_CHAINS;
-    definitions_from(database, ui, &[cjk, emoji])
+    definitions_from(database, UI_FAMILIES, SCRIPT_FALLBACKS)
 }
 
-fn covers_ui_letters(database: &Database, id: fontdb::ID) -> bool {
+fn covers_chars(
+    database: &Database,
+    id: fontdb::ID,
+    mut chars: impl Iterator<Item = char>,
+) -> bool {
     database
         .with_face_data(id, |bytes, index| {
             skrifa::FontRef::from_index(bytes, index).is_ok_and(|face| {
                 let map = face.charmap();
-                ('a'..='z').all(|c| {
+                chars.all(|c| {
                     map.map(c)
                         .is_some_and(|glyph| glyph != skrifa::GlyphId::NOTDEF)
                 })
@@ -70,183 +149,132 @@ fn covers_ui_letters(database: &Database, id: fontdb::ID) -> bool {
         .unwrap_or(false)
 }
 
-fn definitions_from(
+fn covers_ui_letters(database: &Database, id: fontdb::ID) -> bool {
+    covers_chars(database, id, 'a'..='z')
+}
+
+fn query_family(database: &Database, family: Family<'_>) -> Option<fontdb::ID> {
+    database.query(&Query {
+        families: &[family],
+        ..Query::default()
+    })
+}
+
+/// Load a face's bytes once per backing file so distinct indices in a `.ttc`
+/// collection share one `Arc` buffer instead of copying the file per script.
+fn load_face_data(
     database: &Database,
-    ui: &[&str],
-    fallbacks: &[&[&str]],
-) -> Option<FontDefinitions> {
-    let mut definitions = FontDefinitions::empty();
-    let mut loaded = Vec::new();
-    let mut add = |id, name: &str| {
-        if loaded.contains(&id) {
+    id: fontdb::ID,
+    file_blobs: &mut HashMap<PathBuf, SharedBytes>,
+) -> Option<FontData> {
+    let info = database.face(id)?;
+    let blob: SharedBytes = match &info.source {
+        fontdb::Source::Binary(data) | fontdb::Source::SharedFile(_, data) => Arc::clone(data),
+        fontdb::Source::File(path) => {
+            if let Some(cached) = file_blobs.get(path) {
+                Arc::clone(cached)
+            } else {
+                let shared: SharedBytes = Arc::new(std::fs::read(path).ok()?);
+                file_blobs.insert(path.clone(), Arc::clone(&shared));
+                shared
+            }
+        }
+    };
+    Some(FontData::from_blob(blob, info.index))
+}
+
+struct FontLoader<'a> {
+    database: &'a Database,
+    definitions: FontDefinitions,
+    loaded: Vec<fontdb::ID>,
+    file_blobs: HashMap<PathBuf, SharedBytes>,
+}
+
+impl<'a> FontLoader<'a> {
+    fn new(database: &'a Database) -> Self {
+        Self {
+            database,
+            definitions: FontDefinitions::empty(),
+            loaded: Vec::new(),
+            file_blobs: HashMap::new(),
+        }
+    }
+
+    fn add(&mut self, id: fontdb::ID, name: &str) -> bool {
+        if self.loaded.contains(&id) {
             return true;
         }
-        let Some(data) = database.with_face_data(id, |bytes, index| FontData {
-            index,
-            ..FontData::from_owned(bytes.to_vec())
-        }) else {
+        let Some(data) = load_face_data(self.database, id, &mut self.file_blobs) else {
             return false;
         };
-        loaded.push(id);
-        definitions
+        self.loaded.push(id);
+        self.definitions
             .font_data
             .insert(name.to_owned(), Arc::new(data));
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            definitions
+            self.definitions
                 .families
                 .entry(family)
                 .or_default()
                 .push(name.to_owned());
         }
         true
-    };
-    let query = |family| {
-        database.query(&Query {
-            families: &[family],
-            ..Query::default()
+    }
+
+    fn finish(self) -> Option<FontDefinitions> {
+        (!self.definitions.font_data.is_empty()).then_some(self.definitions)
+    }
+}
+
+fn load_ui_fallback(database: &Database, fallbacks: &[FallbackChain], loader: &mut FontLoader<'_>) {
+    // A configured CJK face is a text face even if a later fallback chain names it.
+    let configured = query_family(database, Family::SansSerif).and_then(|id| database.face(id));
+    let other = || {
+        database.faces().filter(|info| {
+            !info.families.iter().any(|(name, _)| {
+                fallbacks
+                    .iter()
+                    .any(|chain| chain.families.contains(&name.as_str()))
+            })
         })
     };
-    for (index, chain) in std::iter::once(ui)
-        .chain(fallbacks.iter().copied())
-        .enumerate()
-    {
-        let found = chain
-            .iter()
-            .any(|name| query(Family::Name(name)).is_some_and(|id| add(id, name)));
-        if index == 0 && !found {
-            // A configured CJK face is a text face even if a later fallback chain names it.
-            let configured = query(Family::SansSerif).and_then(|id| database.face(id));
-            let other = || {
-                database.faces().filter(|info| {
-                    !info.families.iter().any(|(name, _)| {
-                        fallbacks.iter().any(|chain| chain.contains(&name.as_str()))
-                    })
-                })
-            };
-            configured
-                .into_iter()
-                .chain(other().filter(|info| covers_ui_letters(database, info.id)))
-                .chain(other())
-                .any(|info| add(info.id, &info.post_script_name));
-        }
+    configured
+        .into_iter()
+        .chain(other().filter(|info| covers_ui_letters(database, info.id)))
+        .chain(
+            database
+                .faces()
+                .filter(|info| covers_ui_letters(database, info.id)),
+        )
+        .chain(other())
+        .any(|info| loader.add(info.id, &info.post_script_name));
+}
+
+fn definitions_from(
+    database: &Database,
+    ui: &[&str],
+    fallbacks: &[FallbackChain],
+) -> Option<FontDefinitions> {
+    let mut loader = FontLoader::new(database);
+    let ui_found = ui.iter().any(|name| {
+        query_family(database, Family::Name(name)).is_some_and(|id| loader.add(id, name))
+    });
+    if !ui_found {
+        load_ui_fallback(database, fallbacks, &mut loader);
     }
-    (!definitions.font_data.is_empty()).then_some(definitions)
+    for chain in fallbacks {
+        chain.families.iter().any(|name| {
+            query_family(database, Family::Name(name)).is_some_and(|id| {
+                chain
+                    .required_char
+                    .is_none_or(|ch| covers_chars(database, id, std::iter::once(ch)))
+                    && loader.add(id, name)
+            })
+        });
+    }
+    loader.finish()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A database holding only the first installed face, whatever its name.
-    fn single_face() -> Database {
-        let mut installed = Database::new();
-        installed.load_system_fonts();
-        let face = installed.faces().next().expect("an installed font");
-        let mut one = Database::new();
-        one.push_face_info(face.clone());
-        one
-    }
-
-    #[test]
-    fn a_font_on_no_list_is_used_rather_than_none() {
-        let unlisted = ["No Such Family"];
-        let mut database = single_face();
-        // Generic sans-serif names no family here, so any face serves.
-        let any = definitions_from(&database, &unlisted, &[]).expect("the only face");
-        assert_eq!(any.font_data.len(), 1);
-
-        let family = database.faces().next().unwrap().families[0].0.clone();
-        database.set_sans_serif_family(family);
-        let sans = definitions_from(&database, &unlisted, &[]).expect("the sans-serif face");
-        assert_eq!(sans.font_data.len(), 1);
-
-        assert!(definitions_from(&Database::new(), &unlisted, &[]).is_none());
-    }
-
-    #[test]
-    fn the_configured_sans_serif_leads_even_when_a_fallback_chain_names_it() {
-        let source = single_face().faces().next().unwrap().clone();
-        let mut database = Database::new();
-        // A CJK desktop: no listed UI family, the configured sans-serif is a CJK face and a
-        // symbol face is installed first.
-        for name in ["Symbol", "Noto Sans CJK SC"] {
-            let mut face = source.clone();
-            face.families.truncate(1);
-            face.families[0].0 = name.into();
-            face.post_script_name = name.replace(' ', "");
-            database.push_face_info(face);
-        }
-        database.set_sans_serif_family("Noto Sans CJK SC");
-        let fonts =
-            definitions_from(&database, &["Missing UI family"], &[&["Noto Sans CJK SC"]]).unwrap();
-        assert_eq!(
-            fonts.families[&FontFamily::Proportional],
-            ["NotoSansCJKSC"],
-            "the configured face should be loaded once"
-        );
-        assert_eq!(fonts.font_data.len(), 1);
-    }
-
-    #[test]
-    fn a_missing_font_file_leaves_the_next_ui_family_available() {
-        let mut database = single_face();
-        let mut unavailable = database.faces().next().unwrap().clone();
-        let readable = unavailable.families[0].0.clone();
-        let directory = tempfile::tempdir().unwrap();
-        unavailable.source = fontdb::Source::File(directory.path().join("removed.ttf"));
-        unavailable.families.truncate(1);
-        unavailable.families[0].0 = "Removed font".into();
-        database.push_face_info(unavailable);
-        let fonts = definitions_from(&database, &["Removed font", &readable], &[]).unwrap();
-        assert_eq!(fonts.families[&FontFamily::Proportional], [readable]);
-    }
-
-    #[test]
-    fn an_unlisted_text_face_precedes_a_listed_symbol_face() {
-        let source = single_face().faces().next().unwrap().clone();
-        let mut database = Database::new();
-        for name in ["Symbols", "Unlisted UI"] {
-            let mut face = source.clone();
-            face.families.truncate(1);
-            face.families[0].0 = name.into();
-            face.post_script_name = name.into();
-            database.push_face_info(face);
-        }
-        let fonts = definitions_from(&database, &["Missing UI family"], &[&["Symbols"]]).unwrap();
-        assert_eq!(
-            fonts.families[&FontFamily::Proportional],
-            ["Unlisted UI", "Symbols"]
-        );
-    }
-
-    #[test]
-    fn an_unlisted_text_face_precedes_an_unlisted_symbol_face() {
-        let source = single_face().faces().next().unwrap().clone();
-        let mut database = Database::new();
-        for (name, first, last) in [("Stars", '★', '★'), ("Letters", 'a', 'z')] {
-            // An OpenType directory with a single cmap table. Its format 12 subtable maps
-            // the given Unicode range to consecutive glyphs starting at glyph 1.
-            let header = [0x0001_0000, 0x0001_0010, 0];
-            let table = [u32::from_be_bytes(*b"cmap"), 0, 28, 40];
-            let cmap = [1, 0x0003_000a, 12, 0x000c_0000, 28, 0, 1];
-            let group = [u32::from(first), u32::from(last), 1];
-            let mut face = source.clone();
-            face.families.truncate(1);
-            face.families[0].0 = name.into();
-            face.post_script_name = name.into();
-            face.index = 0;
-            face.source = fontdb::Source::Binary(Arc::new(
-                header
-                    .into_iter()
-                    .chain(table)
-                    .chain(cmap)
-                    .chain(group)
-                    .flat_map(u32::to_be_bytes)
-                    .collect::<Vec<_>>(),
-            ));
-            database.push_face_info(face);
-            let fonts = ui_font_definitions(&database).unwrap();
-            assert_eq!(fonts.families[&FontFamily::Proportional], [name]);
-        }
-    }
-}
+#[path = "fonts_tests.rs"]
+mod tests;

@@ -112,6 +112,9 @@ mod tests {
             (event.repository.as_str(), event.git_ref.as_str()),
             ("", "")
         );
+        let event =
+            SyncEvent::from_payload("d1", "push", payload(r#"{"repository": {}}"#)).unwrap();
+        assert_eq!(event.repository, "");
     }
 
     #[test]

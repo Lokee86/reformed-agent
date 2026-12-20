@@ -250,6 +250,19 @@ mod tests {
         assert_eq!(resolved, root_node);
     }
 
+    #[cfg(not(unix))]
+    #[test]
+    fn posix_lookup_accepts_plain_file_without_unix_mode_bits() {
+        let tmp = tempdir().expect("tempdir");
+        let bin_node = tmp.path().join("node").join("bin").join("node");
+        touch(&bin_node, false);
+
+        assert_eq!(
+            find_hermes_node_executable_for_platform("node", tmp.path(), NodePlatform::Posix),
+            Some(bin_node)
+        );
+    }
+
     #[test]
     fn explicit_node_lookup_preserves_spaces_and_requires_a_file() {
         let tmp = tempdir().expect("tempdir");

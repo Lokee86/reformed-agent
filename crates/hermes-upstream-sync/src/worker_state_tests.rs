@@ -17,7 +17,9 @@ use hermes_py::{dumps, loads, str_of, Py};
 use crate::command::WorkerError;
 use crate::global_drift::{maybe_check_global_parity_drift, GlobalCheck};
 use crate::upkeep::{maybe_create_upkeep_commit_issues, UpkeepCheck};
-use crate::worker_git_tests::{blob, case, event, exception, int, repository, strs, work, Work};
+use crate::worker_git_tests::{
+    blob, case, event, exception, int, repository, strs, work, write_script, Work,
+};
 
 const NOW: &str = "2026-12-04T00:00:00+00:00";
 const UPKEEP: &str = "maybe_create_upkeep_commit_issues";
@@ -229,12 +231,10 @@ fn a_parity_tool_past_its_timeout_ends_the_check_with_an_error() {
         &case(r#"{"gh": {"stdout": "u\n", "code": 0}}"#),
     );
     let slow = work.bin().join("slow-cargo");
-    fs::write(
+    write_script(
         &slow,
         "#!/bin/sh\necho x >> \"${0%/*}/ran\"\nexec sleep 30\n",
-    )
-    .unwrap();
-    fs::set_permissions(&slow, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     work.tools.cargo = slow;
     work.tools.cargo_timeout = Duration::from_millis(300);
     let started = Instant::now();
@@ -328,22 +328,18 @@ fn a_failure_part_way_through_the_upkeep_check_keeps_the_commits_it_handled() {
     );
     // The second commit's fields come back as bytes that are not UTF-8.
     let flaky = work.bin().join("flaky-git");
-    fs::write(
+    write_script(
         &flaky,
         "#!/bin/sh\nd=${0%/*}\nif [ \"$1 $2\" = 'show -s' ]; then\n  \
          n=$(($(cat \"$d/shown\" 2>/dev/null || echo 0) + 1)); echo $n > \"$d/shown\"\n  \
          [ $n = 2 ] && { printf '\\377\\n'; exit 0; }\nfi\nexec \"$d/git\" \"$@\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&flaky, fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let git = std::mem::replace(&mut work.tools.git, flaky);
     let case = settings(UPKEEP, "");
     let shown = work.bin().join("shown");
     fs::write(&shown, "1").unwrap();
-    assert!(matches!(
-        call(&work, root.path(), &case),
-        Err(WorkerError::NotUtf8 { .. })
-    ));
+    let error = call(&work, root.path(), &case).unwrap_err();
+    assert!(matches!(error, WorkerError::NotUtf8 { .. }), "{error}");
     assert!(!work.reports().join("state.json").exists());
 
     fs::write(&shown, "0").unwrap();

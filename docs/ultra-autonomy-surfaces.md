@@ -1,8 +1,9 @@
 # Ultra Autonomy Surfaces
 
-Reformed Agent closes the Mercury-style autonomy gaps as Rust-native runtime surfaces.
-The implementation is intentionally additive: existing agent loop, gateway, dashboard,
-ContextLattice, approval, and tool registry paths remain authoritative.
+Use `ultra_autonomy` to detect repeated work and track task dependencies.
+`outcome_rehearsal` scores the evidence you supply. Check the actual results
+before review. The agent loop, gateway, dashboard, ContextLattice, approval
+checks and tool registry retain their existing roles.
 
 ## Runtime Surfaces
 

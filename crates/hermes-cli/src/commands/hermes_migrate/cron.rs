@@ -397,3 +397,71 @@ fn script(fields: &Map<String, Value>, scripts: &Path) -> Result<Option<String>,
         format!("./{name}")
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn jobs_map_keeps_non_object_entries_unchanged() {
+        let list = jobs(br#"{"jobs":{"k":"raw"}}"#).unwrap();
+        assert_eq!(list, vec![json!("raw")]);
+    }
+
+    #[test]
+    fn origin_delivery_rejects_threads_and_invalid_chat_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = jiff::Timestamp::now();
+        let threaded = json!({
+            "id": "job1",
+            "prompt": "hi",
+            "schedule": { "kind": "cron", "expr": "0 * * * *" },
+            "deliver": "origin",
+            "origin": { "platform": "telegram", "chat_id": "1", "thread_id": "t1" }
+        });
+        assert_eq!(
+            convert(&threaded, now, dir.path()).unwrap_err(),
+            "it delivers to a thread"
+        );
+
+        let bad_chat = json!({
+            "id": "job2",
+            "prompt": "hi",
+            "schedule": { "kind": "cron", "expr": "0 * * * *" },
+            "deliver": "origin",
+            "origin": { "platform": "telegram", "chat_id": true }
+        });
+        assert_eq!(
+            convert(&bad_chat, now, dir.path()).unwrap_err(),
+            "it delivers to its origin, which Hermes did not record"
+        );
+    }
+
+    #[test]
+    fn nested_script_paths_validate_intermediate_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("run.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.path().join("file"), "not-a-dir").unwrap();
+        let now = jiff::Timestamp::now();
+
+        let ok_job = json!({
+            "id": "job3",
+            "prompt": "hi",
+            "schedule": { "kind": "cron", "expr": "0 * * * *" },
+            "script": "sub/run.sh"
+        });
+        let (converted, _) = convert(&ok_job, now, dir.path()).unwrap();
+        assert_eq!(converted.script.as_deref(), Some("sub/run.sh"));
+
+        let bad_job = json!({
+            "id": "job4",
+            "prompt": "hi",
+            "schedule": { "kind": "cron", "expr": "0 * * * *" },
+            "script": "file/run.sh"
+        });
+        assert!(convert(&bad_job, now, dir.path()).is_err());
+    }
+}

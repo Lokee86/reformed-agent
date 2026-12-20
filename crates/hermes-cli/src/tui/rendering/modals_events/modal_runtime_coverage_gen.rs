@@ -233,4 +233,59 @@ fn file_like_hints_extraction() {
 
     assert!(extract_file_like_hints("nothing here at all", 5).is_empty());
     assert!(extract_file_like_hints("src/a.rs", 0).is_empty());
+    assert!(!expected_hints("openai", &[]).is_empty());
+}
+
+#[test]
+fn role_visuals_system_and_provider_modal_detail_cover_all_arms() {
+    let theme = crate::theme::Theme::default();
+    let colors = theme.colors.to_ratatui_colors();
+    let styles = theme.resolved_styles();
+    let (glyph, label, _, _) = role_visuals(hermes_core::MessageRole::System, &styles, &colors);
+    assert_eq!((glyph, label), ("◇", "SYSTEM"));
+
+    let empty_models: Vec<String> = Vec::new();
+    let some_models = vec!["m1".to_string()];
+    assert!(
+        format_provider_modal_detail("Desc", Some((0, &empty_models)), "auth:missing")
+            .contains("0 models • auth:missing")
+    );
+    assert!(
+        format_provider_modal_detail("Desc", Some((1, &some_models)), "auth:env")
+            .contains("m1 • auth:env")
+    );
+    assert!(
+        format_provider_modal_detail("Desc", None, "auth:missing").contains("catalog unavailable")
+    );
+}
+
+#[tokio::test]
+async fn token_store_errors_return_empty_and_false_disconnect() {
+    const CHILD: &str = "HERMES_TEST_MODAL_RUNTIME_TOKEN_ERR";
+    if std::env::var_os(CHILD).is_some() {
+        assert!(load_token_store_providers().await.is_empty());
+        assert_eq!(
+            disconnect_provider_credentials("openai").await,
+            (false, false)
+        );
+        return;
+    }
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join(".hermes");
+    std::fs::create_dir_all(home.join("auth").join("tokens.json")).unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::token_store_errors_return_empty_and_false_disconnect");
+    let out = std::process::Command::new(std::env::current_exe().unwrap()) // nosemgrep: rust.lang.security.current-exe.current-exe
+        .args(["--exact", &test])
+        .env(CHILD, "1")
+        .env("HERMES_HOME", &home)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed; 0 failed"),
+        "isolated test {test} failed ({}):\n{stdout}\n{stderr}",
+        out.status
+    );
 }

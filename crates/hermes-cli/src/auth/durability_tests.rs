@@ -520,6 +520,7 @@ fn a_store_update_refuses_a_link_whose_target_folder_is_missing() {
 
 struct NotifyThenRespond {
     arrived: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    release: Option<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
     response: ResponseTemplate,
 }
 
@@ -528,6 +529,14 @@ impl wiremock::Respond for NotifyThenRespond {
         if let Some(tx) = self.arrived.lock().unwrap().take() {
             let _ = tx.send(());
         }
+        // Blocks only the stub server's own thread. A send or a dropped sender releases it; the
+        // timeout only stops a hang.
+        if let Some(release) = &self.release {
+            let _ = release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30));
+        }
         self.response.clone()
     }
 }
@@ -535,10 +544,30 @@ impl wiremock::Respond for NotifyThenRespond {
 async fn delayed_nous_refresh_server(
     delay: Duration,
 ) -> (MockServer, tokio::sync::oneshot::Receiver<()>) {
+    nous_refresh_server(delay, None).await
+}
+
+/// The Portal answers the refresh only once the returned sender sends or drops.
+async fn held_nous_refresh_server() -> (
+    MockServer,
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (release, held) = std::sync::mpsc::channel();
+    let (server, arrived) =
+        nous_refresh_server(Duration::ZERO, Some(std::sync::Mutex::new(held))).await;
+    (server, arrived, release)
+}
+
+async fn nous_refresh_server(
+    delay: Duration,
+    release: Option<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
+) -> (MockServer, tokio::sync::oneshot::Receiver<()>) {
     let server = MockServer::start().await;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let responder = NotifyThenRespond {
         arrived: std::sync::Mutex::new(Some(tx)),
+        release,
         response: ResponseTemplate::new(200)
             .set_body_json(json!({
                 "access_token": super::tests::nous_test_jwt(
@@ -563,22 +592,25 @@ async fn unrelated_provider_save_does_not_wait_for_a_nous_http_refresh() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("auth.json");
     let _auth = AuthFile::at(&path).await;
-    let (server, arrived) = delayed_nous_refresh_server(Duration::from_millis(600)).await;
+    let (server, arrived, release) = held_nous_refresh_server().await;
     save_nous_auth_state(&nous_state(server.uri())).unwrap();
 
     let refresh = tokio::spawn(resolve_nous_runtime_credentials(false, true, 0, 0));
-    arrived.await.unwrap();
-    let started = Instant::now();
-    tokio::task::spawn_blocking(|| {
+    tokio::time::timeout(Duration::from_secs(10), arrived)
+        .await
+        .expect("Nous refresh did not reach the Portal stub")
+        .expect("Portal stub dropped the arrival signal");
+    // The Portal holds its answer until `release`, so a save that waits on the refresh never
+    // finishes; the timeout only turns that deadlock into a failure.
+    let save = tokio::task::spawn_blocking(|| {
         save_provider_auth_state("openai-codex", json!({"token": "codex-kept"})).unwrap();
-    })
-    .await
-    .unwrap();
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_millis(300),
-        "unrelated save blocked on Nous HTTP refresh ({elapsed:?})"
-    );
+    });
+    tokio::time::timeout(Duration::from_secs(10), save)
+        .await
+        .expect("unrelated save blocked on Nous HTTP refresh")
+        .unwrap();
+    assert!(!refresh.is_finished(), "the Nous refresh was not held");
+    release.send(()).unwrap();
 
     refresh.await.unwrap().unwrap();
     let providers = load_auth_store(&path).unwrap().providers;

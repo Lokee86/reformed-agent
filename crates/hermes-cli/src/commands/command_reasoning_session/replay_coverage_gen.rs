@@ -29,7 +29,6 @@ fn replay_enabled_runtime_reads_env_values() {
     }
 
     let key = "HERMES_REPLAY_ENABLED";
-    let old = std::env::var_os(key);
 
     std::env::set_var(key, "Yes");
     assert!(replay_enabled_runtime());
@@ -43,11 +42,6 @@ fn replay_enabled_runtime_reads_env_values() {
     assert!(!replay_enabled_runtime());
     std::env::remove_var(key);
     assert!(!replay_enabled_runtime());
-
-    match old {
-        Some(v) => std::env::set_var(key, v),
-        None => std::env::remove_var(key),
-    }
 }
 
 #[test]
@@ -278,6 +272,30 @@ fn export_writes_json_and_reports_errors() {
     let as_dir = dir.path().join("as_dir");
     std::fs::create_dir_all(&as_dir).expect("mkdir");
     assert!(export_replay_trace_json(&path, 3, &as_dir).is_err());
+    assert!(export_replay_trace_json(&path, 3, Path::new("")).is_err());
+}
+
+#[tokio::test]
+async fn raw_status_reports_idle_once_pending() {
+    use clap::Parser;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = dir.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let cli = crate::cli::Cli::try_parse_from([
+        "hermes",
+        "-C",
+        &cfg.display().to_string(),
+        "--ignore-user-config",
+        "--ignore-rules",
+    ])
+    .unwrap();
+    let mut app = App::new(cli).await.unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_stream_handle(Some(tx.into()));
+    assert!(matches!(
+        handle_raw_command(&mut app, &["status"]),
+        Ok(CommandResult::Handled)
+    ));
 }
 
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,
@@ -288,17 +306,19 @@ fn run_isolated(test: &str) -> bool {
         return false;
     }
     let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
+    let name = path
+        .split_once("::")
+        .map_or(path.as_str(), |(_, rest)| rest);
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}",
     );
     true
 }

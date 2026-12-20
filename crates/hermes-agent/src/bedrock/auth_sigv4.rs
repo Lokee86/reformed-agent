@@ -264,8 +264,8 @@ fn sign_sigv4_headers(
         short_date.as_bytes(),
         normalized_region_or_default(request.region).as_bytes(),
         request.service.as_bytes(),
-    )?;
-    let signature = hmac_sha256_hex(&signing_key, string_to_sign.as_bytes())?;
+    );
+    let signature = hmac_sha256_hex(&signing_key, string_to_sign.as_bytes());
     headers.insert(
         "authorization".to_string(),
         format!(
@@ -276,28 +276,22 @@ fn sign_sigv4_headers(
     Ok(headers)
 }
 
-fn sigv4_signing_key(
-    secret: &[u8],
-    date: &[u8],
-    region: &[u8],
-    service: &[u8],
-) -> Result<Vec<u8>, AgentError> {
+fn sigv4_signing_key(secret: &[u8], date: &[u8], region: &[u8], service: &[u8]) -> Vec<u8> {
     let k_secret = [b"AWS4".as_slice(), secret].concat();
-    let k_date = hmac_sha256(&k_secret, date)?;
-    let k_region = hmac_sha256(&k_date, region)?;
-    let k_service = hmac_sha256(&k_region, service)?;
+    let k_date = hmac_sha256(&k_secret, date);
+    let k_region = hmac_sha256(&k_date, region);
+    let k_service = hmac_sha256(&k_region, service);
     hmac_sha256(&k_service, b"aws4_request")
 }
 
-fn hmac_sha256(key: &[u8], value: &[u8]) -> Result<Vec<u8>, AgentError> {
-    let mut mac = HmacSha256::new_from_slice(key)
-        .map_err(|err| AgentError::Config(format!("SigV4 HMAC init failed: {err}")))?;
+fn hmac_sha256(key: &[u8], value: &[u8]) -> Vec<u8> {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts keys of any length");
     mac.update(value);
-    Ok(mac.finalize().into_bytes().to_vec())
+    mac.finalize().into_bytes().to_vec()
 }
 
-fn hmac_sha256_hex(key: &[u8], value: &[u8]) -> Result<String, AgentError> {
-    Ok(hex::encode(hmac_sha256(key, value)?))
+fn hmac_sha256_hex(key: &[u8], value: &[u8]) -> String {
+    hex::encode(hmac_sha256(key, value))
 }
 
 fn canonical_uri(url: &reqwest::Url) -> String {

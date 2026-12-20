@@ -468,6 +468,7 @@ impl CopilotProvider {
     pub fn with_transport_policy(self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
         Ok(Self {
             inner: self.inner.with_transport_policy(policy)?,
+            responses: self.responses.with_transport_policy(policy)?,
             ..self
         })
     }
@@ -538,9 +539,7 @@ impl CopilotProvider {
             EffortSupport::Unknown => return Some(Cow::Borrowed(body)),
             EffortSupport::Unsupported => None,
             EffortSupport::Supported(levels) => {
-                let Some(value) = reconcile_effort(effort, &levels) else {
-                    return Some(Cow::Borrowed(body));
-                };
+                let value = reconcile_effort(effort, &levels).expect("supported levels non-empty");
                 if body.get("reasoning_effort").and_then(Value::as_str) == Some(value.as_str()) {
                     return Some(Cow::Borrowed(body));
                 }
@@ -959,6 +958,43 @@ mod tests {
                 .configured_request_timeout(),
             timeout
         );
+    }
+
+    #[tokio::test]
+    async fn providers_extra_misc_and_copilot_paths() {
+        let with_both = serde_json::json!({
+            "reasoning": {"effort": "high"},
+            "reasoning_effort": "low"
+        });
+        let cleaned = openrouter_compatible_extra_body(Some(&with_both)).unwrap();
+        assert!(cleaned.get("reasoning_effort").is_none());
+        assert_eq!(cleaned["reasoning"]["effort"], "high");
+
+        assert_eq!(
+            responses_extra_body(Some(&Value::Bool(true)), &[]),
+            Some(Value::Bool(true))
+        );
+        assert!(responses_extra_body(None, &[]).is_none());
+
+        let copilot = CopilotProvider::new("https://api.githubcopilot.com", "token")
+            .with_model("gpt-4o")
+            .with_model_catalog()
+            .with_base_url("https://api.individual.githubcopilot.com");
+        assert!(copilot.catalog.is_some());
+
+        let non_str_model = serde_json::json!({
+            "model": 42,
+            "reasoning_effort": "high"
+        });
+        let reconciled = copilot
+            .reconcile_reasoning(None, Some(&non_str_model))
+            .await
+            .unwrap();
+        assert_eq!(reconciled.as_ref(), &non_str_model);
+
+        let no_catalog =
+            CopilotProvider::new("https://copilot.example.com/v1", "token").with_model("gpt-4o");
+        let _stream = no_catalog.chat_completion_stream(&[], &[], None, None, None, None);
     }
 }
 

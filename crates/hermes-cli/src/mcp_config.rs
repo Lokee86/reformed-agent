@@ -291,7 +291,7 @@ pub fn load_mcp_config_if_exists(path: &Path) -> Result<Option<McpConfig>, Agent
 
 #[cfg(test)]
 mod tests {
-    use super::{load_mcp_config, parse_mcp_config_json, redact, McpTransportKind};
+    use super::{load_mcp_config, parse_mcp_config_json, redact, McpServerEntry, McpTransportKind};
 
     #[test]
     fn parses_object_config_and_warns_when_url_and_command_conflict() {
@@ -544,5 +544,16 @@ mod tests {
                 "--password=***"
             ]
         );
+    }
+
+    #[test]
+    fn unconfigured_entry_defaults_enabled_and_blank_name_is_rejected() {
+        let entry: McpServerEntry =
+            serde_json::from_str(r#"{"name":"empty"}"#).expect("deserialize default entry");
+        assert!(entry.enabled);
+        assert_eq!(entry.transport_display(), "(unconfigured)");
+        let err = parse_mcp_config_json(r#"{"   ": {"command": "echo"}}"#)
+            .expect_err("blank server name must fail");
+        assert_eq!(err, "MCP server name must not be empty");
     }
 }

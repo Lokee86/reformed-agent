@@ -73,11 +73,11 @@ fn in_isolated_process(test_name: &str, exercise: impl FnOnce(&Path)) {
         .unwrap();
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains(COMPLETED),
-        "child status: {}\nstdout:\n{stdout}\nstderr:\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+        "child status: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
     );
 }
 
@@ -88,6 +88,7 @@ impl std::io::Write for EventWriter {
         self.0
             .send(String::from_utf8_lossy(data).into_owned())
             .map_err(std::io::Error::other)?;
+        let _ = self.flush();
         Ok(data.len())
     }
 
@@ -109,14 +110,14 @@ fn debug_events() -> (impl tracing::Subscriber + Send + Sync, Receiver<String>) 
 
 fn event_containing(events: &Receiver<String>, expected: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    let mut found = None;
+    while found.is_none() {
         let event = events
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|error| panic!("expected a trace containing {expected:?}: {error}"));
-        if event.contains(expected) {
-            return event;
-        }
+        found = event.contains(expected).then_some(event);
     }
+    found.unwrap()
 }
 
 #[test]
@@ -689,4 +690,88 @@ fn malformed_configuration_lists_and_minimum_version_are_rejected() {
     );
     assert!(hindsight_version_meets_minimum(Some("v0.5.1"), "0.5.0"));
     assert!(!hindsight_version_meets_minimum(Some("v0.5.1"), "0.bad.0"));
+}
+
+#[test]
+fn hindsight_covers_config_invalid_budget_prefetch_success_empty_flush_and_retain_logs() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg_dir = dir.path().join("hindsight");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("config.json"),
+        r#"{"banks":{"hermes":{"budget":"bogus"}}}"#,
+    )
+    .unwrap();
+    let _ = HindsightConfig::load(dir.path().to_str().unwrap());
+    std::fs::write(cfg_dir.join("config.json"), "not-json").unwrap();
+    let _ = HindsightConfig::load(dir.path().to_str().unwrap());
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = std::thread::spawn(move || {
+        for (status, body) in [
+            ("200 OK", r#"{"text":"reflected answer"}"#),
+            ("200 OK", r#"{"results":[{"text":"recalled fact"}]}"#),
+            ("200 OK", r#"{"version":"0.5.1"}"#),
+            ("200 OK", r#"{"ok":true}"#),
+            ("500 Error", "fail"),
+        ] {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+
+    let mut cfg = HindsightConfig::load(dir.path().to_str().unwrap());
+    cfg.api_url = format!("http://{addr}");
+    cfg.api_key = "k".into();
+    cfg.auto_recall = true;
+    cfg.prefetch_method = "reflect".into();
+
+    let p = HindsightPlugin::new();
+    *p.config.lock().unwrap() = Some(cfg.clone());
+    p.queue_prefetch("what do I prefer", "s1");
+    for _ in 0..50 {
+        if !p.prefetch_result.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(p.prefetch_result.lock().unwrap().contains("reflected"));
+
+    *p.prefetch_result.lock().unwrap() = String::new();
+    cfg.prefetch_method = "recall".into();
+    *p.config.lock().unwrap() = Some(cfg.clone());
+    p.queue_prefetch("what do I prefer", "s1");
+    for _ in 0..50 {
+        if !p.prefetch_result.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(p.prefetch_result.lock().unwrap().contains("recalled fact"));
+
+    // Empty pending turns flush (line 587).
+    p.on_session_end(&[]);
+
+    // Retain batch 200 and 500 with debug subscriber active.
+    let (sub, rx) = debug_events();
+    let turns = vec![r#"{"user":"hello","assistant":"world"}"#.to_string()];
+    tracing::subscriber::with_default(sub, || {
+        tracing::callsite::rebuild_interest_cache();
+        retain_hindsight_turns(&cfg, "s1", "doc-1", &turns, "test");
+        retain_hindsight_turns(&cfg, "s1", "doc-2", &turns, "test");
+    });
+    let _ = event_containing(&rx, "retain_batch ok");
+    let _ = event_containing(&rx, "retain_batch HTTP 500");
+    srv.join().unwrap();
 }

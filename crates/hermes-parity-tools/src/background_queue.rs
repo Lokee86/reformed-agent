@@ -314,4 +314,58 @@ mod tests {
 
         let _ = fs::remove_dir_all(&home);
     }
+
+    #[test]
+    fn missing_jobs_dir_and_edge_payloads_are_handled() {
+        let dir = tempfile::tempdir().unwrap();
+        let report_path = dir.path().join("missing-report.json");
+        let code = run(AuditBackgroundQueueArgs {
+            home: dir.path().to_string_lossy().into_owned(),
+            stale_running_seconds: 60,
+            repair: false,
+            report: report_path.to_string_lossy().into_owned(),
+            json: true,
+        })
+        .unwrap();
+        assert_eq!(code, 0);
+        let report = py::loads(&fs::read_to_string(&report_path).unwrap()).unwrap();
+        assert_eq!(
+            report.get("note"),
+            Some(&Py::from("jobs directory not found"))
+        );
+
+        let jobs = dir.path().join("background_jobs");
+        fs::create_dir_all(&jobs).unwrap();
+        fs::write(jobs.join("arr.json"), "[]").unwrap();
+        let fresh_running = Py::dict([
+            ("status", Py::from("running")),
+            ("task", Py::from("fresh")),
+            ("started_at", Py::from(py::utc_isoformat())),
+        ]);
+        let blank_started = Py::dict([
+            ("status", Py::from("running")),
+            ("task", Py::from("blank")),
+            ("started_at", Py::from("   ")),
+        ]);
+        fs::write(
+            jobs.join("fresh.json"),
+            py::dumps(&fresh_running, None, false),
+        )
+        .unwrap();
+        fs::write(
+            jobs.join("blank.json"),
+            py::dumps(&blank_started, None, false),
+        )
+        .unwrap();
+        let report2 = dir.path().join("edge-report.json");
+        let code2 = run(AuditBackgroundQueueArgs {
+            home: dir.path().to_string_lossy().into_owned(),
+            stale_running_seconds: 3600,
+            repair: false,
+            report: report2.to_string_lossy().into_owned(),
+            json: true,
+        })
+        .unwrap();
+        assert_eq!(code2, 1);
+    }
 }

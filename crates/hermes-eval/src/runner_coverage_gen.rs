@@ -18,6 +18,112 @@ fn fixture_task(id: &str, category: Option<&str>) -> TaskSpec {
     }
 }
 
+struct Measured(std::sync::atomic::AtomicUsize);
+
+#[async_trait]
+impl TaskRollout for Measured {
+    async fn execute(&self, task: &TaskSpec) -> EvalResult<Value> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match task.task_id.as_str() {
+            "wait" => return std::future::pending().await,
+            "rollout-error" => return Err(EvalError::TaskExecution("stop".into())),
+            "combined" => tokio::time::sleep(Duration::from_secs(3)).await,
+            "zero" => {
+                return Ok(
+                    json!({"task_id":"zero","total_turns":0,"usage":{"prompt_tokens":0,"completion_tokens":0,"estimated_cost":0.0}}),
+                )
+            }
+            _ => {}
+        }
+        Ok(json!({"task_id":task.task_id,"total_turns":4,
+            "usage":{"prompt_tokens":123,"completion_tokens":45,"estimated_cost":0.25}}))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_deadline_and_measured_usage_even_after_errors() {
+    let record = Runner::new(RunnerConfig::default())
+        .run(
+            Arc::new(FixtureAdapter {
+                ids: &[
+                    "ok",
+                    "verification-error",
+                    "post-process-error",
+                    "slow-verify",
+                    "slow-post",
+                    "combined",
+                    "zero",
+                    "rollout-error",
+                ],
+            }),
+            Arc::new(Measured(0.into())),
+        )
+        .await
+        .unwrap();
+    for task in &record.tasks[..6] {
+        assert_eq!(
+            (
+                task.agent_turns,
+                task.tokens_input,
+                task.tokens_output,
+                task.cost_usd
+            ),
+            (4, 123, 45, 0.25)
+        );
+        assert!(task.turns_reported && task.tokens_reported && task.cost_reported);
+    }
+    let zero = &record.tasks[6];
+    assert!(zero.turns_reported && zero.tokens_reported && zero.cost_reported);
+    assert!(!record.tasks[7].tokens_reported && !record.tasks[7].cost_reported);
+    let totals = record.metrics;
+    assert_eq!(
+        (
+            totals.total_tokens_input,
+            totals.total_tokens_output,
+            totals.total_cost_usd
+        ),
+        (738, 270, 1.5)
+    );
+    assert_eq!((totals.tasks_with_tokens, totals.tasks_with_cost), (7, 7));
+    for (i, phase) in [
+        (3, "verification"),
+        (4, "post-processing"),
+        (5, "verification"),
+    ] {
+        assert_eq!(record.tasks[i].status, TaskStatus::Timeout);
+        assert_eq!(
+            record.tasks[i].outcome.detail,
+            Some(format!("{phase} timed out"))
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn strict_runner_stops_admission_and_drops_pending_siblings() {
+    for (concurrency, ids) in [
+        (1, &["rollout-error", "never", "never"][..]),
+        (2, &["wait", "failed", "never"][..]),
+    ] {
+        let rollout = Arc::new(Measured(0.into()));
+        let runner = Runner::new(RunnerConfig {
+            concurrency,
+            continue_on_error: false,
+            ..Default::default()
+        });
+        let started = Instant::now();
+        let err = runner
+            .run(Arc::new(FixtureAdapter { ids }), rollout.clone())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(ids[concurrency as usize - 1]));
+        assert_eq!(
+            rollout.0.load(std::sync::atomic::Ordering::SeqCst),
+            concurrency as usize
+        );
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+}
+
 struct FixtureRollout;
 
 #[async_trait]
@@ -40,7 +146,15 @@ impl Verifier for FixtureVerifier {
             task.task_id.as_str(),
             "timeout" | "rollout-error"
         ));
-        assert_eq!(state, &json!({ "task_id": task.task_id }));
+        assert_eq!(state["task_id"], task.task_id);
+        if matches!(task.task_id.as_str(), "slow-verify" | "combined") {
+            tokio::time::sleep(Duration::from_secs(if task.task_id == "combined" {
+                3
+            } else {
+                6
+            }))
+            .await;
+        }
         if task.task_id == "verification-error" {
             Err(EvalError::TaskExecution(
                 "fixture verification error".into(),
@@ -86,6 +200,10 @@ impl BenchmarkAdapter for FixtureAdapter {
                 "fixture post-process error".into(),
             )),
             "failed" => Ok(VerificationOutcome::fail("fixture rejected the result")),
+            "slow-post" => {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                Ok(outcome)
+            }
             _ => Ok(outcome),
         }
     }
@@ -168,7 +286,7 @@ async fn run_errors_on_empty_filtered_dataset() {
 }
 
 #[tokio::test]
-async fn strict_run_reports_the_first_bad_task_in_dataset_order() {
+async fn strict_run_aborts_and_normal_runs_keep_dataset_order() {
     let adapter = Arc::new(FixtureAdapter {
         ids: &["passed", "failed", "rollout-error"],
     });
@@ -178,6 +296,15 @@ async fn strict_run_reports_the_first_bad_task_in_dataset_order() {
         continue_on_error: false,
         ..RunnerConfig::default()
     });
+
+    let passing = runner
+        .run(
+            Arc::new(FixtureAdapter { ids: &["passed"] }),
+            Arc::clone(&rollout),
+        )
+        .await
+        .unwrap();
+    assert_eq!(passing.metrics.passed, 1);
 
     let error = runner
         .run(Arc::clone(&adapter), Arc::clone(&rollout))
@@ -199,7 +326,8 @@ async fn strict_run_reports_the_first_bad_task_in_dataset_order() {
     assert!(matches!(record.tasks[0].status, TaskStatus::Passed));
     assert!(matches!(record.tasks[1].status, TaskStatus::Failed));
     assert!(!record.tasks[1].outcome.passed);
-    assert_eq!(record.tasks[1].agent_turns, 1);
+    assert_eq!(record.tasks[1].agent_turns, 0);
+    assert!(!record.tasks[1].turns_reported);
     assert!(record.tasks[1].error.is_none());
     assert!(matches!(record.tasks[2].status, TaskStatus::Error));
     assert_eq!(record.metrics.passed, 1);
@@ -249,6 +377,9 @@ fn aggregation_counts_all_statuses_and_accumulates_usage() {
         },
         status,
         agent_turns: 0,
+        turns_reported: false,
+        tokens_reported: true,
+        cost_reported: true,
         duration: Duration::from_millis(n),
         tokens_input: n * 2,
         tokens_output: n * 3,
@@ -257,7 +388,7 @@ fn aggregation_counts_all_statuses_and_accumulates_usage() {
     })
     .collect();
 
-    let metrics = aggregate_metrics(&tasks);
+    let metrics = aggregate_metrics(&tasks).unwrap();
     assert_eq!(metrics.total, 5);
     assert_eq!(metrics.passed, 1);
     assert_eq!(metrics.failed, 1);
@@ -269,11 +400,32 @@ fn aggregation_counts_all_statuses_and_accumulates_usage() {
     assert_eq!(metrics.total_tokens_input, 30);
     assert_eq!(metrics.total_tokens_output, 45);
     assert!((metrics.total_cost_usd - 3.75).abs() < f64::EPSILON);
+
+    let mut pair = tasks[..2].to_vec();
+    for field in ["input tokens", "output tokens", "cost", "duration"] {
+        pair.clone_from_slice(&tasks[..2]);
+        match field {
+            "input tokens" => {
+                pair[0].tokens_input = u64::MAX;
+                pair[1].tokens_input = 1;
+            }
+            "output tokens" => {
+                pair[0].tokens_output = u64::MAX;
+                pair[1].tokens_output = 1;
+            }
+            "cost" => pair.iter_mut().for_each(|t| t.cost_usd = f64::MAX),
+            _ => pair[0].duration = Duration::MAX,
+        }
+        let error = aggregate_metrics(&pair).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains(&format!("aggregate {field} overflow")));
+    }
 }
 
 #[test]
 fn empty_aggregation_has_zero_pass_rate_and_usage() {
-    let metrics = aggregate_metrics(&[]);
+    let metrics = aggregate_metrics(&[]).unwrap();
     assert_eq!(metrics.total, 0);
     assert!(metrics.pass_at_1.abs() < f64::EPSILON);
     assert_eq!(metrics.total_duration, Duration::ZERO);

@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import Layout from "@theme/Layout";
+import useBaseUrl from "@docusaurus/useBaseUrl";
 import skills from "../../data/skills.json";
 import meta from "../../data/skills-meta.json";
 import styles from "./styles.module.css";
@@ -162,6 +163,7 @@ function SkillCard({
 }) {
   const src = SOURCE_CONFIG[skill.source] || SOURCE_CONFIG["optional"];
   const icon = CATEGORY_ICONS[skill.category] || "\u{1F4E6}";
+  const skillDocsBase = useBaseUrl("/user-guide/skills/");
 
   return (
     <div
@@ -281,12 +283,12 @@ function SkillCard({
               </div>
             )}
             <div className={styles.installHint}>
-              <code>{skill.installCmd || `hermes skills install ${skill.name}`}</code>
+              <code>{skill.installCmd || `reformed skills install ${skill.name}`}</code>
             </div>
             {skill.docsPath && (
               <a
                 className={styles.docsLink}
-                href={`/docs/user-guide/skills/${skill.docsPath}`}
+                href={`${skillDocsBase}${skill.docsPath}`}
                 onClick={(e) => e.stopPropagation()}
               >
                 View full documentation →
@@ -416,13 +418,13 @@ export default function SkillsDashboard() {
   return (
     <Layout
       title="Skills Hub"
-      description="Browse all skills and plugins available for Hermes Agent"
+      description="Browse all skills and plugins available for Reformed Agent"
     >
       <div className={styles.page}>
         <header className={styles.hero}>
           <div className={styles.heroGlow} />
           <div className={styles.heroContent}>
-            <p className={styles.heroEyebrow}>Hermes Agent</p>
+            <p className={styles.heroEyebrow}>Reformed Agent</p>
             <h1 className={styles.heroTitle}>Skills Hub</h1>
             <p className={styles.heroSub}>
               Discover, search, and install from{" "}

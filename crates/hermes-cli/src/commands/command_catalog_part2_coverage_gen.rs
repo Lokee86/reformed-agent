@@ -50,7 +50,9 @@ fn reports_hub_state_directory_and_destination_errors() {
 
 #[test]
 fn hashes_bundle_and_installed_directory_using_sorted_relative_paths_and_raw_bytes() {
-    if run_isolated("hashes_bundle_and_installed_directory_using_sorted_relative_paths_and_raw_bytes") {
+    if run_isolated(
+        "hashes_bundle_and_installed_directory_using_sorted_relative_paths_and_raw_bytes",
+    ) {
         return;
     }
 
@@ -123,7 +125,9 @@ fn reports_missing_skill_directories_and_invalid_collection_roots() {
 
 #[test]
 fn installation_replaces_existing_entry_and_uninstallation_only_audits_actual_removals() {
-    if run_isolated("installation_replaces_existing_entry_and_uninstallation_only_audits_actual_removals") {
+    if run_isolated(
+        "installation_replaces_existing_entry_and_uninstallation_only_audits_actual_removals",
+    ) {
         return;
     }
 
@@ -464,17 +468,92 @@ fn run_isolated(test: &str) -> bool {
         return false;
     }
     let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
+    let name = path
+        .split_once("::")
+        .map_or(path.as_str(), |(_, rest)| rest);
     let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
+        .env_remove("HERMES_SKILL_GUARD_MODE")
+        .env_remove("HERMES_GUARD_MODE")
         .output()
         .expect("run the isolated test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+        out.status.success() && stdout.contains("1 passed"),
+        "isolated test {name} failed:\n{stdout}\n{stderr}"
     );
     true
+}
+
+#[tokio::test]
+async fn github_default_branch_and_tree_cover_ok_status_and_parse_errors() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let client = reqwest::Client::new();
+    let server = MockServer::start().await;
+
+    Mock::given(method("GET"))
+        .and(path("/repos/org/ok"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"default_branch": "main"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/org/bad-status"))
+        .respond_with(ResponseTemplate::new(404).set_body_string("missing"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/org/bad-json"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not-json"))
+        .mount(&server)
+        .await;
+
+    assert_eq!(
+        github_default_branch_with_base(&client, &server.uri(), "org/ok")
+            .await
+            .unwrap(),
+        "main"
+    );
+    assert_config_error(
+        github_default_branch_with_base(&client, &server.uri(), "org/bad-status").await,
+        "GitHub repo lookup failed",
+    );
+    assert_config_error(
+        github_default_branch_with_base(&client, &server.uri(), "org/bad-json").await,
+        "Invalid GitHub repo response",
+    );
+
+    Mock::given(method("GET"))
+        .and(path("/repos/org/ok/git/trees/main"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "tree": [{"path": "SKILL.md", "type": "blob", "sha": "abc"}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/org/bad-status/git/trees/main"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/org/bad-json/git/trees/main"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{"))
+        .mount(&server)
+        .await;
+
+    let tree = github_repo_tree_with_base(&client, &server.uri(), "org/ok", "main")
+        .await
+        .unwrap();
+    assert_eq!(tree.len(), 1);
+    assert_config_error(
+        github_repo_tree_with_base(&client, &server.uri(), "org/bad-status", "main").await,
+        "GitHub tree lookup failed",
+    );
+    assert_config_error(
+        github_repo_tree_with_base(&client, &server.uri(), "org/bad-json", "main").await,
+        "Invalid GitHub tree response",
+    );
 }

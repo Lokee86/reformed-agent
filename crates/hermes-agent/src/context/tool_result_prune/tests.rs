@@ -210,6 +210,10 @@ fn a_compaction_summary_lists_the_archives_it_summarised() {
     let summary = out[1].content.as_deref().unwrap();
     let listed = format!("{ARCHIVE_LIST_HEADING}\n- {path}");
     assert!(summary.contains(&listed), "{summary}");
+    let mut next = out;
+    next.extend([Message::user("Continue"), Message::assistant("Done")]);
+    let next = crate::context::ContextCompressor::new(4).compress(&next);
+    assert!(next[1].content.as_deref().unwrap().contains(&listed));
 }
 
 #[test]
@@ -413,6 +417,11 @@ fn the_clock_is_cold_only_after_a_known_touch_ages_past_its_ttl() {
     let ttl = Duration::from_secs(300);
     assert!(!cache_expired("never-seen", ttl));
     record_cache_touch("warm");
+    assert!(!should_pre_expiry_compact(
+        "warm",
+        ttl,
+        Duration::from_secs(30)
+    ));
     assert!(!cache_expired("warm", ttl));
     let past = Instant::now()
         .checked_sub(Duration::from_secs(301))
@@ -444,4 +453,29 @@ fn the_clock_is_cold_only_after_a_known_touch_ages_past_its_ttl() {
         AUTOMATIC_CACHE_TTL,
         "the tier is a marker setting; automatic caches keep their own lifetime"
     );
+    assert!(cache_remaining_ttl("unknown-session-id", ttl).is_none());
+    assert!(!should_pre_expiry_compact(
+        "unknown-session-id",
+        ttl,
+        Duration::from_secs(30)
+    ));
+    let almost_cold = Instant::now() - Duration::from_secs(280);
+    record_cache_touch_at("almost-cold", almost_cold);
+    assert!(should_pre_expiry_compact(
+        "almost-cold",
+        ttl,
+        Duration::from_secs(30)
+    ));
+    assert!(!should_pre_expiry_compact(
+        "cold",
+        ttl,
+        Duration::from_secs(30)
+    ));
+}
+
+#[test]
+fn archive_edge_cases_cover_shallow_path_and_exhausted_attempts() {
+    assert!(!is_real_archive_dir(Path::new("/")));
+    let dir = tempfile::tempdir().unwrap();
+    assert!(write_archive_attempts(dir.path(), "s", "tool", "call", "body", 0).is_none());
 }

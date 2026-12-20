@@ -8,11 +8,6 @@ impl App {
         // This method exists so non-TUI callers can drive the loop manually.
         if self.running {
             loop {
-                if !self.running {
-                    break;
-                }
-                // In a real implementation, the TUI event loop would drive this.
-                // Here we just mark that we're ready.
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
         }
@@ -136,12 +131,17 @@ impl App {
         let session_id = self.session_id.clone();
         if let Err(err) = SessionPersistence::new(&self.state_root).reset_session_spend(&session_id)
         {
-            self.push_ui_message(hermes_core::Message::system(format!("Session reset failed: {err}")));
+            self.push_ui_message(hermes_core::Message::system(format!(
+                "Session reset failed: {err}"
+            )));
             return;
         }
+        let continuation_notice = format_reset_continuation_notice(&self.state_root, &session_id);
         self.invoke_session_lifecycle_hook(HookType::OnSessionFinalize, &session_id);
         self.notify_memory_session_switch(&session_id, "", true);
         self.messages.clear();
+        // An empty conversation lifts any automatic-compaction pause.
+        self.agent.refill_watch().reset();
         self.ui_messages.clear();
         self.last_usage = None;
         self.session_usage = None;
@@ -150,15 +150,26 @@ impl App {
         self.session_objective = None;
         self.input_history.clear();
         self.history_index = 0;
+        if let Some(notice) = continuation_notice {
+            self.push_ui_message(hermes_core::Message::system(notice));
+        }
         self.invoke_session_lifecycle_hook(HookType::OnSessionReset, &session_id);
+    }
+
+    fn emit_ui_or_stdout(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        if self.stream_handle.is_some() {
+            self.push_ui_assistant(text);
+        } else {
+            println!("{text}");
+        }
     }
 
     fn invoke_session_lifecycle_hook(&self, hook: HookType, session_id: &str) {
         let Some(plugin_manager) = self.agent.plugin_manager.as_ref() else {
             return;
         };
-        let Ok(plugin_manager) = plugin_manager.lock() else {
-            tracing::warn!(hook = hook.as_str(), "Plugin manager lock poisoned");
+        let Some(plugin_manager) = lock_or_warn(plugin_manager, hook.as_str()) else {
             return;
         };
         let context = serde_json::json!({
@@ -172,8 +183,10 @@ impl App {
         let Some(memory_manager) = self.agent.memory_manager.as_ref() else {
             return;
         };
-        let Ok(memory_manager) = memory_manager.lock() else {
-            tracing::warn!("Memory manager lock poisoned during interrupted session finalize");
+        let Some(memory_manager) = lock_or_warn(
+            memory_manager,
+            "interrupted session finalize memory_manager",
+        ) else {
             return;
         };
         let as_values = messages
@@ -187,11 +200,8 @@ impl App {
         let Some(plugin_manager) = self.agent.plugin_manager.as_ref() else {
             return;
         };
-        let Ok(plugin_manager) = plugin_manager.lock() else {
-            tracing::warn!(
-                hook = HookType::OnSessionEnd.as_str(),
-                "Plugin manager lock poisoned"
-            );
+        let Some(plugin_manager) = lock_or_warn(plugin_manager, HookType::OnSessionEnd.as_str())
+        else {
             return;
         };
         let context = serde_json::json!({
@@ -245,8 +255,8 @@ impl App {
         let Some(memory_manager) = self.agent.memory_manager.as_ref() else {
             return;
         };
-        let Ok(memory_manager) = memory_manager.lock() else {
-            tracing::warn!("Memory manager lock poisoned during session switch");
+        let Some(memory_manager) = lock_or_warn(memory_manager, "session switch memory_manager")
+        else {
             return;
         };
         memory_manager.on_session_switch(new_session_id, parent_session_id, reset);
@@ -387,22 +397,7 @@ impl App {
             };
             self.current_model = next_model;
             sync_runtime_model_env(&self.config, &self.current_model);
-            match SessionPersistence::new(&self.state_root)
-                .update_session_model(&self.session_id, &self.current_model)
-            {
-                Ok(true) => tracing::debug!(
-                    "Persisted virtual MoA model switch for session {} to {}",
-                    self.session_id,
-                    self.current_model
-                ),
-                Ok(false) => {}
-                Err(err) => {
-                    tracing::debug!(
-                        "Failed to persist virtual MoA model switch to session DB: {}",
-                        err
-                    )
-                }
-            }
+            self.persist_session_model_switch("virtual MoA model switch");
             tracing::info!(
                 "Switched model to virtual MoA preset: {}",
                 self.current_model
@@ -414,20 +409,24 @@ impl App {
         self.current_model = next_model.to_string();
         sync_runtime_model_env(&self.config, &self.current_model);
         self.agent = next_agent;
+        self.persist_session_model_switch("model switch");
+
+        tracing::info!("Switched model to: {}", provider_model);
+        Ok(())
+    }
+
+    fn persist_session_model_switch(&self, label: &str) {
         match SessionPersistence::new(&self.state_root)
             .update_session_model(&self.session_id, &self.current_model)
         {
             Ok(true) => tracing::debug!(
-                "Persisted model switch for session {} to {}",
+                "Persisted {label} for session {} to {}",
                 self.session_id,
                 self.current_model
             ),
             Ok(false) => {}
-            Err(err) => tracing::debug!("Failed to persist model switch to session DB: {}", err),
+            Err(err) => tracing::debug!("Failed to persist {label} to session DB: {err}"),
         }
-
-        tracing::info!("Switched model to: {}", provider_model);
-        Ok(())
     }
 
     #[cfg(test)]
@@ -454,7 +453,9 @@ impl App {
         if self.config.agent.max_session_cost_usd.is_some() {
             match SessionPersistence::new(&self.state_root).session_spend_usd(&self.session_id) {
                 Ok(spent) => self.session_cost_usd = spent,
-                Err(err) => self.push_ui_message(hermes_core::Message::system(format!("Cannot read session spend: {err}"))),
+                Err(err) => self.push_ui_message(hermes_core::Message::system(format!(
+                    "Cannot read session spend: {err}"
+                ))),
             }
         }
         self.rebuild_agent_for_active_session();
@@ -522,6 +523,13 @@ impl App {
             Arc::new(agent_inner.with_sub_agent_orchestrator(orchestrator))
         }));
 
+        Self::finish_model_switch_rebuild(result, provider_model)
+    }
+
+    fn finish_model_switch_rebuild(
+        result: std::thread::Result<Arc<AgentLoop>>,
+        provider_model: &str,
+    ) -> Result<Arc<AgentLoop>, AgentError> {
         result.map_err(|_| {
             AgentError::Config(format!(
                 "model switch rebuild panicked for {provider_model}"
@@ -545,6 +553,10 @@ impl App {
             let orchestrator = Arc::new(SubAgentOrchestrator::from_parent(&loop_base, state_root));
             Arc::new(loop_base.with_sub_agent_orchestrator(orchestrator))
         }));
+        self.apply_narrowed_agent_rebuild(rebuilt);
+    }
+
+    fn apply_narrowed_agent_rebuild(&mut self, rebuilt: std::thread::Result<Arc<AgentLoop>>) {
         match rebuilt {
             Ok(agent) => self.agent = agent,
             Err(_) => {
@@ -564,27 +576,26 @@ impl App {
             "cli",
             &self.tool_registry,
         );
-        let rebuild_error = match self
-            .build_agent_for_model_with_schemas(&self.current_model, &next_schemas)
-        {
-            Ok(agent) => {
-                self.tool_schemas = next_schemas;
-                self.agent = agent;
-                self.tool_snapshot_sync_error = None;
-                None
-            }
-            Err(err) => {
-                let message = format!("agent tool snapshot rebuild failed: {err}");
-                tracing::warn!(
-                    model = %self.current_model,
-                    error = %message,
-                    "Agent rebuild failed during tool snapshot refresh; failing closed"
-                );
-                self.narrow_agent_to_intersection(&next_schemas);
-                self.tool_snapshot_sync_error = Some(message.clone());
-                Some(message)
-            }
-        };
+        let rebuild_error =
+            match self.build_agent_for_model_with_schemas(&self.current_model, &next_schemas) {
+                Ok(agent) => {
+                    self.tool_schemas = next_schemas;
+                    self.agent = agent;
+                    self.tool_snapshot_sync_error = None;
+                    None
+                }
+                Err(err) => {
+                    let message = format!("agent tool snapshot rebuild failed: {err}");
+                    tracing::warn!(
+                        model = %self.current_model,
+                        error = %message,
+                        "Agent rebuild failed during tool snapshot refresh; failing closed"
+                    );
+                    self.narrow_agent_to_intersection(&next_schemas);
+                    self.tool_snapshot_sync_error = Some(message.clone());
+                    Some(message)
+                }
+            };
         let after = sorted_tool_schema_names(&self.tool_schemas);
         let before_set: BTreeSet<_> = before.iter().cloned().collect();
         let after_set: BTreeSet<_> = after.iter().cloned().collect();
@@ -804,13 +815,7 @@ impl App {
                             self.messages = result.messages;
                             // Save the turns this run compressed before the
                             // continuation replaces its result.
-                            if !compressed.is_empty() {
-                                if let Err(err) =
-                                    self.persist_compressed_session_snapshot(&compressed)
-                                {
-                                    tracing::warn!("session autosave skipped: {}", err);
-                                }
-                            }
+                            self.autosave_compressed_continuation_snapshot(&compressed);
                             self.messages.push(hermes_core::Message::system(
                                 Self::objective_continuation_system_prompt(&reason),
                             ));
@@ -856,50 +861,19 @@ impl App {
                     }
                     if interrupted {
                         tracing::info!("Agent loop returned interrupted=true (graceful stop)");
-                        if self.stream_handle.is_some() {
-                            self.push_ui_assistant("[Agent execution interrupted]");
-                        } else {
-                            println!("[Agent execution interrupted]");
-                        }
+                        self.emit_ui_or_stdout("[Agent execution interrupted]");
                     } else if !finished_naturally {
                         tracing::warn!(
                             "Agent stopped after {} turns (did not finish naturally)",
                             total_turns
                         );
                         if let Some(note) = self.cost_guard_note().map(str::to_string) {
-                            if self.stream_handle.is_some() {
-                                self.push_ui_assistant(format!("[{note}]"));
-                            } else {
-                                println!("[{note}]");
-                            }
+                            self.emit_ui_or_stdout(format!("[{note}]"));
                         }
                     }
                     break;
                 }
-                Err(AgentError::Interrupted { message }) => {
-                    self.interrupt_controller.clear_interrupt();
-                    Self::emit_lifecycle_event(
-                        &self.stream_handle_shared,
-                        format!(
-                            "run interrupted after {:.2}s",
-                            run_started_at.elapsed().as_secs_f64()
-                        ),
-                    );
-                    if let Some(handle) = &self.stream_handle {
-                        handle.send_done();
-                    }
-                    if let Some(redirect) = message {
-                        tracing::info!("Agent interrupted with redirect: {}", redirect);
-                    } else {
-                        tracing::info!("Agent interrupted by user");
-                    }
-                    if self.stream_handle.is_some() {
-                        self.push_ui_assistant("[Agent execution interrupted]");
-                    } else {
-                        println!("[Agent execution interrupted]");
-                    }
-                    break;
-                }
+                Err(e) if self.handle_agent_interrupted_error(run_started_at, &e) => break,
                 Err(e) => {
                     Self::emit_lifecycle_event(
                         &self.stream_handle_shared,
@@ -932,8 +906,7 @@ impl App {
                             Self::emit_lifecycle_event(
                                 &self.stream_handle_shared,
                                 format!(
-                                    "auth refresh retries exhausted ({})",
-                                    auth_refresh_retry_limit
+                                    "auth refresh retries exhausted ({auth_refresh_retry_limit})"
                                 ),
                             );
                         }
@@ -964,11 +937,7 @@ impl App {
                                 self.current_model,
                                 next_model
                             );
-                            if self.stream_handle.is_some() {
-                                self.push_ui_assistant(notice.clone());
-                            } else {
-                                println!("{notice}");
-                            }
+                            self.emit_ui_or_stdout(notice);
                             Self::emit_lifecycle_event(
                                 &self.stream_handle_shared,
                                 format!("auto-remediation switching model to {}", next_model),
@@ -987,6 +956,55 @@ impl App {
         }
 
         Ok(())
+    }
+
+    fn autosave_compressed_continuation_snapshot(&self, compressed: &[Vec<hermes_core::Message>]) {
+        if !compressed.is_empty() {
+            if let Err(err) = self.persist_compressed_session_snapshot(compressed) {
+                tracing::warn!("session autosave skipped: {}", err);
+            }
+        }
+    }
+
+    fn handle_agent_interrupted_error(
+        &mut self,
+        run_started_at: Instant,
+        err: &AgentError,
+    ) -> bool {
+        let AgentError::Interrupted { message } = err else {
+            return false;
+        };
+        self.interrupt_controller.clear_interrupt();
+        Self::emit_lifecycle_event(
+            &self.stream_handle_shared,
+            format!(
+                "run interrupted after {:.2}s",
+                run_started_at.elapsed().as_secs_f64()
+            ),
+        );
+        if let Some(handle) = &self.stream_handle {
+            handle.send_done();
+        }
+        if let Some(redirect) = message.as_deref() {
+            tracing::info!("Agent interrupted with redirect: {}", redirect);
+        } else {
+            tracing::info!("Agent interrupted by user");
+        }
+        self.emit_ui_or_stdout("[Agent execution interrupted]");
+        true
+    }
+}
+
+fn lock_or_warn<'a, T>(
+    mutex: &'a StdMutex<T>,
+    label: &str,
+) -> Option<std::sync::MutexGuard<'a, T>> {
+    match mutex.lock() {
+        Ok(guard) => Some(guard),
+        Err(_) => {
+            tracing::warn!(label, "Mutex lock poisoned");
+            None
+        }
     }
 }
 
@@ -1023,6 +1041,57 @@ impl App {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "app_impl_interaction_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_interaction;
+
+fn format_reset_continuation_notice(
+    state_root: &std::path::Path,
+    session_id: &str,
+) -> Option<String> {
+    match hermes_agent::sub_agent_orchestrator::continuation::supersede_continuations_for_session_report(
+        state_root,
+        session_id,
+        "Session reset requested by user.",
+    ) {
+        Ok(report) if !report.pending_locked_ids.is_empty() => Some(format!(
+            "Session reset: {} background subagent(s) remain busy and pending cancellation: {}.",
+            report.pending_locked_ids.len(),
+            report.pending_locked_ids.join(", ")
+        )),
+        Ok(_) => None,
+        Err(err) => Some(format!(
+            "Session reset warning: could not cancel persisted subagents ({err})."
+        )),
+    }
+}
+
+/// Builds the gateway `/stop` callback that supersedes persisted subagent
+/// continuations under `hermes_home` without coupling `hermes-gateway` to
+/// `hermes-agent`.
+pub fn build_gateway_stop_continuation_handler(
+    hermes_home: std::path::PathBuf,
+) -> hermes_gateway::SessionStopContinuationHandler {
+    std::sync::Arc::new(move |session_ids: &[String]| {
+        let mut pending = std::collections::BTreeSet::new();
+        let mut had_error = false;
+        for session_id in session_ids {
+            match hermes_agent::sub_agent_orchestrator::continuation::supersede_continuations_for_session_report(
+                &hermes_home,
+                session_id,
+                "User requested /stop for the active gateway task.",
+            ) {
+                Ok(report) => pending.extend(report.pending_locked_ids),
+                Err(_) => had_error = true,
+            }
+        }
+        hermes_gateway::StopContinuationOutcome {
+            pending_locked_ids: pending.into_iter().collect(),
+            had_error,
+        }
+    })
+}
+
+#[cfg(test)]
+#[path = "app_impl_interaction_stop_cancel_tests.rs"]
+mod stop_cancel_tests;

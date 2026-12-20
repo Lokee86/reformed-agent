@@ -84,6 +84,7 @@ fn acp_method_label(method: &str) -> String {
         AcpMethod::ForkSession => "ForkSession",
         AcpMethod::ListSessions => "ListSessions",
         AcpMethod::Cancel => "Cancel",
+        AcpMethod::CloseSession => "CloseSession",
         AcpMethod::Prompt => "Prompt",
         AcpMethod::SetSessionModel => "SetSessionModel",
         AcpMethod::SetSessionMode => "SetSessionMode",
@@ -183,7 +184,7 @@ async fn protocol_differential_fixture_matches_runtime_serialization() {
             }
             "mcp_initialize" => {
                 let actual = mcp_server
-                    .handle_request("initialize", Value::Object(Default::default()))
+                    .handle_request("initialize", case.input.clone())
                     .await
                     .unwrap_or_else(|err| panic!("{} initialize failed: {}", case.id, err));
                 assert_expected_subset(&actual, &case.expected, &case.id);

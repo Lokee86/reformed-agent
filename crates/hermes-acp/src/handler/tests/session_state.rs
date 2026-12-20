@@ -484,3 +484,5 @@ async fn test_list_sessions_filters_paginates_and_uses_wire_metadata() {
     assert_eq!(second_page["sessions"].as_array().unwrap().len(), 2);
     assert!(second_page["nextCursor"].is_null());
 }
+
+include!("session_validation_tests.rs");

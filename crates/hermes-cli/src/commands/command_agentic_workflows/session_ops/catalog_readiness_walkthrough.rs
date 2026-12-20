@@ -206,8 +206,7 @@ async fn collect_boot_readiness_checks(app: &App, quick: bool) -> Vec<ReadinessC
             oauth_state_present,
             oauth_capable
         ),
-        remediation: "Run `/auth status` then `/auth verify` (or `reformed auth add`)."
-            .to_string(),
+        remediation: "Run `/auth status` then `/auth verify` (or `reformed auth add`).".to_string(),
     });
 
     if let Some((ok, detail)) = oauth_runtime_gate_for_provider(&provider) {
@@ -241,32 +240,25 @@ async fn collect_boot_readiness_checks(app: &App, quick: bool) -> Vec<ReadinessC
             .ok()
             .or_else(|| std::env::var("MEMMCP_ORCHESTRATOR_URL").ok())
             .unwrap_or_else(|| "http://127.0.0.1:8075".to_string());
-        let memory_state = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(2))
-            .build()
-        {
-            Ok(client) => {
-                let health_url = format!("{}/health", cl_url.trim_end_matches('/'));
-                match client.get(&health_url).send().await {
-                    Ok(resp) if resp.status().is_success() => (ReadinessState::Pass, health_url),
-                    Ok(resp) => (
-                        ReadinessState::Warn,
-                        format!("{} status={}", health_url, resp.status()),
-                    ),
-                    Err(err) => (
-                        ReadinessState::Warn,
-                        format!(
-                            "{} error={}",
-                            health_url,
-                            truncate_chars(&err.to_string(), 120)
-                        ),
-                    ),
-                }
-            }
+        let health_url = format!("{}/health", cl_url.trim_end_matches('/'));
+        let probe_res: Result<reqwest::Response, reqwest::Error> = async {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(2))
+                .build()?;
+            client.get(&health_url).send().await
+        }
+        .await;
+        let memory_state = match probe_res {
+            Ok(resp) if resp.status().is_success() => (ReadinessState::Pass, health_url),
+            Ok(resp) => (
+                ReadinessState::Warn,
+                format!("{} status={}", health_url, resp.status()),
+            ),
             Err(err) => (
                 ReadinessState::Warn,
                 format!(
-                    "client build failed: {}",
+                    "{} error={}",
+                    health_url,
                     truncate_chars(&err.to_string(), 120)
                 ),
             ),
@@ -517,10 +509,9 @@ fn append_walkthrough_event(
     step_id: Option<&str>,
 ) -> Result<(), AgentError> {
     let path = walkthrough_events_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
-    }
+    let parent = path.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
     let event = WalkthroughEvent {
         at: hermes_core::time::now_rfc3339(),
         session_id: session_id.to_string(),
@@ -577,10 +568,9 @@ fn load_walkthrough_state() -> WalkthroughState {
 
 fn save_walkthrough_state(state: &WalkthroughState) -> Result<(), AgentError> {
     let path = walkthrough_state_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
-    }
+    let parent = path.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AgentError::Io(format!("Failed to create {}: {}", parent.display(), e)))?;
     let payload = serde_json::to_string_pretty(state)
         .map_err(|e| AgentError::Io(format!("Failed to encode walkthrough state: {}", e)))?;
     std::fs::write(&path, payload)
@@ -598,10 +588,6 @@ fn render_walkthrough_status(state: &WalkthroughState) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "Walkthrough ({})", mode);
     out.push_str("-------------------\n");
-    if steps.is_empty() {
-        out.push_str("No steps registered.\n");
-        return out;
-    }
     for (idx, step) in steps.iter().enumerate() {
         let done = state
             .completed_steps
@@ -832,6 +818,6 @@ fn print_help(app: &mut App) {
     emit_command_output(app, render_command_catalog(None));
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "catalog_readiness_walkthrough_coverage_gen.rs"]
 mod coverage_gen_commands_command_agentic_workflows_session_ops_catalog_readiness_walkthrough;

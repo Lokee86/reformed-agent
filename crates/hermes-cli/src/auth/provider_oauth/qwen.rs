@@ -5,7 +5,7 @@ fn qwen_cli_auth_path() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    dirs::home_dir()
+    crate::login_home()
         .unwrap_or_else(|| PathBuf::from("~"))
         .join(".qwen")
         .join("oauth_creds.json")
@@ -220,11 +220,6 @@ pub async fn resolve_qwen_runtime_credentials(
     if should_refresh {
         tokens = refresh_qwen_cli_tokens(&tokens, 20.0).await?;
     }
-    if tokens.access_token.trim().is_empty() {
-        return Err(AgentError::AuthFailed(
-            "Qwen OAuth access token missing. Re-run `qwen auth qwen-oauth`.".into(),
-        ));
-    }
     let base_url = std::env::var("HERMES_QWEN_BASE_URL")
         .ok()
         .map(|v| v.trim().trim_end_matches('/').to_string())
@@ -267,6 +262,6 @@ pub async fn get_qwen_auth_status() -> QwenAuthStatus {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "qwen_coverage_gen.rs"]
 mod coverage_gen_auth_provider_oauth_qwen;

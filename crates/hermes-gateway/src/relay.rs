@@ -228,14 +228,23 @@ pub async fn relay_fetch_client_credentials_identity_token(
 ) -> Result<String, RelayIdentityTokenError> {
     let config = config.clone().normalized();
     let form = relay_client_credentials_form(&config)?;
+    let validated_url = require_tls_or_loopback_relay_url(&config.token_url)
+        .map_err(RelayIdentityTokenError::Request)?;
+    if !matches!(validated_url.scheme(), "https" | "http") {
+        return Err(RelayIdentityTokenError::Request(format!(
+            "token URL must use https (or http on loopback), got '{}'",
+            validated_url.scheme()
+        )));
+    }
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(
             RELAY_CLIENT_CREDENTIALS_TIMEOUT_SECS,
         ))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|err| RelayIdentityTokenError::Request(err.to_string()))?;
     let response = client
-        .post(&config.token_url)
+        .post(validated_url)
         .form(&form)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
@@ -314,13 +323,107 @@ pub fn relay_platform_state_for_close(
     }
 }
 
-/// Convert a relay dial URL to the management-plane `/relay/policy` URL.
-pub fn relay_policy_url(relay_url: &str) -> Option<String> {
-    let mut url = Url::parse(relay_url.trim().trim_end_matches('/')).ok()?;
+/// Return `true` when `host` is a loopback host (`localhost`, `127.0.0.0/8`, `::1`, or
+/// IPv4-mapped loopback `::ffff:127.0.0.0/104`).
+#[must_use]
+pub fn is_loopback_relay_host(host: &url::Host<&str>) -> bool {
+    match host {
+        url::Host::Domain(domain) => {
+            let trimmed = domain.trim_end_matches('.');
+            trimmed.eq_ignore_ascii_case("localhost")
+        }
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+/// Gate relay URLs so credentials are only sent over TLS (`https://`/`wss://`) or to loopback
+/// (`http://`/`ws://` on `localhost`, `127.0.0.0/8`, or `::1`).
+pub fn require_tls_or_loopback_relay_url(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("relay URL must not be empty".to_string());
+    }
+    let url = Url::parse(trimmed).map_err(|err| format!("invalid relay URL: {err}"))?;
+    let host = url
+        .host()
+        .ok_or_else(|| "relay URL must include a host".to_string())?;
+    match url.scheme() {
+        "https" | "wss" => Ok(url),
+        "http" | "ws" if is_loopback_relay_host(&host) => Ok(url),
+        "http" | "ws" => Err(format!(
+            "refusing plaintext {}:// relay URL to non-loopback host '{}'; use TLS (https/wss) or loopback",
+            url.scheme(),
+            host
+        )),
+        other => Err(format!(
+            "unsupported relay URL scheme '{other}'; expected https, wss, or loopback http/ws"
+        )),
+    }
+}
+
+fn parse_relay_dial_url(relay_url: &str) -> Result<Url, String> {
+    let url = require_tls_or_loopback_relay_url(relay_url)?;
+    match url.scheme() {
+        "wss" | "ws" => Ok(url),
+        other => Err(format!(
+            "relay dial URL must use wss (or ws on loopback), got '{other}'"
+        )),
+    }
+}
+
+/// Validate an authenticated relay WebSocket dial URL (`wss://` anywhere or `ws://` on loopback).
+pub fn relay_dial_url(relay_url: &str) -> Result<String, String> {
+    parse_relay_dial_url(relay_url).map(|url| url.to_string())
+}
+
+/// Validate a redirect hop during a credentialed relay WebSocket dial.
+///
+/// Resolves `location` against `current_url`, enforces TLS-or-loopback on the target hop,
+/// and refuses any `wss://` -> `ws://` downgrade (even to loopback).
+pub fn validate_relay_dial_redirect_hop(
+    current_url: &str,
+    location: &str,
+) -> Result<String, String> {
+    let current = parse_relay_dial_url(current_url)?;
+    let loc = location.trim();
+    if loc.is_empty() {
+        return Err("relay redirect location must not be empty".to_string());
+    }
+    let resolved = current
+        .join(loc)
+        .map_err(|err| format!("invalid relay redirect location: {err}"))?;
+    let target = parse_relay_dial_url(resolved.as_str())?;
+    if current.scheme() == "wss" && target.scheme() == "ws" {
+        return Err(
+            "refusing TLS downgrade from wss:// to ws:// on relay WebSocket redirect".to_string(),
+        );
+    }
+    Ok(target.to_string())
+}
+
+/// Convert a validated relay URL into its HTTP(S) media/management base URL.
+pub fn relay_media_base_url(relay_url: &str) -> Result<String, String> {
+    let mut url = require_tls_or_loopback_relay_url(relay_url)?;
     let scheme = match url.scheme() {
         "ws" | "http" => "http",
-        "wss" | "https" => "https",
-        _ => return None,
+        _ => "https",
+    };
+    let _ = url.set_scheme(scheme);
+    Ok(url.to_string().trim_end_matches('/').to_string())
+}
+
+/// Convert a relay dial URL to the management-plane `/relay/policy` URL.
+///
+/// Refuses remote plaintext `ws://`/`http://` URLs so relay credentials are never sent in
+/// cleartext off loopback.
+pub fn relay_policy_url(relay_url: &str) -> Option<String> {
+    let mut url = require_tls_or_loopback_relay_url(relay_url).ok()?;
+    let scheme = match url.scheme() {
+        "ws" | "http" => "http",
+        _ => "https",
     };
     url.set_scheme(scheme).ok()?;
     let path = url.path().trim_end_matches('/');
@@ -402,297 +505,9 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use wiremock::matchers::{body_string_contains, header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+#[path = "relay_tests.rs"]
+mod tests;
 
-    #[test]
-    fn passthrough_forward_decodes_exact_body_and_headers() {
-        let body = b"{\"type\":2,\"data\":{\"name\":\"ship\"}}";
-        let frame = json!({
-            "type": "passthrough_forward",
-            "bufferId": "buf-1",
-            "forward": {
-                "platform": "discord",
-                "botId": "bot-7",
-                "method": "POST",
-                "path": "/interactions",
-                "headers": [["content-type", "application/json"], ["x-extra", "1"]],
-                "bodyB64": general_purpose::STANDARD.encode(body),
-            }
-        });
-        let forward = relay_passthrough_forward_from_frame(&frame).expect("forward");
-        assert_eq!(forward.platform, "discord");
-        assert_eq!(forward.bot_id, "bot-7");
-        assert_eq!(forward.body, body);
-        assert_eq!(forward.body_b64(), general_purpose::STANDARD.encode(body));
-        assert_eq!(forward.buffer_id.as_deref(), Some("buf-1"));
-        assert_eq!(
-            forward.headers,
-            vec![
-                ("content-type".to_string(), "application/json".to_string()),
-                ("x-extra".to_string(), "1".to_string())
-            ]
-        );
-    }
-
-    #[test]
-    fn passthrough_forward_tolerates_malformed_body() {
-        let frame = json!({
-            "type": "passthrough_forward",
-            "forward": {"platform": "discord", "bodyB64": "not-base64!!!"}
-        });
-        let forward = relay_passthrough_forward_from_frame(&frame).expect("forward");
-        assert!(forward.body.is_empty());
-    }
-
-    #[test]
-    fn relay_control_frames_match_connector_contract() {
-        assert_eq!(relay_going_idle_frame(), json!({"type": "going_idle"}));
-        assert_eq!(
-            relay_inbound_ack_frame(" buf-9 ").unwrap(),
-            json!({"type": "inbound_ack", "bufferId": "buf-9"})
-        );
-        assert!(relay_inbound_ack_frame("   ").is_none());
-    }
-
-    #[test]
-    fn relay_identity_token_mode_defaults_to_nous_portal() {
-        let cfg = RelayIdentityProviderConfig::default();
-        assert_eq!(
-            relay_identity_token_mode(&cfg),
-            RelayIdentityTokenMode::NousPortal
-        );
-    }
-
-    #[test]
-    fn relay_identity_provider_env_token_url_wins_over_config() {
-        let env = RelayIdentityProviderConfig::new(
-            " https://env-idp.example/token ",
-            "env-client",
-            "env-secret",
-            "env.scope",
-        );
-        let config = RelayIdentityProviderConfig::new(
-            "https://cfg-idp.example/token",
-            "cfg-client",
-            "cfg-secret",
-            "cfg.scope",
-        );
-
-        let resolved = relay_identity_provider_config_from_sources(env, config);
-
-        assert_eq!(resolved.token_url, "https://env-idp.example/token");
-        assert_eq!(resolved.client_id, "env-client");
-        assert_eq!(resolved.client_secret, "env-secret");
-        assert_eq!(resolved.scope, "env.scope");
-        assert_eq!(
-            relay_identity_token_mode(&resolved),
-            RelayIdentityTokenMode::GenericOidcClientCredentials
-        );
-    }
-
-    #[test]
-    fn relay_identity_provider_config_fills_from_config_and_env_overrides_creds() {
-        let env = RelayIdentityProviderConfig::new("", "env-client", "", "env.scope");
-        let config = RelayIdentityProviderConfig::new(
-            "https://cfg-idp.example/token",
-            "cfg-client",
-            "cfg-secret",
-            "cfg.scope",
-        );
-
-        let resolved = relay_identity_provider_config_from_sources(env, config);
-
-        assert_eq!(resolved.token_url, "https://cfg-idp.example/token");
-        assert_eq!(resolved.client_id, "env-client");
-        assert_eq!(resolved.client_secret, "cfg-secret");
-        assert_eq!(resolved.scope, "env.scope");
-    }
-
-    #[test]
-    fn relay_client_credentials_form_matches_oidc_contract() {
-        let form = relay_client_credentials_form(&RelayIdentityProviderConfig::new(
-            "https://idp.example/token",
-            "agent-client",
-            "shh",
-            "connector.provision",
-        ))
-        .expect("form");
-
-        assert_eq!(
-            form,
-            vec![
-                ("grant_type".to_string(), "client_credentials".to_string()),
-                ("client_id".to_string(), "agent-client".to_string()),
-                ("client_secret".to_string(), "shh".to_string()),
-                ("scope".to_string(), "connector.provision".to_string()),
-            ]
-        );
-    }
-
-    #[test]
-    fn relay_client_credentials_form_fails_closed_without_secret() {
-        let err = relay_client_credentials_form(&RelayIdentityProviderConfig::new(
-            "https://idp.example/token",
-            "agent-client",
-            "",
-            "",
-        ))
-        .expect_err("missing secret");
-
-        assert_eq!(err, RelayIdentityTokenError::MissingClientCredentials);
-        assert!(err.to_string().contains("client_id/client_secret missing"));
-    }
-
-    #[tokio::test]
-    async fn relay_client_credentials_fetch_posts_form_and_returns_token() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .and(header("accept", "application/json"))
-            .and(body_string_contains("grant_type=client_credentials"))
-            .and(body_string_contains("client_id=agent-client"))
-            .and(body_string_contains("client_secret=shh"))
-            .and(body_string_contains("scope=connector.provision"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "idp-workload-token",
-                "token_type": "Bearer",
-            })))
-            .expect(1)
-            .mount(&server)
-            .await;
-
-        let token =
-            relay_fetch_client_credentials_identity_token(&RelayIdentityProviderConfig::new(
-                format!("{}/token", server.uri()),
-                "agent-client",
-                "shh",
-                "connector.provision",
-            ))
-            .await
-            .expect("token");
-
-        assert_eq!(token, "idp-workload-token");
-        server.verify().await;
-    }
-
-    #[tokio::test]
-    async fn relay_client_credentials_fetch_requires_access_token() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"token_type":"Bearer"})))
-            .mount(&server)
-            .await;
-
-        let err = relay_fetch_client_credentials_identity_token(&RelayIdentityProviderConfig::new(
-            format!("{}/token", server.uri()),
-            "c",
-            "s",
-            "",
-        ))
-        .await
-        .expect_err("missing token");
-
-        assert_eq!(err, RelayIdentityTokenError::MissingAccessToken);
-    }
-
-    #[test]
-    fn relay_scope_id_prefers_canonical_and_falls_back_to_guild_alias() {
-        assert_eq!(
-            relay_scope_id_from_source(&json!({"scope_id": "S1", "guild_id": "G1"})).as_deref(),
-            Some("S1")
-        );
-        assert_eq!(
-            relay_scope_id_from_source(&json!({"guild_id": "G1"})).as_deref(),
-            Some("G1")
-        );
-        assert!(relay_scope_id_from_source(&json!({"scope_id": "  "})).is_none());
-    }
-
-    #[test]
-    fn relay_scope_id_dual_writes_canonical_and_legacy_keys() {
-        let mut source = json!({"platform": "discord", "chat_id": "C1"});
-        assert!(relay_dual_write_scope_id(&mut source, "S1"));
-        assert_eq!(source["scope_id"], "S1");
-        assert_eq!(source["guild_id"], "S1");
-        assert!(!relay_dual_write_scope_id(&mut source, " "));
-        let mut non_object = json!(null);
-        assert!(!relay_dual_write_scope_id(&mut non_object, "S1"));
-    }
-
-    #[test]
-    fn terminal_4401_after_handshake_maps_to_disabled_not_retrying() {
-        assert_eq!(
-            relay_close_disposition(Some(RELAY_UNAUTHORIZED_CLOSE_CODE), true),
-            RelayCloseDisposition::Disabled
-        );
-        assert_eq!(
-            relay_platform_state_for_close(Some(RELAY_UNAUTHORIZED_CLOSE_CODE), true),
-            "disabled"
-        );
-        assert_eq!(
-            relay_close_disposition(Some(RELAY_UNAUTHORIZED_CLOSE_CODE), false),
-            RelayCloseDisposition::Retryable
-        );
-        assert_eq!(relay_platform_state_for_close(Some(1006), true), "retrying");
-    }
-
-    #[test]
-    fn relay_policy_url_maps_ws_to_http_management_plane() {
-        assert_eq!(
-            relay_policy_url("wss://relay.example.test/relay/").as_deref(),
-            Some("https://relay.example.test/relay/policy")
-        );
-        assert_eq!(
-            relay_policy_url("ws://127.0.0.1:8080/relay").as_deref(),
-            Some("http://127.0.0.1:8080/relay/policy")
-        );
-        assert!(relay_policy_url("file:///tmp/relay").is_none());
-    }
-
-    #[test]
-    fn wake_url_prefers_env_and_trims_trailing_slash() {
-        assert_eq!(
-            relay_wake_url_from_sources(
-                Some(" https://wake.example.test/ "),
-                Some("https://config.example.test/")
-            )
-            .as_deref(),
-            Some("https://wake.example.test")
-        );
-        assert_eq!(
-            relay_wake_url_from_sources(Some(" "), Some("https://config.example.test/")).as_deref(),
-            Some("https://config.example.test")
-        );
-        assert!(relay_wake_url_from_sources(Some(" "), Some(" ")).is_none());
-    }
-
-    #[test]
-    fn relevance_policy_projects_platform_knobs() {
-        assert!(relay_relevance_policy(None, Vec::<String>::new(), None).is_none());
-        let policy =
-            relay_relevance_policy(Some(true), ["chan-a, chan-b", "thread-1"], Some("mentions"))
-                .expect("policy");
-        assert_eq!(policy.require_address, Some(true));
-        assert_eq!(
-            policy.free_response_scopes,
-            vec![
-                "chan-a".to_string(),
-                "chan-b".to_string(),
-                "thread-1".to_string()
-            ]
-        );
-        assert!(policy.allow_other_bots);
-        assert_eq!(
-            serde_json::to_value(&policy).unwrap(),
-            json!({
-                "requireAddress": true,
-                "freeResponseScopes": ["chan-a", "chan-b", "thread-1"],
-                "allowOtherBots": true
-            })
-        );
-    }
-}
+#[cfg(test)]
+#[path = "relay_security_tests.rs"]
+mod security_tests;

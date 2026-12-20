@@ -8,8 +8,8 @@ Reliquary is excluded from standard builds. For an explicit local build,
 use `cargo build --locked -p hermes-cli --bin reformed --features reliquary`.
 An installed build still needs per-profile enrollment before using native memory.
 
-This draft uses a temporary Git revision, not a registry release. It is not
-ready to merge until the all-features source and license checks pass.
+Cargo may need network access to resolve the pinned Git sources even for a
+standard build. The default CLI omits the native backend and its owner flags.
 
 Run these commands in the Reformed profile you want to enroll.
 
@@ -40,13 +40,16 @@ Set `ego_enabled` in the profile registry to use Ego and Pins. When present, the
 - `memory identity` shows the active selection. Run `memory identity PATH` to review a JSON draft containing `name`, `text` and optional `select`. Supply the existing `id` and `revision` to edit it. Add `-y` to approve the draft for writing.
 - `memory off` disables recall and future capture for this profile. A committed source withdrawal stays queued. Remove the profile's `.memory_disabled` marker to re-enable the existing enrollment.
 
-Native owner locks coordinate Reformed with Reliquary's own tools. When another process holds the writable mount, close that process or work on a disposable copy. User-initiated deletion and rewind of a copied turn generate a durable withdrawal. While the change is pending, Reformed fences affected owner evidence. Core requires its open import to settle before it accepts the withdrawal.
+Native owner locks coordinate Reformed with Reliquary's own tools. When another process holds the writable mount, close that process or work on a disposable copy.
+
+Deleting or rewinding a copied turn clears the local capture payload and queues a withdrawal in the same transaction. Reformed blocks access to affected evidence until the withdrawal finishes. Core must finish any import it has already accepted before it can apply the withdrawal. If processing is on hold, use the exact retry target from `memory status` with `memory retry`. A pause keeps the work queued until you resume processing.
 
 ## Build and verification
 
 The default CLI features do not include `reliquary`. Add `--features reliquary` when building or testing the integration. The exact Core pin and corresponding source are in [RELIQUARY-NOTICE](../RELIQUARY-NOTICE).
 
 ~~~sh
+cargo test -p hermes-cli --locked --lib reliquary_git_sources
 cargo test -p hermes-agent --locked --features reliquary --lib native_reliquary
 ~~~
 

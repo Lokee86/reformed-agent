@@ -1,0 +1,13 @@
+too-many-lines-threshold = 50
+avoid-breaking-exported-api = false
+allow-unwrap-in-tests = false
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "Google Rust Style Guide prohibits panic::catch_unwind in first-party code" },
+    { path = "std::sync::PoisonError::into_inner", reason = "Google Rust Style Guide prohibits reaching inside a poisoned mutex" },
+    { path = "std::sync::PoisonError::get_ref", reason = "Google Rust Style Guide prohibits reaching inside a poisoned mutex" },
+    { path = "std::sync::PoisonError::get_mut", reason = "Google Rust Style Guide prohibits reaching inside a poisoned mutex" },
+]
+disallowed-macros = [
+    { path = "ctor::ctor", allow-invalid = true, reason = "Google Rust Style Guide prohibits running code before main()" },
+    { path = "ctor::dtor", allow-invalid = true, reason = "Google Rust Style Guide prohibits running code outside main() lifecycle" },
+]

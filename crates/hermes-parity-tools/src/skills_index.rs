@@ -40,10 +40,12 @@ fn parse_js_date_ms(raw: &str) -> Option<f64> {
     if let Ok(ts) = trimmed.parse::<Timestamp>() {
         return Some(ts.as_millisecond() as f64);
     }
-    if let Ok(date) = trimmed.parse::<Date>() {
-        if let Ok(ts) = date.at(0, 0, 0, 0).to_zoned(jiff::tz::TimeZone::UTC) {
-            return Some(ts.timestamp().as_millisecond() as f64);
-        }
+    if let Some(ts) = trimmed
+        .parse::<Date>()
+        .ok()
+        .and_then(|date| date.at(0, 0, 0, 0).to_zoned(jiff::tz::TimeZone::UTC).ok())
+    {
+        return Some(ts.timestamp().as_millisecond() as f64);
     }
     None
 }

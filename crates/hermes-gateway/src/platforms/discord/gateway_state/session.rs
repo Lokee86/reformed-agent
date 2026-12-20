@@ -72,6 +72,15 @@ pub enum GatewayAction {
     Dispatch(String, serde_json::Value),
 }
 
+/// Serializable Discord Gateway resume cursor for restart recovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscordGatewayResumeSnapshot {
+    pub session_id: String,
+    pub sequence: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_gateway_url: Option<String>,
+}
+
 /// Manages the client-side state for a single Discord Gateway connection.
 ///
 /// This is a pure state machine: feed it [`GatewayPayload`]s received from
@@ -109,6 +118,47 @@ impl GatewaySession {
     /// Returns `true` if the session holds enough data to attempt a RESUME.
     pub fn can_resume(&self) -> bool {
         self.session_id.is_some() && self.sequence.is_some()
+    }
+
+    /// Capture the current resumable gateway cursor, if both session ID and sequence exist.
+    #[must_use]
+    pub fn resume_snapshot(&self) -> Option<DiscordGatewayResumeSnapshot> {
+        let session_id = self
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())?;
+        let sequence = self.sequence?;
+        let resume_gateway_url = self
+            .resume_gateway_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(ToOwned::to_owned);
+        Some(DiscordGatewayResumeSnapshot {
+            session_id: session_id.to_string(),
+            sequence,
+            resume_gateway_url,
+        })
+    }
+
+    /// Restore a recorded gateway cursor after process restart so the next HELLO resumes.
+    pub fn restore_resume_snapshot(&mut self, snapshot: &DiscordGatewayResumeSnapshot) {
+        let session_id = snapshot.session_id.trim();
+        if session_id.is_empty() {
+            return;
+        }
+        self.session_id = Some(session_id.to_string());
+        self.sequence = Some(snapshot.sequence);
+        self.resume_gateway_url = snapshot
+            .resume_gateway_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(ToOwned::to_owned);
+        self.heartbeat_interval_ms = None;
+        self.heartbeat_acknowledged = true;
+        self.identified = false;
     }
 
     /// Process an incoming gateway payload and return the actions the driver
@@ -236,6 +286,107 @@ impl GatewaySession {
 impl Default for GatewaySession {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod resume_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn resume_snapshot_requires_non_empty_session_id_and_sequence() {
+        let mut session = GatewaySession::new();
+        assert!(session.resume_snapshot().is_none());
+
+        session.session_id = Some("   ".into());
+        session.sequence = Some(10);
+        assert!(session.resume_snapshot().is_none());
+
+        session.session_id = Some("sess-1".into());
+        session.sequence = None;
+        assert!(session.resume_snapshot().is_none());
+
+        session.sequence = Some(42);
+        session.resume_gateway_url = Some("   ".into());
+        let snap = session.resume_snapshot().expect("snapshot");
+        assert_eq!(snap.session_id, "sess-1");
+        assert_eq!(snap.sequence, 42);
+        assert_eq!(snap.resume_gateway_url, None);
+
+        let encoded = serde_json::to_string(&snap).expect("serialize");
+        assert!(!encoded.contains("resume_gateway_url"));
+        let decoded: DiscordGatewayResumeSnapshot =
+            serde_json::from_str(&encoded).expect("deserialize");
+        assert_eq!(decoded, snap);
+    }
+
+    #[test]
+    fn restore_resume_snapshot_ignores_blank_session_and_normalizes_url() {
+        let mut blank_target = GatewaySession::new();
+        blank_target.restore_resume_snapshot(&DiscordGatewayResumeSnapshot {
+            session_id: "   ".into(),
+            sequence: 9,
+            resume_gateway_url: Some("wss://ignored.example".into()),
+        });
+        assert!(!blank_target.can_resume());
+        assert!(blank_target.session_id.is_none());
+
+        let mut blank_url = GatewaySession::new();
+        blank_url.restore_resume_snapshot(&DiscordGatewayResumeSnapshot {
+            session_id: " sess-9 ".into(),
+            sequence: 9,
+            resume_gateway_url: Some("   ".into()),
+        });
+        assert_eq!(blank_url.session_id.as_deref(), Some("sess-9"));
+        assert_eq!(blank_url.sequence, Some(9));
+        assert_eq!(blank_url.resume_gateway_url, None);
+    }
+
+    #[test]
+    fn restore_resume_snapshot_arms_hello_resume_with_saved_cursor() {
+        let mut session = GatewaySession::new();
+        session.handle_gateway_event(&GatewayPayload {
+            op: opcodes::DISPATCH,
+            d: Some(serde_json::json!({
+                "session_id": " sess-77 ",
+                "resume_gateway_url": " wss://resume.example "
+            })),
+            s: Some(41),
+            t: Some("READY".into()),
+        });
+        session.handle_gateway_event(&GatewayPayload {
+            op: opcodes::DISPATCH,
+            d: Some(serde_json::json!({})),
+            s: Some(42),
+            t: Some("MESSAGE_CREATE".into()),
+        });
+        let snap = session.resume_snapshot().expect("snapshot");
+        assert_eq!(snap.session_id, "sess-77");
+        assert_eq!(snap.sequence, 42);
+        assert_eq!(
+            snap.resume_gateway_url.as_deref(),
+            Some("wss://resume.example")
+        );
+
+        let mut restored = GatewaySession::new();
+        restored.heartbeat_interval_ms = Some(99_000);
+        restored.heartbeat_acknowledged = false;
+        restored.identified = true;
+        restored.restore_resume_snapshot(&snap);
+        assert!(restored.can_resume());
+        assert_eq!(restored.heartbeat_interval_ms, None);
+        assert!(restored.heartbeat_acknowledged && !restored.identified);
+
+        let actions = restored.handle_gateway_event(&GatewayPayload {
+            op: opcodes::HELLO,
+            d: Some(serde_json::json!({"heartbeat_interval": 41_250})),
+            s: None,
+            t: None,
+        });
+        assert_eq!(
+            actions,
+            vec![GatewayAction::SendHeartbeat, GatewayAction::SendResume]
+        );
     }
 }
 

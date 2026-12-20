@@ -151,10 +151,8 @@ impl Verifier for ConfiguredVerifier {
                 score: heur.score,
                 passed: heur.passed,
                 detail: Some(format!(
-                    "{}; llm-judge-unavailable: {}",
-                    heur.detail
-                        .unwrap_or_else(|| "heuristic verdict".to_string()),
-                    e
+                    "{}; llm-judge-unavailable: {e}",
+                    heur.detail.as_deref().unwrap_or("heuristic verdict"),
                 )),
                 metadata: json!({"judge": "fallback_heuristic"}),
             }),
@@ -444,6 +442,6 @@ timeout_secs = 30
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "configured_coverage_gen.rs"]
 mod coverage_gen;
