@@ -128,6 +128,150 @@ async fn native_reliquary_withdraws_unstarted_deleted_session_without_model_rout
     assert!(!sessions.delete_session("offline-session").unwrap());
 }
 
+fn queue_turn(home: &std::path::Path, profile: &Profile) -> rusqlite::Connection {
+    SessionPersistence::new(home).ensure_db().unwrap();
+    let db = capture::connection(home).unwrap();
+    let owner = profile.admit(&Caller::Local).unwrap();
+    let source = hermes_core::NativeMemoryCapture {
+        profile: profile.settings.profile_id.to_string(),
+        scope: owner.key.clone(),
+        source_session: "offline".into(),
+        turn: "turn-1".into(),
+        rel: owner.rel.as_bytes(),
+        phy: owner.phy.as_bytes(),
+        user_index: 0,
+        captured_at_ns: 1,
+        retention: None,
+    };
+    let messages = [
+        Message::user("Queued turn."),
+        Message::assistant("Received."),
+    ];
+    capture::commit(&db, "offline", &messages, &source).unwrap();
+    db
+}
+
+#[test]
+fn native_reliquary_held_import_rechecks_its_source_on_retry() {
+    use std::sync::atomic::Ordering;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    let endpoint = Arc::new(CoreScript::default());
+    endpoint.refuse_import.store(true, Ordering::Relaxed);
+    let profile = Profile::load_with_runtime(home, true, Some(scripted_runtime(endpoint.clone())))
+        .unwrap()
+        .unwrap();
+    let owner = profile.admit(&Caller::Local).unwrap();
+    let db = queue_turn(home, &profile);
+    capture::drain(&profile).unwrap();
+    let controls = super::super::commands::controls(&profile, &owner);
+    let status = controls.status(&owner.instance, owner.rel, false).unwrap();
+    let [target] = status.retry_targets.as_slice() else {
+        panic!("expected one held import: {status:?}");
+    };
+    let retry = serde_json::to_string(target).unwrap();
+    endpoint.refuse_import.store(false, Ordering::Relaxed);
+    db.execute("UPDATE reliquary_capture_events SET complete = 1", [])
+        .unwrap();
+    let error = super::super::control(home, "retry", Some(&retry)).unwrap_err();
+    assert!(
+        error.to_string().contains("copied source is unavailable"),
+        "{error}"
+    );
+    db.execute("UPDATE reliquary_capture_events SET complete = 0", [])
+        .unwrap();
+    // Lose source access after the retry intent is durable but before Core requeues it.
+    interrupt_retry(&profile, &owner, target, status.revision);
+    capture::drain(&profile).unwrap();
+    assert!(!capture::can_retry(&profile, owner.rel, &target.import_id).unwrap());
+    assert_eq!(
+        owner
+            .instance
+            .native_import_status(owner.rel, &target.import_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        reliquary_memory::NativeImportState::Completed
+    );
+}
+
+fn interrupt_retry(
+    profile: &Profile,
+    owner: &super::super::profile::Scope,
+    target: &reliquary_memory::ImportRetryTarget,
+    revision: u64,
+) {
+    use super::super::commands;
+    use reliquary_memory::{
+        ProductError, ProductErrorKind, SourceProcessingAction, SourceProcessingRequest,
+    };
+
+    let request = SourceProcessingRequest {
+        request_id: "interrupted-retry".into(),
+        expected_revision: revision,
+        action: SourceProcessingAction::Retry {
+            target: target.clone(),
+        },
+    };
+    let mut checked = false;
+    let error = commands::controls(profile, owner)
+        .command(&owner.instance, owner.rel, request, None, |target| {
+            if checked {
+                return Err(ProductError::new(
+                    ProductErrorKind::Unavailable,
+                    "source offline",
+                ));
+            }
+            checked = true;
+            commands::check_retry_source(profile, owner, target)
+        })
+        .unwrap_err();
+    assert_eq!(error.kind(), ProductErrorKind::Unavailable);
+}
+
+#[test]
+fn native_reliquary_unfinished_import_survives_restart_without_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    let profile = Profile::load_with_runtime(home, true, Some(runtime()))
+        .unwrap()
+        .unwrap();
+    super::super::control(home, "pause", None).unwrap();
+    let db = queue_turn(home, &profile);
+    capture::drain(&profile).unwrap();
+    let pending = || {
+        db.query_row(
+            "SELECT import_id FROM reliquary_capture_events WHERE started = 1 AND complete = 0",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let import = pending();
+    drop(profile);
+
+    let offline = Profile::load(home, true).unwrap().unwrap();
+    assert!(offline.runtime.is_none());
+    super::super::control(home, "resume", None).unwrap();
+    assert_eq!(pending(), import);
+    capture::note_removal(&db, "offline", None).unwrap();
+    capture::drain(&offline).unwrap();
+    let rel = offline.admit(&Caller::Local).unwrap().rel;
+    assert!(capture::fenced(&db, [rel]).unwrap());
+    assert_eq!(pending(), import);
+    drop(offline);
+
+    let restored = Profile::load_with_runtime(home, true, Some(runtime()))
+        .unwrap()
+        .unwrap();
+    capture::drain(&restored).unwrap();
+    assert!(!capture::fenced(&db, [rel]).unwrap());
+    assert!(!capture::can_retry(&restored, rel, &import).unwrap());
+}
+
 #[tokio::test]
 async fn native_reliquary_paused_removal_waits_for_resume() {
     let dir = tempfile::tempdir().unwrap();
@@ -215,7 +359,16 @@ async fn native_reliquary_paused_removal_waits_for_resume() {
         reliquary_memory::ProductErrorKind::Unavailable
     );
     assert!(super::super::archive_tree(home).is_err());
+    let disabled = home.join(".memory_disabled");
+    std::fs::write(&disabled, []).unwrap();
     super::super::control(home, "resume", None).unwrap();
+    assert!(capture::fenced(&db, [owner.rel]).unwrap());
+    assert_eq!(
+        state(),
+        staged,
+        "disabled capture must defer the open import"
+    );
+    std::fs::remove_file(disabled).unwrap();
     capture::drain(&profile).unwrap();
     assert!(!capture::fenced(&db, [owner.rel]).unwrap());
     assert!(!capture::can_retry(&profile, owner.rel, &import).unwrap());

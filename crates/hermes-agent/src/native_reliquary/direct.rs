@@ -142,6 +142,10 @@ impl Direct {
             .instance
             .preview_retrieval(&self.retrieval, selection)
             .map_err(config_error)?;
+        Self::project_preview(&preview)
+    }
+
+    fn project_preview(preview: &reliquary_memory::RetrievalPreview) -> Result<String, AgentError> {
         if preview.memories.iter().any(|hit| {
             !super::safe_recall_text(&hit.title) || !super::safe_recall_text(&hit.content)
         }) || preview
@@ -226,6 +230,9 @@ impl Direct {
             .ok_or_else(|| config_error("direct recall result expired"))
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 #[test]
 fn native_reliquary_generic_handoff_cannot_acknowledge_a_memory_delivery() {

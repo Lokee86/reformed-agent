@@ -20,6 +20,19 @@ fn native_reliquary_does_not_treat_unreadable_profile_inputs_as_missing() {
 }
 
 #[test]
+fn native_reliquary_blank_switchboard_loads_without_model_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    enroll(home, None, None).unwrap();
+    reliquary_memory::ReliquaryConfig::new_blank(home.join("reliquary.cfg"))
+        .save()
+        .unwrap();
+    let profile = Profile::load(home, true).unwrap().unwrap();
+    assert!(profile.runtime.is_some());
+    assert!(super::super::archive(home, "fixture").is_err());
+}
+
+#[test]
 fn native_reliquary_operator_archive_search_respects_disabled_marker() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
@@ -28,7 +41,8 @@ fn native_reliquary_operator_archive_search_respects_disabled_marker() {
     std::fs::write(&rel, include_bytes!("../fixtures/context.rel")).unwrap();
     std::fs::write(&phy, include_bytes!("../fixtures/context.phy")).unwrap();
     enroll(home, Some(rel), Some(phy)).unwrap();
-    let runtime = runtime();
+    let endpoint = Arc::new(CoreScript::default());
+    let runtime = scripted_runtime(endpoint.clone());
     let profile = Profile::load_with_runtime(home, true, Some(runtime.clone()))
         .unwrap()
         .unwrap();
@@ -66,7 +80,12 @@ fn native_reliquary_operator_archive_search_respects_disabled_marker() {
         .contains("provide a retry target"));
     assert!(super::super::control(home, "retry", Some("invalid JSON")).is_err());
 
-    std::fs::write(home.join(".memory_disabled"), []).unwrap();
+    *endpoint.disable_on_embed.lock().unwrap() = Some(home.join(".memory_disabled"));
+    let revoked = super::super::archive(home, "Quasar packet flag").unwrap_err();
+    assert!(
+        revoked.to_string().contains("Archive authority changed"),
+        "{revoked}"
+    );
     assert!(super::super::archive(home, "Quasar launch")
         .unwrap_err()
         .to_string()

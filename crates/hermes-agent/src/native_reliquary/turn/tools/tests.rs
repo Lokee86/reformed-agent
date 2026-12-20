@@ -2,6 +2,8 @@ use super::*;
 use crate::native_reliquary::{enroll, Caller};
 use serde_json::json;
 
+mod disruption;
+
 fn turn(home: &std::path::Path) -> Arc<Turn> {
     Turn::open(
         home,
@@ -403,6 +405,22 @@ async fn assert_recovery_after_provider_ack(direct: bool) {
     previous.history.settle(&id, &previous.id, true).unwrap();
     assert_eq!(previous.history.recoverable().unwrap().len(), 1);
     drop(previous);
+
+    // An unreadable acknowledgement must remain recoverable, never count as applied.
+    db.execute_batch(
+        "CREATE TEMP TABLE saved_receipt AS SELECT operation FROM reliquary_model_receipts;
+         UPDATE reliquary_model_receipts SET operation = 'incomplete';",
+    )
+    .unwrap();
+    let interrupted = turn(home);
+    assert_eq!(interrupted.history.recoverable().unwrap().len(), 1);
+    assert!(interrupted.history.status(&id).is_err());
+    drop(interrupted);
+    db.execute(
+        "UPDATE reliquary_model_receipts SET operation = (SELECT operation FROM saved_receipt)",
+        [],
+    )
+    .unwrap();
 
     let reopened = turn(home);
     assert!(reopened.history.recoverable().unwrap().is_empty());

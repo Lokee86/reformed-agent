@@ -21,6 +21,7 @@ enum Reply {
     UsageOnly,
     Interrupted,
     Stalled,
+    Failed,
 }
 
 #[derive(Default)]
@@ -105,6 +106,9 @@ impl LlmProvider for ScriptedChat {
                     stream::pending().boxed()
                 }
                 Reply::Stalled => stream::pending().boxed(),
+                Reply::Failed => {
+                    stream::iter([Err(AgentError::LlmApi("fixture stream refused".into()))]).boxed()
+                }
                 _ => stream::empty().boxed(),
             };
         }
@@ -158,6 +162,8 @@ use reliquary_memory::{
 #[derive(Default)]
 struct CoreScript {
     retained_node: Mutex<Option<String>>,
+    disable_on_embed: Mutex<Option<std::path::PathBuf>>,
+    refuse_import: std::sync::atomic::AtomicBool,
 }
 
 impl GeneralEndpoint for CoreScript {
@@ -175,6 +181,12 @@ impl GeneralEndpoint for CoreScript {
         let input: Value = serde_json::from_str(text).unwrap();
         let response = match stage {
             "insomnia_authority_disposition_ledger" => {
+                if self
+                    .refuse_import
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    return Err(GeneralEndpointError::HttpStatus(403));
+                }
                 let source = input["explicit_retention"]["source_node_id"]
                     .as_str()
                     .map(str::to_owned);
@@ -294,6 +306,9 @@ impl EmbeddingEndpoint for CoreScript {
         _: SwitchboardEmbeddingMode,
         texts: &[String],
     ) -> Result<Vec<Vec<f32>>, EmbeddingEndpointError> {
+        if let Some(marker) = self.disable_on_embed.lock().unwrap().take() {
+            std::fs::write(marker, []).unwrap();
+        }
         Ok(vec![vec![1.0, 0.0]; texts.len()])
     }
 
@@ -309,7 +324,10 @@ impl EmbeddingEndpoint for CoreScript {
 }
 
 pub(super) fn runtime() -> Arc<ConfiguredRuntime> {
-    let endpoint = Arc::new(CoreScript::default());
+    scripted_runtime(Arc::new(CoreScript::default()))
+}
+
+fn scripted_runtime(endpoint: Arc<CoreScript>) -> Arc<ConfiguredRuntime> {
     Arc::new(
         ConfiguredRuntime::hosted(
             endpoint.clone(),
@@ -359,6 +377,11 @@ async fn native_reliquary_usage_only_stream_rejects_receipt() {
 #[tokio::test]
 async fn native_reliquary_interrupted_stream_rejects_receipt() {
     check_delivery("memory_recall", false, Reply::Interrupted).await;
+}
+
+#[tokio::test]
+async fn native_reliquary_stream_error_before_content_rejects_receipt() {
+    check_delivery("memory_recall", false, Reply::Failed).await;
 }
 
 #[tokio::test(start_paused = true)]

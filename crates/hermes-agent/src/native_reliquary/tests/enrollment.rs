@@ -9,6 +9,7 @@ fn native_reliquary_remount_waits_for_the_last_owner_to_close() {
     let home = dir.path().to_owned();
     enroll(&home, None, None).unwrap();
     let profile = Profile::load(&home, true).unwrap().unwrap();
+    assert!(profile.admit(&Caller::Ineligible).is_none());
     // The last Arc can no longer be upgraded, but its fields still hold the leases.
     let closing = Arc::into_inner(profile).unwrap();
     let (send, recv) = mpsc::channel();
