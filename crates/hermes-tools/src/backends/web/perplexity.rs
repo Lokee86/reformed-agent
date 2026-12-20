@@ -208,8 +208,36 @@ mod tests {
         assert_eq!(rows[0]["title"], "Guide");
         assert_eq!(rows[0]["description"], "Short excerpt");
         assert_eq!(rows[0]["position"], 1);
+        assert_eq!(rows[0]["original_position"], 1);
+        assert_eq!(rows[1]["original_position"], 2);
         assert_eq!(rows[1]["title"], "");
         assert_eq!(rows[1]["description"], "");
+    }
+
+    #[tokio::test]
+    async fn accepts_exact_response_and_url_limits_and_discards_longer_urls() {
+        let server = MockServer::start().await;
+        let prefix = "https://example.com/";
+        let url = format!("{prefix}{}", "a".repeat(2048 - prefix.len()));
+        let mut body = json!({"results": [
+            {"url": format!("{url}b")},
+            {"url": url},
+        ]})
+        .to_string();
+        body.push_str(&" ".repeat(524_288 - body.len()));
+        Mock::given(method("POST"))
+            .and(path("/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let backend = PerplexitySearchBackend::new(&server.uri(), Some("mock".into())).unwrap();
+        let output: Value =
+            serde_json::from_str(&backend.search("Rust", 2, None).await.unwrap()).unwrap();
+        let rows = output["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["url"], url);
+        assert_eq!(rows[0]["original_position"], 2);
     }
 
     #[tokio::test]
@@ -242,11 +270,7 @@ mod tests {
                 r#"{"results":"private response detail"}"#.into(),
                 "Failed to decode",
             ),
-            (
-                "oversized",
-                "x".repeat(MAX_RESPONSE_BYTES + 1),
-                "byte limit",
-            ),
+            ("oversized", "x".repeat(524_289), "byte limit"),
         ] {
             Mock::given(method("POST"))
                 .and(path(format!("/{base_path}/search")))
