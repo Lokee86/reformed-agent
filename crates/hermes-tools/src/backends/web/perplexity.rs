@@ -125,10 +125,8 @@ impl WebSearchBackend for PerplexitySearchBackend {
             }
             body.extend_from_slice(&chunk);
         }
-        let decoded: SearchResponse = serde_json::from_slice(&body).map_err(|err| {
-            ToolError::ExecutionFailed(format!(
-                "Failed to decode Perplexity search response: {err}"
-            ))
+        let decoded: SearchResponse = serde_json::from_slice(&body).map_err(|_| {
+            ToolError::ExecutionFailed("Failed to decode Perplexity search response".into())
         })?;
         let rows = decoded
             .results
@@ -240,6 +238,11 @@ mod tests {
         for (base_path, body, expected_error) in [
             ("invalid", "not json".into(), "Failed to decode"),
             (
+                "wrong-type",
+                r#"{"results":"private response detail"}"#.into(),
+                "Failed to decode",
+            ),
+            (
                 "oversized",
                 "x".repeat(MAX_RESPONSE_BYTES + 1),
                 "byte limit",
@@ -262,6 +265,7 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(expected_error), "{error}");
+            assert!(!error.contains("private response detail"));
         }
     }
 
