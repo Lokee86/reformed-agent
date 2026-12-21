@@ -118,6 +118,12 @@ async fn reliquary_setup_without_a_disabled_marker_enrolls_default_owners() {
     .await
     .unwrap();
     assert!(hermes_agent::native_reliquary::enabled_at(&home));
+    let registration: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join("reliquary.json")).unwrap()).unwrap();
+    for (key, name) in [("rel", "general.rel"), ("phy", "active.phy")] {
+        let path = home.join("reliquary").join(name).canonicalize().unwrap();
+        assert_eq!(registration["local"][key], serde_json::json!(path));
+    }
     let status = hermes_agent::native_reliquary::status(&home)
         .unwrap()
         .unwrap();
