@@ -386,6 +386,7 @@ pub(crate) fn wake(home: PathBuf) {
     }
 }
 
+#[cfg(test)]
 #[test]
 fn native_reliquary_wakes_coalesce_for_the_same_mounted_home() {
     let dir = tempfile::tempdir().unwrap();
